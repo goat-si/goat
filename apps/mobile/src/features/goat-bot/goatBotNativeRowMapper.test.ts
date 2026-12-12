@@ -1,0 +1,378 @@
+import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import { EnvironmentId, ThreadId, type GoatBotEventSubject } from "@goat2/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+
+import type { FeedRow, RowBatch } from "../../../modules/goat-thread-feed/src/contract.ts";
+import { applyRowBatch, emptyFeedState, type FeedState } from "../../../modules/goat-thread-feed/src/reducer.ts";
+import { goatBotFileRouteParams } from "./goatBotMarkdownLinks";
+import {
+  dispatchGoatBotNativeEvent,
+  goatBotFeedOps,
+  GoatBotFeedBatcher,
+  goatBotNativeAnswerId,
+  goatBotNativeFeedFallback,
+  goatBotNativeFeedViewAvailable,
+  goatBotNativeFilesId,
+  goatBotTaskStatus,
+  mapGoatBotNativeRows,
+  type GoatBotNativeHandlers,
+  type GoatBotNativeMapInput,
+} from "./goatBotNativeRowMapper";
+import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
+
+const at = "2026-12-12T03:00:00.000Z";
+const nowMs = Date.parse("2026-12-12T04:00:00.000Z");
+const environmentId = EnvironmentId.make("env-1");
+
+const group = { firstInGroup: true, groupPosition: "single" } as const;
+const bot = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+  ({ kind: "bot", id, text, createdAt: at, tone: "reply", proactive: false, replyTo: null, options: [], ...group, ...extra }) as GoatBotRow;
+const user = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+  ({ kind: "user", id, sendKey: null, requestKey: null, text, createdAt: at, delivery: { state: "sent" }, showReceipt: false, ...group, ...extra }) as GoatBotRow;
+const event = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+  ({ kind: "event", id, text, createdAt: at, ...group, ...extra }) as GoatBotRow;
+const routine: GoatBotEventSubject = { kind: "routine", id: "rt_1", name: "Daily brief" } as GoatBotEventSubject;
+
+const labels = {
+  newMessages: "New",
+  contextCleared: "Context cleared",
+  botSessionReset: "Bot session reset",
+  accept: "Accept",
+  dismiss: "Dismiss",
+  artifactVersion: (version: number) => "Version " + version,
+  formatTime: () => "12:00",
+};
+
+function input(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNativeMapInput> = {}): GoatBotNativeMapInput {
+  return {
+    items,
+    liveText: new Map(),
+    streaming: new Set(),
+    captions: new Map(),
+    settledProposals: new Set(),
+    opensEvent: () => true,
+    nowMs,
+    labels,
+    ...extra,
+  };
+}
+
+const proposal = (status: "pending" | "accepted", expiresAt = "2026-12-13T00:00:00.000Z") => ({
+  proposalId: "prop_1",
+  expiresAt,
+  status,
+  fields: { name: "Scout", avatar: "🦊", purpose: "Watches PRs", why: "You asked twice", instructions: "Check CI" },
+});
+
+/** Applies batches like the native feed does (the module's reference reducer), failing on any refusal. */
+function replay(state: FeedState, batch: RowBatch | null): FeedState {
+  if (batch === null) return state;
+  const { state: next, result } = applyRowBatch(state, batch);
+  if (!result.accepted) throw new Error("refused: " + JSON.stringify(result));
+  return next;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("mapGoatBotNativeRows", () => {
+  it("maps every GOAT Bot row kind to its native row", () => {
+    const items: GoatBotChatItem[] = [
+      { kind: "day", id: "day-1", at },
+      user("u1", "Hi there", { attachments: [{ id: "f1", type: "file", name: "notes.pdf" }] }),
+      user("u2", "Still sending", { sendKey: "k2", delivery: { state: "sending" } }),
+      { kind: "unread", id: "unread-divider", count: 2 },
+      bot("b1", "Here is **the** plan", { replyTo: "Hi there" }),
+      bot("b2", "Pick one", { choices: ["A", "B"], answer: "A", answerIndex: 0, answeredAt: at }),
+      bot("b3", "It failed", { tone: "failure" }),
+      { kind: "artifact", id: "a1", createdAt: at, artifact: { artifactId: "art_1", title: "Report", version: 3 }, ...group } as GoatBotRow,
+      event("session_cleared:bot_session_reset:1", "reset"),
+      event("e1", "Bot proposal", { botProposal: proposal("pending") }),
+      event("e2", "Paused Daily brief", { subject: routine }),
+      event("e3", "Renamed to Scout"),
+    ];
+    const mapped = mapGoatBotNativeRows(input(items, { captions: new Map([["b1", "Opus 5.5 · mac-studio"]]) }));
+    expect(mapped.rows).toEqual([
+      { kind: "separator", id: "day-1", label: "Today 12:00" },
+      { kind: "user", id: "u1", text: { base: 0, value: "Hi there" }, timestamp: at },
+      { kind: "media", id: goatBotNativeFilesId("u1"), items: [{ id: "f1", kind: "file", label: "notes.pdf" }] },
+      { kind: "user", id: "u2", text: { base: 0, value: "Still sending" }, pending: true, timestamp: at },
+      { kind: "separator", id: "unread-divider", label: "New" },
+      { kind: "assistant", id: "b1", text: { base: 0, value: "> Hi there\n\nHere is **the** plan" }, model: "Opus 5.5 · mac-studio" },
+      { kind: "assistant", id: "b2", text: { base: 0, value: "Pick one" } },
+      { kind: "user", id: goatBotNativeAnswerId("b2"), text: { base: 0, value: "A" }, timestamp: at },
+      { kind: "status", id: "b3", tone: "danger", text: { base: 0, value: "It failed" } },
+      { kind: "artifact", id: "a1", artifactId: "art_1", title: "Report", subtitle: "Version 3" },
+      { kind: "separator", id: "session_cleared:bot_session_reset:1", label: "Bot session reset" },
+      {
+        kind: "approval",
+        id: "e1",
+        requestId: "prop_1",
+        title: "🦊 Scout",
+        detail: "Watches PRs\n\nYou asked twice\n\nCheck CI",
+        decisions: ["accept", "decline"],
+        labels: ["Accept", "Dismiss"],
+      },
+      { kind: "botActivity", id: "e2", threadId: "rt_1", title: "Paused Daily brief", status: "done" },
+      { kind: "status", id: "e3", tone: "info", text: { base: 0, value: "Renamed to Scout" } },
+    ]);
+    expect([...mapped.actions]).toEqual([
+      ["a1", { kind: "artifact", artifactId: "art_1", version: 3 }],
+      ["e1", { kind: "proposal", proposalId: "prop_1" }],
+      ["e2", { kind: "event", subject: routine }],
+    ]);
+    // Every row passes the native schema: one resetWindow of them is accepted.
+    expect(replay(emptyFeedState(), new GoatBotFeedBatcher().next(mapped.rows)).rows).toEqual(mapped.rows);
+  });
+
+  it("keeps a reply's live text, streaming state and list key", () => {
+    const row = bot("item-7", "", { renderKey: "run-reply:r1:0" });
+    const mapped = mapGoatBotNativeRows(
+      input([row], { liveText: new Map([["item-7", "Partial ans"]]), streaming: new Set(["item-7"]) }),
+    );
+    expect(mapped.rows).toEqual([
+      { kind: "assistant", id: "run-reply:r1:0", text: { base: 0, value: "Partial ans" }, streaming: true },
+    ]);
+  });
+
+  it("closes a proposal that is settled here, resolved or expired", () => {
+    const rowsFor = (extra: Partial<GoatBotNativeMapInput>, card = proposal("pending")) =>
+      mapGoatBotNativeRows(input([event("e1", "p", { botProposal: card })], extra)).rows[0];
+    expect(rowsFor({})).not.toHaveProperty("resolved");
+    expect(rowsFor({ settledProposals: new Set(["prop_1"]) })).toMatchObject({ resolved: true });
+    expect(rowsFor({}, proposal("accepted"))).toMatchObject({ resolved: true });
+    expect(rowsFor({}, proposal("pending", "2026-12-12T03:59:00.000Z"))).toMatchObject({ resolved: true });
+  });
+
+  it("leaves an event line plain when the screen cannot open its subject", () => {
+    const rows = mapGoatBotNativeRows(input([event("e2", "Paused Daily brief", { subject: routine })], { opensEvent: () => false })).rows;
+    expect(rows).toEqual([{ kind: "status", id: "e2", tone: "info", text: { base: 0, value: "Paused Daily brief" } }]);
+  });
+
+  it("reads work status the way GoatBotTaskRow colors its dot", () => {
+    expect((["active", "attention", "danger", "success", "neutral"] as const).map((tone) => goatBotTaskStatus({ tone }))).toEqual([
+      "running",
+      "waiting",
+      "failed",
+      "done",
+      "done",
+    ]);
+  });
+});
+
+describe("goatBotNativeFeedFallback", () => {
+  it("keeps the RN feed for rows only it draws", () => {
+    const task = { kind: "task", id: "t1", createdAt: at, card: {}, ...group } as unknown as GoatBotRow;
+    const html = { kind: "html-render", id: "h1", createdAt: at, render: {}, ...group } as unknown as GoatBotRow;
+    expect(goatBotNativeFeedFallback([])).toBe("empty");
+    expect(goatBotNativeFeedFallback([bot("b", "x"), task])).toBe("task");
+    expect(goatBotNativeFeedFallback([html])).toBe("html-render");
+    expect(goatBotNativeFeedFallback([bot("b", "Look:\n\n```live-html\n<p>hi</p>\n```\n")])).toBe("live-visual");
+    expect(goatBotNativeFeedFallback([user("u", "pic", { attachments: [{ id: "i", type: "image", name: "a.png" }] })])).toBe(
+      "media-attachment",
+    );
+    expect(goatBotNativeFeedFallback([user("u", "clip", { attachments: [{ id: "v", type: "file", name: "clip.mov" }] })])).toBe(
+      "media-attachment",
+    );
+  });
+
+  it("draws plain chats natively, open questions and failed sends included (their controls dock below)", () => {
+    expect(
+      goatBotNativeFeedFallback([
+        user("u", "doc", { attachments: [{ id: "f", type: "file", name: "notes.pdf" }] }),
+        user("u2", "lost", { delivery: { state: "failed", clientKey: "k" } }),
+        bot("b", "Which?", { options: ["A", "B"] }),
+        event("e", "Renamed"),
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe("goatBotNativeFeedViewAvailable", () => {
+  it("is true only when the build registered the GoatThreadFeed view", () => {
+    vi.stubGlobal("expo", undefined);
+    expect(goatBotNativeFeedViewAvailable()).toBe(false);
+    const getViewConfig = vi.fn((name: string) => (name === "GoatThreadFeed" ? null : {}));
+    vi.stubGlobal("expo", { getViewConfig });
+    expect(goatBotNativeFeedViewAvailable()).toBe(false);
+    vi.stubGlobal("expo", { getViewConfig: (name: string) => (name === "GoatThreadFeed" ? { validAttributes: {} } : null) });
+    expect(goatBotNativeFeedViewAvailable()).toBe(true);
+  });
+});
+
+describe("GoatBotFeedBatcher", () => {
+  const rowsOf = (items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNativeMapInput> = {}) =>
+    mapGoatBotNativeRows(input(items, extra)).rows;
+
+  it("streams a reply as text appends only: no window, insert or row update per token", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const history = [user("u1", "Write a poem"), bot("item-9", "", { renderKey: "run-reply:r:0" })];
+    const live = (text: string) => rowsOf(history, { liveText: new Map([["item-9", text]]), streaming: new Set(["item-9"]) });
+    let state = replay(emptyFeedState(), batcher.next(live("")));
+    let streamed = "";
+    const batches: RowBatch[] = [];
+    for (let token = 0; token < 200; token += 1) {
+      // Mixed widths, including a surrogate pair, so offsets are UTF-16 units.
+      streamed += token % 7 === 0 ? "🐐 " : "word" + token + " ";
+      const batch = batcher.next(live(streamed));
+      if (batch === null) throw new Error("token " + token + " sent nothing");
+      batches.push(batch);
+      state = replay(state, batch);
+    }
+    expect(batches).toHaveLength(200);
+    expect(batches.every((batch) => batch.ops.length === 1 && batch.ops[0]!.op === "appendText")).toBe(true);
+    expect(batches.flatMap((batch) => batch.ops).filter((op) => op.op === "resetWindow")).toHaveLength(0);
+    expect(state.rows).toEqual(live(streamed));
+    expect(state.revision).toBe(201);
+  });
+
+  it("finishes a run's reply in place: the bubble that replaces the stream keeps its row", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const streaming = rowsOf([bot("item-9", "", { renderKey: "run-reply:r:0" })], {
+      liveText: new Map([["item-9", "Done, here it i"]]),
+      streaming: new Set(["item-9"]),
+    });
+    const finished = rowsOf([bot("user-notified:4", "Done, here it is.", { renderKey: "run-reply:r:0" })]);
+    let state = replay(emptyFeedState(), batcher.next(streaming));
+    const batch = batcher.next(finished)!;
+    state = replay(state, batch);
+    expect(batch.ops.map((op) => op.op)).toEqual(["updateItem", "appendText"]);
+    expect(state.rows).toEqual(finished);
+  });
+
+  it("inserts, updates, removes and changes kinds with batches the feed accepts", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const steps: GoatBotChatItem[][] = [
+      [user("u1", "one"), bot("b1", "two")],
+      // New rows at the top (earlier history), between and at the end.
+      [{ kind: "day", id: "d0", at }, user("u0", "zero"), user("u1", "one"), user("u1b", "one and a half"), bot("b1", "two"), bot("b2", "three")],
+      // A send fails, a reply is rewritten, the divider appears, a row goes.
+      [{ kind: "day", id: "d0", at }, user("u0", "zero", { delivery: { state: "queued" } }), user("u1", "one"), { kind: "unread", id: "unread-divider", count: 1 }, bot("b1", "rewritten"), bot("b2", "three")],
+      // The same id changes kind (a reply turns into a failure line).
+      [user("u1", "one"), bot("b1", "rewritten", { tone: "failure" }), bot("b2", "three", { answer: "yes" })],
+    ];
+    let state = emptyFeedState();
+    for (const items of steps) {
+      const rows = rowsOf(items);
+      const batch = batcher.next(rows);
+      state = replay(state, batch);
+      expect(state.rows).toEqual(rows);
+      if (state.revision > 1) expect(batch!.ops.some((op) => op.op === "resetWindow")).toBe(false);
+    }
+    expect(batcher.next(rowsOf(steps[3]!))).toBeNull();
+  });
+
+  it("sends a whole window when kept rows change order", () => {
+    const a = rowsOf([user("u1", "one"), bot("b1", "two")]);
+    const b = rowsOf([bot("b1", "two"), user("u1", "one")]);
+    expect(goatBotFeedOps(a, b)).toBeNull();
+    const batcher = new GoatBotFeedBatcher();
+    let state = replay(emptyFeedState(), batcher.next(a));
+    const batch = batcher.next(b)!;
+    expect(batch.ops).toEqual([{ op: "resetWindow", rows: b }]);
+    state = replay(state, batch);
+    expect(state.rows).toEqual(b);
+  });
+
+  it("resends a window on top of the revision the feed kept after a refusal", () => {
+    const batcher = new GoatBotFeedBatcher();
+    const first = rowsOf([user("u1", "one")]);
+    const state = replay(emptyFeedState(), batcher.next(first));
+    const lost = batcher.next(rowsOf([user("u1", "one"), bot("b1", "two")]))!;
+    // The native side refuses (for example after a remount it holds revision 0).
+    const refusal = applyRowBatch(emptyFeedState(), lost).result;
+    expect(refusal.accepted).toBe(false);
+    batcher.refused(refusal.revision);
+    const rows = rowsOf([user("u1", "one"), bot("b1", "two"), bot("b2", "three")]);
+    const retry = batcher.next(rows)!;
+    expect(retry).toMatchObject({ fromRevision: 0, revision: 1, ops: [{ op: "resetWindow", rows }] });
+    expect(replay(emptyFeedState(), retry).rows).toEqual(rows);
+    expect(state.revision).toBe(1);
+  });
+});
+
+describe("dispatchGoatBotNativeEvent", () => {
+  const conversation = ThreadId.make("thr_bot");
+  const work = ThreadId.make("thr_work");
+  function setup() {
+    const calls: Array<[string, unknown]> = [];
+    const record =
+      (name: string) =>
+      (...args: unknown[]) =>
+        calls.push([name, args.length === 1 ? args[0] : args]);
+    const handlers: GoatBotNativeHandlers = {
+      openThread: record("openThread"),
+      openExternal: record("openExternal"),
+      openFile: record("openFile"),
+      openArtifact: record("openArtifact"),
+      openEvent: record("openEvent"),
+      resolveProposal: record("resolveProposal"),
+      copyCode: record("copyCode"),
+    };
+    const actions = new Map([
+      ["a1", { kind: "artifact" as const, artifactId: "art_1", version: 3 }],
+      ["e1", { kind: "proposal" as const, proposalId: "prop_1" }],
+      ["e2", { kind: "event" as const, subject: routine }],
+      ["t1", { kind: "thread" as const, environmentId, threadId: work }],
+    ]);
+    const context = { environmentId, threadId: String(conversation), threadRefs: () => [], actions };
+    return { calls, handlers, context };
+  }
+
+  it("opens file links in the file viewer of the conversation's machine, as bot Markdown does", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onOpenFileLink", payload: { rowId: "b1", path: "/repo/src/app.ts#L12" } }, context, handlers);
+    expect(calls).toHaveLength(1);
+    const [name, target] = calls[0]!;
+    expect(name).toBe("openFile");
+    expect(goatBotFileRouteParams(target as Parameters<typeof goatBotFileRouteParams>[0])).toEqual({
+      environmentId: "env-1",
+      threadId: "thr_bot",
+      path: ["repo", "src", "app.ts"],
+      line: "12",
+    });
+  });
+
+  it("opens web pages and refuses other schemes", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onOpenLink", payload: { rowId: "b1", url: "https://example.com/a" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenLink", payload: { rowId: "b1", url: "javascript:alert(1)" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenFileLink", payload: { rowId: "b1", path: "data:text/html,hi" } }, context, handlers);
+    expect(calls).toEqual([["openExternal", "https://example.com/a"]]);
+  });
+
+  it("routes row taps through the action table, never the payload's ids", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onOpenArtifact", payload: { rowId: "a1", artifactId: "art_forged" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenThread", payload: { rowId: "t1", threadId: "thr_forged" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenThread", payload: { rowId: "e2", threadId: "rt_1" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onSteer", payload: { rowId: "t1", threadId: "thr_forged" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenThread", payload: { rowId: "unknown", threadId: "thr_work" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenArtifact", payload: { rowId: "t1", artifactId: "art_1" } }, context, handlers);
+    expect(calls).toEqual([
+      ["openArtifact", { artifactId: "art_1", version: 3 }],
+      ["openThread", { environmentId, id: work }],
+      ["openEvent", routine],
+      ["openThread", { environmentId, id: work }],
+    ]);
+  });
+
+  it("resolves a proposal with accept or dismiss only", () => {
+    const { calls, handlers, context } = setup();
+    for (const decision of ["accept", "decline", "acceptForSession", "cancel"] as const) {
+      dispatchGoatBotNativeEvent({ name: "onApprovalDecision", payload: { rowId: "e1", requestId: "prop_1", decision } }, context, handlers);
+    }
+    dispatchGoatBotNativeEvent({ name: "onApprovalDecision", payload: { rowId: "a1", requestId: "prop_1", decision: "accept" } }, context, handlers);
+    expect(calls).toEqual([
+      ["resolveProposal", ["prop_1", true]],
+      ["resolveProposal", ["prop_1", false]],
+    ]);
+  });
+
+  it("copies code blocks", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onCopyCode", payload: { rowId: "b1", code: "pnpm i" } }, context, handlers);
+    expect(calls).toEqual([["copyCode", "pnpm i"]]);
+  });
+});
