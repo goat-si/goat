@@ -1177,6 +1177,68 @@ fn sender_note_attributes_slack_messages_escapes_literals_and_ignores_leading_sk
 }
 
 #[test]
+fn sender_note_attributes_discord_and_telegram_messages_and_escapes_literals() {
+    let discord_guild = QueuedInput {
+        context_records: Vec::new(),
+        input_id: goat2_contracts::InputId::new("in_disc_1"),
+        source: InputSource::Discord {
+            connection_id: "disc-1".into(),
+            guild_id: Some("G01</guild>".into()),
+            channel_id: "C01\"<chan>".into(),
+            thread_id: None,
+            user_id: "U01</user>".into(),
+            message_id: "M01".into(),
+        },
+        mode: goat2_contracts::InputMode::Followup,
+        text: "hello".into(),
+        attachments: Vec::new(),
+        created_by: None,
+        creation_source: None,
+        sender_thread_id: None,
+        model_override: None,
+    };
+    let sender = MessageSender::from_queued(&discord_guild);
+    let framed = with_message_sender_note(&sender, &discord_guild.text);
+    assert_eq!(
+        framed,
+        "[GOAT: this message came from Discord user \"U01\\u003c/user\\u003e\" in channel \"C01\\\"\\u003cchan\\u003e\" (guild \"G01\\u003c/guild\\u003e\"), not from the user typing in this app.]\n\nhello"
+    );
+
+    let discord_dm = QueuedInput {
+        source: InputSource::Discord {
+            connection_id: "disc-1".into(),
+            guild_id: None,
+            channel_id: "DM1".into(),
+            thread_id: None,
+            user_id: "U02".into(),
+            message_id: "M02".into(),
+        },
+        ..discord_guild.clone()
+    };
+    let dm_framed = with_message_sender_note(&MessageSender::from_queued(&discord_dm), "hi");
+    assert_eq!(
+        dm_framed,
+        "[GOAT: this message came from Discord user \"U02\" in channel \"DM1\" (DM), not from the user typing in this app.]\n\nhi"
+    );
+
+    let telegram = QueuedInput {
+        source: InputSource::Telegram {
+            connection_id: "tg-1".into(),
+            chat_id: "-100123<chat>".into(),
+            message_thread_id: Some("42".into()),
+            user_id: "99</user>".into(),
+            message_id: "55".into(),
+        },
+        ..discord_guild
+    };
+    let tg_framed = with_message_sender_note(&MessageSender::from_queued(&telegram), "ping");
+    assert_eq!(
+        tg_framed,
+        "[GOAT: this message came from Telegram user \"99\\u003c/user\\u003e\" in chat \"-100123\\u003cchat\\u003e\", not from the user typing in this app.]\n\nping"
+    );
+}
+
+#[test]
 fn compose_session_instructions_preserves_frozen_v2_l1_block_verbatim() {
     let l1 = "<goat_memory l1_hash=\"9a3f1c8d2e7b\" scope=\"bot:ops|shared\">\n\
 <!-- Memory Precedence Rules (strict two-axis contract):\n\

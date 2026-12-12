@@ -170,6 +170,10 @@ it('with a 3,600-line diff open in the Changes tab, streaming and typing leave t
   useRightPanelStore.getState().open(rightPanelThreadRef(openId), 'diff')
   await vi.waitFor(() => expect(fake.sentTypes.has('vcs_patch')).toBe(true), { timeout: 20000 })
   await vi.waitFor(() => expect(document.querySelector('[data-right-panel] [data-changes-frontier-filters]')).not.toBeNull(), { timeout: 20000 })
+  // The file patches load after the filter bar, file by file, and each file header draws its hunk actions once its
+  // patch is in. On a slow runner React can sit still for longer than quiet's window between the two (ci:full
+  // 48892469398 saw DiffPanel without HunkActionsMenu), so wait for the hunk actions before letting React settle.
+  await vi.waitFor(() => expect(readRenderCounts().byName.get('HunkActionsMenu') ?? 0).toBeGreaterThan(0), { timeout: 10000 })
   await frames(10); await quiet(700)
   const opened = readRenderCounts()
   // What the open Changes tab drew (its diff among it), without what the thread screen draws on a delta or a key anyway.

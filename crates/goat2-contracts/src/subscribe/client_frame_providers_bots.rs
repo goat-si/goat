@@ -296,6 +296,40 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Unified multi-platform bot channel settings & onboarding (Slack, Discord, Telegram);
+            /// served when `host_status.botChannels` is true.
+            /// Ops such as `configure_byob` and `complete_oauth` carry write-only credentials or
+            /// handoff codes: never log or persist this frame.
+            BotChannel {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                request: crate::bot_channels::BotChannelOp,
+                /// Settings > Bots & Channels for another Pen-linked machine (only sent when
+                /// `host_status.remoteBots` and `host_status.botChannels` are true).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
+            /// Proactive Bot Activity Memory, Morning Briefing, Contextual Nudge, and human-confirmed
+            /// channel Draft Reply operations. Authenticated owner UI / paired-phone sessions only.
+            ProactiveAction {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                action: Box<crate::ProactiveAction>,
+            },
             UpdateBot {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

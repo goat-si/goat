@@ -1,0 +1,576 @@
+import { describe, expect, it } from "vitest";
+import { sha256Base64Url } from "./crypto.ts";
+import { handleFetch } from "./index.ts";
+import { claimChannelBinding, validateCallbackTarget } from "./oauth.ts";
+import { createBridgeTestContext } from "./testing/harness.ts";
+
+describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-replay", () => {
+  it("enforces strict callback destination allowlist and rejects open redirects", () => {
+    const allowed = [
+      "http://127.0.0.1:41234/api/channels/oauth/callback",
+      "http://[::1]:1024/api/channels/oauth/callback",
+      "http://127.0.0.1:65535/api/channels/oauth/callback",
+      "goat2://oauth/callback",
+      "goat2-dev://oauth/callback",
+      "goat2-preview://oauth/callback",
+      "https://app.trygoat.ai/",
+      "https://nightly.app.trygoat.ai/",
+      "manual",
+    ];
+    for (const target of allowed) {
+      expect(() => validateCallbackTarget(target)).not.toThrow();
+    }
+
+    const rejected = [
+      "https://evil.example/callback",
+      "http://localhost:41234/api/channels/oauth/callback",
+      "http://127.0.0.1:80/api/channels/oauth/callback",
+      "http://127.0.0.1:1023/api/channels/oauth/callback",
+      "http://127.0.0.1:41234/other/path",
+      "http://user:pass@127.0.0.1:41234/api/channels/oauth/callback",
+      "http://127.0.0.1:41234/api/channels/oauth/callback?extra=1",
+      "http://127.0.0.1:41234/api/channels/oauth/callback#frag",
+      "https://app.trygoat.ai/evil",
+      "goat2://oauth/callback?evil=1",
+      "javascript:alert(1)",
+    ];
+    for (const target of rejected) {
+      expect(() => validateCallbackTarget(target), target).toThrow();
+    }
+  });
+
+  it("rejects duplicate query params and client-supplied externalScopeId/teamId/guildId/chatId", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken();
+
+    // Client attempts to supply arbitrary teamId / guildId / chatId
+    for (const [path, badBody] of [
+      ["/v1/channels/slack/oauth/init", { connectionId: "s1", hostState: "0123456789abcdef", callbackTarget: "manual", teamId: "T_SPOOF" }],
+      ["/v1/channels/discord/oauth/init", { connectionId: "d1", hostState: "0123456789abcdef", callbackTarget: "manual", guildId: "G_SPOOF" }],
+      ["/v1/channels/telegram/deeplink/start", { connectionId: "t1", chatId: "123456" }],
+    ] as const) {
+      const res = await handleFetch(
+        new Request(`https://channels.trygoat.ai${path}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+          body: JSON.stringify(badBody),
+        }),
+        ctx.env,
+        ctx.runtime,
+      );
+      expect(res.status, path).toBe(400);
+      expect((await res.json() as { error: string }).error).toBe("client_scope_forbidden");
+    }
+
+    // Duplicate query parameters rejected on callbacks & start routes
+    const dupSlack = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/slack/oauth/callback?state=a&state=b&code=123"),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(dupSlack.status).toBe(400);
+    expect((await dupSlack.json() as { error: string }).error).toBe("duplicate_query_param");
+
+    const dupDiscord = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/discord/oauth/callback?code=a&code=b&state=xyz"),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(dupDiscord.status).toBe(400);
+    expect((await dupDiscord.json() as { error: string }).error).toBe("duplicate_query_param");
+  });
+
+  it("completes Slack OAuth v2 flow, hands xoxb- once with 0 tokens at rest, and rejects state/handoff replay (409)", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ accountId: "acct_slack", sub: "acct_slack", nodeId: "node_s1" });
+    const hostState = "host-state-random-256bit-value-0001";
+
+    ctx.setFetchMock(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://slack.com/api/oauth.v2.access") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            access_token: "xoxb-workspace-secret-token-999",
+            refresh_token: "xoxe-1-refresh-token-888",
+            bot_user_id: "U_BOT_1",
+            scope: "chat:write,files:read",
+            team: { id: "T_VERIFIED_1", name: "Acme Workspace" },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("", { status: 418 });
+    });
+
+    const initRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/slack/oauth/init", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          connectionId: "slack-acme",
+          hostState,
+          callbackTarget: "http://127.0.0.1:45555/api/channels/oauth/callback",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(initRes.status).toBe(200);
+    const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
+    const outerState = new URL(authorizeUrl).searchParams.get("state") ?? "";
+    expect(outerState.length).toBeGreaterThan(20);
+
+    // Callback derives team_id solely from oauth.v2.access and redirects to loopback callback
+    const cbRes = await handleFetch(
+      new Request(
+        `https://channels.trygoat.ai/v1/channels/slack/oauth/callback?code=slack-auth-code&state=${encodeURIComponent(outerState)}`,
+      ),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(cbRes.status).toBe(302);
+    const location = cbRes.headers.get("location") ?? "";
+    expect(location.startsWith("http://127.0.0.1:45555/api/channels/oauth/callback?")).toBe(true);
+    const handoffCode = new URL(location).searchParams.get("handoff") ?? "";
+    expect(handoffCode.length).toBeGreaterThan(16);
+
+    // Replaying OAuth callback state -> 409 state_replayed
+    const replayCb = await handleFetch(
+      new Request(
+        `https://channels.trygoat.ai/v1/channels/slack/oauth/callback?code=slack-auth-code&state=${encodeURIComponent(outerState)}`,
+      ),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(replayCb.status).toBe(409);
+    expect((await replayCb.json() as { error: string }).error).toBe("state_replayed");
+
+    // Redeem is idempotent for the owning host until explicit /ack (survives dropped HTTP response / pre-commit crash)
+    const redeemRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(redeemRes.status).toBe(200);
+    const redeemed = (await redeemRes.json()) as {
+      ok: boolean;
+      handoff: { botToken: string; refreshToken: string; teamId: string; bindingVersion: number };
+    };
+    expect(redeemed.handoff.teamId).toBe("T_VERIFIED_1");
+    expect(redeemed.handoff.botToken).toBe("xoxb-workspace-secret-token-999");
+    expect(redeemed.handoff.refreshToken).toBe("xoxe-1-refresh-token-888");
+    expect(redeemed.handoff.bindingVersion).toBe(1);
+
+    // Simulated dropped response before local durable write -> same owning host can replay redeem cleanly
+    const retryBeforeAck = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(retryBeforeAck.status).toBe(200);
+
+    // ACK without hostState -> 400; ACK with wrong hostState -> 403
+    const badAckNoState = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(badAckNoState.status).toBe(400);
+
+    // Explicit host ACK after local AES-256-GCM seal purges handoff from D1 and marks spent
+    const ackRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackRes.status).toBe(200);
+
+    // Idempotent ACK retry (simulating dropped ACK HTTP response) -> 200
+    const ackRetry = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "slack", handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackRetry.status).toBe(200);
+
+    // 0 workspace tokens remain at rest in bridge D1!
+    expect(ctx.db.pendingOAuth.size).toBe(0);
+
+    // Replaying handoff code after ACK -> 409 handoff_replayed
+    const replayRedeem = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(replayRedeem.status).toBe(409);
+    expect((await replayRedeem.json() as { error: string }).error).toBe("handoff_replayed");
+  });
+
+  it("completes Discord OAuth2 with PKCE S256, derives guild_id solely from token response, and never leaks managed bot token", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ accountId: "acct_disc", sub: "acct_disc", nodeId: "node_d1" });
+    const hostState = "discord-host-state-256bit-value-0002";
+
+    let capturedChallenge = "";
+    let capturedVerifier = "";
+    ctx.setFetchMock(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://discord.com/api/v10/oauth2/token") {
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        capturedVerifier = params.get("code_verifier") ?? "";
+        return new Response(
+          JSON.stringify({
+            access_token: "discord-oauth-user-token-never-forwarded",
+            token_type: "Bearer",
+            guild: { id: "G_VERIFIED_999", name: "GOAT Guild" },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("", { status: 418 });
+    });
+
+    const initRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/discord/oauth/init", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          connectionId: "discord-main",
+          hostState,
+          callbackTarget: "manual",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(initRes.status).toBe(200);
+    const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
+    const authUrlObj = new URL(authorizeUrl);
+    capturedChallenge = authUrlObj.searchParams.get("code_challenge") ?? "";
+    expect(authUrlObj.searchParams.get("code_challenge_method")).toBe("S256");
+    const outerState = authUrlObj.searchParams.get("state") ?? "";
+
+    // Even if attacker appends ?guild_id=G_SPOOFED to callback URL, bridge uses resp.guild.id ONLY!
+    const cbRes = await handleFetch(
+      new Request(
+        `https://channels.trygoat.ai/v1/channels/discord/oauth/callback?code=disc-code&guild_id=G_SPOOFED&state=${encodeURIComponent(outerState)}`,
+      ),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(cbRes.status).toBe(200);
+    expect(cbRes.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(cbRes.headers.get("cache-control")).toBe("no-store");
+    expect(cbRes.headers.get("referrer-policy")).toBe("no-referrer");
+
+    // Verify PKCE S256 math matches!
+    expect(await sha256Base64Url(capturedVerifier)).toBe(capturedChallenge);
+
+    const html = await cbRes.text();
+    const codeMatch = /<code>([^<]+)<\/code>/.exec(html);
+    const handoffCode = codeMatch?.[1] ?? "";
+    expect(handoffCode.length).toBeGreaterThan(16);
+
+    const redeemRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(redeemRes.status).toBe(200);
+    const bodyText = await redeemRes.text();
+    expect(bodyText).toContain("G_VERIFIED_999");
+    expect(bodyText).not.toContain("G_SPOOFED");
+    expect(bodyText).not.toContain(ctx.env.DISCORD_BOT_TOKEN ?? "");
+    expect(bodyText).not.toContain("discord-oauth-user-token");
+  });
+
+  it("enforces cross-account 409 conflict, concurrent claim race safety, and owner-verified unbind/re-claim", async () => {
+    const ctx = await createBridgeTestContext();
+
+    // Concurrent race between acct_1 and acct_2 claiming same guild
+    const [r1, r2] = await Promise.allSettled([
+      claimChannelBinding(ctx.db, "discord", "G_RACE", "acct_1", "node_1", "c1", ctx.nowSec),
+      claimChannelBinding(ctx.db, "discord", "G_RACE", "acct_2", "node_2", "c2", ctx.nowSec),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === "fulfilled");
+    const rejected = [r1, r2].filter((r) => r.status === "rejected");
+    expect(fulfilled.length).toBe(1);
+    expect(rejected.length).toBe(1);
+
+    // Same-account re-authorize increments version
+    const reauth = await claimChannelBinding(ctx.db, "discord", "G_RACE", "acct_1", "node_1", "c1", ctx.nowSec + 10);
+    expect(reauth.version).toBe(2);
+
+    // Non-owner cannot unbind
+    const tokOther = await ctx.mintHostToken({ accountId: "acct_2", sub: "acct_2", nodeId: "node_2" });
+    const badUnbind = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/bindings/unbind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tokOther}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", externalScopeId: "G_RACE" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(badUnbind.status).toBe(404);
+
+    // Owner unbinds cleanly -> another account can now claim without deadlock
+    const tokOwner = await ctx.mintHostToken({ accountId: "acct_1", sub: "acct_1", nodeId: "node_1" });
+    const okUnbind = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/bindings/unbind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tokOwner}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", externalScopeId: "G_RACE" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(okUnbind.status).toBe(200);
+
+    const reclaimed = await claimChannelBinding(ctx.db, "discord", "G_RACE", "acct_2", "node_2", "c2", ctx.nowSec + 20);
+    expect(reclaimed.version).toBe(4);
+  });
+
+  it("generates Telegram signed base64url deep-link nonce <= 64 chars", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken();
+    const res = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/deeplink/start", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: "tg-main", botId: "main" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as { deepLinkUrl: string; nonce: string };
+    expect(json.nonce.length).toBeLessThanOrEqual(64);
+    expect(/^[A-Za-z0-9_-]+$/.test(json.nonce)).toBe(true);
+    expect(json.deepLinkUrl).toBe(`https://t.me/Goat2Bot?start=${json.nonce}`);
+  });
+
+  it("delivers telegram_deeplink_bound and redeems verified Telegram deep-link once for owning host, rejecting wrong host (403) and forged/replayed handoffs (404/409)", async () => {
+    const ctx = await createBridgeTestContext();
+    const ownerTok = await ctx.mintHostToken({
+      accountId: "acct_tg_owner",
+      sub: "acct_tg_owner",
+      nodeId: "node_tg_owner",
+    });
+    const wrongNodeTok = await ctx.mintHostToken({
+      accountId: "acct_tg_owner",
+      sub: "acct_tg_owner",
+      nodeId: "node_tg_other",
+    });
+    const wrongAcctTok = await ctx.mintHostToken({
+      accountId: "acct_tg_other",
+      sub: "acct_tg_other",
+      nodeId: "node_tg_owner",
+    });
+    const secretToken = ctx.env.TELEGRAM_WEBHOOK_SECRET ?? "";
+
+    // Connect owning host WS so it receives telegram_deeplink_bound immediately.
+    const connectRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/host/connect", {
+        method: "GET",
+        headers: { authorization: `Bearer ${ownerTok}` },
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(connectRes.status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_tg_owner")?.[0];
+
+    // 1. Start deep-link
+    const startRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/deeplink/start", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: "tg-verified", botId: "main" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(startRes.status).toBe(200);
+    const { nonce } = (await startRes.json()) as { nonce: string };
+
+    // 2. Verified Telegram webhook delivers /start <nonce>
+    const webhookRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/telegram/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": secretToken },
+        body: JSON.stringify({
+          update_id: 5001,
+          message: {
+            message_id: 42,
+            chat: { id: 123456789, type: "private", first_name: "Jun", last_name: "Kim" },
+            from: { id: 999888777, username: "junkim" },
+            text: `/start ${nonce}`,
+          },
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(webhookRes.status).toBe(200);
+
+    // Host DO received telegram_deeplink_bound with verified metadata and handoffCode.
+    const boundFrame = ws?.receivedFrames.find((f) => f.type === "telegram_deeplink_bound");
+    expect(boundFrame).toBeDefined();
+    let handoffCode = "";
+    if (boundFrame?.type === "telegram_deeplink_bound") {
+      expect(boundFrame.nonce).toBe(nonce);
+      expect(boundFrame.chatId).toBe("123456789");
+      expect(boundFrame.telegramUserId).toBe("999888777");
+      expect(boundFrame.chatTitle).toBe("Jun Kim");
+      expect(boundFrame.botUsername).toBe("Goat2Bot");
+      expect(boundFrame.handoffCode.length).toBeGreaterThan(16);
+      handoffCode = boundFrame.handoffCode;
+    }
+
+    // 3. Forged handoffCode -> 404 handoff_not_found
+    const forgedRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode: "forged-handoff-code-12345" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(forgedRes.status).toBe(404);
+    expect((await forgedRes.json() as { error: string }).error).toBe("handoff_not_found");
+
+    // 4. Attempting to smuggle client-supplied chatId / externalUserId -> 400 client_scope_forbidden
+    const smuggleRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          platform: "telegram",
+          handoffCode,
+          chatId: "999999",
+          externalUserId: "evil_user",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(smuggleRes.status).toBe(400);
+    expect((await smuggleRes.json() as { error: string }).error).toBe("client_scope_forbidden");
+
+    // 5. Wrong host nodeId or wrong accountId -> 403 handoff_owner_mismatch (does NOT consume handoff)
+    for (const badTok of [wrongNodeTok, wrongAcctTok]) {
+      const wrongRes = await handleFetch(
+        new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+          method: "POST",
+          headers: { authorization: `Bearer ${badTok}`, "content-type": "application/json" },
+          body: JSON.stringify({ platform: "telegram", handoffCode }),
+        }),
+        ctx.env,
+        ctx.runtime,
+      );
+      expect(wrongRes.status).toBe(403);
+      expect((await wrongRes.json() as { error: string }).error).toBe("handoff_owner_mismatch");
+    }
+
+    // 6. Owning host redeems once -> 200 with provider-verified fields only (ZERO bot token)
+    const okRedeem = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(okRedeem.status).toBe(200);
+    const redeemText = await okRedeem.text();
+    expect(redeemText).not.toContain(ctx.env.TELEGRAM_BOT_TOKEN ?? "");
+    const redeemed = JSON.parse(redeemText) as {
+      ok: boolean;
+      handoff: {
+        platform: string;
+        connectionId: string;
+        chatId: string;
+        telegramUserId: string;
+        chatTitle: string;
+        botUsername: string;
+      };
+    };
+    expect(redeemed.ok).toBe(true);
+    expect(redeemed.handoff.platform).toBe("telegram");
+    expect(redeemed.handoff.connectionId).toBe("tg-verified");
+    expect(redeemed.handoff.chatId).toBe("123456789");
+    expect(redeemed.handoff.telegramUserId).toBe("999888777");
+    expect(redeemed.handoff.chatTitle).toBe("Jun Kim");
+    expect(redeemed.handoff.botUsername).toBe("Goat2Bot");
+
+    // 6b. Simulated interruption after redeem and before local commit -> same owning host retries idempotently
+    const retryTgRedeem = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(retryTgRedeem.status).toBe(200);
+
+    // 6c. Explicit ACK after local commit purges telegram_bound_handoffs and marks spent
+    const ackTgRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/ack", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode, nonce }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(ackTgRes.status).toBe(200);
+    expect(ctx.db.telegramBoundHandoffs.size).toBe(0);
+
+    // 7. Replaying consumed handoff after ACK -> 409 handoff_replayed
+    const replayRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${ownerTok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "telegram", handoffCode }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(replayRes.status).toBe(409);
+    expect((await replayRes.json() as { error: string }).error).toBe("handoff_replayed");
+  });
+});

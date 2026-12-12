@@ -21,6 +21,8 @@ const homeOverride = vi.hoisted(() => ({ value: null as null | Record<string, un
 
 // S5c-C2: Backup models reads the session's goat2 methods; MobileBackupModelsSection.test covers it.
 vi.mock("./MobileBackupModelsSection", () => ({ MobileBackupModelsSection: () => null }));
+// Proactive Bot settings reads and writes via proactiveClient; MobileProactiveBotSection.test covers it.
+vi.mock("./MobileProactiveBotSection", () => ({ MobileProactiveBotSection: () => null }));
 vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
 vi.mock("../goat-bot/MobileBotFacePreset", async () => {
   const { SHAPES } = await import("@goat2/bot-face/shapes");

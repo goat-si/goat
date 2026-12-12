@@ -1,6 +1,7 @@
 // HostSettings defaults and built-in skill toggle helpers shared by web and phone (P3-1).
 // Pure TypeScript over the generated contract types: no Node, DOM or newer-than-Hermes APIs.
 import type { ClientFrame, HostSettings, ModelSelection } from "@goat2/contracts-rs";
+import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "./proactive.ts";
 
 /** crates/goat2-contracts/src/settings.rs default_text_generation_model_selection (v1 model.ts:134,137). */
 export const DEFAULT_TEXT_GENERATION_MODEL_SELECTION: ModelSelection = {
@@ -105,6 +106,7 @@ const defaults = {
     heldEscalationSecs: 30,
     muteExemptNeedsYou: true,
   },
+  proactiveBot: DEFAULT_PROACTIVE_BOT_SETTINGS,
 } satisfies HostSettingsDefaults;
 
 /**

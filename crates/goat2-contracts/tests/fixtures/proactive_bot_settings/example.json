@@ -1,0 +1,31 @@
+{
+  "enabled": true,
+  "proactivityLevel": "balanced",
+  "morningBriefingEnabled": true,
+  "morningBriefingTime": "08:30",
+  "morningBriefingWeekdays": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "timezone": "Asia/Seoul",
+  "contextualNudgesEnabled": true,
+  "paused": false,
+  "sources": {
+    "threadsEnabled": true,
+    "githubEnabled": true,
+    "slackEnabled": true,
+    "slackChannelIds": [
+      "C01234567"
+    ],
+    "discordEnabled": false,
+    "discordChannelIds": []
+  },
+  "mutedRepos": [],
+  "mutedChannels": [],
+  "mutedProjects": [],
+  "dailyTokenBudget": 50000,
+  "nudgeCooldownMinutes": 30
+}

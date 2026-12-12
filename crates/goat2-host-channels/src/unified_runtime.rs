@@ -1,0 +1,1775 @@
+//! Supervised production runtime loops for multi-platform bot channels:
+//! BYOB Discord Gateway WS + outbox, BYOB Telegram `getUpdates` polling + outbox,
+//! Managed `BridgeWsRunner` (nonce-correlated `telegram_deeplink_bound` + inbound events),
+//! and host inbound/outbound glue (`UnifiedChannelInboundSink`).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
+use goat2_contracts::{
+    BotId, ChannelConnectionMode, ChannelPlatform, ChatAttachment,
+    DISCORD_CONVERSATION_THREAD_PREFIX, DISCORD_UNLINKED_THREAD_PREFIX, InputSource, LogLine,
+    ReplyAddress, RuntimeMode, SLACK_CONVERSATION_THREAD_PREFIX, SlackConnectionStatus,
+    TELEGRAM_CONVERSATION_THREAD_PREFIX, TELEGRAM_UNLINKED_THREAD_PREFIX, ThreadId,
+};
+use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
+use serde_json::Value;
+use tokio::sync::{Notify, mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::attachments::{
+    AttachmentStageSink, ChannelAttachmentFailure, ChannelAttachmentRef, ChannelDownloadOptions,
+    download_channel_attachments_batch, sanitize_attachment_filename,
+};
+use crate::bridge_client::{
+    BridgeHttpClient, BridgeInboundFrame, BridgeInboundHandler, BridgeJwtProvider, BridgeWsExit,
+    BridgeWsRunner, PendingChannelOAuthStore,
+};
+use crate::discord::config_store::{DiscordConversation, DiscordOutboxEnqueueRequest};
+use crate::discord::gateway::{DISCORD_DEFAULT_INTENTS, GatewayLoopEvent, run_gateway_loop};
+use crate::discord::{DiscordChannelManager, DiscordInboundEvent, DiscordIngestOutcome};
+use crate::slack::{
+    SLACK_OWNER_ACCOUNT_ID, SlackChannelManager, SlackInboundEvent, SlackIngestOutcome,
+};
+use crate::slack_attachments_extract::{append_failure_notices, extract_slack_attachments};
+use crate::slack_oauth::{
+    SlackOAuthTokenStore, build_slack_thread_spec, slack_conversation_key_and_address,
+};
+use crate::telegram::bot_api::{TelegramApiError, TelegramUpdate};
+use crate::telegram::config_store::{TelegramConversation, TelegramOutboxEnqueueRequest};
+use crate::telegram::format::parse_chat_id;
+use crate::telegram::{
+    AcceptedTelegramInput, TelegramChannelManager, TelegramCompleteDeeplinkRequest,
+    TelegramInboundAttachmentMeta, TelegramInboundEvent, TelegramIngestOutcome,
+    redact_telegram_error,
+};
+
+#[path = "unified_outbox.rs"]
+mod unified_outbox;
+
+const DEFAULT_OUTBOX_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
+const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(250);
+const OUTBOX_BATCH_LIMIT: usize = 16;
+
+/// Admitted cross-platform inbound message handed to the host to create/reuse a bot thread.
+#[derive(Clone)]
+pub struct UnifiedInboundMessage {
+    pub platform: ChannelPlatform,
+    pub connection_id: String,
+    pub conversation_key: String,
+    pub existing_thread_id: Option<String>,
+    pub suggested_thread_id: String,
+    pub input_source: InputSource,
+    pub sender_id: String,
+    pub linked: bool,
+    pub text: String,
+    pub effective_runtime_mode: RuntimeMode,
+    pub target_bot_id: Option<BotId>,
+    pub client_request_id: String,
+    pub attachments: Vec<ChannelAttachmentRef>,
+    /// Bearer token ONLY for Managed Slack `files.slack.com`; always `None` for Discord/Telegram.
+    pub auth_header_value: Option<String>,
+}
+
+impl std::fmt::Debug for UnifiedInboundMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnifiedInboundMessage")
+            .field("platform", &self.platform)
+            .field("connection_id", &self.connection_id)
+            .field("conversation_key", &self.conversation_key)
+            .field("sender_id", &self.sender_id)
+            .field("linked", &self.linked)
+            .field("attachments", &self.attachments.len())
+            .field(
+                "auth_header_value",
+                &self.auth_header_value.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl UnifiedInboundMessage {
+    pub fn platform_key(&self) -> &'static str {
+        match self.platform {
+            ChannelPlatform::Slack => "slack",
+            ChannelPlatform::Discord => "discord",
+            ChannelPlatform::Telegram => "telegram",
+        }
+    }
+    pub fn thread_title(&self) -> String {
+        let label = match self.platform {
+            ChannelPlatform::Slack => "Slack",
+            ChannelPlatform::Discord => "Discord",
+            ChannelPlatform::Telegram => "Telegram",
+        };
+        let first = self
+            .text
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("message")
+            .trim();
+        goat2_contracts::text::clamp_chars(&format!("{label}: {first}"), 80)
+    }
+}
+
+/// Downloads and stages inbound channel attachments directly from platform CDNs (0 B bridge egress),
+/// appending redacted failure notices to `framed_text` so message text is never dropped.
+pub async fn download_inbound_attachments_with_text(
+    attachments: &[ChannelAttachmentRef],
+    auth_header_value: Option<&str>,
+    staging_dir: &Path,
+    sink: &dyn AttachmentStageSink,
+    framed_text: String,
+    max_bytes: usize,
+) -> (String, Vec<ChatAttachment>) {
+    if attachments.is_empty() {
+        return (framed_text, Vec::new());
+    }
+    let bearer = auth_header_value
+        .map(str::trim)
+        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim())
+        .filter(|v| !v.is_empty());
+    let opts = ChannelDownloadOptions {
+        bearer_token: bearer,
+        max_bytes: None,
+        staging_dir: Some(staging_dir),
+        hop_timeout: None,
+    };
+    let batch = download_channel_attachments_batch(attachments, &opts, sink).await;
+    let text = append_failure_notices(framed_text, &batch.failures, max_bytes);
+    (text, batch.attachments)
+}
+
+/// Host seam wired by `goat2-host-core` so Layer 2 runtime loops stay decoupled from `Host`.
+#[async_trait]
+pub trait UnifiedChannelInboundSink: Send + Sync {
+    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String>;
+    fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
+        None
+    }
+    async fn read_thread_replies(
+        &self,
+        _thread_id: &ThreadId,
+        after_seq: u64,
+    ) -> Result<(Vec<(u64, String)>, u64), String> {
+        Ok((Vec::new(), after_seq))
+    }
+    fn entitlement_credentials(&self) -> Option<(String, String)> {
+        None
+    }
+}
+
+pub fn is_unified_channel_thread(tid: &str) -> bool {
+    tid.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
+        || tid.starts_with(DISCORD_UNLINKED_THREAD_PREFIX)
+        || tid.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        || tid.starts_with(TELEGRAM_UNLINKED_THREAD_PREFIX)
+        || tid.starts_with(SLACK_CONVERSATION_THREAD_PREFIX)
+        || tid.starts_with("thr_slack_unlinked_")
+}
+
+pub fn extract_reply_texts(lines: &[LogLine], after: u64) -> (Vec<(u64, String)>, u64) {
+    let last = lines.last().map_or(after, |l| l.seq);
+    let replies = crate::slack_attachments_extract::collect_slack_scan_items(lines)
+        .replies
+        .into_iter()
+        .map(|(s, r)| (s, r.text))
+        .collect();
+    (replies, last)
+}
+
+struct SupervisedTask {
+    shutdown_tx: watch::Sender<bool>,
+    handles: Vec<JoinHandle<()>>,
+}
+impl SupervisedTask {
+    fn signal_and_abort(self) {
+        let _ = self.shutdown_tx.send(true);
+        for h in self.handles {
+            h.abort();
+        }
+    }
+    async fn stop_gracefully(self) {
+        let _ = self.shutdown_tx.send(true);
+        for mut h in self.handles {
+            if tokio::time::timeout(GRACEFUL_STOP_TIMEOUT, &mut h)
+                .await
+                .is_err()
+            {
+                h.abort();
+                let _ = h.await;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ActiveLeases {
+    discord: BTreeMap<String, u64>,
+    telegram: BTreeMap<String, u64>,
+    slack: BTreeMap<String, u64>,
+}
+#[derive(Clone)]
+struct ManagedSlackConv {
+    connection_id: String,
+    reply_address: ReplyAddress,
+    notified_seq: u64,
+}
+#[derive(Default)]
+struct SupervisorState {
+    started: bool,
+    sink: Option<Arc<dyn UnifiedChannelInboundSink>>,
+    discord_workers: BTreeMap<String, SupervisedTask>,
+    telegram_workers: BTreeMap<String, SupervisedTask>,
+    bridge_worker: Option<SupervisedTask>,
+    outbound_worker: Option<SupervisedTask>,
+}
+#[derive(Clone)]
+struct RuntimeDeps {
+    slack: Arc<SlackChannelManager>,
+    slack_oauth: Arc<SlackOAuthTokenStore>,
+    discord: Arc<DiscordChannelManager>,
+    telegram: Arc<TelegramChannelManager>,
+    pending_oauth: Arc<PendingChannelOAuthStore>,
+    bridge_http: BridgeHttpClient,
+    slack_api_base: String,
+    data_dir: PathBuf,
+    holder_id: String,
+    outbox_flush_interval: Duration,
+    telegram_poll_timeout_secs: Option<u32>,
+    outbox_notify: Arc<Notify>,
+    managed_outbox_notify: Arc<Notify>,
+    managed_flush_ticks: watch::Sender<u64>,
+    leases: Arc<Mutex<ActiveLeases>>,
+    managed_slack_convs: Arc<Mutex<BTreeMap<String, ManagedSlackConv>>>,
+}
+
+/// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
+/// Managed `BridgeWsRunner`, and the host outbound-reply subscriber.
+pub struct UnifiedChannelSupervisor {
+    deps: RuntimeDeps,
+    state: Mutex<SupervisorState>,
+}
+
+impl UnifiedChannelSupervisor {
+    #[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit dependency injection from UnifiedBotChannelsManager
+    pub fn new(
+        slack: Arc<SlackChannelManager>,
+        slack_oauth: Arc<SlackOAuthTokenStore>,
+        discord: Arc<DiscordChannelManager>,
+        telegram: Arc<TelegramChannelManager>,
+        pending_oauth: Arc<PendingChannelOAuthStore>,
+        bridge_http: BridgeHttpClient,
+        slack_api_base: String,
+        data_dir: PathBuf,
+        holder_id: String,
+    ) -> Self {
+        let (managed_flush_ticks, _) = watch::channel(0u64);
+        Self {
+            deps: RuntimeDeps {
+                slack,
+                slack_oauth,
+                discord,
+                telegram,
+                pending_oauth,
+                bridge_http,
+                slack_api_base,
+                data_dir,
+                holder_id,
+                outbox_flush_interval: DEFAULT_OUTBOX_FLUSH_INTERVAL,
+                telegram_poll_timeout_secs: None,
+                outbox_notify: Arc::new(Notify::new()),
+                managed_outbox_notify: Arc::new(Notify::new()),
+                managed_flush_ticks,
+                leases: Arc::new(Mutex::new(ActiveLeases::default())),
+                managed_slack_convs: Arc::new(Mutex::new(BTreeMap::new())),
+            },
+            state: Mutex::new(SupervisorState::default()),
+        }
+    }
+    pub fn set_slack_api_base(&mut self, base: String) {
+        self.deps.slack_api_base = base;
+    }
+    pub fn set_outbox_flush_interval(&mut self, d: Duration) {
+        self.deps.outbox_flush_interval = d.max(Duration::from_millis(10));
+    }
+    pub fn set_telegram_poll_timeout_secs(&mut self, secs: Option<u32>) {
+        self.deps.telegram_poll_timeout_secs = secs;
+    }
+    pub fn subscribe_managed_flush_ticks(&self) -> watch::Receiver<u64> {
+        self.deps.managed_flush_ticks.subscribe()
+    }
+    pub fn start(&self, sink: Arc<dyn UnifiedChannelInboundSink>) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if st.started {
+                st.sink = Some(sink);
+                return;
+            }
+            (st.started, st.sink) = (true, Some(sink.clone()));
+            let (tx, srx) = watch::channel(false);
+            let mut handles = Vec::new();
+            if let Some(rx) = sink.subscribe_thread_updates() {
+                handles.push(tokio::spawn(unified_outbox::run_outbound_loop(
+                    self.deps.clone(),
+                    sink.clone(),
+                    rx,
+                    srx.clone(),
+                )));
+            }
+            handles.push(tokio::spawn(unified_outbox::run_managed_outbox_loop(
+                self.deps.clone(),
+                sink,
+                srx,
+            )));
+            st.outbound_worker = Some(SupervisedTask {
+                shutdown_tx: tx,
+                handles,
+            });
+        }
+        for c in self.deps.discord.list_connections().unwrap_or_default() {
+            if c.enabled && c.mode == ChannelConnectionMode::Byob {
+                self.sync_connection(ChannelPlatform::Discord, &c.connection_id);
+            }
+        }
+        for c in self.deps.telegram.list_connections().unwrap_or_default() {
+            if c.enabled && c.mode == ChannelConnectionMode::Byob {
+                self.sync_connection(ChannelPlatform::Telegram, &c.connection_id);
+            }
+        }
+        self.sync_bridge_runner();
+    }
+    pub fn has_managed_connections(&self) -> bool {
+        let m = |x| x == ChannelConnectionMode::OAuthManaged;
+        self.deps
+            .discord
+            .list_connections()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.enabled && m(c.mode))
+            || self
+                .deps
+                .telegram
+                .list_connections()
+                .unwrap_or_default()
+                .iter()
+                .any(|c| c.enabled && m(c.mode))
+            || self
+                .deps
+                .slack
+                .list_connections(now_ms())
+                .unwrap_or_default()
+                .iter()
+                .any(|c| {
+                    c.enabled
+                        && !c.has_app_token
+                        && self
+                            .deps
+                            .slack_oauth
+                            .load(&c.connection_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                })
+    }
+    pub fn sync_connection(&self, platform: ChannelPlatform, cid: &str) {
+        let Some(sink) = ({
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.started.then(|| st.sink.clone()).flatten()
+        }) else {
+            return;
+        };
+        match platform {
+            ChannelPlatform::Discord => {
+                if let Some(prev) = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .discord_workers
+                    .remove(cid)
+                {
+                    prev.signal_and_abort();
+                }
+                if self
+                    .deps
+                    .discord
+                    .get_connection(cid)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(c, _)| c.enabled && c.mode == ChannelConnectionMode::Byob)
+                    && let Some(t) =
+                        spawn_discord_byob_worker(self.deps.clone(), sink, cid.to_owned())
+                {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .discord_workers
+                        .insert(cid.to_owned(), t);
+                }
+            }
+            ChannelPlatform::Telegram => {
+                if let Some(prev) = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .telegram_workers
+                    .remove(cid)
+                {
+                    prev.signal_and_abort();
+                }
+                if self
+                    .deps
+                    .telegram
+                    .get_connection(cid)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(c, _)| c.enabled && c.mode == ChannelConnectionMode::Byob)
+                    && let Some(t) =
+                        spawn_telegram_byob_worker(self.deps.clone(), sink, cid.to_owned())
+                {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .telegram_workers
+                        .insert(cid.to_owned(), t);
+                }
+            }
+            ChannelPlatform::Slack => {}
+        }
+        self.sync_bridge_runner();
+    }
+    pub async fn stop_connection(&self, platform: ChannelPlatform, cid: &str) {
+        let task = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match platform {
+                ChannelPlatform::Discord => st.discord_workers.remove(cid),
+                ChannelPlatform::Telegram => st.telegram_workers.remove(cid),
+                ChannelPlatform::Slack => None,
+            }
+        };
+        if let Some(t) = task {
+            t.stop_gracefully().await;
+        }
+        {
+            let mut l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
+            match platform {
+                ChannelPlatform::Discord => {
+                    l.discord.remove(cid);
+                }
+                ChannelPlatform::Telegram => {
+                    l.telegram.remove(cid);
+                }
+                ChannelPlatform::Slack => {
+                    l.slack.remove(cid);
+                }
+            }
+        }
+        self.sync_bridge_runner();
+    }
+    pub fn sync_bridge_runner(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !st.started {
+            return;
+        }
+        let Some(sink) = st.sink.clone() else {
+            return;
+        };
+        let need = self.has_managed_connections() || self.deps.pending_oauth.len() > 0;
+        if need && let Some((_, nid)) = resolve_runtime_creds(&self.deps, sink.as_ref()) {
+            if st.bridge_worker.is_none() {
+                st.bridge_worker = Some(spawn_bridge_ws_worker(self.deps.clone(), sink, nid));
+            }
+        } else if let Some(prev) = st.bridge_worker.take() {
+            prev.signal_and_abort();
+        }
+    }
+    pub fn notify_outbox(&self) {
+        self.deps.outbox_notify.notify_waiters();
+        self.deps.managed_outbox_notify.notify_one();
+    }
+    pub fn active_lease(&self, p: ChannelPlatform, cid: &str) -> Option<u64> {
+        let l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
+        match p {
+            ChannelPlatform::Discord => l.discord.get(cid).copied(),
+            ChannelPlatform::Telegram => l.telegram.get(cid).copied(),
+            ChannelPlatform::Slack => l.slack.get(cid).copied(),
+        }
+    }
+    pub fn worker_count(&self) -> (usize, usize, bool) {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            st.discord_workers.len(),
+            st.telegram_workers.len(),
+            st.bridge_worker.is_some(),
+        )
+    }
+    pub async fn shutdown(&self) {
+        let tasks: Vec<_> = {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            (st.started, st.sink) = (false, None);
+            std::mem::take(&mut st.discord_workers)
+                .into_values()
+                .chain(std::mem::take(&mut st.telegram_workers).into_values())
+                .chain(st.bridge_worker.take())
+                .chain(st.outbound_worker.take())
+                .collect()
+        };
+        for t in tasks {
+            t.stop_gracefully().await;
+        }
+        let now = now_ms();
+        let (d, t, s) = {
+            let mut l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                std::mem::take(&mut l.discord),
+                std::mem::take(&mut l.telegram),
+                std::mem::take(&mut l.slack),
+            )
+        };
+        for (cid, seq) in d {
+            let _ = self
+                .deps
+                .discord
+                .leases()
+                .release(&cid, &self.deps.holder_id, seq, now);
+        }
+        for (cid, seq) in t {
+            let _ = self
+                .deps
+                .telegram
+                .leases()
+                .release(&cid, &self.deps.holder_id, seq, now);
+        }
+        for (cid, seq) in s {
+            let _ = self
+                .deps
+                .slack
+                .leases()
+                .release(&cid, &self.deps.holder_id, seq, now);
+        }
+    }
+}
+
+impl Drop for UnifiedChannelSupervisor {
+    fn drop(&mut self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (st.started, st.sink) = (false, None);
+        for t in std::mem::take(&mut st.discord_workers)
+            .into_values()
+            .chain(std::mem::take(&mut st.telegram_workers).into_values())
+            .chain(st.bridge_worker.take())
+            .chain(st.outbound_worker.take())
+        {
+            t.signal_and_abort();
+        }
+    }
+}
+
+async fn wait_backoff(backoff: &mut Duration, rx: &watch::Receiver<bool>) -> bool {
+    let mut wait_rx = rx.clone();
+    tokio::select! {
+        () = tokio::time::sleep(*backoff) => { *backoff = (*backoff * 2).min(Duration::from_secs(30)); true }
+        _ = wait_rx.changed() => !*wait_rx.borrow(),
+    }
+}
+
+async fn run_periodic_flusher<R, F, Fut>(
+    flush_every: Duration,
+    notify: Arc<Notify>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mut on_renew: R,
+    mut on_flush: F,
+) where
+    R: FnMut(),
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut flush_tick = tokio::time::interval(flush_every);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut renew_tick = tokio::time::interval(LEASE_RENEW_INTERVAL);
+    renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
+            _ = renew_tick.tick() => on_renew(),
+            _ = flush_tick.tick() => on_flush().await,
+            () = notify.notified() => on_flush().await,
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// BYOB Discord Gateway + Outbox Worker
+// -----------------------------------------------------------------------------
+
+fn ensure_discord_lease(deps: &RuntimeDeps, cid: &str) -> Option<u64> {
+    let now = now_ms();
+    if let Ok(Some(cur)) = deps.discord.leases().current_state(cid, now)
+        && cur.active
+        && cur.holder_machine_id.as_deref() == Some(deps.holder_id.as_str())
+    {
+        deps.leases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .discord
+            .insert(cid.to_owned(), cur.lease_seq);
+        return Some(cur.lease_seq);
+    }
+    let lease = deps
+        .discord
+        .leases()
+        .acquire(cid, &deps.holder_id, now)
+        .ok()?;
+    let _ = deps
+        .discord
+        .store()
+        .mark_stale_in_flight_ambiguous(cid, lease.lease_seq, now);
+    deps.leases
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .discord
+        .insert(cid.to_owned(), lease.lease_seq);
+    Some(lease.lease_seq)
+}
+
+fn spawn_discord_byob_worker(
+    deps: RuntimeDeps,
+    sink: Arc<dyn UnifiedChannelInboundSink>,
+    cid: String,
+) -> Option<SupervisedTask> {
+    let (lease_seq, token) = (
+        ensure_discord_lease(&deps, &cid)?,
+        deps.discord.load_bot_token(&cid).ok()??,
+    );
+    let initial_bot = deps
+        .discord
+        .store()
+        .get_connection(&cid)
+        .ok()
+        .flatten()
+        .and_then(|c| c.bot_user_id);
+    let ((shutdown_tx, shutdown_rx), (events_tx, mut events_rx)) =
+        (watch::channel(false), mpsc::channel::<GatewayLoopEvent>(64));
+    let (d_gw, c_gw, rx_gw) = (deps.clone(), cid.clone(), shutdown_rx.clone());
+    let h_gw = tokio::spawn(async move {
+        let mut backoff = Duration::from_millis(250);
+        let url = loop {
+            if *rx_gw.borrow() {
+                return;
+            }
+            match d_gw.discord.api().get_gateway_bot(&token).await {
+                Ok(info) => break info.url,
+                Err(err) => {
+                    tracing::warn!(connection_id = %c_gw, %err, "discord get_gateway_bot failed");
+                    if !wait_backoff(&mut backoff, &rx_gw).await {
+                        return;
+                    }
+                }
+            }
+        };
+        run_gateway_loop(
+            url,
+            token,
+            DISCORD_DEFAULT_INTENTS,
+            initial_bot,
+            events_tx,
+            rx_gw,
+        )
+        .await;
+    });
+    let (d_in, c_in, mut rx_in) = (deps.clone(), cid.clone(), shutdown_rx.clone());
+    let h_in = tokio::spawn(async move {
+        loop {
+            let ev = tokio::select! { biased; _ = rx_in.changed() => if *rx_in.borrow() { break; } else { continue; }, m = events_rx.recv() => match m { Some(e) => e, None => break } };
+            match ev {
+                GatewayLoopEvent::InboundMessage(msg) => {
+                    let atts = msg
+                        .attachments
+                        .into_iter()
+                        .filter(|a| !a.url.trim().is_empty())
+                        .map(|a| ChannelAttachmentRef {
+                            channel_kind: "discord".into(),
+                            external_id: a.id,
+                            download_url: a.url,
+                            filename: Some(a.filename),
+                            declared_mime_type: a.content_type,
+                            declared_size_bytes: (a.size > 0).then_some(a.size),
+                        })
+                        .collect();
+                    let inbound = DiscordInboundEvent {
+                        connection_id: c_in.clone(),
+                        holder_machine_id: d_in.holder_id.clone(),
+                        lease_seq,
+                        message_id: Some(msg.message_id),
+                        interaction_id: None,
+                        is_direct_message: msg.guild_id.is_none(),
+                        guild_id: msg.guild_id,
+                        channel_id: msg.channel_id,
+                        discord_thread_id: msg.thread_id,
+                        user_id: msg.author_id,
+                        username: Some(msg.author_username),
+                        author_is_bot: msg.author_is_bot,
+                        text: msg.content,
+                        requested_runtime_mode: None,
+                    };
+                    let _ = process_discord_inbound(&d_in, &sink, lease_seq, inbound, atts).await;
+                }
+                GatewayLoopEvent::InboundInteraction(i) => {
+                    let text = i
+                        .text
+                        .or_else(|| i.command_name.map(|c| format!("/{c}")))
+                        .or(i.custom_id)
+                        .unwrap_or_default();
+                    let inbound = DiscordInboundEvent {
+                        connection_id: c_in.clone(),
+                        holder_machine_id: d_in.holder_id.clone(),
+                        lease_seq,
+                        message_id: None,
+                        interaction_id: Some(i.interaction_id),
+                        is_direct_message: i.guild_id.is_none(),
+                        guild_id: i.guild_id,
+                        channel_id: i.channel_id.unwrap_or_default(),
+                        discord_thread_id: None,
+                        user_id: i.user_id,
+                        username: Some(i.username),
+                        author_is_bot: i.user_is_bot,
+                        text,
+                        requested_runtime_mode: None,
+                    };
+                    let _ =
+                        process_discord_inbound(&d_in, &sink, lease_seq, inbound, Vec::new()).await;
+                }
+                GatewayLoopEvent::FatalError { .. } | GatewayLoopEvent::Disconnected => break,
+                GatewayLoopEvent::Ready { .. } | GatewayLoopEvent::Reconnecting { .. } => {}
+            }
+        }
+    });
+    let ((d1, c1), (d2, c2)) = ((deps.clone(), cid.clone()), (deps.clone(), cid));
+    let h_out = tokio::spawn(run_periodic_flusher(
+        deps.outbox_flush_interval,
+        deps.outbox_notify.clone(),
+        shutdown_rx,
+        move || {
+            let _ = d1
+                .discord
+                .leases()
+                .renew(&c1, &d1.holder_id, lease_seq, now_ms());
+        },
+        move || {
+            let (d, c) = (d2.clone(), c2.clone());
+            async move {
+                let _ = d
+                    .discord
+                    .flush_outbox(&c, &d.holder_id, lease_seq, now_ms(), OUTBOX_BATCH_LIMIT)
+                    .await;
+            }
+        },
+    ));
+    Some(SupervisedTask {
+        shutdown_tx,
+        handles: vec![h_gw, h_in, h_out],
+    })
+}
+
+async fn process_discord_inbound(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    lease_seq: u64,
+    event: DiscordInboundEvent,
+    attachments: Vec<ChannelAttachmentRef>,
+) -> Result<(), String> {
+    let now = now_ms();
+    let (cid, channel_id, guild_id, d_tid, sender_id) = (
+        event.connection_id.clone(),
+        event.channel_id.clone(),
+        event.guild_id.clone(),
+        event.discord_thread_id.clone(),
+        event.user_id.clone(),
+    );
+    let msg_key = event
+        .message_id
+        .clone()
+        .or_else(|| event.interaction_id.clone())
+        .unwrap_or_else(short_id);
+    let outcome = deps
+        .discord
+        .admit_event(event, None, now)
+        .map_err(|e| e.to_string())?;
+    match outcome {
+        DiscordIngestOutcome::Accepted(acc) => {
+            let msg = UnifiedInboundMessage {
+                platform: ChannelPlatform::Discord,
+                connection_id: acc.connection_id.clone(),
+                conversation_key: acc.conversation_key.clone(),
+                existing_thread_id: acc.existing_thread_id.clone(),
+                suggested_thread_id: acc.suggested_thread_id.clone(),
+                input_source: acc.input_source.clone(),
+                sender_id,
+                linked: acc.linked,
+                text: acc.text.clone(),
+                effective_runtime_mode: acc.effective_runtime_mode.clone(),
+                target_bot_id: acc.target_bot_id.clone(),
+                client_request_id: format!("discord:{cid}:{msg_key}"),
+                attachments,
+                auth_header_value: None,
+            };
+            let tid = sink.deliver_inbound(msg).await?;
+            let conv = DiscordConversation {
+                connection_id: cid,
+                conversation_key: acc.conversation_key,
+                thread_id: tid.as_str().to_owned(),
+                pinned_bot_id: acc.target_bot_id,
+                guild_id,
+                channel_id,
+                discord_thread_id: d_tid,
+                notified_seq: 0,
+                created_at_ms: now,
+            };
+            let _ = deps.discord.store().insert_or_get_conversation(&conv);
+            let _ = deps.discord.commit_admitted(&acc.dedup_keys, now_ms());
+        }
+        DiscordIngestOutcome::AccountLinked { .. } | DiscordIngestOutcome::BotNotice { .. } => {
+            let (prefix, text) = match outcome {
+                DiscordIngestOutcome::AccountLinked { .. } => (
+                    "linked",
+                    "Your Discord account is now linked to GOAT.".into(),
+                ),
+                DiscordIngestOutcome::BotNotice { message, .. } => ("notice", message),
+                _ => return Ok(()),
+            };
+            let req = DiscordOutboxEnqueueRequest {
+                connection_id: cid,
+                idempotency_key: format!("{prefix}:{msg_key}"),
+                lease_seq,
+                channel_id,
+                discord_thread_id: d_tid,
+                reply_to_message_id: None,
+                target_external_user_id: Some(sender_id),
+                text,
+                max_attempts: None,
+            };
+            let _ = deps.discord.enqueue_outbox_reply(req, &deps.holder_id, now);
+            deps.outbox_notify.notify_waiters();
+            deps.managed_outbox_notify.notify_one();
+        }
+        DiscordIngestOutcome::RejectedStaleLease { .. } => return Err("stale discord lease".into()),
+        _ => {}
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// BYOB Telegram Polling + Outbox Worker
+// -----------------------------------------------------------------------------
+
+fn ensure_telegram_lease(deps: &RuntimeDeps, cid: &str) -> Option<u64> {
+    let now = now_ms();
+    if let Some(seq) = deps
+        .leases
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .telegram
+        .get(cid)
+        .copied()
+        && deps
+            .telegram
+            .leases()
+            .verify_fence(cid, &deps.holder_id, seq, now)
+            .is_ok()
+    {
+        return Some(seq);
+    }
+    let lease = deps
+        .telegram
+        .leases()
+        .acquire(cid, &deps.holder_id, now)
+        .ok()?;
+    let _ = deps
+        .telegram
+        .store()
+        .mark_stale_in_flight_ambiguous(cid, lease.lease_seq, now);
+    deps.leases
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .telegram
+        .insert(cid.to_owned(), lease.lease_seq);
+    Some(lease.lease_seq)
+}
+
+fn spawn_telegram_byob_worker(
+    deps: RuntimeDeps,
+    sink: Arc<dyn UnifiedChannelInboundSink>,
+    cid: String,
+) -> Option<SupervisedTask> {
+    let (lease_seq, token) = (
+        ensure_telegram_lease(&deps, &cid)?,
+        deps.telegram.load_bot_token(&cid).ok()??,
+    );
+    let initial_offset = deps
+        .telegram
+        .store()
+        .get_connection(&cid)
+        .ok()
+        .flatten()
+        .map_or(0, |c| c.polling_offset);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (d_p, c_p, rx_p) = (deps.clone(), cid.clone(), shutdown_rx.clone());
+    let h_poll = tokio::spawn(async move {
+        let (mut offset, mut backoff) = (initial_offset, Duration::from_millis(250));
+        loop {
+            if *rx_p.borrow() {
+                return;
+            }
+            let api = d_p.telegram.api().clone();
+            let res = api
+                .run_polling_loop(
+                    &token,
+                    offset,
+                    d_p.telegram_poll_timeout_secs,
+                    rx_p.clone(),
+                    |upd| {
+                        let (d, s, c) = (d_p.clone(), sink.clone(), c_p.clone());
+                        async move {
+                            if let Some(ev) =
+                                telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
+                            {
+                                process_telegram_inbound(&d, &s, lease_seq, ev).await?;
+                            }
+                            Ok::<(), String>(())
+                        }
+                    },
+                    |next| {
+                        d_p.telegram
+                            .store()
+                            .commit_polling_offset(&c_p, next)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    },
+                )
+                .await;
+            match res {
+                Ok(n) => {
+                    offset = n;
+                    if *rx_p.borrow() {
+                        return;
+                    }
+                }
+                Err(TelegramApiError::PollingConflict { .. }) => return,
+                Err(_) if !wait_backoff(&mut backoff, &rx_p).await => return,
+                Err(_) => {}
+            }
+        }
+    });
+    let ((d1, c1), (d2, c2)) = ((deps.clone(), cid.clone()), (deps.clone(), cid));
+    let h_out = tokio::spawn(run_periodic_flusher(
+        deps.outbox_flush_interval,
+        deps.outbox_notify.clone(),
+        shutdown_rx,
+        move || {
+            let _ = d1
+                .telegram
+                .leases()
+                .renew(&c1, &d1.holder_id, lease_seq, now_ms());
+        },
+        move || {
+            let (d, c) = (d2.clone(), c2.clone());
+            async move {
+                let _ = d
+                    .telegram
+                    .flush_outbox(&c, &d.holder_id, lease_seq, now_ms(), OUTBOX_BATCH_LIMIT)
+                    .await;
+            }
+        },
+    ));
+    Some(SupervisedTask {
+        shutdown_tx,
+        handles: vec![h_poll, h_out],
+    })
+}
+
+fn telegram_update_to_event(
+    cid: &str,
+    holder: &str,
+    lease_seq: u64,
+    upd: TelegramUpdate,
+) -> Option<TelegramInboundEvent> {
+    if let Some(m) = upd.message {
+        let mut attachments = Vec::new();
+        if let Some(doc) = m.document {
+            attachments.push(TelegramInboundAttachmentMeta {
+                file_id: doc.file_id,
+                file_name: doc.file_name,
+                mime_type: doc.mime_type,
+                file_size: doc.file_size,
+            });
+        }
+        if let Some(p) = m.photo.into_iter().last() {
+            attachments.push(TelegramInboundAttachmentMeta {
+                file_id: p.file_id,
+                file_name: Some("photo.jpg".into()),
+                mime_type: Some("image/jpeg".into()),
+                file_size: p.file_size,
+            });
+        }
+        let user_id = m
+            .from
+            .as_ref()
+            .map(|u| u.id.to_string())
+            .unwrap_or_default();
+        let user_display_name = m.from.as_ref().and_then(|u| {
+            u.username
+                .clone()
+                .or_else(|| (!u.first_name.is_empty()).then(|| u.first_name.clone()))
+        });
+        return Some(TelegramInboundEvent {
+            connection_id: cid.to_owned(),
+            holder_machine_id: holder.to_owned(),
+            lease_seq,
+            update_id: Some(upd.update_id),
+            callback_query_id: None,
+            chat_id: m.chat.id.to_string(),
+            chat_title: m.chat.title,
+            message_thread_id: m.message_thread_id,
+            is_direct_message: m.chat.chat_type == "private",
+            user_id,
+            user_display_name,
+            is_bot: m.from.as_ref().is_some_and(|u| u.is_bot),
+            message_id: m.message_id.to_string(),
+            text: m.text.or(m.caption).unwrap_or_default(),
+            requested_runtime_mode: None,
+            attachments,
+            active_bot_ids: None,
+        });
+    }
+    let cb = upd.callback_query?;
+    let chat = cb.message.as_ref().map(|m| &m.chat);
+    Some(TelegramInboundEvent {
+        connection_id: cid.to_owned(),
+        holder_machine_id: holder.to_owned(),
+        lease_seq,
+        update_id: Some(upd.update_id),
+        callback_query_id: Some(cb.id.clone()),
+        chat_id: chat.map(|c| c.id.to_string()).unwrap_or_default(),
+        chat_title: chat.and_then(|c| c.title.clone()),
+        message_thread_id: cb.message.as_ref().and_then(|m| m.message_thread_id),
+        is_direct_message: chat.is_some_and(|c| c.chat_type == "private"),
+        user_id: cb.from.id.to_string(),
+        user_display_name: cb.from.username.or(Some(cb.from.first_name)),
+        is_bot: cb.from.is_bot,
+        message_id: cb
+            .message
+            .as_ref()
+            .map(|m| m.message_id.to_string())
+            .unwrap_or(cb.id),
+        text: cb.data.unwrap_or_default(),
+        requested_runtime_mode: None,
+        attachments: Vec::new(),
+        active_bot_ids: None,
+    })
+}
+
+async fn resolve_telegram_attachments(
+    deps: &RuntimeDeps,
+    cid: &str,
+    acc: &AcceptedTelegramInput,
+) -> (Vec<ChannelAttachmentRef>, String) {
+    let (mut refs, mut failures) = (Vec::new(), Vec::new());
+    let fail = |id: &str, name: Option<&str>, reason: String| ChannelAttachmentFailure {
+        external_id: id.to_owned(),
+        filename: sanitize_attachment_filename(name, Some(id)),
+        reason,
+    };
+    if !acc.byob_attachments.is_empty() {
+        match deps.telegram.load_bot_token(cid).ok().flatten() {
+            Some(tok) => {
+                for m in &acc.byob_attachments {
+                    match deps
+                        .telegram
+                        .api()
+                        .get_file(ChannelConnectionMode::Byob, &tok, &m.file_id)
+                        .await
+                    {
+                        Ok(f) => refs.push(ChannelAttachmentRef {
+                            channel_kind: "telegram".into(),
+                            external_id: m.file_id.clone(),
+                            download_url: f.download_url,
+                            filename: m.file_name.clone(),
+                            declared_mime_type: m.mime_type.clone(),
+                            declared_size_bytes: f.file_size.or(m.file_size),
+                        }),
+                        Err(e) => failures.push(fail(
+                            &m.file_id,
+                            m.file_name.as_deref(),
+                            redact_telegram_error(&e.to_string(), &[&tok]),
+                        )),
+                    }
+                }
+            }
+            None => {
+                for m in &acc.byob_attachments {
+                    failures.push(fail(
+                        &m.file_id,
+                        m.file_name.as_deref(),
+                        "Telegram BYOB token unavailable".into(),
+                    ));
+                }
+            }
+        }
+    }
+    for n in &acc.managed_attachment_notices {
+        failures.push(fail(&n.file_id, n.file_name.as_deref(), n.notice.clone()));
+    }
+    (
+        refs,
+        append_failure_notices(acc.text.clone(), &failures, BLOB_THRESHOLD_BYTES),
+    )
+}
+
+async fn process_telegram_inbound(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    lease_seq: u64,
+    event: TelegramInboundEvent,
+) -> Result<(), String> {
+    let (now, cid, chat_id, sender_id) = (
+        now_ms(),
+        event.connection_id.clone(),
+        event.chat_id.clone(),
+        event.user_id.clone(),
+    );
+    let msg_key = event
+        .update_id
+        .map(|u| u.to_string())
+        .or_else(|| event.callback_query_id.clone())
+        .unwrap_or_else(|| event.message_id.clone());
+    let outcome = deps
+        .telegram
+        .admit_event(event, now)
+        .map_err(|e| e.to_string())?;
+    match outcome {
+        TelegramIngestOutcome::Accepted(acc) => {
+            let existing = deps
+                .telegram
+                .store()
+                .get_conversation_by_key(&cid, &acc.conversation_key)
+                .ok()
+                .flatten();
+            let existing_thread_id = existing.map(|c| c.thread_id);
+            let suggested_thread_id = existing_thread_id.clone().unwrap_or_else(|| {
+                format!(
+                    "{}{}",
+                    acc.suggested_thread_id_prefix,
+                    uuid::Uuid::new_v4().simple()
+                )
+            });
+            let (attachments, text) = resolve_telegram_attachments(deps, &cid, &acc).await;
+            let msg = UnifiedInboundMessage {
+                platform: ChannelPlatform::Telegram,
+                connection_id: acc.connection_id.clone(),
+                conversation_key: acc.conversation_key.clone(),
+                existing_thread_id,
+                suggested_thread_id,
+                input_source: acc.input_source.clone(),
+                sender_id,
+                linked: acc.linked,
+                text,
+                effective_runtime_mode: acc.effective_runtime_mode.clone(),
+                target_bot_id: acc.bound_bot_id.clone(),
+                client_request_id: format!("telegram:{cid}:{msg_key}"),
+                attachments,
+                auth_header_value: None,
+            };
+            let tid = sink.deliver_inbound(msg).await?;
+            let conv = TelegramConversation {
+                connection_id: cid,
+                conversation_key: acc.conversation_key,
+                thread_id: tid.as_str().to_owned(),
+                pinned_bot_id: acc.bound_bot_id,
+                chat_id,
+                message_thread_id: acc.normalized_message_thread_id,
+                notified_seq: 0,
+                created_at_ms: now,
+            };
+            let _ = deps.telegram.store().insert_or_get_conversation(&conv);
+            deps.telegram
+                .commit_admitted(&acc.dedup_keys, now_ms())
+                .map_err(|e| e.to_string())?;
+        }
+        TelegramIngestOutcome::AccountLinked {
+            reply_chat_id,
+            reply_message_thread_id,
+            ..
+        } => {
+            enqueue_telegram_notice(
+                deps,
+                cid,
+                format!("linked:{msg_key}"),
+                lease_seq,
+                reply_chat_id,
+                reply_message_thread_id,
+                Some(sender_id),
+                "Your Telegram account is now linked to GOAT.".into(),
+                now,
+            );
+        }
+        TelegramIngestOutcome::PinnedBotDeleted {
+            notice,
+            reply_chat_id,
+            reply_message_thread_id,
+            ..
+        } => {
+            enqueue_telegram_notice(
+                deps,
+                cid,
+                format!("notice:{msg_key}"),
+                lease_seq,
+                reply_chat_id,
+                reply_message_thread_id,
+                Some(sender_id),
+                notice,
+                now,
+            );
+        }
+        TelegramIngestOutcome::RejectedStaleLease { error } => return Err(error.to_string()),
+        _ => {}
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason mirrors TelegramOutboxEnqueueRequest fields
+fn enqueue_telegram_notice(
+    deps: &RuntimeDeps,
+    connection_id: String,
+    idempotency_key: String,
+    lease_seq: u64,
+    chat_id: String,
+    message_thread_id: Option<i64>,
+    target_external_user_id: Option<String>,
+    text: String,
+    now: u64,
+) {
+    let _ = deps.telegram.enqueue_reply(
+        TelegramOutboxEnqueueRequest {
+            connection_id,
+            idempotency_key,
+            lease_seq,
+            chat_id,
+            message_thread_id,
+            reply_to_message_id: None,
+            target_external_user_id,
+            text,
+            parse_mode: None,
+            max_attempts: None,
+        },
+        now,
+    );
+    deps.outbox_notify.notify_waiters();
+    deps.managed_outbox_notify.notify_one();
+}
+
+struct RuntimeJwtProvider {
+    sink: Arc<dyn UnifiedChannelInboundSink>,
+    data_dir: PathBuf,
+}
+#[async_trait]
+impl BridgeJwtProvider for RuntimeJwtProvider {
+    async fn current_jwt(&self) -> Option<String> {
+        self.sink
+            .entitlement_credentials()
+            .map(|(j, _)| j)
+            .or_else(|| {
+                push_creds::load(&self.data_dir.join("pen"), None)
+                    .ok()
+                    .map(|c| c.token)
+            })
+    }
+}
+fn resolve_runtime_creds(
+    deps: &RuntimeDeps,
+    sink: &dyn UnifiedChannelInboundSink,
+) -> Option<(String, String)> {
+    if let Some(pair) = sink.entitlement_credentials() {
+        return Some(pair);
+    }
+    let creds = push_creds::load(&deps.data_dir.join("pen"), None).ok()?;
+    Some((creds.token, node_id(&creds.signer.public_key())))
+}
+struct RuntimeBridgeHandler {
+    deps: RuntimeDeps,
+    sink: Arc<dyn UnifiedChannelInboundSink>,
+}
+#[async_trait]
+impl BridgeInboundHandler for RuntimeBridgeHandler {
+    async fn handle_frame(&self, frame: BridgeInboundFrame) -> Result<(), String> {
+        handle_bridge_frame(&self.deps, &self.sink, frame).await
+    }
+}
+fn spawn_bridge_ws_worker(
+    deps: RuntimeDeps,
+    sink: Arc<dyn UnifiedChannelInboundSink>,
+    node_id: String,
+) -> SupervisedTask {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let jwt: Arc<dyn BridgeJwtProvider> = Arc::new(RuntimeJwtProvider {
+        sink: sink.clone(),
+        data_dir: deps.data_dir.clone(),
+    });
+    let handler: Arc<dyn BridgeInboundHandler> = Arc::new(RuntimeBridgeHandler {
+        deps: deps.clone(),
+        sink,
+    });
+    let (runner, _) = BridgeWsRunner::new(deps.bridge_http.config().clone(), node_id, jwt, handler);
+    let h_ws = tokio::spawn(async move {
+        if runner.run(shutdown_rx).await == BridgeWsExit::Revoked {
+            tracing::warn!("channels bridge ws exited: revoked");
+        }
+    });
+    SupervisedTask {
+        shutdown_tx,
+        handles: vec![h_ws],
+    }
+}
+
+fn extract_discord_frame_attachments(v: &Value) -> Vec<ChannelAttachmentRef> {
+    let mut out = Vec::new();
+    let push_obj = |out: &mut Vec<ChannelAttachmentRef>, item: &Value| {
+        let Some(url) = jstr(item, "directUrl")
+            .or_else(|| jstr(item, "url"))
+            .or_else(|| jstr(item, "downloadUrl"))
+        else {
+            return;
+        };
+        let external_id = jstr(item, "id").unwrap_or_else(|| format!("att-{}", out.len()));
+        out.push(ChannelAttachmentRef {
+            channel_kind: "discord".into(),
+            external_id,
+            download_url: url,
+            filename: jstr(item, "fileName").or_else(|| jstr(item, "filename")),
+            declared_mime_type: jstr(item, "mimeType").or_else(|| jstr(item, "content_type")),
+            declared_size_bytes: item
+                .get("sizeBytes")
+                .or_else(|| item.get("size"))
+                .and_then(Value::as_u64),
+        });
+    };
+    if let Some(arr) = v.get("attachments").and_then(Value::as_array) {
+        for item in arr {
+            push_obj(&mut out, item);
+        }
+    }
+    if out.is_empty()
+        && let Some(map) = v
+            .get("data")
+            .and_then(|d| d.get("resolved"))
+            .and_then(|r| r.get("attachments"))
+            .and_then(Value::as_object)
+    {
+        for item in map.values() {
+            push_obj(&mut out, item);
+        }
+    }
+    out
+}
+
+async fn handle_bridge_frame(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    frame: BridgeInboundFrame,
+) -> Result<(), String> {
+    match frame {
+        BridgeInboundFrame::TelegramDeeplinkBound {
+            connection_id,
+            chat_id,
+            bot_id,
+            raw,
+        } => {
+            let Some(key) = jstr(&raw, "hostState")
+                .or_else(|| jstr(&raw, "state"))
+                .or_else(|| jstr(&raw, "nonce"))
+            else {
+                return Ok(());
+            };
+            let Ok(pending) = deps
+                .pending_oauth
+                .peek_by_state_or_nonce(&key, ChannelPlatform::Telegram)
+            else {
+                return Ok(());
+            };
+            let cid = if !pending.connection_id.is_empty() {
+                pending.connection_id.clone()
+            } else if !connection_id.is_empty() && connection_id != "telegram-managed" {
+                connection_id
+            } else {
+                format!("telegram-{chat_id}")
+            };
+            let tg_user = id_str(&raw, "telegramUserId")
+                .or_else(|| id_str(&raw, "senderId"))
+                .or_else(|| id_str(&raw, "userId"));
+            deps.telegram
+                .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+                    connection_id: Some(cid),
+                    chat_id,
+                    chat_title: jstr(&raw, "chatTitle"),
+                    bot_id: bot_id.or_else(|| id_str(&raw, "botId")),
+                    bot_username: jstr(&raw, "botUsername"),
+                    target_bot_id: pending.target_bot_id,
+                    linked_external_user_id: tg_user.clone(),
+                    linked_goat_account_id: tg_user.map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned()),
+                    now_ms: now_ms(),
+                })
+                .map_err(|e| e.to_string())?;
+            deps.pending_oauth
+                .remove_by_state(&pending.state)
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        BridgeInboundFrame::DiscordInteraction(v) => {
+            let guild_id = jstr(&v, "externalScopeId").or_else(|| jstr(&v, "guildId"));
+            let Some(cid) =
+                resolve_managed_discord_cid(deps, jstr(&v, "connectionId"), guild_id.as_deref())
+            else {
+                return Ok(());
+            };
+            let Some(lease_seq) = ensure_discord_lease(deps, &cid) else {
+                return Err("failed to acquire discord lease".into());
+            };
+            let attachments = extract_discord_frame_attachments(&v);
+            let ev = DiscordInboundEvent {
+                connection_id: cid,
+                holder_machine_id: deps.holder_id.clone(),
+                lease_seq,
+                message_id: jstr(&v, "messageId"),
+                interaction_id: jstr(&v, "interactionId").or_else(|| jstr(&v, "dedupKey")),
+                is_direct_message: guild_id.is_none(),
+                channel_id: jstr(&v, "channelId")
+                    .or_else(|| guild_id.clone())
+                    .unwrap_or_default(),
+                guild_id,
+                discord_thread_id: jstr(&v, "threadId"),
+                user_id: id_str(&v, "senderId")
+                    .or_else(|| id_str(&v, "userId"))
+                    .unwrap_or_default(),
+                username: jstr(&v, "senderName").or_else(|| jstr(&v, "username")),
+                author_is_bot: false,
+                text: jstr(&v, "text").unwrap_or_default(),
+                requested_runtime_mode: None,
+            };
+            process_discord_inbound(deps, sink, lease_seq, ev, attachments).await
+        }
+        BridgeInboundFrame::TelegramUpdate(v) => {
+            let chat_id = id_str(&v, "externalScopeId")
+                .or_else(|| id_str(&v, "chatId"))
+                .or_else(|| id_str(&v, "channelId"))
+                .unwrap_or_default();
+            let Some(cid) = resolve_managed_telegram_cid(deps, jstr(&v, "connectionId"), &chat_id)
+            else {
+                return Ok(());
+            };
+            let Some(lease_seq) = ensure_telegram_lease(deps, &cid) else {
+                return Err("failed to acquire telegram lease".into());
+            };
+            let update_id = v.get("updateId").and_then(Value::as_i64).or_else(|| {
+                jstr(&v, "dedupKey")?
+                    .strip_prefix("telegram:update:")?
+                    .parse::<i64>()
+                    .ok()
+            });
+            let message_thread_id = v
+                .get("threadId")
+                .and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()));
+            let attachments = v
+                .get("attachments")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|i| {
+                            Some(TelegramInboundAttachmentMeta {
+                                file_id: jstr(i, "fileId")?,
+                                file_name: jstr(i, "fileName"),
+                                mime_type: jstr(i, "mimeType"),
+                                file_size: i.get("sizeBytes").and_then(Value::as_u64),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ev = TelegramInboundEvent {
+                connection_id: cid,
+                holder_machine_id: deps.holder_id.clone(),
+                lease_seq,
+                update_id,
+                callback_query_id: jstr(&v, "callbackQueryId"),
+                is_direct_message: parse_chat_id(&chat_id).is_ok_and(|id| id > 0),
+                chat_id,
+                chat_title: jstr(&v, "chatTitle"),
+                message_thread_id,
+                user_id: id_str(&v, "senderId")
+                    .or_else(|| id_str(&v, "userId"))
+                    .unwrap_or_default(),
+                user_display_name: jstr(&v, "senderName").or_else(|| jstr(&v, "username")),
+                is_bot: false,
+                message_id: id_str(&v, "messageId")
+                    .or_else(|| jstr(&v, "callbackQueryId"))
+                    .or_else(|| jstr(&v, "dedupKey"))
+                    .unwrap_or_else(short_id),
+                text: jstr(&v, "text").unwrap_or_default(),
+                requested_runtime_mode: None,
+                attachments,
+                active_bot_ids: None,
+            };
+            process_telegram_inbound(deps, sink, lease_seq, ev).await
+        }
+        BridgeInboundFrame::SlackEvent(v) => process_managed_slack_frame(deps, sink, &v).await,
+    }
+}
+
+async fn process_managed_slack_frame(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    v: &Value,
+) -> Result<(), String> {
+    let team_id = jstr(v, "externalScopeId")
+        .or_else(|| jstr(v, "teamId"))
+        .unwrap_or_default();
+    let Some(cid) = resolve_managed_slack_cid(deps, jstr(v, "connectionId"), &team_id) else {
+        return Ok(());
+    };
+    if matches!(
+        v.get("kind").and_then(Value::as_str),
+        Some("app_uninstalled" | "tokens_revoked")
+    ) {
+        let _ = deps.slack_oauth.remove(&cid);
+        let _ = deps.slack.record_error_status(
+            &cid,
+            SlackConnectionStatus::Error,
+            "Slack workspace app uninstalled or tokens revoked",
+        );
+        return Ok(());
+    }
+    let Some(lease_seq) = ensure_slack_lease(deps, &cid) else {
+        return Err("failed to acquire slack lease".into());
+    };
+    let channel_id = jstr(v, "channelId").unwrap_or_default();
+    let message_ts = jstr(v, "messageId")
+        .or_else(|| jstr(v, "messageTs"))
+        .or_else(|| jstr(v, "ts"))
+        .unwrap_or_else(|| format!("{}.000001", now_ms() / 1000));
+    let thread_ts = jstr(v, "threadId").or_else(|| jstr(v, "threadTs"));
+    let user_id = jstr(v, "senderId")
+        .or_else(|| jstr(v, "userId"))
+        .unwrap_or_default();
+    let ev = SlackInboundEvent {
+        connection_id: cid.clone(),
+        holder_machine_id: deps.holder_id.clone(),
+        lease_seq,
+        event_id: jstr(v, "eventId").or_else(|| jstr(v, "dedupKey")),
+        client_msg_id: None,
+        team_id: team_id.clone(),
+        is_direct_message: channel_id.starts_with('D'),
+        channel_id: channel_id.clone(),
+        user_id: user_id.clone(),
+        bot_id: None,
+        app_id: None,
+        thread_ts,
+        message_ts: message_ts.clone(),
+        reply_broadcast: false,
+        text: jstr(v, "text").unwrap_or_default(),
+        requested_runtime_mode: None,
+    };
+    let outcome = deps
+        .slack
+        .admit_event(ev.clone(), now_ms())
+        .map_err(|e| e.to_string())?;
+    let SlackIngestOutcome::Accepted(acc) = outcome else {
+        return if matches!(outcome, SlackIngestOutcome::RejectedStaleLease { .. }) {
+            Err("stale slack lease".into())
+        } else {
+            Ok(())
+        };
+    };
+    let mut inb = extract_slack_attachments(v);
+    if inb.refs.is_empty()
+        && let Some(arr) = v.get("attachments").and_then(Value::as_array)
+    {
+        for (idx, item) in arr.iter().enumerate() {
+            let Some(url) = jstr(item, "directUrl")
+                .or_else(|| jstr(item, "url_private_download"))
+                .or_else(|| jstr(item, "url_private"))
+            else {
+                continue;
+            };
+            inb.refs.push(ChannelAttachmentRef {
+                channel_kind: "slack".into(),
+                external_id: jstr(item, "id").unwrap_or_else(|| format!("att-{idx}")),
+                download_url: url,
+                filename: jstr(item, "fileName")
+                    .or_else(|| jstr(item, "filename"))
+                    .or_else(|| jstr(item, "title")),
+                declared_mime_type: jstr(item, "mimeType").or_else(|| jstr(item, "mimetype")),
+                declared_size_bytes: item
+                    .get("sizeBytes")
+                    .or_else(|| item.get("size"))
+                    .and_then(Value::as_u64),
+            });
+        }
+    }
+    let text = append_failure_notices(acc.text.clone(), &inb.pre_rejected, BLOB_THRESHOLD_BYTES);
+    let auth_header_value = if inb.refs.is_empty() {
+        None
+    } else {
+        deps.slack_oauth
+            .load(&cid)
+            .ok()
+            .flatten()
+            .map(|b| b.bot_token)
+    };
+    let (conv_key, addr) = slack_conversation_key_and_address(&ev, acc.linked);
+    let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &acc.text);
+    let msg = UnifiedInboundMessage {
+        platform: ChannelPlatform::Slack,
+        connection_id: cid.clone(),
+        conversation_key: conv_key,
+        existing_thread_id: None,
+        suggested_thread_id: suggested_tid.as_str().to_owned(),
+        input_source: acc.input_source.clone(),
+        sender_id: user_id,
+        linked: acc.linked,
+        text,
+        effective_runtime_mode: acc.effective_runtime_mode.clone(),
+        target_bot_id: acc.bound_bot_id.clone(),
+        client_request_id: format!("slack:{cid}:{team_id}:{channel_id}:{message_ts}"),
+        attachments: inb.refs,
+        auth_header_value,
+    };
+    let tid = sink.deliver_inbound(msg).await?;
+    deps.managed_slack_convs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(tid.as_str().to_owned())
+        .or_insert(ManagedSlackConv {
+            connection_id: cid,
+            reply_address: addr,
+            notified_seq: 0,
+        });
+    let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
+    Ok(())
+}
+
+fn ensure_slack_lease(deps: &RuntimeDeps, cid: &str) -> Option<u64> {
+    let now = now_ms();
+    if let Ok(Some(cur)) = deps.slack.leases().state(cid, now)
+        && cur.active
+        && cur.holder_machine_id.as_deref() == Some(deps.holder_id.as_str())
+    {
+        deps.leases
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .slack
+            .insert(cid.to_owned(), cur.lease_seq);
+        return Some(cur.lease_seq);
+    }
+    let lease = deps
+        .slack
+        .leases()
+        .acquire(cid, &deps.holder_id, now)
+        .ok()?;
+    let _ = deps
+        .slack
+        .outbox()
+        .mark_stale_in_flight_ambiguous(cid, lease.lease_seq, now);
+    deps.leases
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .slack
+        .insert(cid.to_owned(), lease.lease_seq);
+    Some(lease.lease_seq)
+}
+fn resolve_managed_discord_cid(
+    deps: &RuntimeDeps,
+    hint: Option<String>,
+    gid: Option<&str>,
+) -> Option<String> {
+    if let Some(cid) = hint
+        && deps.discord.get_connection(&cid).ok().flatten().is_some()
+    {
+        return Some(cid);
+    }
+    let gid = gid?;
+    deps.discord
+        .list_connections()
+        .ok()?
+        .into_iter()
+        .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(gid))
+        .map(|c| c.connection_id)
+}
+fn resolve_managed_telegram_cid(
+    deps: &RuntimeDeps,
+    hint: Option<String>,
+    chat_id: &str,
+) -> Option<String> {
+    if let Some(cid) = hint
+        && deps.telegram.get_connection(&cid).ok().flatten().is_some()
+    {
+        return Some(cid);
+    }
+    deps.telegram
+        .list_connections()
+        .ok()?
+        .into_iter()
+        .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(chat_id))
+        .map(|c| c.connection_id)
+}
+fn resolve_managed_slack_cid(
+    deps: &RuntimeDeps,
+    hint: Option<String>,
+    team_id: &str,
+) -> Option<String> {
+    if let Some(cid) = hint
+        && deps
+            .slack
+            .get_connection(&cid, now_ms())
+            .ok()
+            .flatten()
+            .is_some()
+    {
+        return Some(cid);
+    }
+    deps.slack
+        .list_connections(now_ms())
+        .ok()?
+        .into_iter()
+        .find(|c| c.enabled && c.team_id.as_deref() == Some(team_id))
+        .map(|c| c.connection_id)
+}
+
+fn redact_err(raw: &str, secrets: &[&str]) -> String {
+    let r = goat2_secret_redaction::replacement();
+    goat2_secret_redaction::redact_text(&goat2_secret_redaction::redact_exact_needles(
+        raw, secrets, r,
+    ))
+}
+
+fn jstr(v: &Value, k: &str) -> Option<String> {
+    Some(v.get(k)?.as_str()?.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+fn id_str(v: &Value, k: &str) -> Option<String> {
+    jstr(v, k).or_else(|| v.get(k).and_then(Value::as_i64).map(|n| n.to_string()))
+}
+fn short_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+}
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

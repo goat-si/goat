@@ -3,6 +3,9 @@
 //! wires the channel core to the host (threads, the native Slack bridge, the settings command)
 //! lives here.
 
-pub use goat2_host_channels::*;
+pub use goat2_host_channels::{
+    sidecar, slack, slack_agent, slack_bridge, slack_native, slack_transport,
+};
 
+pub mod attachments;
 pub mod slack_runtime;

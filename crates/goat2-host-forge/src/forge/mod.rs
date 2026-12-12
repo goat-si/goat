@@ -269,6 +269,19 @@ pub trait ScopedForgeBackend: Send + Sync + 'static {
     {
         Err(Box::new(ForgeError::Unavailable))
     }
+    /// Incremental repository activity feed (`repo.activity_feed`) under the admitted credential
+    /// with background quota priority (`allow_reserve: false`).
+    fn dispatch_repo_activity_feed(
+        &self,
+        _request: &RepositoryRef,
+        _input: &serde_json::Value,
+        _identity: &CredentialIdentity,
+        _value: Option<&SecretValue>,
+        _fence: DispatchFence,
+    ) -> Result<BoxFuture<'static, Result<serde_json::Value, ForgeBackendError>>, ForgeBackendError>
+    {
+        Err(Box::new(ForgeError::Unavailable))
+    }
     fn dispatch_pr_read(
         &self,
         _request: &PullRequestRef,

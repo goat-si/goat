@@ -1,0 +1,14 @@
+{
+  "id": 1,
+  "botId": "goat",
+  "runKind": "morning_briefing",
+  "triggerKind": "schedule",
+  "outcome": "surfaced",
+  "tokenCostEst": 600,
+  "sources": [
+    "threads",
+    "github"
+  ],
+  "detail": "Surfaced 1 item",
+  "createdAtMs": 1765495800000
+}

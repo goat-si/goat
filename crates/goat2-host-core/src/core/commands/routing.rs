@@ -12,6 +12,14 @@ pub(super) fn box_slack_channel_command<'a>(
 }
 
 #[inline(never)]
+pub(super) fn box_bot_channel_command<'a>(
+    host: &'a Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(bot_channel_command(host, frame))
+}
+
+#[inline(never)]
 pub(super) fn box_managed_secret_command<'a>(
     host: &'a Host,
     frame: Command,
@@ -448,8 +456,14 @@ pub(crate) fn handle_for_connection<'a>(
         // P4-B: commands wait for restart recovery (dedupe table, bots); a failed one refuses them.
         let ready = host.inner.sched.startup.wait_operational().await;
         ready.map_err(|why| command_error(Reason::NotAvailable, why))?;
-        if matches!(frame, Command::SlackChannel { .. }) {
+        if matches!(
+            frame,
+            Command::SlackChannel { .. } | Command::ProactiveAction { .. }
+        ) {
             return box_slack_channel_command(host, frame).await;
+        }
+        if matches!(frame, Command::BotChannel { .. }) {
+            return box_bot_channel_command(host, frame).await;
         }
         if is_managed_secret_command(&frame) {
             return box_managed_secret_command(host, frame).await;
@@ -459,12 +473,24 @@ pub(crate) fn handle_for_connection<'a>(
     })
 }
 
-/// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries
-/// write-only tokens, so it never enters the dedupe cache or the command log; every op is safe to
-/// repeat (settings are written whole, the bridge restart is idempotent).
-pub(super) async fn slack_channel_command(host: &Host, frame: Command) -> CommandReply {
+pub(crate) fn bot_channels_disabled_error() -> CommandError {
+    CommandError {
+        code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+        reason: "bot_channels_disabled".to_owned(),
+        message: "Multi-platform bot channels are disabled on this host.".to_owned(),
+        retryable: false,
+        details: None,
+    }
+}
+
+/// Unified `bot_channel` command (Slack, Discord, Telegram): bypasses dedupe/command-log and
+/// enforces the server-side `bot_channels_enabled()` admission gate.
+pub(super) async fn bot_channel_command(host: &Host, frame: Command) -> CommandReply {
+    if let Some(err) = reject_unrouted_remote_settings(host, &frame) {
+        return Err(err);
+    }
     match frame {
-        Command::SlackChannel {
+        Command::BotChannel {
             client_request_id,
             request,
             ..
@@ -475,7 +501,31 @@ pub(super) async fn slack_channel_command(host: &Host, frame: Command) -> Comman
                     "clientRequestId is empty",
                 ));
             }
+            if !host.bot_channels_enabled() {
+                return Err(bot_channels_disabled_error());
+            }
+            host.handle_bot_channel_command(request).await
+        }
+        _ => Err(command_error(Reason::Internal, "not a bot_channel command")),
+    }
+}
+
+/// `slack_channel` (S4a): Slack settings and the Socket Mode bridge. Its `configure` op carries
+/// write-only tokens, so it never enters the dedupe cache or the command log; every op is safe to
+/// repeat (settings are written whole, the bridge restart is idempotent).
+pub(super) async fn slack_channel_command(host: &Host, frame: Command) -> CommandReply {
+    if frame.client_request_id().is_none_or(str::is_empty) {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "clientRequestId is empty",
+        ));
+    }
+    match frame {
+        Command::SlackChannel { request, .. } => {
             crate::channels::slack_runtime::handle_command(host, request).await
+        }
+        Command::ProactiveAction { action, .. } => {
+            host.bot_runtime().proactive_action(host, *action).await
         }
         _ => Err(command_error(
             Reason::Internal,
@@ -493,8 +543,14 @@ pub fn handle_merge_back_for<'a>(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
-    if matches!(frame, Command::SlackChannel { .. }) {
+    if matches!(
+        frame,
+        Command::SlackChannel { .. } | Command::ProactiveAction { .. }
+    ) {
         return box_slack_channel_command(host, frame);
+    }
+    if matches!(frame, Command::BotChannel { .. }) {
+        return box_bot_channel_command(host, frame);
     }
     if is_managed_secret_command(&frame) {
         return box_managed_secret_command(host, frame);

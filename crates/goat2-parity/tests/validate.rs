@@ -649,13 +649,15 @@ fn a_written_session_cites_what_it_follows() {
     f.fails_with("cites what it follows");
 }
 #[test]
-fn only_acp_sessions_are_written_by_hand() {
+fn codex_sessions_are_never_written_by_hand() {
+    // ACP, Claude and Pi sessions may be written for GOAT 2 (no recording of them exists); a Codex
+    // session always comes from a v1 fixture or a recording.
     let f = Fixture::new();
     f.edit(|v| {
         v["streams"]["codex"]["provenance"]["authored"] =
             serde_json::json!({"date": "2026-12-10", "follows": ["x:1"], "reason": "r"});
     });
-    f.fails_with("only ACP sessions");
+    f.fails_with("never written by hand");
 }
 #[test]
 fn an_acp_stream_needs_acp_frames() {

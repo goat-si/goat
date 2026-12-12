@@ -35,7 +35,10 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
             thread,
             input: e.input_id.to_string(),
             from: match &e.from {
-                InputSource::User | InputSource::Slack { .. } => Origin::User,
+                InputSource::User
+                | InputSource::Slack { .. }
+                | InputSource::Discord { .. }
+                | InputSource::Telegram { .. } => Origin::User,
                 InputSource::Child { .. } => Origin::Child,
                 InputSource::System => Origin::System,
             },

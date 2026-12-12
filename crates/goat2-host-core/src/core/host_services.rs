@@ -37,6 +37,12 @@ impl Host {
         true
     }
 
+    /// Server-enforced admission gate for unified multi-platform bot channels (`ClientFrame::BotChannel`,
+    /// `host_status.botChannels`). Enabled by default (`GOAT2_ENABLE_BOT_CHANNELS=0` disables).
+    pub fn bot_channels_enabled(&self) -> bool {
+        self.inner.opts.bot_channels_enabled
+    }
+
     /// Optional pluggable desktop-apps discovery provider (tests inject a deterministic snapshot).
     pub fn desktop_apps_provider(
         &self,

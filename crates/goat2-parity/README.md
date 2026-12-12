@@ -244,3 +244,31 @@ layers with the v1 `RemoteMachine` SSH double. `remote.launched` records each la
 an ordered final ledger snapshot after transport observations; unknown ledger event kinds make
 its trace incomplete. The GOAT 2 target is pending until remote start wiring lands.
 This trace order is constructed by the driver and does not represent chronological interleaving.
+
+## Provider variants (2026-12-12)
+
+A scenario may carry `providers.json` beside `scenario.json`: provider name -> a stream (`engine`,
+`transcript`, `provenance`) that answers the scenario's engine turns in place of its own one stream.
+`goat2-parity-goat2-runner --provider <name>` replays that variant through a real goat2-host
+(`LoadedScenario::load_for_provider`): the same steps and the same host-level expectation, with the v1
+target marked unsupported (the session is written for GOAT 2). `tests/provider_matrix.rs` runs six
+canonical scenarios for Claude, Cursor, Antigravity, Grok and Pi. The recordings are written by
+`scripts/provider_transcripts.py` and `providers.json` is rewritten from them by
+`scripts/providers_json.py` (each transcript_start's `metadata` carries its `engine` and
+`authored` provenance).
+
+Engines: `{"acp": {"flavor": "fx" | "antigravity" | "grok" | "cursor"}}` replay through
+`goat2-parity-fake-acp` (the flavor's `GOAT2_<FLAVOR>_BIN`; `GOAT2_PARITY_ACP_FLAVOR` tells it which
+launch arguments and probes to accept); `"claude"` through `goat2-parity-fake-claude`
+(`GOAT2_CLAUDE_BIN`, protocol `claude.stream-json`); `"pi"` through `goat2-parity-fake-pi` (the
+`pi` instance's `binaryPath`, protocol `pi.rpc`). In a Claude or Pi recording an emitted
+`"$request:<key>"` string becomes the id of GOAT's oldest open request with that key (a Claude
+`control_request` subtype, a Pi command type); a Claude `result` or Pi `agent_settled` line ends a
+turn and waits for the runner's release unless GOAT stopped the turn (`interrupt`, `abort`).
+
+`{"type": "process_may_stop", "reason": ...}` (ACP, Claude and Pi recordings): from here on GOAT may
+stop the agent process before the rest of the session is replayed, and that is no mismatch; the
+comparison accepts the expected frames after it as optional. The Claude driver closes the CLI once it
+has the answer to its interrupt, so whether the turn's `result` is written is timing; the interrupt request
+itself comes before the point and stays required. A cell the replay cannot judge is a known gap listed in
+`tests/provider_matrix.rs` `NOT_COVERED` with its reason, and has no recording.

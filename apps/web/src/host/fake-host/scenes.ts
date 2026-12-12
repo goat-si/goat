@@ -16,6 +16,20 @@ import type { FakeMachineLedger } from "./usageScope.ts";
 
 export abstract class FakeHostScenes extends FakeHostState {
 
+  /** Tests: enable the Proactive Bot demo scene with a seeded briefing, pending draft, and audit receipts. */
+  enableProactiveScene() {
+    const nowMs = this.proactiveNowMs();
+    const next = this.proactiveStore.seedDemoScene(
+      this.proactiveSettings(),
+      nowMs,
+      this.proactiveMainBotId(),
+      this.proactiveDemoThreadId(),
+    );
+    this.settings = { ...this.settings, proactiveBot: next };
+    for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings, externalMcpInjectionEnabled: false });
+    this.emitProactiveChanged();
+  }
+
   /** The custom keybindings the fake host holds (tests). */
   getKeybindings(): ReadonlyArray<KeybindingEntry> {
     return this.keybindings;
@@ -25,6 +39,12 @@ export abstract class FakeHostScenes extends FakeHostState {
   setKeybindingsFile(rules: ReadonlyArray<KeybindingEntry> | null): void {
     this.keybindingsFileExists = rules !== null;
     this.keybindings = rules === null ? [] : rules.map((rule) => ({ ...rule }));
+  }
+
+  /** Tests & `?fake=bot-channels`: advertise `host_status.botChannels` and serve fake `bot_channel` commands. */
+  enableBotChannelsScene(served = true): void {
+    this.botChannelsServed = served;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
 
   /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
@@ -260,6 +280,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
+      ...(this.botChannelsServed ? { botChannels: true } : {}),
       ...(this.world.forgePullRequests
         ? {
             forge: true,

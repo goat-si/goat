@@ -94,6 +94,23 @@ test('rust-production-unwrap-expect counts unwrap and expect calls in production
   }
 });
 
+test('rust-production-unwrap-expect treats cfg(all(test, ...)) with nested predicates as test code', () => {
+  const lines = (source: string) => analyzeRustSource('crates/a/src/lib.rs', source).filter(x => x.ratchet === 'rust-production-unwrap-expect').map(x => x.line);
+  const source = [
+    '#[cfg(all(test, not(windows)))]',
+    'mod tests {',
+    '    fn helper(x: Option<u8>) -> u8 { x.unwrap() }',
+    '}',
+    '#[cfg(all(unix, any(test, feature = "test-support")))]',
+    'fn fixture(x: Option<u8>) -> u8 { x.expect("fixture") }',
+    '#[cfg(all(not(test), unix))]',
+    'fn real(x: Option<u8>) -> u8 { x.unwrap() }',
+    '#[cfg(all(unix, not(windows)))]',
+    'fn also_real(x: Option<u8>) -> u8 { x.unwrap() }',
+  ].join('\n');
+  assert.deepEqual(lines(source), [6, 8, 10]);
+});
+
 test('rust-production-unwrap-expect leaves out files loaded only by a #[cfg(test)] mod declaration', () => {
   const modules = new Map([
     ['crates/a/src/lib.rs', [

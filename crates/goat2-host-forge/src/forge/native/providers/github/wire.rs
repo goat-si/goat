@@ -719,3 +719,20 @@ pub(crate) fn write_params(
     params.insert("number".into(), json!(request.number.get()));
     Ok(Value::Object(params))
 }
+
+/// `dispatch_repo_activity_feed`'s params: caller input plus repository identity.
+pub(crate) fn repo_activity_feed_params(
+    request: &RepositoryRef,
+    input: &Value,
+) -> Result<Value, ForgeError> {
+    let mut params = input.as_object().cloned().ok_or(ForgeError::BadRequest)?;
+    for key in ["cwd", "host", "repository", "credential", "pauses"] {
+        if params.contains_key(key) {
+            return Err(ForgeError::BadRequest);
+        }
+    }
+    params.insert("cwd".into(), json!(cwd(&request.cwd)?));
+    params.insert("host".into(), json!(request.host));
+    params.insert("repository".into(), json!(request.repository));
+    Ok(Value::Object(params))
+}

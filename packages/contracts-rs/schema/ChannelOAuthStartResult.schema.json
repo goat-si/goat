@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to `start_oauth`: browser/deep-link URL plus transaction state and expiry.",
+  "properties": {
+    "authorizeUrl": {
+      "type": "string"
+    },
+    "deepLinkBotHandle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAtMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "manualHandoffSupported": {
+      "default": false,
+      "type": "boolean"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "authorizeUrl",
+    "state",
+    "expiresAtMs"
+  ],
+  "title": "ChannelOAuthStartResult",
+  "type": "object"
+}

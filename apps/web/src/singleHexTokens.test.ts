@@ -1,7 +1,7 @@
 // W7-3c Slice 6 regression guard:
 // Verifies the 3 single-hex files (`fleet/machineActions.tsx`, `settings/ProjectsSettingsPage.tsx`,
-// `sidebar/sidebar.css`) use exact same-hex `:root`-only tokens in `app.css`
-// with no `html.dark` overrides (0 px visual diff in both Light and Dark modes).
+// `sidebar/sidebar.css`) read `app.css` tokens. `--goat2-danger-strong` stays a `:root`-only hex; since #5344
+// `--goat2-danger-text` and `--goat2-status-live` have dark and high-contrast overrides for text contrast.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,26 +23,37 @@ function stripCommentsAndVarFallbacks(source: string): string {
 }
 
 describe("single-hex :root CSS tokens (W7-3c Slice 6)", () => {
-  const TOKENS = [
-    { name: "--goat2-danger-strong", hex: "#DC2626" },
-    { name: "--goat2-danger-text", hex: "#b42318" },
-    { name: "--goat2-status-live", hex: "#00bc7d" },
-  ] as const;
-
-  it("defines exact same-hex :root tokens in app.css with no html.dark overrides", () => {
+  it("defines the three tokens in app.css with the #5344 dark and high-contrast overrides", () => {
     const appCss = readSrc("app.css");
-    const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? "";
-    const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? "";
-    const darkHighContrastBlock = appCss.match(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    const block = (selector: RegExp) => appCss.match(selector)?.[1] ?? "";
+    const rootBlock = block(/:root\s*\{([\s\S]*?)\}/);
+    const darkBlock = block(/html\.dark\s*\{([\s\S]*?)\}/);
+    const highContrastBlock = block(/html\[data-high-contrast="true"\]\s*\{([\s\S]*?)\}/);
+    const darkHighContrastBlock = block(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\}/);
 
-    expect(rootBlock.length).toBeGreaterThan(0);
-    expect(darkBlock.length).toBeGreaterThan(0);
-
-    for (const { name, hex } of TOKENS) {
-      expect(rootBlock).toContain(`${name}: ${hex};`);
-      expect(darkBlock).not.toContain(name);
-      expect(darkHighContrastBlock).not.toContain(name);
+    for (const themeBlock of [rootBlock, darkBlock, highContrastBlock, darkHighContrastBlock]) {
+      expect(themeBlock.length).toBeGreaterThan(0);
     }
+
+    // Light values.
+    expect(rootBlock).toContain("--goat2-danger-strong: #DC2626;");
+    expect(rootBlock).toContain("--goat2-danger-text: #b42318;");
+    expect(rootBlock).toContain("--goat2-status-live: var(--goat2-status-ready);");
+
+    // --goat2-danger-strong has no theme overrides.
+    for (const themeBlock of [darkBlock, highContrastBlock, darkHighContrastBlock]) {
+      expect(themeBlock).not.toContain("--goat2-danger-strong:");
+    }
+
+    // Dark and high-contrast danger text and live status (#5344).
+    expect(darkBlock).toContain("--goat2-danger-text: var(--goat2-danger);");
+    expect(darkBlock).toContain("--goat2-status-live: var(--goat2-status-ready);");
+    expect(highContrastBlock).toContain(
+      "--goat2-danger-text: color-mix(in srgb, var(--goat2-danger-strong) 70%, var(--goat2-ink));",
+    );
+    expect(highContrastBlock).toContain("--goat2-status-live: var(--goat2-status-ready);");
+    expect(darkHighContrastBlock).toContain("--goat2-danger-text: var(--goat2-danger);");
+    expect(darkHighContrastBlock).toContain("--goat2-status-live: var(--goat2-status-ready);");
   });
 
   it("leaves zero raw non-fallback hex literals in the 3 single-hex files", () => {

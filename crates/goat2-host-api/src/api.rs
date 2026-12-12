@@ -349,6 +349,10 @@ pub enum CardUpdate {
         bot_id: goat2_contracts::BotId,
         rows: Arc<Vec<goat2_contracts::BotWorkRow>>,
     },
+    /// Proactive Bot status or latest briefing changed (`proactive_changed`).
+    ProactiveChanged {
+        status: Arc<goat2_contracts::ProactiveStatusSnapshot>,
+    },
 }
 
 /// A live thread change, broadcast to every `subscribe_thread` of that thread.

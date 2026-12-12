@@ -192,19 +192,31 @@ pub(crate) fn remote_launch_is_the_only_context_boundary(
     caps.context_awareness && !external_boundary
 }
 
-/// Returns true ONLY when `thread_id` is a local non-Slack worker whose direct parent exists
-/// locally (also non-Slack) and whose live capability walk proves `history && !external_boundary`.
+/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, or Telegram).
+fn is_external_channel_source(source: &goat2_contracts::InputSource) -> bool {
+    matches!(
+        source,
+        goat2_contracts::InputSource::Slack { .. }
+            | goat2_contracts::InputSource::Discord { .. }
+            | goat2_contracts::InputSource::Telegram { .. }
+    )
+}
+
+/// Returns true ONLY when `thread_id` is a local non-external-channel worker whose direct parent exists
+/// locally (also non-external-channel) and whose live capability walk proves `history && !external_boundary`.
 pub fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> bool {
     let Some(card) = host.inner.store.card(thread_id) else {
         return false;
     };
-    if card.kind != ThreadKind::Worker || card.id.as_str().starts_with("thr_slack_") {
+    if card.kind != ThreadKind::Worker
+        || goat2_contracts::is_external_channel_thread_id(card.id.as_str())
+    {
         return false;
     }
     let Some(parent) = card.parent.as_ref() else {
         return false;
     };
-    if parent.thread_id.as_str().starts_with("thr_slack_")
+    if goat2_contracts::is_external_channel_thread_id(parent.thread_id.as_str())
         || host.inner.store.card(&parent.thread_id).is_none()
     {
         return false;
@@ -215,21 +227,23 @@ pub fn local_owner_worker_history_allowed(host: &Host, thread_id: &ThreadId) -> 
 
 /// Strict host-derived predicate for appending the narrow direct-local-parent history addendum
 /// to a worker's incoming message. Allows `InputSource::System` ONLY inside the full conjunction
-/// (`ThreadKind::Worker` + `Actor::Agent` + direct local parent + non-Slack + `!remote-other` +
+/// (`ThreadKind::Worker` + `Actor::Agent` + direct local parent + non-channel + `!remote-other` +
 /// live `thread_capabilities` returning `history && !external_boundary`), so schedules, guard
-/// nudges, Slack, remote peers, and non-parent peer agents always fail closed.
+/// nudges, Slack/Discord/Telegram, remote peers, and non-parent peer agents always fail closed.
 pub fn is_local_owner_delegated_worker_message(
     host: &Host,
     card: &goat2_contracts::ThreadCard,
     queued: &goat2_contracts::QueuedInput,
 ) -> bool {
-    if card.kind != ThreadKind::Worker || card.id.as_str().starts_with("thr_slack_") {
+    if card.kind != ThreadKind::Worker
+        || goat2_contracts::is_external_channel_thread_id(card.id.as_str())
+    {
         return false;
     }
     if queued.created_by != Some(goat2_contracts::Actor::Agent) {
         return false;
     }
-    if matches!(queued.source, goat2_contracts::InputSource::Slack { .. }) {
+    if is_external_channel_source(&queued.source) {
         return false;
     }
     let Some(parent) = card.parent.as_ref() else {
@@ -238,7 +252,7 @@ pub fn is_local_owner_delegated_worker_message(
     if queued.sender_thread_id.as_ref() != Some(&parent.thread_id) {
         return false;
     }
-    if parent.thread_id.as_str().starts_with("thr_slack_")
+    if goat2_contracts::is_external_channel_thread_id(parent.thread_id.as_str())
         || host.inner.store.card(&parent.thread_id).is_none()
     {
         return false;
@@ -262,7 +276,7 @@ pub fn is_local_owner_delegated_worker_message(
     if accepted
         .client_request_id
         .starts_with(crate::core::actor::FOREIGN_PEER_SEND)
-        || matches!(accepted.from, goat2_contracts::InputSource::Slack { .. })
+        || is_external_channel_source(&accepted.from)
     {
         return false;
     }
@@ -317,7 +331,7 @@ pub(crate) fn spawn_ceiling(
         || thread.launched_by.is_some()
         || thread.side_chat_of.is_some()
         || (thread.bot_id.is_some() && !pending_bot_root)
-        || id.as_str().starts_with("thr_slack_unlinked_");
+        || goat2_contracts::is_unlinked_external_channel_thread_id(id.as_str());
     if !scoped {
         return None;
     }
@@ -347,7 +361,7 @@ pub(crate) fn spawn_ceiling(
             caps = BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
         }
     }
-    if id.as_str().starts_with("thr_slack_unlinked_") {
+    if goat2_contracts::is_unlinked_external_channel_thread_id(id.as_str()) {
         caps = BotSessionCapabilities::NO_PERSONAL_CAPABILITIES;
     }
     Some(caps)
@@ -402,29 +416,49 @@ fn walk_capabilities(
         {
             caps = caps.intersect(ceiling);
         }
-        if id.as_str().starts_with("thr_slack_unlinked_") {
+        if goat2_contracts::is_unlinked_external_channel_thread_id(id.as_str()) {
             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
         }
-        if id.as_str().starts_with("thr_slack_") {
+        if id
+            .as_str()
+            .starts_with(goat2_contracts::DISCORD_CONVERSATION_THREAD_PREFIX)
+            || id
+                .as_str()
+                .starts_with(goat2_contracts::TELEGRAM_CONVERSATION_THREAD_PREFIX)
+        {
+            // Discord and Telegram identity link verification lands in Cycle 4; fail closed here.
+            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+        }
+        if id
+            .as_str()
+            .starts_with(goat2_contracts::SLACK_CONVERSATION_THREAD_PREFIX)
+        {
             let Ok(lines) = host.inner.store.read_after(&id, 0) else {
                 return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
             };
             for line in lines {
-                if let goat2_contracts::LogEvent::InputAccepted(input) = line.event
-                    && let goat2_contracts::InputSource::Slack {
-                        connection_id,
-                        team_id,
-                        user_id,
-                        ..
-                    } = input.from
-                    && !crate::channels::slack_runtime::sender_is_linked(
-                        host,
-                        &connection_id,
-                        &team_id,
-                        &user_id,
-                    )
-                {
-                    return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+                if let goat2_contracts::LogEvent::InputAccepted(input) = line.event {
+                    match &input.from {
+                        goat2_contracts::InputSource::Slack {
+                            connection_id,
+                            team_id,
+                            user_id,
+                            ..
+                        } if !crate::channels::slack_runtime::sender_is_linked(
+                            host,
+                            connection_id,
+                            team_id,
+                            user_id,
+                        ) =>
+                        {
+                            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+                        }
+                        goat2_contracts::InputSource::Discord { .. }
+                        | goat2_contracts::InputSource::Telegram { .. } => {
+                            return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -498,5 +532,86 @@ mod tests {
         bot.trust_origin = BotTrustOrigin::LocalOwner;
         bot.exclude_shared_memory = true;
         assert!(!effective_bot_capabilities(&bot).personal_memory);
+    }
+
+    #[tokio::test]
+    async fn unlinked_discord_and_telegram_threads_get_no_personal_capabilities() {
+        use super::{effective_thread_capabilities, is_external_boundary, spawn_ceiling};
+        use crate::core::commands::{NewThread, create_thread_with_workspace_and_capabilities};
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{EngineConfig, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let make_nt = || NewThread {
+            kind: ThreadKind::Bot,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            bot_work_kind: None,
+            side_chat_of: None,
+            project_id: None,
+            title: "channel".into(),
+            engine: EngineConfig {
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-5".into(),
+                    options: Default::default(),
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                interaction_mode: None,
+                cwd: "/tmp".into(),
+            },
+        };
+
+        for raw_id in [
+            "thr_discord_unlinked_1",
+            "thr_telegram_unlinked_1",
+            "thr_discord_conv_1",
+            "thr_telegram_conv_1",
+        ] {
+            let tid = ThreadId::new(raw_id);
+            let nt = make_nt();
+            if raw_id.contains("_unlinked_") {
+                assert_eq!(
+                    spawn_ceiling(&host, &tid, &nt, Some(Caps::PERSONAL_CAPABILITIES)),
+                    Some(Caps::NO_PERSONAL_CAPABILITIES),
+                    "{raw_id} spawn_ceiling must force NO_PERSONAL_CAPABILITIES"
+                );
+            }
+            create_thread_with_workspace_and_capabilities(
+                &host,
+                Some(tid.clone()),
+                nt,
+                None,
+                Some(Caps::PERSONAL_CAPABILITIES),
+            )
+            .unwrap();
+            assert_eq!(
+                effective_thread_capabilities(&host, &tid),
+                Caps::NO_PERSONAL_CAPABILITIES,
+                "{raw_id} must have NO_PERSONAL_CAPABILITIES"
+            );
+            assert!(
+                is_external_boundary(&host, &tid),
+                "{raw_id} must be treated as external boundary"
+            );
+        }
+
+        host.shutdown().await;
     }
 }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "An external channel user linked to a GOAT account.",
+  "properties": {
+    "displayName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "externalScopeId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "externalUserId": {
+      "type": "string"
+    },
+    "goatAccountId": {
+      "type": "string"
+    },
+    "linkedAt": {
+      "description": "RFC 3339 UTC timestamp.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "externalUserId",
+    "goatAccountId",
+    "linkedAt"
+  ],
+  "title": "ChannelLinkedUserView",
+  "type": "object"
+}

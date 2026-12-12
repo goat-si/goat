@@ -117,3 +117,36 @@ it("serves and unsubscribes live host status", async () => {
   expect((host as unknown as { hostStatusSubs: Set<string> }).hostStatusSubs.has("s")).toBe(false);
   host.close();
 });
+
+it("gates FakeHost botChannels behind enableBotChannelsScene()", async () => {
+  const host = new FakeHost(demoWorld(), { now: () => "2026-01-01T00:00:00Z" });
+  const frames: HostFrame[] = [];
+  const waiters: Array<() => void> = [];
+  host.onFrame((frame) => {
+    frames.push(frame);
+    while (waiters.length > 0) waiters.shift()?.();
+  });
+  const waitForFrame = async (predicate: (frame: HostFrame) => boolean): Promise<HostFrame> => {
+    for (;;) {
+      const found = frames.find(predicate);
+      if (found) return found;
+      await new Promise<void>((resolve) => { waiters.push(resolve); });
+    }
+  };
+  await new Promise<void>((resolve) => {
+    if (host.state === "open") { resolve(); return; }
+    const stop = host.onState((s) => { if (s === "open") { stop(); resolve(); } });
+  });
+  host.send({ type: "subscribe_host_status", subId: "s" });
+  host.send({ type: "bot_channel", reqId: "r-off", clientRequestId: "ch-off", request: { op: "list_connections" } });
+  const offResult = await waitForFrame((f) => f.type === "command_result" && f.reqId === "r-off");
+  expect(offResult).toMatchObject({ type: "command_result", reqId: "r-off", ok: false, error: { reason: "not_available", code: "unavailable" } });
+
+  host.enableBotChannelsScene();
+  const onStatus = await waitForFrame((f) => f.type === "host_status" && f.subId === "s" && f.botChannels === true);
+  expect(onStatus).toMatchObject({ type: "host_status", subId: "s", botChannels: true });
+  host.send({ type: "bot_channel", reqId: "r-on", clientRequestId: "ch-on", request: { op: "list_connections" } });
+  const onResult = await waitForFrame((f) => f.type === "command_result" && f.reqId === "r-on");
+  expect(onResult).toMatchObject({ type: "command_result", reqId: "r-on", ok: true, value: { botChannel: { kind: "connections" } } });
+  host.close();
+});

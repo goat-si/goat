@@ -53,9 +53,20 @@ pub fn path(host: &Host) -> PathBuf {
     host.options().data_dir.join(FILE)
 }
 
-/// Run `f` on the host's ledger (loaded on first use). A ledger file that cannot be read is
-/// kept aside as `bot-work-ledger.json.bad` and the ledger starts empty.
+/// The host's ledger (loaded on first use), for a caller that may change it: the watchdog
+/// supervisor is woken to arm its tick again if the ledger then holds work (Perf-R8; every
+/// change goes through here: admissions, remote ones included, binds, ends, stops).
 fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
+    let book = book_quiet(host);
+    // The supervisor re-checks after this guard is released (it takes the same lock).
+    host.bot_services().work_wake.notify_one();
+    book
+}
+
+/// [book] without waking the supervisor (what the supervisor itself reads after a wake). A
+/// ledger file that cannot be read is kept aside as `bot-work-ledger.json.bad` and the ledger
+/// starts empty.
+fn book_quiet(host: &Host) -> std::sync::MutexGuard<'_, Book> {
     let mut book = host
         .bot_services()
         .work
@@ -77,6 +88,19 @@ fn book(host: &Host) -> std::sync::MutexGuard<'_, Book> {
 
 pub fn with<T>(host: &Host, f: impl FnOnce(&mut WorkLedger) -> T) -> T {
     f(&mut book(host).ledger)
+}
+
+/// Whether the supervisor's tick has anything to do: delegated work in flight, a stop record to
+/// prune, a notice to deliver, a catch-up to retry, or progress clocks not yet written. Reads the
+/// ledger without waking the supervisor (it is what the supervisor calls after a wake).
+pub(crate) fn has_work(host: &Host) -> bool {
+    let book = book_quiet(host);
+    let l = &book.ledger;
+    book.dirty
+        || l.catch_up_retry
+        || !l.entries.is_empty()
+        || !l.stops.is_empty()
+        || !l.outbox.is_empty()
 }
 
 /// Write the host's ledger now.

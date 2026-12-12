@@ -292,6 +292,8 @@ pub(super) fn dedupe_args(frame: &Command) -> Value {
             | Command::RotateSecret { .. }
             | Command::RevokeSecret { .. }
             | Command::SlackChannel { .. }
+            | Command::BotChannel { .. }
+            | Command::ProactiveAction { .. }
     ) {
         return Value::Null;
     }

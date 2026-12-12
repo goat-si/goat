@@ -112,6 +112,10 @@
       "types": "./src/appState/slackChannel.ts",
       "import": "./src/appState/slackChannel.ts"
     },
+    "./bot-channels": {
+      "types": "./src/appState/botChannels.ts",
+      "import": "./src/appState/botChannels.ts"
+    },
     "./history-search": {
       "types": "./src/appState/historySearch.ts",
       "import": "./src/appState/historySearch.ts"

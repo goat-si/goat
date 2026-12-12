@@ -31,3 +31,8 @@ pub(super) fn build(
         NativeProvider::CursorOrigin => cursor_origin::build(context),
     }
 }
+
+#[cfg(test)]
+pub(super) fn github_test_backend(origin: &str) -> Arc<dyn NativeForgeBackend> {
+    Arc::new(github::testkit::backend(origin, None))
+}

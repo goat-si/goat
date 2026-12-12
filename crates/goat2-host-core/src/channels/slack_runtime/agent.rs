@@ -18,10 +18,11 @@
 use goat2_contracts::{
     ContentStreamKind, RequestKind, RequestOpened, StoppedBy, TurnItem, UserInputQuestion,
 };
-use goat2_host_channels::slack::auth::{SlackAuthDecision, SlackAuthRequest, cap_runtime_mode};
+use goat2_host_channels::slack::auth::cap_runtime_mode;
 // discipline-allow: suppression-reason the card builders moved to goat2-host-channels keep their names here
 #[allow(clippy::wildcard_imports)]
 use goat2_host_channels::slack_agent::cards::*;
+use goat2_host_channels::slack_agent::ops as slack_ops;
 // discipline-allow: suppression-reason the agent state moved to goat2-host-channels keeps its agent::<item> paths
 #[allow(clippy::wildcard_imports)]
 pub(crate) use goat2_host_channels::slack_agent::*;
@@ -129,155 +130,26 @@ pub(crate) async fn reconcile_status(rt: &Arc<SlackRuntime>, thread_id: &str) {
     }
 }
 
-/// Shows that the bot is working: the agent session status, else (in a thread) the Assistant
-/// thread status with its loading messages, else an `eyes` reaction on the message. Only a
-/// workspace that lacks the method falls back; another failure shows nothing.
 async fn show_busy(rt: &SlackRuntime, lease_seq: u64, target: &Target) -> Shown {
-    let connection_id = &target.connection_id;
-    let thread_ts = target.thread_ts().map(str::to_owned);
-    let mut agent = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "mode": "agent",
-        "channelId": target.channel_id,
-        "status": "processing",
-    });
-    if let Some(ts) = &thread_ts {
-        agent["threadTs"] = json!(ts);
-    }
-    match call(rt, "slack/set_status", agent).await {
-        Ok(_) => {
-            return Shown::Agent {
-                channel_id: target.channel_id.clone(),
-                thread_ts,
-            };
-        }
-        Err(err) if !err.native_unavailable() => {
-            debug_failure("agent status", rt, connection_id, &err);
-            return Shown::Idle;
-        }
-        Err(_) => {}
-    }
-    if let Some(ts) = &thread_ts {
-        let assistant = json!({
-            "connectionId": connection_id,
-            "leaseSeq": lease_seq,
-            "mode": "assistant",
-            "channelId": target.channel_id,
-            "threadTs": ts,
-            "status": LOADING_MESSAGES[0],
-            "loadingMessages": LOADING_MESSAGES,
-        });
-        match call(rt, "slack/set_status", assistant).await {
-            Ok(_) => {
-                return Shown::Assistant {
-                    channel_id: target.channel_id.clone(),
-                    thread_ts: ts.clone(),
-                };
-            }
-            Err(err) if !err.native_unavailable() => {
-                debug_failure("assistant status", rt, connection_id, &err);
-                return Shown::Idle;
-            }
-            Err(_) => {}
-        }
-    }
-    let react = json!({
-        "connectionId": connection_id,
-        "leaseSeq": lease_seq,
-        "action": "add",
-        "channelId": target.channel_id,
-        "timestamp": target.message_ts,
-        "name": "eyes",
-    });
-    match call(rt, "slack/react", react).await {
-        Ok(_) => Shown::Eyes {
-            channel_id: target.channel_id.clone(),
-            ts: target.message_ts.clone(),
-        },
-        Err(err) => {
-            debug_failure("eyes reaction", rt, connection_id, &err);
-            Shown::Idle
-        }
-    }
+    slack_ops::show_busy(&rt.slot, &rt.manager, lease_seq, target, REQUEST_TIMEOUT).await
 }
 
-/// Settles what [show_busy] showed: the session back to `active`, the Assistant status
-/// cleared, the reaction removed.
 async fn show_idle(rt: &SlackRuntime, lease_seq: u64, connection_id: &str, shown: &Shown) {
-    let (method, params) = match shown {
-        Shown::Idle => return,
-        Shown::Agent {
-            channel_id,
-            thread_ts,
-        } => {
-            let mut params = json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "mode": "agent",
-                "channelId": channel_id,
-                "status": "active",
-            });
-            if let Some(ts) = thread_ts {
-                params["threadTs"] = json!(ts);
-            }
-            ("slack/set_status", params)
-        }
-        Shown::Assistant {
-            channel_id,
-            thread_ts,
-        } => (
-            "slack/set_status",
-            json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "mode": "assistant",
-                "channelId": channel_id,
-                "threadTs": thread_ts,
-                "status": "",
-            }),
-        ),
-        Shown::Eyes { channel_id, ts } => (
-            "slack/react",
-            json!({
-                "connectionId": connection_id,
-                "leaseSeq": lease_seq,
-                "action": "remove",
-                "channelId": channel_id,
-                "timestamp": ts,
-                "name": "eyes",
-            }),
-        ),
-    };
-    if let Err(err) = call(rt, method, params).await {
-        debug_failure("status settle", rt, connection_id, &err);
-    }
+    slack_ops::show_idle(
+        &rt.slot,
+        &rt.manager,
+        lease_seq,
+        connection_id,
+        shown,
+        REQUEST_TIMEOUT,
+    )
+    .await;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Session title
-
-/// The first message of a new conversation names its Slack session (best effort: a channel
-/// thread that is no agent session refuses it).
 pub(crate) fn rename_session(rt: &Arc<SlackRuntime>, target: &Target, lease_seq: u64, text: &str) {
-    let title = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .map(|l| goat2_contracts::text::clamp_chars(l, 80))
-        .unwrap_or_default();
-    if title.is_empty() {
+    let Some(params) = slack_ops::build_rename_session_params(target, lease_seq, text) else {
         return;
-    }
-    let mut params = json!({
-        "connectionId": target.connection_id,
-        "leaseSeq": lease_seq,
-        "channelId": target.channel_id,
-        "title": title,
-    });
-    if let Some(ts) = target.thread_ts() {
-        params["threadTs"] = json!(ts);
-    }
+    };
     let owner = rt.clone();
     let connection_id = target.connection_id.clone();
     rt.spawn_owned(async move {

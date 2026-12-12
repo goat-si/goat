@@ -138,7 +138,10 @@ pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal 
 /// Whose run waits for a slot: a person's input goes first, a child's result next, the rest last.
 pub(super) fn priority_of(source: &InputSource) -> Priority {
     match source {
-        InputSource::User | InputSource::Slack { .. } => Priority::Human,
+        InputSource::User
+        | InputSource::Slack { .. }
+        | InputSource::Discord { .. }
+        | InputSource::Telegram { .. } => Priority::Human,
         InputSource::Child { .. } => Priority::Child,
         InputSource::System => Priority::Background,
     }

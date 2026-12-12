@@ -107,6 +107,38 @@ export function SlackLogo({ size = 16 }: { readonly size?: number }) {
   );
 }
 
+/** Discord's brand mark, decorative: the text beside it names Discord. */
+export function DiscordLogo({ size = 16 }: { readonly size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-discord-logo="" style={{ display: "block", flexShrink: 0 }}>
+      <path
+        fill="#5865F2"
+        d="M19.73 4.87A18.2 18.2 0 0 0 15.24 3.5a12.6 12.6 0 0 0-.56 1.15 16.8 16.8 0 0 0-5.36 0A12.6 12.6 0 0 0 8.76 3.5a18.2 18.2 0 0 0-4.49 1.37C1.43 9.08.66 13.18 1.04 17.22a18.4 18.4 0 0 0 5.5 2.78 13.4 13.4 0 0 0 1.18-1.91 11.9 11.9 0 0 1-1.85-.89c.15-.11.3-.23.44-.35a12.9 12.9 0 0 0 11.38 0c.14.12.29.24.44.35-.59.35-1.21.65-1.85.89.34.67.73 1.31 1.18 1.91a18.3 18.3 0 0 0 5.5-2.78c.46-4.7-.78-8.77-3.23-12.35ZM8.52 14.74c-1.08 0-1.97-.99-1.97-2.2s.87-2.2 1.97-2.2c1.1 0 1.98.99 1.97 2.2 0 1.21-.87 2.2-1.97 2.2Zm6.96 0c-1.08 0-1.97-.99-1.97-2.2s.87-2.2 1.97-2.2c1.1 0 1.98.99 1.97 2.2 0 1.21-.87 2.2-1.97 2.2Z"
+      />
+    </svg>
+  );
+}
+
+/** Telegram's paper-plane brand mark, decorative: the text beside it names Telegram. */
+export function TelegramLogo({ size = 16 }: { readonly size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-telegram-logo="" style={{ display: "block", flexShrink: 0 }}>
+      <circle cx="12" cy="12" r="10.5" fill="#26A5E4" />
+      <path
+        fill="#FFFFFF"
+        d="M17.16 7.42c.17-.71-.26-.99-.75-.8L5.98 10.64c-.71.28-.7.68-.13.86l2.67.83 6.2-3.91c.29-.18.56-.08.34.12l-5.02 4.53-.19 2.75c.28 0 .4-.13.56-.28l1.34-1.3 2.79 2.06c.51.28.88.14 1.01-.47l1.61-8.41Z"
+      />
+    </svg>
+  );
+}
+
+/** Brand mark for any supported GOAT bot channel platform. */
+export function ChannelPlatformLogo({ platform, size = 16 }: { readonly platform: "slack" | "discord" | "telegram"; readonly size?: number }) {
+  if (platform === "slack") return <SlackLogo size={size} />;
+  if (platform === "discord") return <DiscordLogo size={size} />;
+  return <TelegramLogo size={size} />;
+}
+
 /** The Connect Slack suggestion badge: Slack's own logo. */
 export function SlackBadgeIcon({ size = 16 }: { readonly size?: number }) {
   return <SlackLogo size={size} />;

@@ -8,6 +8,7 @@ import type { ArtifactKind } from "./ArtifactKind.ts";
 import type { ArtifactRenderCapabilities } from "./ArtifactRenderCapabilities.ts";
 import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
+import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
@@ -63,6 +64,8 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
+import type { ProactiveAction } from "./ProactiveAction.ts";
+import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
@@ -461,6 +464,10 @@ pullRequestWatchPolicy?: PullRequestWatchPolicy,
  */
 notifications?: HostNotificationSettings,
 /**
+ * Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid.
+ */
+proactiveBot?: ProactiveBotSettings,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
 machine?: MachineRef, } | { "type": "set_client_presence",
@@ -578,7 +585,12 @@ machine?: MachineRef, } | { "type": "slack_channel", reqId: string, clientReques
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+machine?: MachineRef, } | { "type": "bot_channel", reqId: string, clientRequestId: string, request: BotChannelOp,
+/**
+ * Settings > Bots & Channels for another Pen-linked machine (only sent when
+ * `host_status.remoteBots` and `host_status.botChannels` are true).
+ */
+machine?: MachineRef, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

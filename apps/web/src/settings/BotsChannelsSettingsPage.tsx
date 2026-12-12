@@ -1,7 +1,7 @@
 // Settings › Bots & Channels (Agents group): strict 720px single-column vertical stack combining
 // Bots (list + `>` drill-down to all 7 Bot edit cards) and Channels (Slack `>` drill-down + Telegram/Discord).
 import { useState, type ReactNode } from "react";
-import type { BotProfile, MachineRef } from "@goat2/contracts-rs";
+import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
@@ -14,6 +14,7 @@ import { Button, FAINT, INK, MUTED, Plus, text } from "../providers/ui.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import { BackupModelsCard } from "./bot/BackupModelsCard.tsx";
 import { ArchivedBanner, LifecycleCard } from "./bot/LifecycleCard.tsx";
+import { ProactiveBotCard } from "./bot/ProactiveBotCard.tsx";
 import { ToolsCard } from "./bot/ToolsCard.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "./bot/botSettingsModel.ts";
 import { IdentityCard, InstructionsCard } from "./bot/editCards.tsx";
@@ -21,6 +22,7 @@ import { ComputersCard, MemoryCard, VisibilityCard } from "./bot/linkCards.tsx";
 import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
 import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
+import { parseSettingsChannel } from "./SettingsMode.tsx";
 import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
@@ -79,10 +81,10 @@ function BotModelSection({ bot, editable, online, remoteMachine = null }: { read
 
 export interface BotsChannelsSettingsMainProps {
   readonly botId: string | null;
-  readonly channel: string | null;
+  readonly channel: ChannelPlatform | string | null;
   readonly availableBots: ReadonlyArray<SlackBotOption>;
   readonly onSelectBot: (botId: string | null) => void;
-  readonly onOpenChannel: (channel: "slack" | null) => void;
+  readonly onOpenChannel: (channel: ChannelPlatform | null) => void;
   readonly onOpenSettings: (path: string) => void;
   readonly onBotDeleted: (botId: string) => void;
 }
@@ -152,12 +154,13 @@ function BotsChannelsInner({
     ...ordered.archived,
   ];
 
-  // Drill-down 1: Slack Channel Detail
-  if (channel === "slack") {
+  // Drill-down 1: Channel Detail (Slack, Discord, or Telegram)
+  const activeChannel = parseSettingsChannel(channel);
+  if (activeChannel !== null) {
     return (
       <div data-settings-page="bots-channels" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto" }}>
         <ChannelsSettingsMain
-          channel="slack"
+          channel={activeChannel}
           onOpenChannel={onOpenChannel}
           availableBots={slackBots}
         />
@@ -210,6 +213,7 @@ function BotsChannelsInner({
             />
             <ToolsCard bot={bot} editable={editable} />
             <MemoryCard bot={bot} editable={editable} onOpenSettings={onOpenSettings} />
+            {bot.role === "main" && !remote ? <ProactiveBotCard editable={editable} /> : null}
             <ComputersCard onOpenSettings={onOpenSettings} />
             <VisibilityCard onOpenSettings={onOpenSettings} />
             <LifecycleCard

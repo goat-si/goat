@@ -13,6 +13,7 @@ import type { ArtifactTextValue } from "./ArtifactTextValue.ts";
 import type { ArtifactWriteValue } from "./ArtifactWriteValue.ts";
 import type { AssetUrl } from "./AssetUrl.ts";
 import type { AttachmentUploadUrl } from "./AttachmentUploadUrl.ts";
+import type { BotChannelResult } from "./BotChannelResult.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotMemoryResetResult } from "./BotMemoryResetResult.ts";
 import type { BotProfile } from "./BotProfile.ts";
@@ -88,6 +89,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
+import type { ProactiveActionResult } from "./ProactiveActionResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
 import type { ProjectCloneStarted } from "./ProjectCloneStarted.ts";
@@ -563,6 +565,15 @@ revokedSecretId?: string,
  * Result of `slack_channel`: the Slack connection (never its tokens) and the op's answer.
  */
 slackChannel?: SlackChannelResult,
+/**
+ * Result of `bot_channel`: unified Slack/Discord/Telegram channel op answer
+ * (never carries stored credentials).
+ */
+botChannel?: BotChannelResult,
+/**
+ * Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
+ */
+proactive?: ProactiveActionResult,
 /**
  * Result of `ssh_host_prepare`.
  */

@@ -1,0 +1,368 @@
+import { authenticateHostRequest, type AuthRuntime } from "./auth.ts";
+import { isRecord, jsonResponse, parseJsonBody, readStringField } from "./crypto.ts";
+import { BridgeError, type Env, type Platform } from "./types.ts";
+
+const MAX_OUTBOUND_JSON_BYTES = 64 * 1024;
+
+const DISCORD_BINARY_FIELDS = [
+  "files",
+  "attachments",
+  "fileBytes",
+  "fileBase64",
+  "binary",
+  "blob",
+] as const;
+
+const TELEGRAM_BINARY_FIELDS = [
+  "files",
+  "attachments",
+  "document",
+  "photo",
+  "audio",
+  "video",
+  "voice",
+  "video_note",
+  "animation",
+  "media",
+  "fileBytes",
+  "fileBase64",
+  "binary",
+] as const;
+
+const TELEGRAM_ALLOWED_METHODS = new Set([
+  "sendMessage",
+  "editMessageText",
+  "sendChatAction",
+  "answerCallbackQuery",
+]);
+
+function rejectBinaryContentType(request: Request): void {
+  const ct = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (
+    ct.includes("multipart/form-data") ||
+    ct.includes("application/octet-stream")
+  ) {
+    throw new BridgeError(
+      422,
+      "unsupported_managed_outbound_attachment",
+      "Managed bridge outbound relay enforces 0 B file egress; binary uploads are forbidden",
+    );
+  }
+}
+
+function rejectBinaryFields(
+  obj: Record<string, unknown>,
+  fields: readonly string[],
+): void {
+  for (const field of fields) {
+    const val = obj[field];
+    if (val !== undefined && val !== null) {
+      if (Array.isArray(val) && val.length === 0) {
+        continue;
+      }
+      throw new BridgeError(
+        422,
+        "unsupported_managed_outbound_attachment",
+        `Managed bridge outbound relay rejects binary/file field '${field}' (0 B file egress)`,
+      );
+    }
+  }
+}
+
+async function assertHostOwnsScope(
+  env: Env,
+  platform: Platform,
+  externalScopeId: string,
+  accountId: string,
+  hostNodeId: string,
+): Promise<void> {
+  const row = await env.DB.prepare(
+    "SELECT external_scope_id FROM channel_bindings " +
+      "WHERE platform = ? AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active'",
+  )
+    .bind(platform, externalScopeId, accountId, hostNodeId)
+    .first<{ readonly external_scope_id: string }>();
+
+  if (row === null) {
+    throw new BridgeError(
+      403,
+      "scope_not_owned",
+      `Host does not own active binding for ${platform}:${externalScopeId}`,
+    );
+  }
+}
+
+async function verifyDiscordChannelBelongsToGuild(
+  env: Env,
+  botToken: string,
+  channelId: string,
+  expectedGuildId: string,
+  runtime: AuthRuntime,
+): Promise<void> {
+  const cached = await env.DB.prepare(
+    "SELECT guild_id FROM discord_channel_guilds WHERE channel_id = ?",
+  )
+    .bind(channelId)
+    .first<{ readonly guild_id: string }>();
+
+  if (cached !== null) {
+    if (cached.guild_id !== expectedGuildId) {
+      throw new BridgeError(
+        403,
+        "channel_guild_mismatch",
+        "Target Discord channel does not belong to the authorized guild",
+      );
+    }
+    return;
+  }
+
+  const resp = await runtime.fetch(
+    `https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}`,
+    {
+      method: "GET",
+      headers: {
+        authorization: `Bot ${botToken}`,
+        accept: "application/json",
+      },
+    },
+  );
+  if (!resp.ok) {
+    throw new BridgeError(
+      403,
+      "channel_guild_mismatch",
+      "Unable to verify Discord channel guild membership",
+    );
+  }
+  const channelJson: unknown = await resp.json();
+  if (!isRecord(channelJson)) {
+    throw new BridgeError(403, "channel_guild_mismatch", "Invalid Discord channel lookup response");
+  }
+  const resolvedGuildId = readStringField(channelJson, "guild_id")?.trim() ?? "";
+  const channelTypeRaw = channelJson["type"];
+  const channelType = typeof channelTypeRaw === "number" ? channelTypeRaw : 0;
+
+  if (resolvedGuildId.length > 0) {
+    await env.DB.prepare(
+      "INSERT INTO discord_channel_guilds (channel_id, guild_id, channel_type, verified_at) " +
+        "VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(channel_id) DO UPDATE SET guild_id = excluded.guild_id, channel_type = excluded.channel_type, verified_at = excluded.verified_at",
+    )
+      .bind(channelId, resolvedGuildId, channelType, runtime.nowSec())
+      .run();
+  }
+
+  if (resolvedGuildId !== expectedGuildId) {
+    throw new BridgeError(
+      403,
+      "channel_guild_mismatch",
+      "Target Discord channel belongs to a different guild",
+    );
+  }
+}
+
+export async function handleDiscordOutboundSend(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  rejectBinaryContentType(request);
+
+  const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
+  if (botToken.length === 0) {
+    throw new BridgeError(503, "discord_unconfigured", "DISCORD_BOT_TOKEN is not configured");
+  }
+
+  const body = await parseJsonBody<unknown>(request, MAX_OUTBOUND_JSON_BYTES);
+  if (!isRecord(body)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  rejectBinaryFields(body, DISCORD_BINARY_FIELDS);
+
+  const guildId = readStringField(body, "guildId")?.trim() ?? "";
+  const channelId = readStringField(body, "channelId")?.trim() ?? "";
+  const action = readStringField(body, "action")?.trim() || "send_message";
+  if (guildId.length === 0 || channelId.length === 0) {
+    throw new BridgeError(400, "missing_target", "guildId and channelId are required");
+  }
+
+  await assertHostOwnsScope(env, "discord", guildId, identity.accountId, identity.nodeId);
+  await verifyDiscordChannelBelongsToGuild(env, botToken, channelId, guildId, runtime);
+
+  const encodedChannel = encodeURIComponent(channelId);
+  let targetUrl: string;
+  let method: "POST" | "PATCH" | "PUT" = "POST";
+  let upstreamBody: string | undefined;
+
+  if (action === "typing") {
+    targetUrl = `https://discord.com/api/v10/channels/${encodedChannel}/typing`;
+  } else if (action === "send_message") {
+    const content = readStringField(body, "content") ?? "";
+    const payload: Record<string, unknown> = {
+      content,
+      allowed_mentions: isRecord(body["allowedMentions"])
+        ? body["allowedMentions"]
+        : { parse: [] },
+    };
+    if (Array.isArray(body["components"])) {
+      payload["components"] = body["components"];
+    }
+    if (Array.isArray(body["embeds"])) {
+      payload["embeds"] = body["embeds"];
+    }
+    const replyTo = readStringField(body, "replyToMessageId")?.trim();
+    if (replyTo !== undefined && replyTo.length > 0) {
+      payload["message_reference"] = { message_id: replyTo };
+    }
+    targetUrl = `https://discord.com/api/v10/channels/${encodedChannel}/messages`;
+    upstreamBody = JSON.stringify(payload);
+  } else if (action === "edit_message") {
+    const messageId = readStringField(body, "messageId")?.trim() ?? "";
+    if (messageId.length === 0) {
+      throw new BridgeError(400, "missing_message_id", "messageId is required for edit_message");
+    }
+    const content = readStringField(body, "content") ?? "";
+    targetUrl = `https://discord.com/api/v10/channels/${encodedChannel}/messages/${encodeURIComponent(messageId)}`;
+    method = "PATCH";
+    upstreamBody = JSON.stringify({
+      content,
+      allowed_mentions: { parse: [] },
+      ...(Array.isArray(body["components"]) ? { components: body["components"] } : {}),
+    });
+  } else if (action === "add_reaction") {
+    const messageId = readStringField(body, "messageId")?.trim() ?? "";
+    const emoji = readStringField(body, "emoji")?.trim() ?? "";
+    if (messageId.length === 0 || emoji.length === 0) {
+      throw new BridgeError(400, "missing_reaction_params", "messageId and emoji are required");
+    }
+    targetUrl = `https://discord.com/api/v10/channels/${encodedChannel}/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}/@me`;
+    method = "PUT";
+  } else {
+    throw new BridgeError(400, "unsupported_action", `Unsupported Discord action '${action}'`);
+  }
+
+  const upstreamResp = await runtime.fetch(targetUrl, {
+    method,
+    headers: {
+      authorization: `Bot ${botToken}`,
+      ...(upstreamBody !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    ...(upstreamBody !== undefined ? { body: upstreamBody } : {}),
+  });
+
+  if (upstreamResp.status === 204) {
+    return jsonResponse({ ok: true });
+  }
+  const text = await upstreamResp.text();
+  let parsed: unknown = null;
+  try {
+    parsed = text.length > 0 ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  if (!upstreamResp.ok) {
+    return jsonResponse(
+      {
+        error: "discord_upstream_error",
+        upstreamStatus: upstreamResp.status,
+        detail: isRecord(parsed) ? readStringField(parsed, "message") ?? "Discord API error" : "Discord API error",
+      },
+      upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
+    );
+  }
+  const msgId = isRecord(parsed) ? readStringField(parsed, "id") : undefined;
+  return jsonResponse({
+    ok: true,
+    ...(msgId !== undefined ? { messageId: msgId } : {}),
+  });
+}
+
+export async function handleTelegramOutboundSend(
+  request: Request,
+  env: Env,
+  runtime: AuthRuntime,
+): Promise<Response> {
+  const identity = await authenticateHostRequest(request, env, runtime);
+  rejectBinaryContentType(request);
+
+  const botToken = env.TELEGRAM_BOT_TOKEN?.trim() ?? "";
+  if (botToken.length === 0) {
+    throw new BridgeError(503, "telegram_unconfigured", "TELEGRAM_BOT_TOKEN is not configured");
+  }
+
+  const body = await parseJsonBody<unknown>(request, MAX_OUTBOUND_JSON_BYTES);
+  if (!isRecord(body)) {
+    throw new BridgeError(400, "invalid_request", "Expected JSON object body");
+  }
+  rejectBinaryFields(body, TELEGRAM_BINARY_FIELDS);
+
+  const chatId =
+    typeof body["chatId"] === "number"
+      ? String(body["chatId"])
+      : readStringField(body, "chatId")?.trim() ?? "";
+  const method = readStringField(body, "method")?.trim() ?? "";
+  if (chatId.length === 0 || method.length === 0) {
+    throw new BridgeError(400, "missing_target", "chatId and method are required");
+  }
+
+  if (
+    method === "sendDocument" ||
+    method === "sendPhoto" ||
+    method === "sendAudio" ||
+    method === "sendVideo" ||
+    method === "sendVoice" ||
+    method === "sendMediaGroup" ||
+    method === "getFile"
+  ) {
+    throw new BridgeError(
+      422,
+      "unsupported_managed_outbound_attachment",
+      `Telegram method '${method}' is unsupported in Managed mode (0 B file egress)`,
+    );
+  }
+  if (!TELEGRAM_ALLOWED_METHODS.has(method)) {
+    throw new BridgeError(400, "unsupported_method", `Unsupported Telegram method '${method}'`);
+  }
+
+  await assertHostOwnsScope(env, "telegram", chatId, identity.accountId, identity.nodeId);
+
+  const payloadRaw = isRecord(body["payload"]) ? body["payload"] : {};
+  rejectBinaryFields(payloadRaw, TELEGRAM_BINARY_FIELDS);
+
+  const upstreamPayload: Record<string, unknown> = { ...payloadRaw };
+  if (method !== "answerCallbackQuery") {
+    // Pin chat_id to the verified owned binding so payload cannot redirect to another chat.
+    upstreamPayload["chat_id"] = chatId;
+  }
+
+  const upstreamResp = await runtime.fetch(
+    `https://api.telegram.org/bot${encodeURIComponent(botToken)}/${method}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(upstreamPayload),
+    },
+  );
+  const parsed: unknown = await upstreamResp.json().catch(() => null);
+  if (!upstreamResp.ok || !isRecord(parsed) || parsed["ok"] !== true) {
+    const desc = isRecord(parsed) ? readStringField(parsed, "description") ?? "Telegram API error" : "Telegram API error";
+    return jsonResponse(
+      {
+        error: "telegram_upstream_error",
+        upstreamStatus: upstreamResp.status,
+        detail: desc.replaceAll(botToken, "[REDACTED]"),
+      },
+      upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
+    );
+  }
+
+  const resultObj = isRecord(parsed["result"]) ? parsed["result"] : null;
+  const msgId =
+    resultObj !== null && typeof resultObj["message_id"] === "number"
+      ? String(resultObj["message_id"])
+      : undefined;
+  return jsonResponse({
+    ok: true,
+    ...(msgId !== undefined ? { messageId: msgId } : {}),
+  });
+}

@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 49] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 50] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -852,6 +852,17 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 49] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Cross-surface notification policy is person-only."),
+    },
+    SettingSchemaSpec {
+        key: "proactiveBot",
+        value_type: "object",
+        description: "Proactive bot activity harvesting, channel opt-ins, quiet hours folding, and morning briefing schedule.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some(
+            "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only.",
+        ),
     },
 ];
 

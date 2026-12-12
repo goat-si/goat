@@ -50,10 +50,9 @@ pub(super) async fn run(
                     tx.send(HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: added, failed: (!pending.is_empty()).then(|| pending.clone()) });
                 }
             }
-            _ = async { match resync.as_mut() { Some(t) => { t.tick().await; } None => std::future::pending::<()>().await } } => {
-                if watching_any {
-                    tx.send(HostFrame::WorkspaceChanged { sub_id: sub_id.clone(), directories: Vec::new(), overflow: Some(true) });
-                }
+            // Armed only while a folder is watched (Perf-R8): with none there is nothing to reread.
+            _ = async { match resync.as_mut() { Some(t) => { t.tick().await; } None => std::future::pending::<()>().await } }, if watching_any => {
+                tx.send(HostFrame::WorkspaceChanged { sub_id: sub_id.clone(), directories: Vec::new(), overflow: Some(true) });
             }
             changed = updates.changed() => {
                 if changed.is_err() {

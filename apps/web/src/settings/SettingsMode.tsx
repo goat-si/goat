@@ -1,4 +1,5 @@
 // Canonical 5-group · 15-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
+import type { ChannelPlatform } from "@goat2/contracts-rs";
 import type { UiState } from "../ui-state/uiState.ts";
 
 // Canonical 15 Settings pages (5 groups):
@@ -63,6 +64,11 @@ export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
 export type MemoryStorageTab = "memory" | "storage" | "archived";
 export type SecuritySystemTab = "secrets" | "os-permissions" | "developer" | "about";
 export type FleetSettingsTab = "table" | "routing" | "analysis";
+
+export function parseSettingsChannel(raw: string | null | undefined): ChannelPlatform | null {
+  if (raw === "slack" || raw === "discord" || raw === "telegram") return raw;
+  return null;
+}
 
 export type ResolvedSettingsRoute =
   | { readonly kind: "redirect-mode"; readonly patch: Partial<UiState> }
@@ -211,12 +217,30 @@ export function resolveSettingsRoute(
     return { kind: "settings", canonicalPath: SETTINGS_PROVIDERS_PATH, search, redirected: false };
   }
   if (path === SETTINGS_BOTS_CHANNELS_PATH || path === SETTINGS_GOAT_BOT_PATH || path === SETTINGS_CHANNELS_PATH) {
+    const channel = parseSettingsChannel(search.channel);
+    const nextSearch = channel ? { ...search, channel } : search;
     return {
       kind: "settings",
       canonicalPath: SETTINGS_BOTS_CHANNELS_PATH,
-      ...(path === SETTINGS_CHANNELS_PATH && !search.channel ? { anchor: "channels" } : {}),
-      search,
+      ...(path === SETTINGS_CHANNELS_PATH && !channel ? { anchor: "channels" } : {}),
+      search: nextSearch,
       redirected: path !== SETTINGS_BOTS_CHANNELS_PATH,
+    };
+  }
+  const channelDeepLink =
+    path === "/settings/slack" || path === "/settings/channels/slack"
+      ? "slack"
+      : path === "/settings/discord" || path === "/settings/channels/discord"
+        ? "discord"
+        : path === "/settings/telegram" || path === "/settings/channels/telegram"
+          ? "telegram"
+          : null;
+  if (channelDeepLink !== null) {
+    return {
+      kind: "settings",
+      canonicalPath: SETTINGS_BOTS_CHANNELS_PATH,
+      search: { ...search, channel: channelDeepLink },
+      redirected: true,
     };
   }
   if (path === SETTINGS_SKILLS_MCP_PATH || path === SETTINGS_INTEGRATIONS_PATH) {

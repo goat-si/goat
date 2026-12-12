@@ -1,0 +1,549 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "ChannelAttachmentCapability": {
+      "description": "Honest per-mode direct file transfer capabilities (0 B bridge egress invariant).",
+      "properties": {
+        "inboundDirect": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outboundDirect": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inboundDirect",
+        "outboundDirect"
+      ],
+      "type": "object"
+    },
+    "ChannelAuthMode": {
+      "description": "Identity authorization policy for inbound external channel messages.\n\nDefaults to [`ChannelAuthMode::Linked`] so unlinked external senders are denied unless an owner\nexplicitly opts into [`ChannelAuthMode::Workspace`].",
+      "enum": [
+        "linked",
+        "workspace"
+      ],
+      "type": "string"
+    },
+    "ChannelBotBinding": {
+      "description": "Maps an external scope (channel ID, guild ID, or chat ID) to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scopeId",
+        "botId"
+      ],
+      "type": "object"
+    },
+    "ChannelConnectionConfig": {
+      "description": "Non-secret configuration and status snapshot for a multi-platform bot channel connection.\n\nWrite-only credentials never appear in this struct; only boolean presence flags are exposed.",
+      "properties": {
+        "allowedScopeIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attachmentCapability": {
+          "$ref": "#/$defs/ChannelAttachmentCapability",
+          "default": {
+            "inboundDirect": false,
+            "outboundDirect": false
+          }
+        },
+        "authMode": {
+          "$ref": "#/$defs/ChannelAuthMode",
+          "default": "linked"
+        },
+        "botBindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChannelBotBinding"
+          },
+          "type": "array"
+        },
+        "botHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channelScope": {
+          "$ref": "#/$defs/ChannelScope",
+          "default": "all"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "externalScopeId": {
+          "description": "Provider-verified scope identifier (`team_id` for Slack, `guild_id` for Discord, `chat_id` for Telegram).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasAppToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasBotToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasPublicKey": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasSigningSecret": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasUserToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "lastError": {
+          "description": "Redacted error summary; never contains raw credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/ChannelConnectionMode",
+          "default": "byob"
+        },
+        "platform": {
+          "$ref": "#/$defs/ChannelPlatform"
+        },
+        "remoteRevokeWarning": {
+          "description": "Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ChannelConnectionStatus",
+          "default": "disabled"
+        },
+        "unlinkedRuntimeModeCeiling": {
+          "$ref": "#/$defs/RuntimeMode",
+          "default": "approval-required"
+        }
+      },
+      "required": [
+        "connectionId",
+        "platform",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ChannelConnectionMode": {
+      "description": "How a bot channel connection authenticates with its upstream platform.",
+      "oneOf": [
+        {
+          "const": "oauthManaged",
+          "description": "1-click GOAT-managed OAuth / Deep-Link onboarding via the zero-egress bridge.",
+          "type": "string"
+        },
+        {
+          "const": "byob",
+          "description": "Bring-your-own-bot credentials stored locally on the host.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChannelConnectionStatus": {
+      "description": "Runtime lifecycle status of a multi-platform bot channel connection.",
+      "enum": [
+        "disabled",
+        "connecting",
+        "connected",
+        "reconnecting",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ChannelLinkCodeView": {
+      "description": "One-time verification code for linking an external channel user to a GOAT account.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "deepLinkUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "ChannelLinkedUserView": {
+      "description": "An external channel user linked to a GOAT account.",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalScopeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalUserId": {
+          "type": "string"
+        },
+        "goatAccountId": {
+          "type": "string"
+        },
+        "linkedAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "externalUserId",
+        "goatAccountId",
+        "linkedAt"
+      ],
+      "type": "object"
+    },
+    "ChannelOAuthStartResult": {
+      "description": "Answer to `start_oauth`: browser/deep-link URL plus transaction state and expiry.",
+      "properties": {
+        "authorizeUrl": {
+          "type": "string"
+        },
+        "deepLinkBotHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manualHandoffSupported": {
+          "default": false,
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorizeUrl",
+        "state",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "ChannelPingView": {
+      "description": "Result of a `test_ping` op. Never carries credentials.",
+      "properties": {
+        "botHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalScopeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latencyMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ChannelConnectionStatus"
+        }
+      },
+      "required": [
+        "ok",
+        "ready",
+        "status",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ChannelPlatform": {
+      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "enum": [
+        "slack",
+        "discord",
+        "telegram"
+      ],
+      "type": "string"
+    },
+    "ChannelScope": {
+      "description": "Which channels/guilds/chats a connection accepts inbound messages from.",
+      "enum": [
+        "all",
+        "listed"
+      ],
+      "type": "string"
+    },
+    "ChannelScopeOption": {
+      "description": "One selectable external scope (Slack channel, Discord guild/channel, or Telegram chat/topic).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "isMember": {
+          "default": false,
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Unified bot channel result returned in `CommandValue.bot_channel`.",
+  "oneOf": [
+    {
+      "properties": {
+        "connections": {
+          "items": {
+            "$ref": "#/$defs/ChannelConnectionConfig"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "const": "connections",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "connections"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/ChannelConnectionConfig"
+        },
+        "kind": {
+          "const": "connection",
+          "type": "string"
+        },
+        "linkedUsers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChannelLinkedUserView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "connection"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "oauth_start",
+          "type": "string"
+        },
+        "oauthStart": {
+          "$ref": "#/$defs/ChannelOAuthStartResult"
+        }
+      },
+      "required": [
+        "kind",
+        "oauthStart"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "connection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelConnectionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "const": "ping",
+          "type": "string"
+        },
+        "ping": {
+          "$ref": "#/$defs/ChannelPingView"
+        }
+      },
+      "required": [
+        "kind",
+        "ping"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "link_code",
+          "type": "string"
+        },
+        "linkCode": {
+          "$ref": "#/$defs/ChannelLinkCodeView"
+        }
+      },
+      "required": [
+        "kind",
+        "linkCode"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "scopes",
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/ChannelScopeOption"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "scopes"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "removed",
+          "type": "string"
+        },
+        "remoteRevokeWarning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "connectionId"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "BotChannelResult"
+}

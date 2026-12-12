@@ -20,6 +20,7 @@ fn admission_takes_only_what_is_newer_than_every_fence_seen_here() {
         memory_omitted: false,
         memory_rev: None,
         memory_base: None,
+        proactive_claims: None,
     };
     let empty = ReplicaFile::default();
     assert_eq!(admit(&empty, None, &replica(3, 1)), Ok(Admit::Apply));
@@ -732,6 +733,93 @@ async fn failback_keeps_main_notes_the_stand_in_never_got_and_waits_for_them() {
     ] {
         assert!(notes_now.contains(line), "{line} in {notes_now}");
     }
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn proactive_claim_quorum_rejects_refusals_and_oversized_claims_and_replicates_on_ack() {
+    use crate::bot::proactive::checkpoint::{
+        ProactiveClaimLog, claim_file_path, read_claim_log, write_claim_log_atomic,
+    };
+
+    let shared = pool_record();
+    let a = main_with_history(&shared).await;
+    let b = desk("m-b", &shared).await;
+    let now = now_ms() as i64;
+
+    // Seed a valid claim on primary A.
+    let mut log_a = ProactiveClaimLog {
+        version: 1,
+        updated_at_ms: now,
+        ..Default::default()
+    };
+    log_a
+        .claimed_firings
+        .insert("morning:goat:2026-12-12:08:30".into(), now);
+    log_a
+        .claimed_causes
+        .insert("gh_pr:org/repo#99:cafebabe".into(), now);
+    write_claim_log_atomic(&claim_file_path(a.dir.path(), "goat"), &log_a).expect("write A");
+
+    // 1. A peer refusing the replica (or answering TooOld) MUST NOT satisfy quorum!
+    struct RefusingLink;
+    impl ReplicaLink for RefusingLink {
+        async fn targets(&self, _me: &str) -> Vec<String> {
+            vec!["m-b".to_owned()]
+        }
+        async fn push(
+            &self,
+            _machine: &str,
+            _replica: &PoolReplica,
+        ) -> Result<PoolReplicaAck, PushError> {
+            Err(PushError::Refused {
+                reason: "pool_off".into(),
+                message: "refused".into(),
+                retryable: false,
+            })
+        }
+    }
+    let refused_err = replicate_proactive_claims_quorum(&a.host, &RefusingLink)
+        .await
+        .expect_err("refusal must never count toward quorum");
+    assert!(
+        refused_err.contains("pool_claim_quorum_failed"),
+        "got: {refused_err}"
+    );
+
+    // 2. Real two-host delivery over Wire: A pushes PoolReplica with proactive_claims -> B absorbs!
+    let to_b = Wire {
+        from: "m-a",
+        to: vec![&b],
+    };
+    replicate_proactive_claims_quorum(&a.host, &to_b)
+        .await
+        .expect("quorum ack on live Wire");
+    assert!(
+        kept(&b).proactive_claims.is_some(),
+        "replicated PoolReplica must carry proactive_claims"
+    );
+    let log_b = read_claim_log(&claim_file_path(b.dir.path(), "goat")).expect("read B");
+    assert!(log_b.is_firing_claimed("morning:goat:2026-12-12:08:30", now + 1000));
+    assert!(log_b.is_cause_claimed("gh_pr:org/repo#99:cafebabe", now + 1000));
+
+    // 3. Oversized claim ledger (>128 KiB) MUST fail closed instead of silently publishing None!
+    for i in 0..4_000 {
+        log_a.claimed_causes.insert(
+            format!("oversized_cause_key_{i:06}_padding_padding_padding"),
+            now,
+        );
+    }
+    write_claim_log_atomic(&claim_file_path(a.dir.path(), "goat"), &log_a).expect("write huge A");
+    let oversize_err = replicate_proactive_claims_quorum(&a.host, &to_b)
+        .await
+        .expect_err("oversized claim ledger must fail closed");
+    assert!(
+        oversize_err.contains("pool_claim_serialization_failed"),
+        "got: {oversize_err}"
+    );
+
     a.host.shutdown().await;
     b.host.shutdown().await;
 }

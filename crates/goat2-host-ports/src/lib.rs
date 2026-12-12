@@ -21,6 +21,7 @@ pub mod push;
 pub mod remote_phone;
 pub mod remote_symmetry;
 pub mod scheduled_tasks;
+pub(crate) mod sync;
 pub mod terminal;
 pub mod thread_rules;
 pub mod unshipped;

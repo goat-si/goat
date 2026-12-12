@@ -46,6 +46,7 @@ import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-clean
 import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
 import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
 import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace";
+import { attachMobileProactiveSocket } from "../features/goat-bot/proactiveClient";
 
 export interface MobilePenSocketTarget {
   readonly nodeId: string;
@@ -94,7 +95,7 @@ export function createMobilePenSocket(
       if (key === null) throw new Error("Phone Pen identity is unavailable");
       return key;
     });
-  return new PenSocket({
+  const socket = new PenSocket({
     nodeId: target.nodeId,
     noisePub: target.noisePub,
     relays: [...target.relays],
@@ -109,6 +110,8 @@ export function createMobilePenSocket(
       ? { onNotListed: () => void revocation.refused(target.environmentId, target.phoneKeyRef) }
       : {}),
   });
+  attachMobileProactiveSocket(socket, target.environmentId, target.nodeId);
+  return socket;
 }
 
 /** What the platform hands the connection runtime for a Pen socket open (the replacement and upgrade dials included). */

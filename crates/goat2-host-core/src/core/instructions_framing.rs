@@ -26,6 +26,10 @@ pub struct MessageSender<'a> {
     pub scheduled_task_id: Option<&'a str>,
     /// Slack `(team_id, channel_id, user_id)` metadata when a message arrived from Slack.
     pub slack_source: Option<(&'a str, &'a str, &'a str)>,
+    /// Discord `(guild_id, channel_id, user_id)` metadata when a message arrived from Discord.
+    pub discord_source: Option<(Option<&'a str>, &'a str, &'a str)>,
+    /// Telegram `(chat_id, user_id)` metadata when a message arrived from Telegram.
+    pub telegram_source: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> MessageSender<'a> {
@@ -39,6 +43,21 @@ impl<'a> MessageSender<'a> {
             } => Some((team_id.as_str(), channel_id.as_str(), user_id.as_str())),
             _ => None,
         };
+        let discord_source = match &input.source {
+            InputSource::Discord {
+                guild_id,
+                channel_id,
+                user_id,
+                ..
+            } => Some((guild_id.as_deref(), channel_id.as_str(), user_id.as_str())),
+            _ => None,
+        };
+        let telegram_source = match &input.source {
+            InputSource::Telegram {
+                chat_id, user_id, ..
+            } => Some((chat_id.as_str(), user_id.as_str())),
+            _ => None,
+        };
         Self {
             raw_text: &input.text,
             created_by: input.created_by.as_ref(),
@@ -47,6 +66,8 @@ impl<'a> MessageSender<'a> {
             remote_environment_id: None,
             scheduled_task_id: None,
             slack_source,
+            discord_source,
+            telegram_source,
         }
     }
 }
@@ -97,6 +118,26 @@ pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> Strin
             frame_literal(user_id),
             frame_literal(channel_id),
             frame_literal(team_id),
+        ))
+    } else if let Some((guild_id, channel_id, user_id)) = sender.discord_source {
+        Some(match guild_id {
+            Some(guild_id) => format!(
+                "[GOAT: this message came from Discord user {} in channel {} (guild {}), not from the user typing in this app.]",
+                frame_literal(user_id),
+                frame_literal(channel_id),
+                frame_literal(guild_id),
+            ),
+            None => format!(
+                "[GOAT: this message came from Discord user {} in channel {} (DM), not from the user typing in this app.]",
+                frame_literal(user_id),
+                frame_literal(channel_id),
+            ),
+        })
+    } else if let Some((chat_id, user_id)) = sender.telegram_source {
+        Some(format!(
+            "[GOAT: this message came from Telegram user {} in chat {}, not from the user typing in this app.]",
+            frame_literal(user_id),
+            frame_literal(chat_id),
         ))
     } else {
         None

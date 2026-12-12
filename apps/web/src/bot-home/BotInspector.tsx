@@ -27,10 +27,11 @@ import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
 import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
 import { HostPoolPrimaryCard } from "./PoolPrimaryCard.tsx";
+import { ProactiveInspectorSection } from "./ProactiveInspectorSection.tsx";
 import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
-import { useSlackHubState } from "./connectStatus.ts";
+import { useChannelsHubState, useSlackHubState } from "./connectStatus.ts";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { BotFacePicker } from "./BotFacePicker.tsx";
@@ -203,6 +204,7 @@ export function BotInspector({
   const work = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
   const parent = useThread(bot.threadId && remoteMachine ? threadKey(bot.threadId, remoteMachine) : bot.threadId);
   const slack = useSlackHubState();
+  const channels = useChannelsHubState();
   const [routineCount, setRoutineCount] = useState<number | null>(null);
   // Suggested reads this bot's routine count only; another bot starts unknown until its own list answers.
   const [countedBot, setCountedBot] = useState(bot.threadId);
@@ -220,7 +222,7 @@ export function BotInspector({
   const activity = splitBotActivity(workers);
   const counts = botActivityCounts(workers, ledgerOn ? work : undefined);
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
-  const suggested = suggestions({ slack, routineCount, hidden: hiddenSuggestions });
+  const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
     "connect-slack": onOpenChannels,
     "create-routine": onOpenRoutines,
@@ -415,6 +417,7 @@ export function BotInspector({
               {!remoteMachine ? (
                 <HostBotOverviewRoutines botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
               ) : null}
+              {bot.role === "main" && !remoteMachine ? <ProactiveInspectorSection /> : null}
               <div data-inspector-section="computers" style={{ display: "flex", flexDirection: "column" }}>
                 <HostBotOverviewComputers onManageMachines={onOpenMachines} />
               </div>
