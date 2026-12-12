@@ -339,13 +339,13 @@ fn an_expiration_in_the_background_closes_at_once() {
 }
 
 #[test]
-fn close_quiesces_and_refuses_later_work() {
+fn shutdown_quiesces_and_refuses_later_work() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (cache, _) = cache_in(dir.path());
     cache
         .write(1, CacheWriteClass::Optional, baseline("t", 1, "a"))
         .expect("open");
-    let report = cache.close();
+    let report = cache.shutdown();
     assert_eq!(report.outcome, CacheQuiesceOutcome::Closed);
     assert_eq!(report.open_connections_after, 0);
     assert_eq!(cache.phase(), CachePhase::Closed);
@@ -353,7 +353,7 @@ fn close_quiesces_and_refuses_later_work() {
         cache.write(1, CacheWriteClass::Essential, baseline("t", 2, "b")),
         Err(ConversationCacheError::Closed)
     );
-    assert_eq!(cache.close().outcome, CacheQuiesceOutcome::NothingOpen);
+    assert_eq!(cache.shutdown().outcome, CacheQuiesceOutcome::NothingOpen);
     assert_eq!(
         cache.will_enter_foreground().outcome,
         CacheLifecycleOutcome::NoChange

@@ -35,7 +35,7 @@ public final class GoatConversationCacheModule: Module {
       self.queue.async {
         guard let host = self.host else { return }
         NativeSuspension.shared.unregister(host)
-        _ = host.cache.close()
+        _ = host.cache.shutdown()
         self.host = nil
       }
     }
@@ -92,4 +92,3 @@ public final class GoatConversationCacheModule: Module {
     }.runOnQueue(queue)
   }
 }
-

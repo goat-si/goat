@@ -122,7 +122,7 @@ pub enum CachePhase {
     Resuming,
     /// A connection failed to close; nothing is admitted for the life of this cache.
     Faulted,
-    /// `close()` ran: nothing is admitted again.
+    /// `shutdown()` ran: nothing is admitted again.
     Closed,
 }
 
@@ -798,11 +798,11 @@ impl ConversationCache {
     pub fn write(
         &self,
         generation: u64,
-        class: CacheWriteClass,
+        kind: CacheWriteClass,
         op: CacheWriteOp,
     ) -> Result<CacheWriteReceipt, ConversationCacheError> {
-        let cache = self.cache_for(generation, class == CacheWriteClass::Essential)?;
-        let receipt = cache.write(generation, class.into(), op.into())?;
+        let cache = self.cache_for(generation, kind == CacheWriteClass::Essential)?;
+        let receipt = cache.write(generation, kind.into(), op.into())?;
         Ok(CacheWriteReceipt {
             generation: receipt.generation,
             tx_micros: receipt.tx_micros,
@@ -813,12 +813,12 @@ impl ConversationCache {
     pub fn write_batch(
         &self,
         generation: u64,
-        class: CacheWriteClass,
+        kind: CacheWriteClass,
         ops: Vec<CacheWriteOp>,
     ) -> Result<CacheWriteReceipt, ConversationCacheError> {
-        let cache = self.cache_for(generation, class == CacheWriteClass::Essential)?;
+        let cache = self.cache_for(generation, kind == CacheWriteClass::Essential)?;
         let batch = CacheWrite::Batch(ops.into_iter().map(CacheWrite::from).collect());
-        let receipt = cache.write(generation, class.into(), batch)?;
+        let receipt = cache.write(generation, kind.into(), batch)?;
         Ok(CacheWriteReceipt {
             generation: receipt.generation,
             tx_micros: receipt.tx_micros,
@@ -829,21 +829,21 @@ impl ConversationCache {
     pub fn load_scope(
         &self,
         generation: u64,
-        class: CacheReadClass,
+        kind: CacheReadClass,
         scope: String,
     ) -> Result<Option<CachedScope>, ConversationCacheError> {
-        let cache = self.cache_for(generation, class == CacheReadClass::Required)?;
-        let stamped = cache.load_scope(generation, class.into(), &scope)?;
+        let cache = self.cache_for(generation, kind == CacheReadClass::Required)?;
+        let stamped = cache.load_scope(generation, kind.into(), &scope)?;
         Ok(stamped.value.map(CachedScope::from))
     }
 
     pub fn list_scopes(
         &self,
         generation: u64,
-        class: CacheReadClass,
+        kind: CacheReadClass,
     ) -> Result<Vec<String>, ConversationCacheError> {
-        let cache = self.cache_for(generation, class == CacheReadClass::Required)?;
-        Ok(cache.list_scopes(generation, class.into())?.value)
+        let cache = self.cache_for(generation, kind == CacheReadClass::Required)?;
+        Ok(cache.list_scopes(generation, kind.into())?.value)
     }
 
     /// Every scope whose cursor is not its baseline plus contiguous deltas. Empty when consistent.
@@ -945,7 +945,7 @@ impl ConversationCache {
     }
 
     /// Closes every connection now (deadline 0) and refuses all later work.
-    pub fn close(&self) -> CacheQuiesceReport {
+    pub fn shutdown(&self) -> CacheQuiesceReport {
         let (cache, generation) = {
             let mut state = lock(&self.state);
             if state.closed {

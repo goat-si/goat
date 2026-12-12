@@ -708,7 +708,7 @@ fn fifty_suspension_cycles_hold_no_lock_and_lose_no_acknowledged_write() {
     h.park_workers(0);
     check_acknowledged(&h, CYCLES);
     h.unpark_workers();
-    let closed = cache.close();
+    let closed = cache.shutdown();
     assert_quiescent(&closed, CYCLES, "close");
     assert_eq!(cache.phase(), CachePhase::Closed);
     assert_eq!(open_descriptors_under(dir.path()), Vec::<PathBuf>::new());

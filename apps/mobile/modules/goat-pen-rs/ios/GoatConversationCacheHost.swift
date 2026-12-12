@@ -100,7 +100,7 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
   /// The scope's baseline (seq and UTF-8 text), or nil when not stored. Throws a lifecycle refusal too: a load that
   /// cannot run now is a miss to the caller.
   public func loadBaseline(scope: String) throws -> (seq: UInt64, payload: String)? {
-    guard let snap = try cache.loadScope(generation: cache.generation(), class: .required, scope: scope) else {
+    guard let snap = try cache.loadScope(generation: cache.generation(), kind: .required, scope: scope) else {
       return nil
     }
     return (snap.cursorSeq, String(decoding: snap.baseline, as: UTF8.self))
@@ -111,7 +111,7 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
     do {
       _ = try cache.write(
         generation: cache.generation(),
-        class: essential ? .essential : .optional,
+        kind: essential ? .essential : .optional,
         op: .replaceBaseline(scope: scope, seq: seq, payload: Data(payload.utf8))
       )
       return .saved
@@ -127,13 +127,13 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
     while start < scopes.count {
       let end = min(start + 512, scopes.count)
       let ops = scopes[start..<end].map { CacheWriteOp.removeScope(scope: $0) }
-      _ = try cache.writeBatch(generation: cache.generation(), class: .essential, ops: ops)
+      _ = try cache.writeBatch(generation: cache.generation(), kind: .essential, ops: ops)
       start = end
     }
   }
 
   public func scopes() throws -> [String] {
-    try cache.listScopes(generation: cache.generation(), class: .required)
+    try cache.listScopes(generation: cache.generation(), kind: .required)
   }
 
   /// Removes every stored scope.
@@ -155,4 +155,3 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
     ]
   }
 }
-

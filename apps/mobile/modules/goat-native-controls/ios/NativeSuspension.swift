@@ -242,4 +242,3 @@ public final class NativeSuspension: @unchecked Sendable {
     endQueue.async { open.runner.end(open.id) }
   }
 }
-

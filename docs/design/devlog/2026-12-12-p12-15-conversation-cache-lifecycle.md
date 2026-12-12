@@ -43,7 +43,7 @@ changes: no participant registers, no Rust SQLite file is created or opened, the
   (`Suspended`, no file created). Opening during a resign pauses it at once. Work methods take the generation the work
   began under (`generation()` when the native queue accepted it): `replace_baseline`, `append_deltas`, `remove_scope`,
   `write_batch`, `load_scope`, `list_scopes`, `verify_consistency`. Health: `phase`, `stats` (open connections,
-  transactions, close failures, opened), `open_connection_count`, `active_transaction_count`. `close()` quiesces with
+  transactions, close failures, opened), `open_connection_count`, `active_transaction_count`. `shutdown()` quiesces with
   deadline 0 and refuses later work.
 - `did_enter_background` = `quiesce_and_close(g, drain_budget_ms)` (default **20 ms**: admitted writes are bounded by the
   crate to p99 <= 20 ms; queued ones are cancelled at the deadline). `background_time_expiring` = `quiesce_and_close(g, 0)`
@@ -124,4 +124,3 @@ This devlog, crate README hook table (who calls what now), goat-pen-rs README, `
 - The bundled SQLite in `libsqlite3-sys` exports unprefixed `sqlite3_*` symbols; the app also links SQLite through
   expo-sqlite. The linking slice must check the final link for duplicate or mixed SQLite symbols.
 - Until goat-pen-rs is linked, `"on"` finds no native module and keeps the KV path; the Settings switch does not render.
-

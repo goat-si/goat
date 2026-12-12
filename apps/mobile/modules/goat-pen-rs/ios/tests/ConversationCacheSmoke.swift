@@ -173,9 +173,8 @@ extension SmokeMain {
     expect(try late.scopes().isEmpty, "clear removes every scope")
 
     expect(suspension.unregister(host), "the host unregisters")
-    expect(host.cache.close().openConnectionsAfter == 0, "close leaves no connection")
-    expect(late.cache.close().openConnectionsAfter == 0, "close leaves no connection (late)")
+    expect(host.cache.shutdown().openConnectionsAfter == 0, "close leaves no connection")
+    expect(late.cache.shutdown().openConnectionsAfter == 0, "close leaves no connection (late)")
     print("smoke: conversation cache ok (50 cycles)")
   }
 }
-
