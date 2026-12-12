@@ -6,8 +6,10 @@ vi.mock("react-native", () => ({
 
 import { createMemoryKvBackend } from "../persistence/hot-shell-store";
 import {
+  clearPart12Overrides,
   killPart12Flags,
   loadPart12Launch,
+  part12FlagValues,
   readPart12Record,
   restorePart12Flags,
   setPart12FlagOverride,
@@ -161,5 +163,34 @@ describe("Part 12 flags", () => {
     failWrites = true;
     expect(() => launch.heal()).not.toThrow();
     expect(readPart12Record(kv).pendingLaunches).toBe(1);
+  });
+
+  it("names each flag's safe and experimental value", () => {
+    expect(part12FlagValues("mobile.feedThread")).toEqual(["rn", "native"]);
+    expect(part12FlagValues("mobile.conversationCache")).toEqual(["off", "on"]);
+    for (const [name, safe] of Object.entries(SAFE)) {
+      expect(part12FlagValues(name as keyof typeof SAFE)[0]).toBe(safe);
+    }
+  });
+
+  it("reset (Settings -> Labs) clears every override, a crash-loop kill and the pending streak, and keeps tracing", () => {
+    const kv = createMemoryKvBackend();
+    setPart12FlagOverride("mobile.feedThread", "native", kv);
+    setPart12FlagOverride("mobile.feedBot", "native", kv);
+    setPart12TraceAtLaunch(true, kv);
+    // Two launches that never proved healthy: the third writes the crash-loop kill.
+    loadPart12Launch(kv, guard().value);
+    loadPart12Launch(kv, guard().value);
+    expect(loadPart12Launch(kv, guard().value).source).toBe("crash-loop");
+    expect(readPart12Record(kv).killed).toBe("crash-loop");
+
+    clearPart12Overrides(kv);
+    expect(readPart12Record(kv)).toEqual({ overrides: {}, killed: null, pendingLaunches: 0, trace: true });
+    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: SAFE, source: "defaults", trace: true });
+
+    // A manual kill is lifted too, and an empty record stays empty.
+    killPart12Flags(kv);
+    clearPart12Overrides(kv);
+    expect(readPart12Record(kv).killed).toBeNull();
   });
 });

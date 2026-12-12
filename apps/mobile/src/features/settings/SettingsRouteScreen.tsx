@@ -377,7 +377,10 @@ function useSettingsIndexSections(
       : []),
     {
       title: gt("App"),
-      rows: [page("SettingsAbout", "info.circle", gt("About GOAT 2"))],
+      rows: [
+        page("SettingsLabs", "bolt.circle", gt("Labs")),
+        page("SettingsAbout", "info.circle", gt("About GOAT 2")),
+      ],
     },
   ];
 }

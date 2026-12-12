@@ -1,6 +1,7 @@
 // GOAT v1 apps/desktop/src/preview/previewNavigation.ts:1-48 @ 916b5ccc1b2, adapted: beforeNavigation is a Promise
 // (Effect.timeoutOption(1_000) became a 1 s timer race); names, probe and nav-status rules unchanged.
 import type { PreviewNavStatus } from "./TabLife.ts";
+import { stripPreviewUrlUserinfo } from "./previewUrl.ts";
 
 const PROBE_TIMEOUT_MS = 1_000;
 
@@ -51,7 +52,7 @@ export const needsNavigationProbe = (operation: string) =>
   operation === "hardReload";
 
 export const computeNavStatus = (wc: Electron.WebContents): PreviewNavStatus => {
-  const url = wc.getURL();
+  const url = stripPreviewUrlUserinfo(wc.getURL());
   const title = wc.getTitle();
   if (url === "" || url === "about:blank") return { kind: "Idle" };
   // isLoading() includes late iframes whose completion may never clear the tab's loading bar.
