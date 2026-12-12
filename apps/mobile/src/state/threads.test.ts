@@ -336,6 +336,8 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
   );
   const registry = registryModule.appAtomRegistry;
   yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+  // Finalizers run last-added first: release held conversations while the registry still exists.
+  yield* Effect.addFinalizer(() => Effect.sync(() => threads.cancelPreparedConversations()));
   const stateAtom = threads.environmentThreadDetails.stateAtom({ environmentId, threadId });
   const observe = (predicate: (state: EnvironmentThreadState) => boolean) =>
     AtomRegistry.toStream(registry, stateAtom).pipe(
@@ -449,6 +451,78 @@ describe("startOpeningEnvironmentThread", () => {
         expect(Option.getOrThrow(loaded.data).thread.id).toBe(threadId);
         expect(hydrating(loaded)).toBe(false);
       }),
+  );
+  it.effect("loads a GOAT Bot conversation through the same lease and holds at most two", () =>
+    Effect.gen(function* () {
+      const h = yield* setup();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }),
+      );
+      h.availableThreads.add(threadId);
+      // Prewarming the bot's chat loads it without anything else subscribing.
+      const lease = h.threads.prepareConversation({
+        destination: "bot",
+        environmentId,
+        chatThreadId: threadId,
+      });
+      expect(lease?.held).toBe(true);
+      const state = yield* h.observe((value) => value.status === "live");
+      expect(Option.getOrThrow(state.data).thread.id).toBe(threadId);
+      // A tap on the thread itself shares the bot's lease.
+      h.threads.startOpeningEnvironmentThread(environmentId, threadId);
+      expect(h.threads.preparedConversations()).toEqual([lease]);
+      const older = h.threads.nextConversationGeneration();
+      h.threads.startOpeningEnvironmentThread(environmentId, ThreadId.make("thread-b"));
+      h.threads.startOpeningEnvironmentThread(environmentId, ThreadId.make("thread-c"));
+      expect(h.threads.preparedConversations().map((held) => held.target.threadId)).toEqual([
+        "thread-b",
+        "thread-c",
+      ]);
+      expect(lease?.held).toBe(false);
+      // A target that resolved after newer taps prepares nothing.
+      expect(
+        h.threads.prepareConversation({
+          destination: "thread",
+          environmentId,
+          threadId,
+          generation: older,
+        }),
+      ).toBeNull();
+      vi.advanceTimersByTime(10_000);
+      expect(h.threads.preparedConversations()).toEqual([]);
+    }),
+  );
+
+  it.effect("prepares a named member's own conversation and never the main bot's for an unknown one", () =>
+    Effect.gen(function* () {
+      const h = yield* setup();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }),
+      );
+      h.availableThreads.add(threadId);
+      const mainThread = ThreadId.make("main-bot-thread");
+      const reads = {
+        mainBotRef: () => ({ environmentId, threadId: mainThread }) as never,
+        homeEnvironmentId: () => environmentId,
+        membersSupported: () => true,
+        keptBots: () =>
+          [{ botId: "researcher", role: "member", environmentId, sessionThreadId: threadId }] as never,
+      };
+      expect(h.threads.prepareGoatBotConversation({ botId: "ghost" }, reads)).toBeNull();
+      expect(h.threads.preparedConversations()).toEqual([]);
+      const lease = h.threads.prepareGoatBotConversation({ botId: "researcher" }, reads);
+      expect(lease?.target).toEqual({ environmentId, threadId });
+      const state = yield* h.observe((value) => value.status === "live");
+      expect(Option.getOrThrow(state.data).thread.id).toBe(threadId);
+    }),
   );
 });
 

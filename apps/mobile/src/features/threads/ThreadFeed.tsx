@@ -2,6 +2,7 @@ import { useSetupDetails } from "./use-setup-details";
 import { ThreadStatusLine } from "./thread-status-line";
 import { createPendingTurnAppender } from "./pending-turn-feed";
 import { feedHasLanded, feedHeaderHidden, resolveThreadFeedItemType } from "./thread-feed-landing";
+import { watchFeedSettle } from "./thread-feed-steady-reveal";
 import { useThreadFeedHistoryAndEndPin } from "./useThreadFeedHistoryAndEndPin";
 import { initialFeedViewportWidth } from "./thread-feed-initial-width";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
@@ -324,9 +325,11 @@ export const ThreadFeed = memo(function ThreadFeed({
   // the committed list holds the target row with end maintenance off.
   const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
   const [landedListKey, setLandedListKey] = useState<string | null>(null);
-  const landingFallback = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(
-    null,
-  );
+  const landingFallback = useRef<{
+    key: string;
+    timer: ReturnType<typeof setTimeout>;
+    stopSettle: (() => void) | null;
+  } | null>(null);
   const { jumpToMessageId } = props;
   const jumpReady = !!jumpToMessageId && loadedListKey === `${feedThreadKey}:filled`;
   const [appendPendingTurn] = useState(createPendingTurnAppender);
@@ -384,6 +387,15 @@ export const ThreadFeed = memo(function ThreadFeed({
   // current overlay height before the scroll integration's next reaction;
   // on Android the declarative contentInset floor covers this same window.
   const listMountKey = `${feedThreadKey}:${presentedFeed.some((entry) => entry.type !== "thinking") ? "filled" : "empty"}`;
+  // The list whose rows were already on the phone (cached or prepared) when this feed first
+  // rendered. A list that filled in while shown, or emptied and filled again, is an uncached load
+  // and keeps the timed fallbacks.
+  const [residentListKey, setResidentListKey] = useState(() =>
+    listMountKey.endsWith(":filled") ? listMountKey : null,
+  );
+  if (residentListKey !== null && residentListKey !== listMountKey) setResidentListKey(null);
+  // The last offset the native scroll view reported for the mounted list.
+  const nativeScrollRef = useRef<{ key: string; offset: number } | null>(null);
   const {
     loadedListKeyRef,
     listHeaderSizeRef,
@@ -401,6 +413,12 @@ export const ThreadFeed = memo(function ThreadFeed({
     anchorTopInset,
   });
   const settling = feedHeaderHidden(presentedFeed.length > 0, landedListKey === listMountKey);
+  const clearLandingFallback = () => {
+    if (landingFallback.current === null) return;
+    clearTimeout(landingFallback.current.timer);
+    landingFallback.current.stopSettle?.();
+    landingFallback.current = null;
+  };
   // oxlint-disable-next-line goat/react-effect-budget -- A remounted list must cancel its pending reveal fallback and bound how long a large feed stays hidden waiting for onLoad.
   useEffect(() => {
     const mountRevealTimer = listMountKey.endsWith(":filled")
@@ -408,10 +426,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       : null;
     return () => {
       if (mountRevealTimer !== null) clearTimeout(mountRevealTimer);
-      if (landingFallback.current?.key === listMountKey) {
-        clearTimeout(landingFallback.current.timer);
-        landingFallback.current = null;
-      }
+      if (landingFallback.current?.key === listMountKey) clearLandingFallback();
     };
   }, [listMountKey]);
   const { contentInsetEndAdjustment } = props;
@@ -437,8 +452,7 @@ export const ThreadFeed = memo(function ThreadFeed({
       })
     ) {
       setLandedListKey(listMountKey);
-      if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
-      landingFallback.current = null;
+      clearLandingFallback();
     }
   };
   const historyAndEndPin = useThreadFeedHistoryAndEndPin({
@@ -848,10 +862,34 @@ export const ThreadFeed = memo(function ThreadFeed({
             onLoad={() => {
               loadedListKeyRef.current = listMountKey;
               setLoadedListKey(listMountKey);
-              if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
+              clearLandingFallback();
+              const revealKey = listMountKey;
+              const reveal = () => {
+                clearLandingFallback();
+                setLandedListKey(revealKey);
+              };
               landingFallback.current = {
-                key: listMountKey,
-                timer: setTimeout(() => setLandedListKey(listMountKey), 500),
+                key: revealKey,
+                timer: setTimeout(reveal, 500),
+                // Rows that were already here show once the list holds still, not after 500 ms.
+                stopSettle:
+                  residentListKey === revealKey
+                    ? watchFeedSettle({
+                        onFrame: () => reportLanding(true),
+                        read: () => {
+                          const state = listRef.current?.getState();
+                          if (!state) return null;
+                          const native = nativeScrollRef.current;
+                          return {
+                            contentLength: state.contentLength,
+                            scrollLength: state.scrollLength,
+                            scroll: state.scroll,
+                            nativeScroll: native?.key === revealKey ? native.offset : null,
+                          };
+                        },
+                        onSettled: reveal,
+                      })
+                    : null,
               };
               reportLanding(true);
             }}
@@ -860,7 +898,13 @@ export const ThreadFeed = memo(function ThreadFeed({
               listHeaderSizeRef.current = metrics.headerSize;
               reportLanding(loadedListKeyRef.current === listMountKey);
             }}
-            onScroll={historyAndEndPin.handleScroll}
+            onScroll={(event) => {
+              nativeScrollRef.current = {
+                key: listMountKey,
+                offset: event.nativeEvent.contentOffset.y,
+              };
+              historyAndEndPin.handleScroll(event);
+            }}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollBegin={handleMomentumScrollBegin}
