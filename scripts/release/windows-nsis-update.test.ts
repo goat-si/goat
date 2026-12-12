@@ -31,7 +31,7 @@ const NEW_DIR = DEFAULT_DIR + ".update-new";
 const TEMP = LOCALAPPDATA + "\\Temp";
 const START = "C:\\Start";
 const PHOTOS = "D:\\Photos";
-const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "locales\\en-US.pak"];
+const STAGE = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\goat2-uninstall-close.ps1", "locales\\en-US.pak"];
 const OLD_FILES = ["GOAT 2 (Nightly).exe", "resources\\app.asar", "resources\\bin\\goat2-host.exe", "resources\\old-only.dll"];
 // #4262: files an earlier in-place install left in the helper folders; no uninstaller lists them.
 const STALE_FILES = ["resources\\forge-helper\\node_modules\\old-dep\\index.js", "resources\\forge-helper\\stale.js"];
@@ -52,6 +52,8 @@ interface Disk {
   readonly texts: WeakMap<Set<string>, Map<string, string>>;
   /** Links (junctions): full path of the link -> the top folder it points to. */
   readonly links: Map<string, string>;
+  /** Files under TEMP used by uninstall helper proofs (kept out of install-tree assertions). */
+  readonly tempFiles: Set<string>;
 }
 
 interface Faults {
@@ -65,6 +67,10 @@ interface Faults {
   readonly renameFailsTimes?: Readonly<Record<string, number>>;
   /** Files (full paths) that cannot be deleted because they are open. */
   readonly locked?: readonly string[];
+  /** The install-owned desktop and host processes are running. */
+  readonly ownedProcesses?: boolean;
+  /** False when those processes refuse or survive the close helper. */
+  readonly closeOwnedProcesses?: boolean;
   /** The installer process is killed after this many Delete lines. */
   readonly killAfterDeletes?: number;
   /** The installer process is killed right after this many renames that worked. */
@@ -102,7 +108,7 @@ function words(line: string): string[] {
 }
 
 function emptyDisk(): Disk {
-  return { folders: new Map(), registry: new Map(), registryKeys: new Map(), shortcut: false, uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map() };
+  return { folders: new Map(), registry: new Map(), registryKeys: new Map(), shortcut: false, uninstallers: new WeakMap(), texts: new WeakMap(), links: new Map(), tempFiles: new Set() };
 }
 
 /** A path with any link in it replaced by the folder the link points to (what Windows opens). */
@@ -157,6 +163,32 @@ function textsOf(disk: Disk, files: Set<string>): Map<string, string> {
   return texts;
 }
 
+function putFile(disk: Disk, path: string): void {
+  if (path.startsWith(TEMP + "\\")) {
+    disk.tempFiles.add(path);
+    return;
+  }
+  const found = locate(disk, path);
+  assert.ok(found !== undefined && found.rel !== "", "cannot model a file at " + path);
+  found.files.add(found.rel);
+}
+
+function takeFile(disk: Disk, path: string): boolean {
+  if (path.startsWith(TEMP + "\\")) return disk.tempFiles.delete(path);
+  const found = locate(disk, path);
+  if (found === undefined || !found.files.has(found.rel)) return false;
+  found.files.delete(found.rel);
+  return true;
+}
+
+function executableFromCommand(command: string): string {
+  if (command.startsWith('"')) {
+    const end = command.indexOf('"', 1);
+    return end > 1 ? command.slice(1, end) : "";
+  }
+  return command.split(/\s+/u)[0] ?? "";
+}
+
 function runShippedUninstaller(disk: Disk, dir: string): void {
   const files = disk.folders.get(dir);
   for (const file of OLD_FILES) files?.delete(file);
@@ -178,8 +210,8 @@ function run(
 ): number | typeof KILLED {
   assert.ok(script().includes('InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GOAT2Nightly" "InstallLocation"'));
   let instdir = instdirArg ?? disk.registry.get("InstallLocation") ?? DEFAULT_DIR;
-  const vars = new Map<string, string>([["$0", ""]]);
-  for (let i = 0; i <= 9; i++) vars.set("$R" + i, "");
+  const vars = new Map<string, string>();
+  for (let i = 0; i <= 9; i++) { vars.set("$" + i, ""); vars.set("$R" + i, ""); }
   const stack: string[] = [];
   const handles = new Map<string, { files: Set<string>; rel: string; mode: string } | { entries: string[]; next: number }>();
   const inUse = new Set(faults.inUse ?? []);
@@ -195,6 +227,7 @@ function run(
     let out = value
       .replaceAll("$INSTDIR", instdir)
       .replaceAll("$TEMP", TEMP)
+      .replaceAll("$WINDIR", "C:\\Windows")
       .replaceAll("$SMPROGRAMS", START)
       .replaceAll("$LOCALAPPDATA", LOCALAPPDATA);
     for (const [name, v] of vars) out = out.replaceAll(name, v);
@@ -206,6 +239,11 @@ function run(
       assert.ok(vars.has(name), "unmodelled variable " + name);
       vars.set(name, value);
     }
+  };
+  const fileExists = (path: string): boolean => {
+    if (path.startsWith(TEMP + "\\")) return disk.tempFiles.has(path);
+    const found = locate(disk, path);
+    return found !== undefined && found.rel !== "" && found.files.has(found.rel);
   };
 
   const exec = (lines: readonly string[]): number | undefined => {
@@ -261,6 +299,11 @@ function run(
           if (path.endsWith("\\*.*")) exists = isDir(disk, path.slice(0, -4));
           else {
             const found = locate(disk, path);
+            if (path.startsWith(TEMP + "\\")) {
+              exists = disk.tempFiles.has(path);
+              pc = target(exists ? yes : no, pc);
+              break;
+            }
             exists = disk.links.has(path) || (found !== undefined && (found.rel === "" || found.files.has(found.rel) || isDir(disk, path)));
           }
           pc = target(exists ? yes : no, pc);
@@ -279,6 +322,44 @@ function run(
         case "Goto":
           pc = target(args[0] as string, pc);
           break;
+        case "IfSilent":
+          // The model drives installers and uninstallers the way the updater and quiet uninstall do: with /S.
+          pc = target(args[0] as string, pc);
+          break;
+        case "nsExec::ExecToStack": {
+          const expanded = expand(line);
+          const match = /^nsExec::ExecToStack '"?powershell\.exe"? -NoProfile -ExecutionPolicy Bypass -File "([^"]+)" "([^"]+)" "([^"]+)" (scan|close|protocol) ([\w-]+) "([^"]+)"'$/u.exec(expanded);
+          assert.ok(match, "only the generated uninstall helper invocation is modelled: " + line);
+          const [, helper, installDir, proof, mode, scheme, helperCopy] = match;
+          assert.equal(installDir, instdir);
+          assert.equal(scheme, "goat2-nightly");
+          if (mode === "scan") {
+            takeFile(disk, proof);
+            if (faults.ownedProcesses === true) putFile(disk, proof);
+            const source = locate(disk, helper);
+            if (source !== undefined && source.files.has(source.rel)) putFile(disk, helperCopy);
+          } else if (mode === "close") {
+            takeFile(disk, proof);
+            if (faults.ownedProcesses !== true || faults.closeOwnedProcesses !== false) {
+              locked.delete(instdir + "\\" + EXE);
+              locked.delete(instdir + "\\resources\\bin\\goat2-host.exe");
+              putFile(disk, proof);
+            }
+          } else {
+            assert.equal(helper, helperCopy, "protocol cleanup uses the helper copy left before file deletion");
+            takeFile(disk, proof);
+            const root = "Software\\Classes\\" + scheme;
+            const commandKey = root + "\\shell\\open\\command";
+            const command = disk.registryKeys.get(commandKey)?.get("") ?? "";
+            if (executableFromCommand(command).toLowerCase() === (instdir + "\\" + EXE).toLowerCase()) {
+              for (const key of [...disk.registryKeys.keys()]) {
+                if (key === root || key.startsWith(root + "\\")) disk.registryKeys.delete(key);
+              }
+            }
+            putFile(disk, proof);
+          }
+          break;
+        }
         case "ReadRegStr": {
           const keyMap = disk.registryKeys.get(args[2] as string);
           setVar(raw[0] as string, keyMap?.get(args[3] as string) ?? disk.registry.get(args[3] as string) ?? "");
@@ -322,6 +403,14 @@ function run(
           }
           break;
         }
+        case "CopyFiles": {
+          const [from, to] = args as [string, string];
+          if (!fileExists(from)) errors = true;
+          else putFile(disk, to);
+          break;
+        }
+        case "CreateDirectory":
+          break;
         case "RMDir": {
           assert.notEqual(args[0], "/r", "never RMDir /r: it follows junctions");
           const dir = args[0] as string;
@@ -347,6 +436,10 @@ function run(
             disk.shortcut = false;
             break;
           }
+          if (path.startsWith(TEMP + "\\")) {
+            if (!disk.tempFiles.delete(path)) errors = true;
+            break;
+          }
           const found = locate(disk, path);
           if (path === running || disk.links.has(path) || locked.has(follow(disk, path)) || found === undefined || !found.files.has(found.rel)) {
             errors = true;
@@ -357,7 +450,7 @@ function run(
           break;
         }
         case "MessageBox":
-          assert.match(line, /\/SD ID[A-Z]+$/u, "a message box without a silent default blocks /S: " + line);
+          assert.match(line, /\/SD ID[A-Z]+(?:\s|$)/u, "a message box without a silent default blocks /S: " + line);
           break;
         case "SetErrorLevel":
           assert.equal(lines[pc], "Quit", "SetErrorLevel must be followed by Quit");
@@ -487,7 +580,9 @@ function run(
         }
         case "DeleteRegKey": {
           const subkey = args[1] as string;
-          disk.registryKeys.delete(subkey);
+          for (const key of [...disk.registryKeys.keys()]) {
+            if (key === subkey || key.startsWith(subkey + "\\")) disk.registryKeys.delete(key);
+          }
           if (disk.registryKeys.size === 0) disk.registry.clear();
           break;
         }
@@ -824,6 +919,72 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registry.size, 0);
     assert.equal(disk.registryKeys.size, 0);
     assert.equal(disk.shortcut, false);
+  });
+
+  it("uninstall closes install-owned desktop and host processes before removing the install", () => {
+    const disk = installedDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const appExe = DEFAULT_DIR + "\\" + EXE;
+    const hostExe = DEFAULT_DIR + "\\resources\\bin\\goat2-host.exe";
+    assert.equal(
+      run(disk, "Uninstall", DEFAULT_DIR, { ownedProcesses: true, locked: [appExe, hostExe] }),
+      0,
+    );
+    assert.equal(disk.folders.has(DEFAULT_DIR), false);
+    assert.equal(disk.registryKeys.size, 0);
+    assert.equal(disk.shortcut, false);
+  });
+
+  it("uninstall exits 9 before unregistering or deleting files when install-owned processes survive", () => {
+    const disk = installedDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const before = sorted(disk.folders.get(DEFAULT_DIR));
+    const appExe = DEFAULT_DIR + "\\" + EXE;
+    const hostExe = DEFAULT_DIR + "\\resources\\bin\\goat2-host.exe";
+    assert.equal(
+      run(disk, "Uninstall", DEFAULT_DIR, { ownedProcesses: true, closeOwnedProcesses: false, locked: [appExe, hostExe] }),
+      9,
+    );
+    assert.deepEqual(sorted(disk.folders.get(DEFAULT_DIR)), before);
+    assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
+    assert.equal(disk.shortcut, true);
+  });
+
+  it("uninstall exits 9 and keeps registration when any installed file stays locked", () => {
+    const disk = installedDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const lockedFile = DEFAULT_DIR + "\\resources\\app.asar";
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [lockedFile] }), 9);
+    assert.equal(disk.folders.get(DEFAULT_DIR)?.has("resources\\app.asar"), true);
+    assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
+    assert.equal(disk.shortcut, true);
+  });
+
+  it("a failed uninstall restores the uninstaller and close helper so closing the lock allows a retry", () => {
+    const disk = installedDisk(); assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [DEFAULT_DIR + "\\resources\\app.asar"] }), 9);
+    assert.deepEqual([disk.folders.get(DEFAULT_DIR)?.has("Uninstall.exe"), disk.folders.get(DEFAULT_DIR)?.has("resources\\goat2-uninstall-close.ps1")], [true, true]);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
+    assert.deepEqual([disk.folders.has(DEFAULT_DIR), disk.registryKeys.size], [false, 0]);
+  });
+  it("the uninstaller chooses the native x64 PowerShell through SysNative when it exists", () => {
+    assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u); assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
+  });
+
+  it("uninstall removes only the channel protocol command that points at this install", () => {
+    const disk = emptyDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    const root = "Software\\Classes\\goat2-nightly";
+    const commandKey = root + "\\shell\\open\\command";
+    disk.registryKeys.set(commandKey, new Map([["", `"${DEFAULT_DIR}\\${EXE}" "%1"`]]));
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
+    assert.equal([...disk.registryKeys.keys()].some((key) => key === root || key.startsWith(root + "\\")), false);
+
+    const foreign = emptyDisk();
+    assert.equal(run(foreign, "Install", DEFAULT_DIR), 0);
+    foreign.registryKeys.set(commandKey, new Map([["", `"C:\\Other\\${EXE}" "%1"`]]));
+    assert.equal(run(foreign, "Uninstall", DEFAULT_DIR), 0);
+    assert.equal(foreign.registryKeys.get(commandKey)?.get(""), `"C:\\Other\\${EXE}" "%1"`);
   });
 
   it("registers the channel AppUserModelId key on install and removes it on uninstall", () => {

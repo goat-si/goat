@@ -25,6 +25,7 @@ impl PenLinks {
             entry.active_path = Some(MachinePath::Relay);
             entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = Some(url);
+            self.publish_direct_hint(pen_node_id, false);
         }
     }
 
@@ -52,6 +53,7 @@ impl PenLinks {
             entry.active_relay_url = None;
         }
         entry.active_direct_route = None;
+        self.publish_direct_hint(pen_node_id, !relayed);
     }
 
     /// Record the path a Pen node's card link session won, as its pipe's path line named it (CONTRACT "Exact dial
@@ -81,6 +83,7 @@ impl PenLinks {
                 };
             }
         }
+        self.publish_direct_hint(pen_node_id, matches!(path, PenPath::Direct(_)));
     }
 
     /// Record a probe-observed path hint for `DialRank` prioritization without mutating active
@@ -136,6 +139,7 @@ impl PenLinks {
             entry.active_relay_url = None;
             entry.active_direct_route = None;
         }
+        self.publish_direct_hint(pen_node_id, false);
     }
 
     /// Store an unverified relay URL self-reported by a remote peer without mutating the local

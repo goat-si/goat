@@ -98,12 +98,14 @@ export function beginDesktopHostStart(input: {
   readonly DATA_DIR: string;
 }): { readonly startHost: () => void; readonly restartHost: () => void } {
   const { log, shellEnvironment, hostEnv, externalLauncher, passkeyBridgeServer, shippedHostVersionReady, supervisor, mainWindow, DATA_DIR } = input;
-  // The last login-shell answer starts the host at once; the probe refreshes it for later starts.
+  // The last login-shell answer is in the host env at once; the probe refreshes it for later starts.
   // Without one (first launch, new shell), every host start waits for the probe, the menu's Start
   // Host included: started from Finder the host would otherwise not find codex & co, and a running
   // host cannot take the answer later (review shellenv-4).
   // v1 retries a login shell that does not answer (30 s, 2 min, 10 min, review shellenv2-1); a later
   // answer reaches the next host start, and Restart Host… applies it to the running one.
+  // With a cached answer a host start still gives the login shell a bounded wait (hostStartReady): credentials and
+  // proxies are never cached, and an export added since the cache was written must reach this host (#5591, #5613).
   const cached = shellEnvironment.installCached(hostEnv);
   const discovery = shellEnvironment.startDiscovery(hostEnv, {
     onLateAnswer: () => {
@@ -115,7 +117,9 @@ export function beginDesktopHostStart(input: {
     if (answered) void externalLauncher.getAvailableEditors({ forceRefresh: true }).catch(() => undefined);
     log(`shell environment: ${answered ? "login shell answered" : "login shell did not answer (retrying)"}`);
   });
-  log(`shell environment: ${cached ? "cached answer applied" : "no cached answer, waiting for the login shell"}`);
+  log(
+    `shell environment: ${cached ? (shellEnvironment.needsLiveAnswer ? "cached answer applied, waiting for the login shell's uncached settings" : "cached answer applied") : "no cached answer, waiting for the login shell"}`,
+  );
   const passkeyBridgeReady: Promise<unknown> =
     process.platform === "darwin"
       ? passkeyBridgeServer.start().catch((error: unknown) => {
@@ -125,7 +129,7 @@ export function beginDesktopHostStart(input: {
       : Promise.resolve(null);
   // Only host starts wait for these; the window below loads at once.
   const hostEnvironmentReady: Promise<unknown> = Promise.all([
-    cached ? Promise.resolve() : discovery.first,
+    shellEnvironment.hostStartReady(discovery.first, cached),
     passkeyBridgeReady,
     shippedHostVersionReady,
   ]);

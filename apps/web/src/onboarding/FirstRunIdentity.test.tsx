@@ -176,6 +176,34 @@ describe("first run: owner name and this machine's name", () => {
     expect(screen()).toBeNull();
   });
 
+  // Issue 5660: typing "안녕" with macOS Korean 2-Set and pressing Return while the last syllable composes must not submit the
+  // form; the next Return saves the whole name once. jsdom has no implicit submission: an Enter keydown nobody prevented
+  // submits the field's form, as a browser does.
+  it("never saves on the Return that ends a Korean composition; the next Return saves the whole name once", async () => {
+    const { transport } = await mountFirstRun(fresh);
+    const owner = field("Your name");
+    type(owner, "안녕");
+    const stamp = <E extends Event>(event: E, timeStamp: number): E => (Object.defineProperty(event, "timeStamp", { value: timeStamp }), event);
+    const enter = (keyCode: number, isComposing: boolean, timeStamp: number) => {
+      const down = stamp(new KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true, cancelable: true }), timeStamp);
+      Object.defineProperty(down, "keyCode", { value: keyCode });
+      act(() => { owner.dispatchEvent(down); });
+      if (!down.defaultPrevented) act(() => owner.form!.requestSubmit());
+    };
+    // Chrome: the composing keydown, compositionend, then the same press again as a plain Enter.
+    enter(229, true, 1_000);
+    act(() => { owner.dispatchEvent(stamp(new CompositionEvent("compositionend", { bubbles: true, data: "녕" }), 1_002)); });
+    enter(13, false, 1_000);
+    act(() => { owner.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+    await flush();
+    expect(transport.last("identity_set")).toBeUndefined();
+    expect(screen()).not.toBeNull();
+    enter(13, false, 1_500);
+    await flush();
+    expect(transport.sent.filter((f) => f.type === "identity_set")).toHaveLength(1);
+    expect(transport.last("identity_set")).toMatchObject({ ownerName: "안녕", machineName: "juns-macbook-pro" });
+  });
+
   it("asks before keeping an image hostname that many machines share (the cursor case)", async () => {
     const { transport } = await mountFirstRun({ ...fresh, machineName: "cursor", sharedName: "image_hostname" });
     const s = screen()!;

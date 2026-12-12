@@ -4,6 +4,7 @@ import {
   decodeConnectionCatalogStorage,
   encodeConnectionCatalogStorage,
   isFutureConnectionCatalog,
+  removeConnectionFromCatalog,
   StoredConnectionCredential,
   type ConnectionCatalogDocument as ConnectionCatalogDocumentType,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
@@ -23,7 +24,10 @@ import {
   type HotShellKvStore,
 } from "../persistence/hot-shell-store";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
+import { secureStore } from "../persistence/namespaced-secure-store";
 import { migrateLegacyConnectionCatalog } from "./migration";
+import { penMachineRecords, penMachineTarget } from "./penMachines";
+import { penPairingRecords, serialized } from "./penSecureItems";
 
 export { CATALOG_METADATA_KEY, readStoredHubEnvironmentIdSync };
 export const CONNECTION_CATALOG_KEY = "goat.connection-catalog.v1";
@@ -190,6 +194,7 @@ function metadataChanged(
 
 export interface CatalogStore {
   readonly read: Effect.Effect<ConnectionCatalogDocumentType, ConnectionTransientError>;
+  readonly removeConnection: (environmentId: EnvironmentId) => Effect.Effect<void, ConnectionTransientError>;
   readonly update: (
     transform: (catalog: ConnectionCatalogDocumentType) => ConnectionCatalogDocumentType,
   ) => Effect.Effect<void, ConnectionTransientError>;
@@ -231,6 +236,12 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     storage.setItem(key, value).pipe(Effect.mapError((cause) => catalogError("save", cause)));
   const deleteItem = (key: string) =>
     storage.removeItem(key).pipe(Effect.mapError((cause) => catalogError("delete", cause)));
+  const penItems = storage === MobileSecureStorage.make ? secureStore : {
+    getItem: (key: string) => Effect.runPromise(getItem(key)),
+    setItem: (key: string, value: string) => Effect.runPromise(setItem(key, value)),
+    removeItem: (key: string) => Effect.runPromise(deleteItem(key)),
+  };
+  const machines = penMachineRecords(penItems);
 
   const state = yield* Ref.make<Option.Option<ConnectionCatalogDocumentType>>(Option.none());
   const catalogLock = yield* Semaphore.make(1);
@@ -376,6 +387,35 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     },
   );
 
+  const restorePenTargets = Effect.fn("mobile.connectionStorage.restorePenTargets")(function* (
+    catalog: ConnectionCatalogDocumentType,
+  ) {
+    const targets = yield* Effect.tryPromise({
+      try: async () =>
+        (await machines.list()).flatMap((machine) => {
+          if (!machine.environmentId || !machine.label?.trim() || machine.refusedAt !== undefined) {
+            return [];
+          }
+          const target = penMachineTarget(machine, machine.environmentId, machine.label);
+          const alreadyRegistered = catalog.targets.some(
+            (entry) => entry._tag === "Goat2PenConnectionTarget" && entry.nodeId === target.nodeId,
+          );
+          return alreadyRegistered ? [] : [target];
+        }),
+      catch: () => catalogError("restore Pen machines in", "Could not read paired machines."),
+    }).pipe(
+      Effect.catch(() =>
+        Effect.logWarning("Could not restore paired machines into the mobile catalog.").pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+    if (targets.length === 0) return catalog;
+    const recovered = { ...catalog, targets: [...catalog.targets, ...targets] };
+    yield* persistLocalMetadata(recovered);
+    return recovered;
+  });
+
   const loadUnlocked = Effect.fn("mobile.connectionStorage.loadCatalog")(function* () {
     yield* requireDurableLocalStore();
     const cached = yield* Ref.get(state);
@@ -441,6 +481,9 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
       catalog = yield* loadLegacyConnections();
     }
 
+    // On iOS the Keychain can survive the loss of app-local catalog metadata.
+    // Once a local catalog exists it is authoritative, including deliberate removals.
+    catalog = yield* restorePenTargets(catalog);
     yield* Ref.set(state, Option.some(catalog));
     return catalog;
   });
@@ -550,13 +593,42 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     }
   });
 
-  const update: CatalogStore["update"] = Effect.fn("mobile.connectionStorage.updateCatalog")(
-    function* (transform) {
+  const update = Effect.fn("mobile.connectionStorage.updateCatalog")(
+    function* (
+      transform: Parameters<CatalogStore["update"]>[0],
+      removeEnvironmentId?: EnvironmentId,
+    ) {
       yield* catalogLock.withPermits(1)(
         Effect.gen(function* () {
           yield* requireDurableLocalStore();
           const previous = yield* loadUnlocked();
           const next = transform(previous);
+
+          const removed = previous.targets.find(
+            (target) => target.environmentId === removeEnvironmentId,
+          );
+          if (removed?._tag === "Goat2PenConnectionTarget") {
+            const { environmentId, nodeId } = removed;
+            // The direct-address cache uses the secure machine record to resolve the environment.
+            yield* Effect.tryPromise({
+              try: async () => {
+                const { forgetPenDirectAddrsForEnvironment } = await import("./penDirectAddrs");
+                await forgetPenDirectAddrsForEnvironment(environmentId, penItems);
+              },
+              catch: () => catalogError("remove", "Could not clear the paired machine's address cache."),
+            }).pipe(
+              Effect.timeout(5_000),
+              Effect.catch(() => Effect.logWarning("Could not clear Pen direct addresses.", { environmentId })),
+            );
+            // Remove both sources of recovery before the catalog forgets the connection.
+            yield* Effect.tryPromise({
+              try: async () => {
+                await serialized(penItems, "pen-pairings", () => penPairingRecords(penItems).remove(nodeId));
+                await serialized(penItems, "pen-machines", () => machines.remove(nodeId));
+              },
+              catch: () => catalogError("remove", "Could not forget the paired machine."),
+            });
+          }
 
           // Persist ONLY changed secret shards to Keychain (0 Keychain calls for route/profile/metadata updates).
           yield* syncCredentialShards(previous.credentials, next.credentials);
@@ -627,6 +699,8 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
   return {
     read: ensureLoaded,
     update,
+    removeConnection: (environmentId: EnvironmentId) =>
+      update((document) => removeConnectionFromCatalog(document, environmentId), environmentId),
     readPhoneIdentity,
     writePhoneIdentity,
     deletePhoneIdentity,

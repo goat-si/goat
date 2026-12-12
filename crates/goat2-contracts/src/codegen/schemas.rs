@@ -160,6 +160,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ServerOwnerLogLine>(&mut files, "ServerOwnerLogLine");
     schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
     schema_file::<DirectRoute>(&mut files, "DirectRoute");
+    schema_file::<HostAvailability>(&mut files, "HostAvailability");
     schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
     schema_file::<ProviderRouteHealth>(&mut files, "ProviderRouteHealth");
     schema_file::<HostPressure>(&mut files, "HostPressure");

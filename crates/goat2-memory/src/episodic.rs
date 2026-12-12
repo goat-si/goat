@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::MemoryError;
 use crate::io::{
-    atomic_write, file_mtime_rfc3339, normalize_lf, revision_for, safe_read_to_string,
+    atomic_write, file_mtime_rfc3339, normalize_lf, revision_for, safe_read_bytes,
+    safe_read_to_string,
 };
 use crate::paths::{
     episodic_date_from_path, resolve_no_symlinks, sanitize_slug, validate_iso_date,
@@ -579,9 +580,12 @@ pub fn render_merged_date(
         if mtime > latest_at {
             latest_at = mtime;
         }
-        let Some(raw) = safe_read_to_string(root, &rel)? else {
+        // A shard that is not valid UTF-8 is merged from a lossy decode, so one damaged shard
+        // never fails the date's view or the memory file list (#5736).
+        let Some(raw) = safe_read_bytes(root, &rel)? else {
             continue;
         };
+        let raw = String::from_utf8_lossy(&raw);
         for rec in parse_shard_records(&raw, &rel_logical) {
             if seen.insert((rec.device_id.clone(), rec.id.clone())) {
                 if rec.at > latest_at {

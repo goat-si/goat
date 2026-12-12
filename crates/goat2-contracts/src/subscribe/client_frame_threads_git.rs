@@ -182,6 +182,34 @@ macro_rules! client_frame_threads_git {
                 #[schemars(with = "InheritedHistoryCursor")]
                 inherited_cursor: Option<InheritedHistoryCursor>,
             },
+            /// Host-side single-thread find (`Cmd+F`): scans the thread's persisted log (and
+            /// optionally inherited fork ancestry) on the owning machine and returns compact
+            /// match coordinates without streaming older JSONL pages over WebSocket.
+            FindInThread {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                thread_id: ThreadId,
+                /// Destination machine; omitted for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                #[schemars(length(min = 1, max = 200))]
+                query: String,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "bool")]
+                include_inherited: Option<bool>,
+            },
             /// The client's text offset did not match; resend this item's text from offset 0.
             ResyncItem {
                 #[serde(deserialize_with = "client_frame_id")]

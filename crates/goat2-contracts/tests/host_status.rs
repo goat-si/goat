@@ -223,3 +223,30 @@ fn host_sample_custom_reader_preserves_optional_hard_hold() {
     assert_eq!(current.pressure.hard_hold, Some(true));
     assert_eq!(serde_json::to_value(current).unwrap(), sample);
 }
+
+// P15-9: a host sample from a host before `availability` reads as absent and is written back without it; a known
+// class round-trips; a value a newer host sends is kept as unknown, never taken for a known class.
+#[test]
+fn host_sample_availability_is_optional_and_forward_compatible() {
+    use goat2_contracts::{HostAvailability, HostSample};
+    let mut sample: Value =
+        serde_json::from_str(include_str!("fixtures/host_sample/example.json")).unwrap();
+    let older: HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(older.availability, None);
+    assert_eq!(serde_json::to_value(&older).unwrap(), sample);
+
+    sample["availability"] = json!("always_on");
+    let current: HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(current.availability, Some(HostAvailability::AlwaysOn));
+    assert_eq!(serde_json::to_value(current).unwrap(), sample);
+
+    sample["availability"] = json!("hibernates");
+    let newer: HostSample = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(
+        newer.availability,
+        Some(HostAvailability::Unknown("hibernates".into()))
+    );
+
+    sample["availability"] = Value::Null;
+    assert!(serde_json::from_value::<HostSample>(sample).is_err());
+}

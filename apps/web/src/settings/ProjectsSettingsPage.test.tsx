@@ -525,6 +525,23 @@ describe("Settings > Projects", () => {
       await click(getButton(container, "Open in Editor"));
       expect(surfacesMocks.openPathInFavoriteEditor).toHaveBeenCalledWith("/work/alpha", "/work/alpha");
     });
+
+    it("#5710 names File Explorer on Windows and the file manager on Linux for the same reveal action", async () => {
+      for (const [platform, label] of [
+        ["win32", "Open in File Explorer"],
+        ["linux", "Open in File Manager"],
+      ] as const) {
+        const revealInFinder = vi.fn().mockResolvedValue(undefined);
+        window.goat2Desktop = { platform, revealInFinder };
+        const alpha = makeProject({ id: "prj-1", title: "Alpha", workspaceRoot: "C:\\work\\alpha [1]" });
+        const { client } = makeHarness({ projects: [alpha] });
+        const { container } = await renderPage(client);
+        expect(container.textContent, platform).not.toContain("Open in Finder");
+        await click(getButton(container, label));
+        expect(revealInFinder).toHaveBeenCalledWith("C:\\work\\alpha [1]");
+        for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+      }
+    });
   });
 
   describe("4. Workspace & thread defaults", () => {

@@ -628,6 +628,17 @@ async fn run_handler(
             host.provider_check(caller, decode!(args, e, api::ProviderCheckArgs))
                 .await
         }
+        p if goat2_host_ports::mcp::provider_lifecycle::handles(p) => {
+            match host.dispatch_extra(caller, p, args).await {
+                Some(result) => result,
+                None => SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "not_supported",
+                    format!("{p} is not supported on this host"),
+                    false,
+                ),
+            }
+        }
         "machine.status" => {
             host.machine_status(caller, decode!(args, e, api::MachineStatusArgs))
                 .await

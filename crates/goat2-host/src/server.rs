@@ -37,7 +37,7 @@ pub use goat2_host_service::host_process::{
 };
 // The owner log and the data dir moved to goat2-host-kit (R-FP-5); re-exported at their old path.
 use goat2_host_assets::html_render::browser_install;
-use goat2_host_kit::data_dir::prepare_data_dir;
+use goat2_host_kit::data_dir::prepare_data_dir_for_storage;
 use goat2_host_kit::owner_log::append_owner_generation;
 pub use goat2_host_kit::owner_log::{OWNER_LOG, OwnerGeneration, last_owner_generation};
 
@@ -294,8 +294,8 @@ async fn start_inner(
         let (before, after) = raise_open_file_limit();
         tracing::info!(before, after, "open file limit");
     });
-    let data_dir = cfg.data_dir.clone();
-    prepare_data_dir(&data_dir).map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
+    let data_dir = prepare_data_dir_for_storage(&cfg.data_dir)
+        .map_err(|e| format!("data dir {}: {e}", cfg.data_dir.display()))?;
     let host_json = data_dir.join("host.json");
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
@@ -320,7 +320,7 @@ async fn start_inner(
         Ok(opened) => opened,
         Err(crate::store::StoreError::Locked) => {
             return Err(StartError::AlreadyRunning {
-                data_dir,
+                data_dir: cfg.data_dir,
                 holder: read_host_json(&host_json).map(Box::new),
             });
         }
@@ -575,7 +575,8 @@ async fn start_inner(
         engine_groups: Vec::new(),
         owner_id: owner_id.clone(),
         started_at_ms,
-        data_dir: data_dir.display().to_string(),
+        // The service verifies this against its registered path, which may traverse a junction.
+        data_dir: cfg.data_dir.display().to_string(),
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
@@ -681,7 +682,7 @@ async fn start_inner(
         "version": version(),
         "ownerId": owner_id,
         "startedAtMs": started_at_ms,
-        "dataDir": data_dir.display().to_string(),
+        "dataDir": cfg.data_dir.display().to_string(),
     });
     let http_guard = crate::http_guard::HttpGuard::for_server(port);
     let ws_tickets = crate::auth::ws_ticket::WsTicketStore::default();
@@ -856,7 +857,7 @@ async fn start_inner(
             generation,
         },
         ui_token,
-        data_dir,
+        data_dir: cfg.data_dir,
         instance,
         server,
         recovery,

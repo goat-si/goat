@@ -72,6 +72,7 @@
   "search.resultsCapped": "Mostrando os {count} primeiros resultados. Digite mais para refinar.",
   "search.retry": "Tentar novamente",
   "search.retrying": "Tentando novamente…",
+  "search.threadFind.loadOlder": "Pesquisar mensagens anteriores",
   "search.unreachableDetailsLabel": "Máquinas inacessíveis",
   "search.wholeWord": "Palavra inteira",
   "search.workspaceContents": "Pesquisar no espaço de trabalho",

@@ -18,7 +18,7 @@ import type {
   NodePresence,
 } from "@goat/mobile-pen-native";
 import { loadPenNative } from "../../native/lazyNativeModules";
-import type { MobileAccountMeshMember, MobileOAuthProvider } from "./mobileOAuth";
+import type { MobileAccountMeshMember, MobileAccountProvider } from "./mobileOAuth";
 import { sanitizeMobileAuthError } from "./mobileOAuth";
 
 export const MOBILE_CLOUD_META_KEY = "goat.mobile.cloud.meta.v1";
@@ -61,7 +61,7 @@ export interface MobileCloudPendingApproval {
 export interface MobileCloudAccountMeta {
   readonly accountId: string;
   readonly email: string;
-  readonly provider: MobileOAuthProvider;
+  readonly provider: MobileAccountProvider;
   readonly meshId?: string;
   readonly relayUrl?: string;
   readonly machines: readonly MobileCloudMachineEntry[];
@@ -617,7 +617,7 @@ export function createMobileCloudSessionController(deps?: {
   const applySignedInPayload = async (input: {
     readonly accountId: string;
     readonly email: string;
-    readonly provider: MobileOAuthProvider;
+    readonly provider: MobileAccountProvider;
     readonly meshId?: string;
     readonly members: readonly MobileAccountMeshMember[];
     readonly entitlement?: string;

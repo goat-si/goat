@@ -8484,6 +8484,7 @@ fn test_fleet_machine(
                 max_runs: None,
             },
             folders_not_responding: Vec::new(),
+            availability: None,
         }),
         cached: None,
         work: Some(goat2_contracts::FleetMachineWork {

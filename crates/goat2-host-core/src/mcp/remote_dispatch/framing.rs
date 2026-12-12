@@ -18,24 +18,25 @@ impl PenPeerDialer {
     pub fn new(pen_links: Arc<Mutex<Option<Arc<PenLinks>>>>) -> Self {
         Self { pen_links }
     }
+
+    fn links(&self) -> Option<Arc<PenLinks>> {
+        self.pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
 }
 
 #[async_trait]
 impl PeerDialer for PenPeerDialer {
     fn bound_peer_identity(&self, node_id: &str) -> Option<(String, String)> {
-        self.pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()?
+        self.links()?
             .bound_members()
             .into_iter()
             .find_map(|(node, device, name)| (node == node_id).then_some((device, name)))
     }
     fn bound_peers(&self) -> Vec<String> {
-        self.pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
+        self.links()
             .map(|links| {
                 links
                     .bound_members()
@@ -46,43 +47,34 @@ impl PeerDialer for PenPeerDialer {
             .unwrap_or_default()
     }
     fn is_bound_peer(&self, node_id: &str) -> bool {
-        self.pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
+        self.links()
             .is_some_and(|links| links.is_authorized_bound_peer(node_id))
     }
     fn resolve_ui_device(&self, device_id: &str) -> Option<String> {
-        self.pen_links
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()?
-            .resolve_bound_device(device_id)
+        self.links()?.resolve_bound_device(device_id)
     }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
-        let resolved = {
-            let guard = self.pen_links.lock().unwrap_or_else(|p| p.into_inner());
-            guard
-                .as_ref()
-                .and_then(|links| links.resolve_peer(host))
-                .ok_or_else(|| RemoteDialError::UnknownPeer(host.to_owned()))?
-        };
-        let stream = resolved
-            .transport
-            .open(resolved.target.clone())
+        self.open_rpc_stream_with_path(host)
             .await
-            .map_err(|_| {
-                RemoteDialError::Unreachable(format!(
-                    "Could not reach peer '{}' over Pen 2",
-                    resolved.peer_name
-                ))
-            })?;
-        Ok(OpenedPeerStream {
-            stream,
-            peer_node_id: resolved.target.node_id,
-            peer_name: resolved.peer_name,
-            expect_device: resolved.expect_device,
-        })
+            .map(|(opened, _)| opened)
+    }
+    async fn open_rpc_stream_with_path(
+        &self,
+        host: &str,
+    ) -> Result<(OpenedPeerStream, Option<goat2_mesh::pen::PathWatch>), RemoteDialError> {
+        let links = self
+            .links()
+            .ok_or_else(|| RemoteDialError::UnknownPeer(host.to_owned()))?;
+        links.open_peer_stream(host).await
+    }
+    async fn open_rpc_stream_direct(
+        &self,
+        host: &str,
+    ) -> Option<(OpenedPeerStream, goat2_mesh::pen::PathWatch)> {
+        self.links()?.open_peer_stream_direct(host).await
+    }
+    fn direct_path_hint(&self, host: &str) -> Option<tokio::sync::watch::Receiver<DirectPathHint>> {
+        self.links()?.peer_direct_path_hint(host)
     }
 }
 

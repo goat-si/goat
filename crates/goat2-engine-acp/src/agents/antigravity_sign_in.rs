@@ -217,7 +217,8 @@ pub fn start(
                 if storage == AntigravityCredentialStorage::SystemCli
                     && let Some(home) = user_home.as_deref()
                 {
-                    sync_system_login_file_into_profile(&profile.join("antigravity-acp"), home);
+                    sync_system_login_file_into_profile(&profile.join("antigravity-acp"), home)
+                        .map_err(|err| err.to_string())?;
                 }
             }
             // v1 onAuthenticated -> publishCatalog: a session confirms the account and its models.

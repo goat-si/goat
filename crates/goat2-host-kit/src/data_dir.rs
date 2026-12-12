@@ -1,6 +1,24 @@
 //! The data dir (moved from goat2-host `server.rs` with R-FP-5).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Secure the configured data directory and return the path for opening its files.
+pub fn prepare_data_dir_for_storage(data_dir: &Path) -> std::io::Result<PathBuf> {
+    prepare_data_dir(data_dir)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        const MAX_PATH: usize = 260;
+        // Leave room for nested SQLite filenames, including their journal suffixes and the
+        // terminating NUL. File APIs used by Rust handle long paths, but SQLite takes names.
+        const STORAGE_PATH_HEADROOM: usize = 64;
+        if data_dir.as_os_str().encode_wide().count() >= MAX_PATH - STORAGE_PATH_HEADROOM {
+            return data_dir.canonicalize();
+        }
+    }
+    Ok(data_dir.to_path_buf())
+}
 
 /// Create the data dir private to this user, or make an existing one of this user's safe to
 /// hold host.json (P5-N on lidge: under Ubuntu's default umask 0002, create_dir_all gave 0775 and

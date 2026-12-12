@@ -227,3 +227,26 @@ test("welcome fits a 320px viewport with a long machine name", async ({ page }) 
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await capture(page, "O3-machines-320");
 });
+
+// #5616: keyboard-only onboarding. Enter on the identity step's Continue unmounted the focused button, focus left the
+// modal and the background composer could take it while the welcome dialog was still open.
+test("keyboard Continue on the identity step keeps focus inside the welcome dialog", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/e2e/support/welcome/");
+  await expect(page.locator('[data-welcome-step="greeting"]')).toBeVisible();
+  await page.getByRole("button", { name: "Use without an account" }).focus();
+  await page.keyboard.press("Enter");
+  const next = page.locator('[data-onboarding-step="j0"]').getByRole("button", { name: "Continue" });
+  await expect(next).toBeVisible();
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-welcome-step="machines"]')).toBeVisible();
+  const focusInDialog = () => page.evaluate(() => document.activeElement?.closest('[role="dialog"][aria-label="Welcome to GOAT"]') != null);
+  await page.keyboard.press("Tab");
+  await capture(page, "5616-keyboard-after-continue");
+  expect(await focusInDialog(), "Tab after Continue left the welcome dialog").toBe(true);
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press(i % 3 === 2 ? "Shift+Tab" : "Tab");
+    expect(await focusInDialog(), `keystroke ${i + 1} left the welcome dialog`).toBe(true);
+  }
+});

@@ -397,6 +397,24 @@ async fn observe_screenshot_blacks_out_secure_field_pixels_at_retina_2x_and_jpeg
         .call(make_ctx(3), AppMethod::Screenshot, json!({}))
         .await
         .expect("2x png screenshot must succeed with pixel redaction");
+    let screenshot_call = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|call| {
+            call["tool"] == "get_window_state" && call["args"]["include_screenshot"] == true
+        })
+        .expect("screen screenshot must request window pixels");
+    assert_eq!(
+        screenshot_call["args"]
+            .get("screenshot_format")
+            .and_then(Value::as_str),
+        if cfg!(target_os = "linux") {
+            None
+        } else {
+            Some("jpeg")
+        }
+    );
     assert_eq!(
         png_reply.value["redactRects"].as_array().map(Vec::len),
         Some(1)

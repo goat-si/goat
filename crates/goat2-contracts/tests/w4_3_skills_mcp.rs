@@ -279,3 +279,57 @@ fn rescan_global_skills_and_entry_metadata_are_backward_compatible() {
         );
     }
 }
+
+/// #5720: `settingsReadIssue` is optional and absent-only like `externalMcpInjectionEnabled`: a frame from an older host
+/// (no field) reads as None, a kind from a newer host reads as Unknown instead of refusing the whole frame, and an
+/// older reader ignores the field (the frame is open).
+#[test]
+fn host_frame_settings_read_issue_is_optional_and_forward_compatible() {
+    let base = || {
+        json!({
+            "type": "settings",
+            "subId": "s",
+            "settings": serde_json::to_value(HostSettings::default()).unwrap()
+        })
+    };
+    let issue_of =
+        |frame: serde_json::Value| match serde_json::from_value::<HostFrame>(frame).unwrap() {
+            HostFrame::Settings {
+                settings_read_issue,
+                ..
+            } => settings_read_issue,
+            other => panic!("unexpected frame: {other:?}"),
+        };
+    assert_eq!(issue_of(base()), None);
+
+    let mut known = base();
+    known["settingsReadIssue"] = json!({"kind": "mcp_servers", "mcpServers": ["bad"]});
+    assert_eq!(
+        issue_of(known),
+        Some(goat2_contracts::HostSettingsReadIssue {
+            kind: goat2_contracts::HostSettingsReadIssueKind::McpServers,
+            mcp_servers: vec!["bad".into()],
+        })
+    );
+
+    let mut newer = base();
+    newer["settingsReadIssue"] = json!({"kind": "something_later"});
+    let issue = issue_of(newer).expect("issue");
+    assert_eq!(
+        issue.kind,
+        goat2_contracts::HostSettingsReadIssueKind::Unknown("something_later".into())
+    );
+    assert!(issue.mcp_servers.is_empty());
+
+    // Written as an older client reads it: a whole-file issue carries no server list at all.
+    let whole = serde_json::to_value(goat2_contracts::HostSettingsReadIssue {
+        kind: goat2_contracts::HostSettingsReadIssueKind::Unreadable,
+        mcp_servers: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(whole, json!({"kind": "unreadable"}));
+
+    let mut with_null = base();
+    with_null["settingsReadIssue"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<HostFrame>(with_null).is_err());
+}

@@ -1,8 +1,16 @@
 import type { EnvironmentId } from "@goat2/contracts";
 
+import type { PairingView } from "../../connection/penPairing";
 import type { SafeGTFn } from "../../i18n/safeGT";
 import type { ConnectHubIntent } from "./connectHubIntent";
 import type { CameraPermissionState } from "./PairingScanCard";
+
+/** After an inconclusive resume, show the saved attempt's actions again. */
+export function pairingViewAfterAttempt(view: PairingView, resumedNodeId?: string): PairingView {
+  return resumedNodeId && view.tag === "not-confirmed"
+    ? { tag: "pending-unresolved", nodeId: resumedNodeId }
+    : view;
+}
 
 export type ConnectionsNewRouteParams = {
   readonly mode?: string;

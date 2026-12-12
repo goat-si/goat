@@ -214,6 +214,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     bundleId: CHANNEL.bundleId,
     packagedFeedBaseUrl: CHANNEL.updateFeedBaseUrl,
     userDataDir: app.getPath("userData"),
+    relaunchDataDir: deps.dataDir,
     execPath: process.execPath,
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,

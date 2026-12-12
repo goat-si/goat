@@ -2,13 +2,14 @@
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
 import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
-import type { CommandBody } from "../wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { CommandBody, FrameOf } from "../wire.ts";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
 import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
 import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
 import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
 import { HostClientCommands } from "./commands.ts";
+import { readWithBusyRetry } from "../vcsReadGate.ts";
 
 export abstract class HostClientThreads extends HostClientCommands {
   /** Where attachment bytes are POSTed: the host page's origin, or the demo host's own (C5-36). */
@@ -89,6 +90,49 @@ export abstract class HostClientThreads extends HostClientCommands {
     }, threadId, before, limit);
   }
 
+  /** Host-side single-thread find (`Cmd+F`): returns compact match coordinates without paging JSONL. */
+  findInThread(
+    threadKey: string,
+    query: string,
+    options?: {
+      readonly includeInherited?: boolean;
+      readonly signal?: {
+        readonly aborted: boolean;
+        addEventListener(type: "abort", listener: () => void, opts?: { readonly once?: boolean }): void;
+        removeEventListener(type: "abort", listener: () => void): void;
+      };
+    },
+  ): Promise<FrameOf<HostFrame, "thread_find_matches">> {
+    const fail = (code: string) => Object.assign(new Error(code), { code });
+    if (this.snapshot.connection !== "open") return Promise.reject(fail("disconnected"));
+    if (this.hostFlags.threadFindSupported === false) return Promise.reject(fail("unsupported"));
+    const sig = options?.signal;
+    if (sig?.aborted) return Promise.reject(fail("aborted"));
+    const target = this.resolveThreadTarget(threadKey, this.snapshot.state.cards[threadKey]?.machine);
+    const reqId = newId();
+    return new Promise((resolve, reject) => {
+      const finish = (err?: unknown) => {
+        const e = this.threadFinds.get(reqId);
+        if (!e) return;
+        this.threadFinds.delete(reqId);
+        this.timers.clearTimeout(e.timer);
+        sig?.removeEventListener("abort", onAbort);
+        if (err !== undefined) reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      const onAbort = () => finish(fail("aborted"));
+      const timer = this.timers.setTimeout(() => finish(fail("timeout")), this.commandTimeoutMs);
+      this.threadFinds.set(reqId, {
+        resolve: (f) => { sig?.removeEventListener("abort", onAbort); resolve(f); },
+        reject: (e) => { sig?.removeEventListener("abort", onAbort); reject(e); },
+        timer,
+      });
+      sig?.addEventListener("abort", onAbort, { once: true });
+      try {
+        this.send({ type: "find_in_thread", reqId, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}), query, ...(options?.includeInherited ? { includeInherited: true } : {}) });
+      } catch (e) { finish(e); }
+    });
+  }
+
   /** Scroll-back: one page of older lines. */
   readOlder(threadId: string, limit = 50) {
     const t = this.snapshot.state.threads[threadId];
@@ -138,15 +182,20 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
   vcsDiffFileContents(input: VcsRequestInput<"vcs_diff_file_contents">): Promise<DiffFileContents> { return this.vcsRead("vcs_diff_file_contents", input); }
 
-  private async vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
+  /** Every diff read waits its turn in the gate of the machine that serves it and is asked again while that machine
+   * answers busy (#5672); each attempt is a new request, sent only if the connection is open then. */
+  private vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
     const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
-    const frame = vcsRequestFrame(type, input, this.resolveThreadTarget(scope.threadId, scope.machine), newId());
-    const answer = await requestVcs({
-      connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
-      remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
-      pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs: this.vcsTimeoutMs,
-    }, frame);
-    return vcsAnswerValue(type, answer);
+    const target = this.resolveThreadTarget(scope.threadId, scope.machine);
+    return readWithBusyRetry(this.vcsReads.for(target.machine?.nodeId), this.timers, async () => {
+      const frame = vcsRequestFrame(type, input, target, newId());
+      const answer = await requestVcs({
+        connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
+        remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
+        pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs: this.vcsTimeoutMs,
+      }, frame);
+      return vcsAnswerValue(type, answer);
+    });
   }
 
   async terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {

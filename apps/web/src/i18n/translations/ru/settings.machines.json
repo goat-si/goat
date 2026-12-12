@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "Добавить машину",
+  "settings.machines.availability.alwaysOn": "Всегда включён",
+  "settings.machines.availability.alwaysOnHint": "Без перерывов последние 3 дня",
+  "settings.machines.availability.learning": "Определяется",
+  "settings.machines.availability.learningHint": "Наблюдает за собой первые 3 дня",
+  "settings.machines.availability.sleeps": "Засыпает",
+  "settings.machines.availability.sleepsHint": "Выключался или засыпал на 20 минут и дольше за последние 3 дня",
   "settings.machines.breadcrumbAria": "Навигация по машинам",
   "settings.machines.card.load": "Нагрузка",
   "settings.machines.card.memoryAvailable": "Доступно памяти",

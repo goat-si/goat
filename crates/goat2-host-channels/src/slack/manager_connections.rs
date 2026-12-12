@@ -96,6 +96,13 @@ impl SlackChannelManager {
         req: SlackConfigureRequest,
         now_ms: u64,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        let mut req = req;
+        if let Some(bindings) = &mut req.bot_bindings {
+            *bindings = canonicalize_slack_bot_bindings(std::mem::take(bindings));
+        }
+        if let Some(allowed) = &mut req.allowed_channel_ids {
+            *allowed = canonicalize_slack_channel_ids(std::mem::take(allowed));
+        }
         let connection_id = validate_connection_id(&req.connection_id)?;
 
         if let Some(bindings) = &req.bot_bindings {
@@ -307,8 +314,7 @@ impl SlackChannelManager {
                 entry.unlinked_runtime_mode_ceiling = ceiling;
             }
             if let Some(allowed) = req.allowed_channel_ids {
-                entry.allowed_channel_ids =
-                    allowed.into_iter().filter_map(non_empty_trimmed).collect();
+                entry.allowed_channel_ids = allowed;
                 if req.channel_scope.is_none() {
                     entry.channel_scope =
                         SlackChannelScope::resolve(None, &entry.allowed_channel_ids);
@@ -443,6 +449,8 @@ impl SlackChannelManager {
         bot_bindings: Option<Vec<SlackBotBinding>>,
         now_ms: u64,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        let bot_bindings = bot_bindings.map(canonicalize_slack_bot_bindings);
+        let allowed_channel_ids = allowed_channel_ids.map(canonicalize_slack_channel_ids);
         if let Some(ref bindings) = bot_bindings {
             validate_bot_bindings(bindings)?;
         }
@@ -469,8 +477,7 @@ impl SlackChannelManager {
                 entry.unlinked_runtime_mode_ceiling = ceiling;
             }
             if let Some(allowed) = allowed_channel_ids {
-                entry.allowed_channel_ids =
-                    allowed.into_iter().filter_map(non_empty_trimmed).collect();
+                entry.allowed_channel_ids = allowed;
             }
             if let Some(scope) = channel_scope {
                 entry.channel_scope = scope;

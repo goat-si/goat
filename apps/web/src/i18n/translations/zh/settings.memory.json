@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "该文件夹与内存数据文件夹重叠。",
   "settings.memory.v3.errorSymlink": "选择一个不是符号链接的文件夹。",
   "settings.memory.v3.errorUnknown": "这个来源已经不存在了。",
+  "settings.memory.v3.errorUnreadable": "GOAT 无法读取此文件夹。已建立索引的文件会保留；请检查文件夹权限，然后刷新。",
   "settings.memory.v3.external": "外部来源",
   "settings.memory.v3.fileCount": "{count} 文件",
   "settings.memory.v3.journal": "每日笔记",

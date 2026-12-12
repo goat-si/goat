@@ -147,6 +147,7 @@ impl Host {
             })
             .map(|mut sample| {
                 sample.folders_not_responding = folders_not_responding;
+                sample.availability = goat2_fleet::availability::class(&self.inner.opts.data_dir);
                 sample
             });
         let mut snapshot = goat2_fleet::this_device(

@@ -1,7 +1,7 @@
 /**
  * Recessed Precision mobile sign-in & automatic Pen 2 machine discovery card.
- * Uses the system authentication browser ONLY (ASWebAuthenticationSession / Custom Tabs)
- * with PKCE S256 + CSPRNG state, Keychain/Keystore storage, and 6-digit SAS Desktop approval (T6).
+ * Uses the system authentication browser for Google and AuthenticationServices for Apple.
+ * Both providers use Keychain/Keystore storage and 6-digit SAS Desktop approval (T6).
  */
 import Constants from "expo-constants";
 import * as Haptics from "expo-haptics";
@@ -25,8 +25,10 @@ import {
   redeemMobileOAuthHandoff,
   resolveMobileOAuthScheme,
   sanitizeMobileAuthError,
+  signInWithNativeApple,
   startSignedMobileDeviceLogin,
   type MobileDeviceLoginStart,
+  type MobileDeviceTokenPayload,
   type PkceSession,
 } from "../cloud/mobileOAuth";
 import {
@@ -35,6 +37,7 @@ import {
   type MobileCloudMachineEntry,
 } from "../cloud/mobileCloudSession";
 import { loadDevice, loadPenNative } from "../../native/lazyNativeModules";
+import { MobileAppleSignInButton } from "./MobileAppleSignInButton";
 
 // Hermes does not inline process.env.APP_VARIANT; the embedded Expo config carries the scheme this build registered.
 function activeAppScheme(): string {
@@ -152,12 +155,14 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     mobileCloudSession.getSnapshot,
   );
   const [activeDeviceLogin, setActiveDeviceLogin] = useState<MobileDeviceLoginStart | null>(null);
+  const [appleSigningIn, setAppleSigningIn] = useState(false);
   const [busyMachineId, setBusyMachineId] = useState<string | null>(null);
   const [cachedAssertionJson, setCachedAssertionJson] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalStartRef = useRef<{ readonly requestId: string; readonly atMs: number } | null>(null);
   const signInFlowGenRef = useRef(0);
+  const appleFlowRef = useRef<number | null>(null);
   const browserFlowRef = useRef<BrowserSignInFlow | null>(null);
   // An Android attempt the browser left before it finished (#5593): Continue reopens it, Cancel ends it.
   const [pausedFlow, setPausedFlow] = useState<BrowserSignInFlow | null>(null);
@@ -167,6 +172,10 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   useEffect(() => {
     void mobileCloudSession.restore().catch(() => undefined);
     return () => {
+      if (appleFlowRef.current === signInFlowGenRef.current && mobileCloudSession.getSnapshot().status === "signing_in") {
+        mobileCloudSession.setError("");
+      }
+      appleFlowRef.current = null;
       signInFlowGenRef.current += 1;
       browserFlowRef.current = null;
       if (pollTimerRef.current) {
@@ -292,6 +301,12 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     mobileCloudSession.setError("");
   };
 
+  const finishSignIn = async ({ assertionJson, ...payload }: MobileDeviceTokenPayload) => {
+    setCachedAssertionJson(assertionJson);
+    await mobileCloudSession.applySignedInPayload(payload);
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+  };
+
   const startSignedTokenPolling = (started: MobileDeviceLoginStart, noiseKey: string, flowGen: number) => {
     let intervalMs = Math.max(2000, started.intervalSec * 1000);
     const pollStep = async () => {
@@ -318,16 +333,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
           return;
         }
         stopPolling();
-        setCachedAssertionJson(outcome.payload.assertionJson);
-        await mobileCloudSession.applySignedInPayload({
-          accountId: outcome.payload.accountId,
-          email: outcome.payload.email,
-          provider: outcome.payload.provider,
-          meshId: outcome.payload.meshId,
-          members: outcome.payload.members,
-          entitlement: outcome.payload.entitlement,
-        });
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await finishSignIn(outcome.payload);
       } catch (err: unknown) {
         if (signInFlowGenRef.current !== flowGen) return;
         stopPolling();
@@ -499,6 +505,36 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     }
   };
 
+  const handleAppleSignIn = async () => {
+    if (props.disabled || mobileCloudSession.getSnapshot().status === "signing_in") return;
+    const flowGen = ++signInFlowGenRef.current;
+    appleFlowRef.current = flowGen;
+    endBrowserFlow();
+    stopPolling();
+    setAppleSigningIn(true);
+    mobileCloudSession.setSigningIn();
+    await runWithFinally(async () => {
+      try {
+        const [deviceName, { noiseKey }] = await Promise.all([
+          resolveMobileDeviceName(),
+          mobileCloudSession.ensurePhoneIdentity(),
+        ]);
+        if (signInFlowGenRef.current !== flowGen) return;
+        const payload = await signInWithNativeApple({ deviceName, noiseKey });
+        if (signInFlowGenRef.current !== flowGen) return;
+        await finishSignIn(payload);
+      } catch (error) {
+        if (signInFlowGenRef.current !== flowGen) return;
+        const cancelled = typeof error === "object" && error !== null && "code" in error &&
+          error.code === "ERR_REQUEST_CANCELED";
+        mobileCloudSession.setError(cancelled ? "" : gt("Sign-in could not be completed."));
+      }
+    }, () => {
+      if (appleFlowRef.current === flowGen) appleFlowRef.current = null;
+      if (signInFlowGenRef.current === flowGen) setAppleSigningIn(false);
+    });
+  };
+
   const handleRequestMachineApproval = async (machine: MobileCloudMachineEntry) => {
     if (!cachedAssertionJson) {
       mobileCloudSession.setError(gt("Sign in again to refresh device authorization."));
@@ -607,9 +643,6 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             </Text>
             {pausedFlow !== null ? null : <ActivityIndicator size="small" />}
           </View>
-          <Text className="text-center font-goat-semibold text-xl tracking-[0.18em] text-foreground py-1">
-            {activeDeviceLogin.userCode}
-          </Text>
           {pausedFlow !== null ? (
             <>
               <Text className="text-xs leading-relaxed text-foreground-muted">
@@ -718,7 +751,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             className="min-h-[44px] flex-row items-center justify-center gap-2 rounded-2xl bg-foreground px-4 py-2.5 border-continuous"
             style={{ opacity: props.disabled || snap.status === "signing_in" ? 0.6 : 1 }}
           >
-            {snap.status === "signing_in" ? (
+            {snap.status === "signing_in" && !appleSigningIn ? (
               <ActivityIndicator size="small" />
             ) : (
               <SymbolView
@@ -729,12 +762,21 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               />
             )}
             <Text className="font-goat-semibold text-sm text-screen">
-              {snap.status === "signing_in" ? gt("Opening browser…") : gt("Continue with Google")}
+              {snap.status === "signing_in" && !appleSigningIn ? gt("Opening browser…") : gt("Continue with Google")}
             </Text>
           </Pressable>
           <Text className="text-xs leading-relaxed text-foreground-muted">
             {gt("Opens your system browser with PKCE security. New phones require 1-click approval on Desktop. QR pairing below always works without an account.")}
           </Text>
+          <MobileAppleSignInButton
+            disabled={Boolean(props.disabled) || snap.status === "signing_in"}
+            onPress={() => void handleAppleSignIn()}
+          />
+          {appleSigningIn ? (
+            <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
+              {gt("Signing in with Apple…")}
+            </Text>
+          ) : null}
         </View>
       )}
 

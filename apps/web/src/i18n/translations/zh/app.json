@@ -22,7 +22,8 @@
   "app.hostPortBusy.guidance": "另一个 GOAT 或其他应用正在使用该端口。退出该应用后，选择 文件 › 启动主机。若要同时运行两者，请将 GOAT2_HOST_PORT 设为空闲端口后启动 GOAT。",
   "app.hostPortBusy.title": "GOAT 的端口 {port} 已被占用",
   "app.hostRefused": "主机未接受此请求。",
-  "app.hostStartMenuHint": "解决问题后，可通过应用菜单（文件 › 启动主机）重试。",
+  "app.hostStartMenuHint": "解决问题后，可通过菜单栏中的 {menu} 重试。",
+  "app.hostStartRelaunchHint": "解决问题后，退出 GOAT 并重新打开以重试。",
   "app.loading": "正在加载…",
   "app.loadingBots": "正在加载机器人…",
   "app.reload": "重新加载"

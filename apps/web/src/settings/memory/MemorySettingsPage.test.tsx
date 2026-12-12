@@ -34,7 +34,10 @@ async function flush(ms = 35): Promise<void> {
   });
 }
 
-function makeFakeHost(scene?: MemorySceneKind): {
+function makeFakeHost(
+  scene?: MemorySceneKind,
+  now: () => string = () => DEMO_NOW.toISOString(),
+): {
   readonly fake: FakeHost;
   readonly client: HostClient;
   readonly memory: ReturnType<FakeHost["enableMemoryScene"]> | null;
@@ -42,7 +45,7 @@ function makeFakeHost(scene?: MemorySceneKind): {
   const world = demoWorld();
   const fake = new FakeHost(world, {
     runStepMs: 60_000,
-    now: () => DEMO_NOW.toISOString(),
+    now,
   });
   const memory = scene ? fake.enableMemoryScene(scene) : null;
   const client = new HostClient(fake, {
@@ -59,6 +62,7 @@ async function renderMemoryPage(
   props: {
     readonly onOpenThread?: (threadId: string) => void;
     readonly initialTab?: MemorySettingsTab;
+    readonly now?: () => string;
   } = {},
 ): Promise<{
   readonly container: HTMLDivElement;
@@ -74,7 +78,7 @@ async function renderMemoryPage(
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    const made = makeFakeHost(scene);
+    const made = props.now ? makeFakeHost(scene, props.now) : makeFakeHost(scene);
     fake = made.fake;
     client = made.client;
     memory = made.memory;
@@ -187,6 +191,125 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.querySelector("[data-memory-unavailable]")).not.toBeNull();
     expect(container.textContent).toContain("Memory couldn't be loaded from this host. If it runs an older GOAT, update it to use Memory.");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
+  });
+
+  it("reloads the file tree when a refreshed memory status arrives", async () => {
+    let now = "2026-12-12T20:00:00Z";
+    const { container, fake, memory } = await renderMemoryPage("memory", { now: () => now });
+    expect(memory).not.toBeNull();
+    expect(container.textContent).not.toContain("External Added");
+    const listCallsBefore = fake.received.filter((frame) => frame.type === "memory_list_files").length;
+
+    now = "2026-12-12T20:00:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-memory-write",
+        clientRequestId: "external-memory-write",
+        path: "projects/external-added.md",
+        content: "# External Added\n\nCreated outside the open settings page.\n",
+      });
+    });
+    await flush(45);
+
+    expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    expect(container.textContent).toContain("External Added");
+  });
+
+  it("reloads the selected file when a refreshed memory status arrives", async () => {
+    let now = "2026-12-12T20:10:00Z";
+    const { container, fake, memory } = await renderMemoryPage("memory", { now: () => now });
+    expect(memory).not.toBeNull();
+    expect(container.textContent).not.toContain("External update visible probe");
+    const readCallsBefore = fake.received.filter((frame) => frame.type === "memory_read_file").length;
+
+    now = "2026-12-12T20:10:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-memory-update",
+        clientRequestId: "external-memory-update",
+        path: "USER.md",
+        content: "# User Preferences\n\nExternal update visible probe.\n",
+      });
+    });
+    await flush(45);
+
+    expect(fake.received.filter((frame) => frame.type === "memory_read_file").length).toBeGreaterThan(readCallsBefore);
+    expect(container.textContent).toContain("External update visible probe");
+  });
+
+  it("keeps a search-opened file outside the browse filter across host refreshes", async () => {
+    let now = "2026-12-12T20:20:00Z";
+    const { container, memory } = await renderMemoryPage("memory", { now: () => now });
+    const scopeTrigger = container.querySelector<HTMLElement>('[aria-label="Files to browse"]');
+    expect(scopeTrigger).not.toBeNull();
+    await act(async () => {
+      scopeTrigger?.click();
+    });
+    await flush();
+    const sharedOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (option) => option.textContent?.trim() === "Shared",
+    );
+    expect(sharedOption).not.toBeNull();
+    await act(async () => {
+      sharedOption?.click();
+    });
+    await flush(45);
+    expect(container.querySelector('[data-memory-file-item="bots/main/MEMORY.md"]')).toBeNull();
+
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search memory"]');
+    expect(searchInput).not.toBeNull();
+    await act(async () => {
+      if (searchInput) setNativeInputValue(searchInput, "status summaries");
+    });
+    await act(async () => {
+      findButton(container, "Search")?.click();
+    });
+    await flush(45);
+    const hit = container.querySelector<HTMLElement>('[data-memory-search-hit="bots/main/MEMORY.md"]');
+    expect(hit).not.toBeNull();
+    await act(async () => {
+      hit?.click();
+    });
+    await flush(45);
+    expect(container.textContent).toContain("Main Bot Memory");
+
+    now = "2026-12-12T20:20:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-refresh-while-filtered",
+        clientRequestId: "external-refresh-while-filtered",
+        path: "projects/refresh-trigger.md",
+        content: "# Refresh Trigger\n\nExternal refresh trigger.\n",
+      });
+    });
+    await flush(45);
+
+    expect(container.textContent).toContain("bots/main/MEMORY.md");
+    expect(container.textContent).toContain("Main Bot Memory");
+  });
+
+  it("moves the open file into a newly chosen browse scope", async () => {
+    const { container } = await renderMemoryPage("memory");
+    expect(container.textContent).toContain("User Preferences");
+    const scopeTrigger = container.querySelector<HTMLElement>('[aria-label="Files to browse"]');
+    await act(async () => {
+      scopeTrigger?.click();
+    });
+    await flush();
+    const botOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (option) => option.textContent?.trim() === "Bot: GOAT",
+    );
+    expect(botOption).not.toBeNull();
+    await act(async () => {
+      botOption?.click();
+    });
+    await flush(45);
+    expect(container.querySelector('[data-memory-file-item="USER.md"]')).toBeNull();
+    expect(container.textContent).toContain("bots/main/MEMORY.md");
+    expect(container.textContent).toContain("Main Bot Memory");
   });
 
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {

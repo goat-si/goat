@@ -40,8 +40,8 @@ use panel::*;
 use panel_stream::*;
 use preview_viewers::*;
 use rpc::*;
-pub use thread::thread_hello;
 use thread::*;
+pub use thread::{MESH_CAP_UI_THREAD_FIND, thread_hello};
 
 // Protocol constants, wire types, peer identity and roles, and the peer stream type live in
 // goat2-host-peer (PART_HOT Wave 0b); this path keeps resolving them.

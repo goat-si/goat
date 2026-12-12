@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "이 폴더는 메모리 데이터 폴더와 겹칩니다.",
   "settings.memory.v3.errorSymlink": "심볼릭 링크가 아닌 폴더를 선택하세요.",
   "settings.memory.v3.errorUnknown": "이 소스는 더 이상 존재하지 않습니다.",
+  "settings.memory.v3.errorUnreadable": "GOAT가 이 폴더를 읽을 수 없습니다. 색인된 파일은 그대로 유지됩니다. 폴더 권한을 확인한 뒤 새로 고치세요.",
   "settings.memory.v3.external": "외부 소스",
   "settings.memory.v3.fileCount": "{count} 파일",
   "settings.memory.v3.journal": "일별 메모",

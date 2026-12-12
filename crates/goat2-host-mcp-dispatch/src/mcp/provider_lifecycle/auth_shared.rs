@@ -1,0 +1,337 @@
+//! Shared secret-safe auth projection, validated non-shell browser opener, and argv-free
+//! `aside repl --file -` human handoff launcher for Local and Remote provider auth adapters.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use goat2_contracts::{MachineRef, ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthState};
+use goat2_host_ports::mcp::provider_lifecycle::{
+    ValidatedAuthUrl, build_aside_repl_stdin, validate_auth_url,
+};
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
+
+use crate::api::{ErrorCode, SurfaceResult};
+use crate::core::Host;
+
+const ASIDE_LAUNCH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Fixed, safe model-visible phase description (never echoes raw driver stderr or URLs).
+pub(super) fn safe_phase_message(phase: &ProviderAuthPhase, is_remote: bool) -> &'static str {
+    let where_str = if is_remote {
+        "on the remote host"
+    } else {
+        "on this machine"
+    };
+    match phase {
+        ProviderAuthPhase::Idle => "Provider sign-in is idle.",
+        ProviderAuthPhase::Starting => {
+            if is_remote {
+                "Starting headless sign-in on the remote host."
+            } else {
+                "Starting provider sign-in."
+            }
+        }
+        ProviderAuthPhase::Waiting => {
+            if is_remote {
+                "Waiting for sign-in completion on the remote host."
+            } else {
+                "Waiting for sign-in completion."
+            }
+        }
+        ProviderAuthPhase::Verifying => "Verifying provider credentials.",
+        ProviderAuthPhase::Succeeded => {
+            let _ = where_str;
+            "Provider sign-in succeeded."
+        }
+        ProviderAuthPhase::Failed => "Provider sign-in failed.",
+        ProviderAuthPhase::Cancelled => "Provider sign-in cancelled.",
+    }
+}
+
+/// Extract the validated sign-in URL from a `ProviderAuthState`, if any, enforcing per-driver
+/// trusted OAuth hosts.
+pub(super) fn extract_validated_auth_url(
+    driver: &str,
+    state: &ProviderAuthState,
+    is_remote: bool,
+) -> Result<Option<ValidatedAuthUrl>, &'static str> {
+    let raw = state.authorization_url.as_deref().or_else(|| {
+        match state.interaction.as_ref().and_then(Option::as_ref)? {
+            ProviderAuthInteraction::Browser { url, .. } => Some(url.as_str()),
+            ProviderAuthInteraction::DeviceCode { url, .. } => Some(url.as_str()),
+            _ => None,
+        }
+    });
+    match raw {
+        Some(url) => validate_auth_url(driver, url, is_remote).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Strictly redacted model-visible projection of a `ProviderAuthState`.
+///
+/// Security invariants:
+/// - NEVER emits the full `authorizationUrl` (only `authorizationOrigin` during Starting/Waiting).
+/// - NEVER emits `ProviderAuthInteraction::Terminal.output`.
+/// - NEVER emits raw driver `message`, tokens, or OAuth codes.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal projection helper shared by local and remote auth adapters"
+)]
+pub(super) fn project_auth_state(
+    host: &Host,
+    state: &ProviderAuthState,
+    driver: &str,
+    is_remote: bool,
+    machine: Option<&MachineRef>,
+    validated_origin: Option<&str>,
+    browser_opened: bool,
+    handoff_mode: &str,
+) -> Value {
+    let active = matches!(
+        state.phase,
+        ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
+    );
+    let mut out = json!({
+        "mode": if is_remote { "remote" } else { "local" },
+        "instanceId": state.instance_id.as_str(),
+        "driver": driver,
+        "flowId": state.flow_id,
+        "phase": state.phase,
+        "handoffMode": handoff_mode,
+        "browserOpened": browser_opened,
+        "message": safe_phase_message(&state.phase, is_remote),
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if let Some(m) = machine {
+            obj.insert("machine".to_owned(), json!(m));
+        }
+        if active && let Some(origin) = validated_origin {
+            obj.insert("authorizationOrigin".to_owned(), json!(origin));
+        }
+        if active && let Some(interaction) = state.interaction.as_ref().and_then(Option::as_ref) {
+            match interaction {
+                ProviderAuthInteraction::Browser {
+                    id,
+                    requires_consent,
+                    accepts_callback,
+                    ..
+                } => {
+                    obj.insert("interactionId".to_owned(), json!(id));
+                    obj.insert("interactionKind".to_owned(), json!("browser"));
+                    obj.insert("requiresConsent".to_owned(), json!(requires_consent));
+                    obj.insert(
+                        "acceptsCallback".to_owned(),
+                        json!(accepts_callback.unwrap_or(false)),
+                    );
+                }
+                ProviderAuthInteraction::DeviceCode { id, user_code, .. } => {
+                    obj.insert("interactionId".to_owned(), json!(id));
+                    obj.insert("interactionKind".to_owned(), json!("deviceCode"));
+                    obj.insert(
+                        "deviceCode".to_owned(),
+                        json!({
+                            "verificationOrigin": validated_origin,
+                            "userCode": user_code,
+                        }),
+                    );
+                }
+                ProviderAuthInteraction::Credentials { id, fields } => {
+                    obj.insert("interactionId".to_owned(), json!(id));
+                    obj.insert("interactionKind".to_owned(), json!("credentials"));
+                    let field_meta: Vec<Value> = fields
+                        .iter()
+                        .map(|f| {
+                            json!({
+                                "name": f.name,
+                                "label": f.label,
+                                "secret": f.secret,
+                            })
+                        })
+                        .collect();
+                    obj.insert("credentialFields".to_owned(), json!(field_meta));
+                }
+                ProviderAuthInteraction::Terminal { id, .. } => {
+                    obj.insert("interactionId".to_owned(), json!(id));
+                    obj.insert("interactionKind".to_owned(), json!("terminal"));
+                }
+            }
+        }
+    }
+    crate::control::redact_host_value(host, &mut out);
+    out
+}
+
+/// Host-side browser launch is intentionally not performed directly by the Rust daemon (to obey
+/// GOAT's `os-side-effect-apis` rule: only an explicit user click in the GOAT UI or an approved
+/// `handoff: "aside"` opens a browser tab). Returns `false` so callers instruct the user to open
+/// Provider Authentication in the GOAT UI or request `handoff: "aside"`.
+pub(super) fn open_local_browser(_validated: &ValidatedAuthUrl) -> Result<(), &'static str> {
+    Err("use GOAT UI or explicit handoff: aside to open browser sign-in")
+}
+
+/// Discover the `aside` CLI executable safely (`~/.local/bin/aside` or `PATH` via `split_paths`).
+pub(super) fn find_aside_binary() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".local").join("bin").join("aside"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in goat2_engine_api::path_env::split_paths(&path) {
+            #[cfg(windows)]
+            candidates.push(dir.join("aside.exe"));
+            #[cfg(not(windows))]
+            candidates.push(dir.join("aside"));
+        }
+    }
+    candidates.into_iter().find(|p| is_executable_file(p))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// Launch `aside repl --file -` with the validated URL piped over private stdin (zero URL in argv,
+/// zero temp files on disk, zero LLM reading untrusted pages, bounded 15s launch timeout).
+pub(super) async fn launch_aside_human_handoff(
+    validated: &ValidatedAuthUrl,
+) -> Result<(), SurfaceResult> {
+    let Some(aside_bin) = find_aside_binary() else {
+        return Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "aside_not_available",
+            "Aside CLI is not installed on this machine. Use handoff:'auto' or 'browser' instead.",
+            false,
+        ));
+    };
+    let stdin_script = build_aside_repl_stdin(&validated.full_url).map_err(|msg| {
+        SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_auth_url", msg, false)
+    })?;
+    run_aside_repl_stdin(&aside_bin, &stdin_script).await
+}
+
+/// Testable helper that spawns `<aside_bin> repl --file -` and pipes `stdin_script` with
+/// process-group / kill-on-drop isolation and a hard launch timeout.
+pub(super) async fn run_aside_repl_stdin(
+    aside_bin: &Path,
+    stdin_script: &str,
+) -> Result<(), SurfaceResult> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut std_cmd = std::process::Command::new(aside_bin);
+    std_cmd.no_console_window();
+    std_cmd
+        .args(["repl", "--file", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        std_cmd.process_group(0);
+    }
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "aside_launch_failed",
+            "Could not launch Aside CLI for provider sign-in handoff.",
+            false,
+        )
+    })?;
+    #[cfg(windows)]
+    let _win_job = goat2_engine_api::windows_job::own(&child).ok();
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(stdin_script.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let waited = tokio::time::timeout(ASIDE_LAUNCH_TIMEOUT, child.wait()).await;
+    match waited {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(_)) => Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "aside_handoff_failed",
+            "Aside Browser handoff did not complete. Open the sign-in URL in your browser instead.",
+            false,
+        )),
+        Ok(Err(_)) | Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = child.id()
+                && pid > 1
+            {
+                // SAFETY: child is unreaped and leads its own process group.
+                unsafe {
+                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                }
+            }
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(SurfaceResult::err(
+                ErrorCode::Timeout,
+                "aside_handoff_timeout",
+                "Aside Browser handoff timed out. Complete sign-in directly in your browser.",
+                true,
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn aside_repl_pipes_url_over_stdin_never_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let argv_file = dir.path().join("argv.txt");
+        let stdin_file = dir.path().join("stdin.txt");
+        let fake_aside = dir.path().join("aside");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat > '{}'\n",
+            argv_file.display(),
+            stdin_file.display()
+        );
+        std::fs::write(&fake_aside, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_aside, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let url = "https://accounts.google.com/o/oauth2/auth?state=secret-state-123";
+        let stdin_payload = build_aside_repl_stdin(url).unwrap();
+        run_aside_repl_stdin(&fake_aside, &stdin_payload)
+            .await
+            .expect("fake aside succeeds");
+
+        let argv = std::fs::read_to_string(&argv_file).unwrap();
+        let stdin_got = std::fs::read_to_string(&stdin_file).unwrap();
+        assert!(
+            !argv.contains("accounts.google.com"),
+            "URL leaked into argv: {argv}"
+        );
+        assert!(
+            !argv.contains("secret-state-123"),
+            "state leaked into argv: {argv}"
+        );
+        assert_eq!(
+            argv.lines().collect::<Vec<_>>(),
+            vec!["repl", "--file", "-"]
+        );
+        assert!(stdin_got.contains(
+            "openTab(\"https://accounts.google.com/o/oauth2/auth?state=secret-state-123\")"
+        ));
+        assert!(stdin_got.contains("handOff(tab,"));
+    }
+}

@@ -250,7 +250,7 @@ impl PenLinks {
             return None;
         }
         Some(ResolvedPenPeer {
-            transport: Arc::new(EnabledPeerTransport {
+            transport: Arc::new(super::enabled_transport::EnabledPeerTransport {
                 links: Arc::downgrade(self),
                 inner: self.transport.clone(),
                 device: device.clone(),

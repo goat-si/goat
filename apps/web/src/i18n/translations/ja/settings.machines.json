@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "マシンを追加",
+  "settings.machines.availability.alwaysOn": "常時オン",
+  "settings.machines.availability.alwaysOnHint": "過去3日間、途切れず稼働",
+  "settings.machines.availability.learning": "確認中",
+  "settings.machines.availability.learningHint": "最初の3日間で自己判定中",
+  "settings.machines.availability.sleeps": "スリープあり",
+  "settings.machines.availability.sleepsHint": "過去3日間に20分以上オフまたはスリープ",
   "settings.machines.breadcrumbAria": "マシンのナビゲーション",
   "settings.machines.card.load": "負荷",
   "settings.machines.card.memoryAvailable": "使用可能なメモリ",

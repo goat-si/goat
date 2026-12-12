@@ -17,6 +17,7 @@ export const PERF_SAFETY_RATCHET_IDS = [
   "hot-map-subscriptions",
   "loop-string-concat",
   "ime-enter-guard-missing",
+  "form-ime-submit-guard-missing",
   "mobile-unsafe-dynamic-imports",
 ] as const;
 
@@ -31,6 +32,8 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
     "String building with += or x = x + ... inside a loop or array-iteration callback (Hermes copies the string each time; scripts/lib/ratchet-perf-safety.ts)",
   "ime-enter-guard-missing":
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
+  "form-ime-submit-guard-missing":
+    "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)",
   "mobile-unsafe-dynamic-imports":
     "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package",
 };
@@ -129,6 +132,10 @@ const IME_MODULE = /(?:^|\/)ui-state\/ime(?:\.[cm]?[jt]sx?)?$/u;
 const imeGuardNames = (source: ts.SourceFile) => {
   const names = importedNames(source, IME_MODULE, "isImeComposingEvent");
   if (/(?:^|\/)ui-state\/ime\.ts$/u.test(source.fileName)) names.add("isImeComposingEvent");
+  // A module beside it in ui-state/ imports the guard as ./ime (ui-state/imeForm.ts).
+  if (/(?:^|\/)ui-state\/[^/]+$/u.test(source.fileName)) {
+    for (const name of importedNames(source, /^\.\/ime(?:\.[cm]?[jt]sx?)?$/u, "isImeComposingEvent")) names.add(name);
+  }
   return names;
 };
 
@@ -368,6 +375,49 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
   return findings.sort((a, b) => a.line - b.line);
 }
 
+// form-ime-submit-guard-missing ------------------------------------------------------------------------------------
+const IME_FORM_MODULE = /(?:^|\/)ui-state\/imeForm(?:\.[cm]?[jt]sx?)?$/u;
+
+/**
+ * <form onSubmit> elements without the IME form props spread on them, or whose spread a later key, composition, blur or
+ * pointer handler overrides. An onKeyDown that checks isImeComposingEvent is not enough: Chrome on macOS sends the
+ * Korean commit Enter again as a plain keydown after compositionend (ui-state/imeForm.ts).
+ */
+function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.Node) => number): RatchetFinding[] {
+  const makers = importedNames(source, IME_FORM_MODULE, "useImeSafeFormProps");
+  for (const name of importedNames(source, IME_FORM_MODULE, "createImeSafeFormProps")) makers.add(name);
+  const isMaker = (node: ts.Expression) => {
+    const call = unwrap(node);
+    return ts.isCallExpression(call) && makers.has(calleeName(call) ?? "");
+  };
+  const holders = new Set<string>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isMaker(node.initializer)) holders.add(node.name.text);
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const overrides = new Set(["onKeyDown", "onKeyUp", "onCompositionEnd", "onBlur", "onPointerDown"].flatMap((name) => [name, name + "Capture"]));
+  const findings: RatchetFinding[] = [];
+  const visit = (node: ts.Node): void => {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && node.tagName.text === "form") {
+      const attributes = node.attributes.properties;
+      const named = (attribute: ts.JsxAttributeLike, name: string) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === name;
+      const spreadAt = attributes.findLastIndex((attribute) => {
+        if (!ts.isJsxSpreadAttribute(attribute)) return false;
+        const spread = unwrap(attribute.expression);
+        return isMaker(spread) || (ts.isIdentifier(spread) && holders.has(spread.text));
+      });
+      const guarded = spreadAt >= 0 && !attributes.slice(spreadAt + 1).some((attribute) => ts.isJsxAttribute(attribute) && overrides.has(attribute.name.getText(source)));
+      if (attributes.some((attribute) => named(attribute, "onSubmit")) && !guarded) {
+        findings.push({ ratchet: "form-ime-submit-guard-missing", file, line: lineOf(node), detail: "<form onSubmit> without useImeSafeFormProps: an IME Enter submits it" });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return findings;
+}
+
 // mobile-unsafe-dynamic-imports -------------------------------------------------------------------------------------
 const NATIVE_SPECIFIER = /^(?:react-native(?:$|[/-])|expo(?:$|[/-])|@expo(?:$|\/)|@react-native(?:$|[/-])|@goat\/mobile(?:$|[/-]))/u;
 /** The one module that may load the bridges, and the bridges: each is one `export * from` an expo or app package. */
@@ -476,10 +526,11 @@ export function perfSafetyFindings(
   const wantStores = /\buse[A-Z]\w*Store\s*\(/u.test(text);
   const wantConcat = text.includes("+=") || /\b([A-Za-z_$][\w$]*)\s*=\s*\1\s*(?:\+|\.concat\()/u.test(text);
   const wantEnter = !isMobile(file) && (/Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text));
+  const wantForms = !isMobile(file) && /<form\b/u.test(text);
   const isBridge = file.startsWith(LAZY_NATIVE_BRIDGES);
   const wantNative =
     isBridge || ((isMobile(file) || file.startsWith("packages/")) && (/\bimport\s*\(/u.test(text) || (isMobile(file) && text.includes("lazy"))));
-  if (!wantStores && !wantConcat && !wantEnter && !wantNative) return [];
+  if (!wantStores && !wantConcat && !wantEnter && !wantForms && !wantNative) return [];
   const source = parse(file, text);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const findings: RatchetFinding[] = [];
@@ -496,6 +547,7 @@ export function perfSafetyFindings(
   }
   if (wantConcat) findings.push(...loopStringConcatFindings(file, source, lineOf));
   if (wantEnter) findings.push(...imeEnterFindings(file, source, lineOf));
+  if (wantForms) findings.push(...formImeFindings(file, source, lineOf));
   if (wantNative) {
     const remaining = new Map(lazyImports.filter((entry) => entry.file === file).map((entry) => [entry.specifier, entry.count]));
     for (const node of nativeImports(source)) {

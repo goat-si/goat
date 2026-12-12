@@ -166,9 +166,20 @@ impl Providers {
         instance_id: &str,
     ) -> Result<ProviderInstallState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
-        let Some((recipe, script)) = self
+        let Some(recipe) = self
             .install_recipe(&instance, factory.as_ref())
-            .and_then(|r| Some((r, install_recipes::remove_script(r)?)))
+            .filter(|r| {
+                #[cfg(windows)]
+                {
+                    install_recipes::windows::windows_recipe_for(r.driver)
+                        .and_then(install_recipes::windows::ps1_remove_script)
+                        .is_some()
+                }
+                #[cfg(not(windows))]
+                {
+                    install_recipes::remove_script(r).is_some()
+                }
+            })
         else {
             return Err(ProviderRefusal::NotAvailable(
                 "GOAT cannot remove this provider's CLI. Remove it the way it was installed."
@@ -224,14 +235,7 @@ impl Providers {
             };
             (prefix, removing)
         };
-        self.recipe_installs
-            .remove_npm(
-                recipe,
-                Path::new("/bin/sh"),
-                &["-c".into(), script],
-                &prefix,
-                install_recipes::REMOVE_TIMEOUT,
-            )
+        install_recipes::remove_for_host(&self.recipe_installs, recipe, &prefix)
             .await
             .map_err(ProviderRefusal::Internal)?;
         {

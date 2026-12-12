@@ -8,5 +8,10 @@ import ns_settings_search from "../translations/en/settings.search.json";
 import ns_settings_sourceControl from "../translations/en/settings.sourceControl.json";
 import ns_passkeys from "../translations/en/passkeys.json";
 import ns_setupChecklist from "../translations/en/setupChecklist.json";
+import ns_settings_devices from "../translations/en/settings.devices.json";
+import ns_settings_permissions from "../translations/en/settings.permissions.json";
+import ns_routines from "../translations/en/routines.json";
+import ns_sourceControl from "../translations/en/sourceControl.json";
+import ns_settings_slack from "../translations/en/settings.slack.json";
 
-registerWebStrings({ ...ns_settings, ...ns_settings_computerUse, ...ns_settings_search, ...ns_settings_sourceControl, ...ns_passkeys, ...ns_setupChecklist });
+registerWebStrings({ ...ns_settings, ...ns_settings_computerUse, ...ns_settings_search, ...ns_settings_sourceControl, ...ns_passkeys, ...ns_setupChecklist, ...ns_settings_devices, ...ns_settings_permissions, ...ns_routines, ...ns_sourceControl, ...ns_settings_slack });

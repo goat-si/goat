@@ -338,6 +338,12 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             | "provider.update"
             | "provider.set_default"
             | "provider.check"
+            | "provider.add"
+            | "provider.remove"
+            | "provider.install"
+            | "provider.login"
+            | "provider.auth_respond"
+            | "provider.logout"
     ) && let Some(host_val) = args.get("host")
         && host_val.as_str().is_none_or(|h| {
             let t = h.trim();
@@ -419,6 +425,160 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 .as_deref()
                 .is_some_and(|id| !crate::control::provider::validate_instance_id(id))
             {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+        }
+        "provider.add" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.driver) {
+                return Some(invalid(e, "invalid driver".into()));
+            }
+            if decoded.driver == "acpRegistry"
+                && decoded
+                    .acp_agent_id
+                    .as_deref()
+                    .is_none_or(|a| a.trim().is_empty())
+            {
+                return Some(invalid(
+                    e,
+                    "acpAgentId is required for driver acpRegistry".into(),
+                ));
+            }
+        }
+        "provider.remove" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+        }
+        "provider.install" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+            let action = decoded.action.as_deref().unwrap_or("start");
+            if !matches!(action, "start" | "status" | "cancel" | "update" | "remove") {
+                return Some(invalid(e, "invalid action".into()));
+            }
+            if action == "cancel"
+                && decoded
+                    .operation_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                return Some(invalid(
+                    e,
+                    "operationId is required when action is 'cancel'".into(),
+                ));
+            }
+            if decoded.wait_ms.is_some_and(|ms| {
+                ms > goat2_host_ports::mcp::provider_lifecycle::MAX_INSTALL_WAIT_MS
+            }) {
+                return Some(invalid(e, "waitMs must be at most 15000".into()));
+            }
+        }
+        "provider.login" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+            let action = decoded.action.as_deref().unwrap_or("start");
+            if !matches!(action, "start" | "status" | "cancel") {
+                return Some(invalid(e, "invalid action".into()));
+            }
+            if action == "cancel"
+                && decoded
+                    .flow_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+            {
+                return Some(invalid(
+                    e,
+                    "flowId is required when action is 'cancel'".into(),
+                ));
+            }
+            if let Some(h) = decoded.handoff.as_deref()
+                && !matches!(h, "auto" | "browser" | "secret_input" | "aside")
+            {
+                return Some(invalid(e, "invalid handoff mode".into()));
+            }
+        }
+        "provider.auth_respond" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                return Some(invalid(e, "invalid instanceId".into()));
+            }
+            if decoded.flow_id.trim().is_empty() {
+                return Some(invalid(e, "flowId is required".into()));
+            }
+            match decoded.response_kind.as_str() {
+                "browser_consent" => {
+                    if !matches!(
+                        decoded.browser_action.as_deref(),
+                        Some("accept" | "decline")
+                    ) {
+                        return Some(invalid(
+                            e,
+                            "browserAction ('accept' or 'decline') is required for browser_consent"
+                                .into(),
+                        ));
+                    }
+                }
+                "callback_secret_ref" | "terminal_secret_ref" => {
+                    if decoded
+                        .secret_ref
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                    {
+                        return Some(invalid(e, "secretRef is required".into()));
+                    }
+                }
+                "secret_ref" => {
+                    let has_single = decoded
+                        .secret_ref
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                    let has_map = decoded.secret_refs.as_ref().is_some_and(|m| !m.is_empty());
+                    if !has_single && !has_map {
+                        return Some(invalid(
+                            e,
+                            "secretRef or secretRefs is required for secret_ref".into(),
+                        ));
+                    }
+                }
+                _ => return Some(invalid(e, "invalid responseKind".into())),
+            }
+        }
+        "provider.logout" => {
+            let decoded: goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if !valid_control_key(&decoded.client_request_id) {
+                return Some(invalid(e, "clientRequestId is required".into()));
+            }
+            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
                 return Some(invalid(e, "invalid instanceId".into()));
             }
         }

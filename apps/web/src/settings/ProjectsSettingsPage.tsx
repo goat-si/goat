@@ -258,6 +258,13 @@ export function ProjectDetails({
   const isPinned = Boolean(project.pinnedAt);
   const isArchived = Boolean(project.archivedAt);
   const canReveal = Boolean(window.goat2Desktop?.revealInFinder);
+  // #5710: the button names the file manager the desktop opens (Electron's shell.showItemInFolder).
+  const revealLabel =
+    window.goat2Desktop?.platform === "win32"
+      ? webT("settings.projects.openInFileExplorer")
+      : window.goat2Desktop?.platform === "darwin"
+        ? webT("settings.projects.openInFinder")
+        : webT("settings.projects.openInFileManager");
   const canOpenEditor = hasFavoriteEditorBridge();
   const canPickFolder = Boolean(window.goat2Desktop?.pickFolder);
 
@@ -324,7 +331,7 @@ export function ProjectDetails({
                 onClick={handleRevealInFinder}
                 style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
               >
-                {webT("settings.projects.openInFinder")}
+                {revealLabel}
               </button>
             )}
             {canOpenEditor && (

@@ -82,14 +82,14 @@ async function mountStreamingLongThread(markers: Readonly<Record<number, string>
     offset += text.length
   }
   stream()
-  // Find reads an older page as it opens on a query; that page has landed once no page request is in flight.
+  // Helper to observe when an explicit or on-demand older page request has landed.
   const olderPageLoaded = () => {
     const thread = client.getSnapshot().state.threads[OWNER_LONG_THREAD]
     return thread?.loadedOlder === true && thread.pageReqId === null
   }
   cleanup = async () => { streaming = false; await frames(2); root.unmount(); client.close(); host.remove() }
   await frames(10)
-  return { scroller, olderPageLoaded }
+  return { client, scroller, olderPageLoaded }
 }
 
 async function openFind(scroller: HTMLElement, query: string) {
@@ -117,9 +117,12 @@ function expectInView(scroller: HTMLElement, top: number | null) {
 }
 
 it('a match typed while older pages load is revealed and stays in view while text streams in', async () => {
-  const { scroller, olderPageLoaded } = await mountStreamingLongThread({ [TURNS - 1]: 'needle at the end' })
+  const { client, scroller, olderPageLoaded } = await mountStreamingLongThread({ [TURNS - 1]: 'needle at the end' })
   expect(distanceFromEnd(scroller)).toBeLessThanOrEqual(80)
   await openFind(scroller, 'needle')
+  await until(() => findLabel() === '1/1' && activeMatchTop(scroller) !== null)
+  expect(client.getSnapshot().state.threads[OWNER_LONG_THREAD]?.loadedOlder).not.toBe(true)
+  client.readOlder(OWNER_LONG_THREAD)
   await until(olderPageLoaded)
   await frames(20)
   expect(findLabel()).toBe('1/1')
@@ -135,8 +138,10 @@ it('a match typed while older pages load is revealed and stays in view while tex
 })
 
 it('closing find after an older page landed leaves the reader where they were while text streams in', async () => {
-  const { scroller, olderPageLoaded } = await mountStreamingLongThread({ [TURNS - 1]: 'needle at the end' })
+  const { client, scroller, olderPageLoaded } = await mountStreamingLongThread({ [TURNS - 1]: 'needle at the end' })
   await openFind(scroller, 'needle')
+  await until(() => findLabel() === '1/1' && activeMatchTop(scroller) !== null)
+  client.readOlder(OWNER_LONG_THREAD)
   await until(olderPageLoaded)
   await frames(20)
   const reading = rowAtTop(scroller)
@@ -149,11 +154,12 @@ it('closing find after an older page landed leaves the reader where they were wh
 })
 
 it('closing find with the close button leaves the reader on the match they stepped to', async () => {
-  const { scroller, olderPageLoaded } = await mountStreamingLongThread({ [TURNS - 12]: 'needle in the middle', [TURNS - 1]: 'needle at the end' })
+  const { scroller } = await mountStreamingLongThread({ [TURNS - 12]: 'needle in the middle', [TURNS - 1]: 'needle at the end' })
   await openFind(scroller, 'needle')
-  await until(olderPageLoaded)
+  await until(() => findLabel().endsWith('/2'))
   await frames(20)
   for (let i = 0; i < 3 && findLabel() !== '1/2'; i++) { await userEvent.keyboard('{Enter}'); await frames(20) }
+  await until(() => findLabel() === '1/2' && activeMatchTop(scroller) !== null)
   expect(findLabel()).toBe('1/2')
   expectInView(scroller, activeMatchTop(scroller))
   expect(distanceFromEnd(scroller)).toBeGreaterThan(2000)

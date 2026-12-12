@@ -144,3 +144,43 @@ describe("AccountSignInSheet", () => {
     expect(container.textContent).toContain("로그인 취소");
   });
 });
+
+describe("AccountSignInSheet after the code expired (#5612)", () => {
+  it("stops offering the dead code, says it expired and offers a new code", () => {
+    const onRestart = vi.fn();
+    const onCancel = vi.fn();
+    const onOpenExternalUrl = vi.fn();
+    const { container } = mountSheet({
+      flow: {
+        mode: "device_code",
+        userCode: "GOAT-7742",
+        verificationUrl: "https://auth.example.com/device",
+        expiresAt: "2026-12-12T09:15:00.000Z",
+        expired: true,
+      },
+      onCancel,
+      onOpenExternalUrl,
+      onRestart,
+    });
+    expect(container.querySelector("[data-account-code-expired]")?.textContent).toBe("Code expired");
+    expect(container.textContent).toContain("This verification code expired before browser sign-in finished.");
+    expect(container.querySelector("[data-account-device-code]")).toBeNull();
+    expect(container.querySelector("[data-account-copy-code]")).toBeNull();
+    expect(container.querySelector("[data-account-open-browser]")).toBeNull();
+    expect(container.textContent).not.toContain("Expires");
+
+    const restart = container.querySelector<HTMLButtonElement>("[data-account-restart-sign-in]");
+    expect(restart?.textContent).toBe("Generate new code");
+    act(() => restart?.click());
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]")?.click());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onOpenExternalUrl).not.toHaveBeenCalled();
+  });
+
+  it("keeps the restart from running twice while a new sign-in starts", () => {
+    const onRestart = vi.fn();
+    const { container } = mountSheet({ flow: { mode: "device_code", userCode: "GOAT-7742", expired: true }, busy: true, onRestart });
+    expect(container.querySelector<HTMLButtonElement>("[data-account-restart-sign-in]")?.disabled).toBe(true);
+  });
+});
