@@ -251,7 +251,7 @@ function selfExclusion(): Vector {
       record(card("thr_self", launch("thr_self", "goat2-local"))),
       record(card("thr_x", { machine: machine("uuid-lidge"), ...launch("thr_x", "uuid-lidge") })),
       record(card("thr_x", { machine: machine("uuid-cc05"), ...launch("thr_x", "uuid-lidge") })),
-      // The launcher id names a machine without one: the child's own machine (never this host) holds it.
+      // A delegated launch that names no launcher machine is this host's (older hosts leave it out for their own).
       record(card("thr_y", { machine: machine("uuid-cc05"), ...launch("thr_x", null) })),
       record(card("thr_x", { machine: machine("uuid-cc05"), ...launch("thr_x", "uuid-cc05") })),
     ],
