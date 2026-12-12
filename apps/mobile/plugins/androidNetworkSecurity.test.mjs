@@ -51,9 +51,17 @@ test("Android requires system-trusted HTTPS for shipped public services and keep
       publicServicePolicy["trust-anchors"][0].certificates.map(({ $ }) => $.src),
       ["system"],
     );
+    const releaseRelayDomains = NodeFS.readFileSync(
+      NodePath.join(__dirname, "../../../pen/internal/relays/release.txt"),
+      "utf8",
+    )
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map((url) => new URL(url).hostname);
     NodeAssert.deepEqual(publicServicePolicy.domain, [
       { _: "trygoat.ai", $: { includeSubdomains: "true" } },
-      "goat2-pen-relay.pos090001.workers.dev",
+      ...releaseRelayDomains,
       "api.axiom.co",
       "u.expo.dev",
     ]);
