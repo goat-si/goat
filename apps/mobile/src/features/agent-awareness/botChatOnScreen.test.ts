@@ -1,4 +1,3 @@
-import type { Notification } from "expo-notifications";
 import { EnvironmentId } from "@goat2/contracts";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,41 +11,16 @@ import {
   subscribeBotChatOnScreen,
   threadOnScreenWith,
 } from "./botChatOnScreen";
-import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { buildMobilePresencePayload } from "./mobilePresence";
-
-// A computer's socket alert as the phone schedules it (phoneAlerts.ts phoneAlertNotification).
-const alertFor = (kind: string, threadId: string, environmentId = "env-1") =>
-  ({
-    request: {
-      identifier: "n",
-      content: { data: { v: 1, kind, eventId: "e-" + threadId, environmentId, threadId, local: true, botId: "main" } },
-    },
-  }) as unknown as Notification;
-
-const behaviorWhileReadingBot = (notification: Notification) =>
-  foregroundNotificationBehavior(notification, threadOnScreenWith(null), true, false);
 
 afterEach(() => resetBotChatOnScreenForTests());
 
-describe("alerts while a GOAT Bot conversation is in front", () => {
-  it("stays quiet for the bot conversation being read: reply, finished turn, failure and ask", () => {
-    markBotChatOnScreen("env-1", "bot-thread");
-    for (const kind of ["bot_reply", "turn_completed", "turn_failed", "needs_you"]) {
-      expect(behaviorWhileReadingBot(alertFor(kind, "bot-thread"))).toMatchObject({
-        shouldShowBanner: false,
-        shouldPlaySound: false,
-      });
-    }
-  });
-
-  it("still shows another bot's conversation, the same thread on another computer, and everything once it is left", () => {
+describe("the GOAT Bot conversation in front", () => {
+  it("is marked while shown and cleared when it is left", () => {
     const release = markBotChatOnScreen("env-1", "bot-thread");
-    expect(behaviorWhileReadingBot(alertFor("bot_reply", "other-bot-thread"))).toMatchObject({ shouldShowBanner: true });
-    expect(behaviorWhileReadingBot(alertFor("bot_reply", "bot-thread", "env-2"))).toMatchObject({ shouldShowBanner: true });
+    expect(botChatOnScreen()).toBe("/threads/env-1/bot-thread");
     release();
     expect(botChatOnScreen()).toBeNull();
-    expect(behaviorWhileReadingBot(alertFor("bot_reply", "bot-thread"))).toMatchObject({ shouldShowBanner: true });
   });
 
   it("prefers a coding thread route, and a stale release never clears a newer bot conversation", () => {

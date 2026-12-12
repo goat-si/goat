@@ -739,6 +739,9 @@ macro_rules! host_frame_status {
             /// `set_client_presence` and may read orchestration; older clients drop the unknown frame type.
             /// `viaPush` is true when the host also sends it to its push relay under the same `eventId`, so a
             /// phone registered there can leave it to the push.
+            /// `preview` is the first line of the reply, answer or ask as plain text (at most 160 characters),
+            /// absent when there is none or the host predates it. It travels only on this end-to-end encrypted
+            /// socket: the push relay's doorbells never carry message text.
             PhoneAlert {
                 event_id: String,
                 kind: crate::PhoneAlertKind,
@@ -749,6 +752,9 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 request_id: Option<crate::RequestId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                preview: Option<String>,
                 via_push: bool,
             },
         }

@@ -4,9 +4,9 @@ import { threadRoute } from "./doorbell";
 
 /**
  * The GOAT Bot conversation in front, as the `/threads/:env/:thread` deep link a coding thread on screen has. The
- * bot chat is not a thread route, so without this an alert for the bot you are reading dropped a banner over it and
- * the computer kept pushing it. Set by the bot screen while it is focused; cleared when it blurs, unmounts or shows
- * another conversation.
+ * bot chat is not a thread route, so without this the computer never learned the person was reading that bot
+ * (mobilePresence.ts activeThreadIds) and kept pushing its replies. Set by the bot screen while it is focused;
+ * cleared when it blurs, unmounts or shows another conversation.
  */
 let current: string | null = null;
 const listeners = new Set<() => void>();

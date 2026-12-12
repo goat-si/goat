@@ -1,0 +1,9 @@
+{
+  "type": "phone_alert",
+  "eventId": "evt_00000000000000000000000000000003",
+  "kind": "bot_reply",
+  "threadId": "thr_00000000000000000000000000000001",
+  "botId": "main",
+  "preview": "PR #12 is open and green.",
+  "viaPush": false
+}

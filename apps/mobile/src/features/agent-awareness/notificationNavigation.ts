@@ -1,7 +1,7 @@
 import { resolveBotAttentionDecision } from "@goat2/client-runtime/goatBot";
 import { serverEnvironment } from "../../state/server";
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, MAIN_BOT_ID } from "@goat2/contracts";
+import { EnvironmentId } from "@goat2/contracts";
 import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
@@ -11,7 +11,8 @@ import { resolveMobileBotAttentionLink } from "./goatBotAttentionLink";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
 import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import * as Notifications from "expo-notifications";
-import { mobileGoatBotHomeEnvironmentIdAtom } from "../../state/goatBotHomeEnvironment";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { loadedMobileGoatBotSelection } from "../goat-bot/goatBotHomeMode";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useLinkTo, type NavigationState } from "@react-navigation/native";
 import { AppState, Platform } from "react-native";
@@ -46,20 +47,12 @@ const DOORBELL_CATALOG_WAIT_MS = 5_000;
 const loadLocalAgentActivity = () =>
   import("./localAgentActivityApp").then((module) => module.startAppLocalAgentActivity);
 
-function screenTask(state: NavigationState): ReactNavigation.RootParamList["GoatBot"] | undefined {
-  const route = state.routes[state.index];
-  return route?.name === "GoatBot"
-    ? (route.params as ReactNavigation.RootParamList["GoatBot"])
-    : undefined;
-}
-
 export function useAgentNotificationNavigation(
   pathname: string,
   navigationState: NavigationState,
 ): void {
   const registry = useContext(RegistryContext);
   const sendPresence = useAtomCommand(sendMobileClientPresenceCommand, { reportFailure: false });
-  const activeTask = useRef(screenTask(navigationState));
   const linkTo = useLinkTo();
   const handledResponseIds = useRef(new Set<string>());
   const deepLinkOnScreen = useRef<string | null>(null);
@@ -70,7 +63,6 @@ export function useAgentNotificationNavigation(
     localeRef.current = locale;
   }, [locale]);
   useLayoutEffect(() => {
-    activeTask.current = screenTask(navigationState);
     const thread = threadDeepLinkOnScreen(pathname);
     deepLinkOnScreen.current = thread;
     const activeRoute = navigationState.routes[navigationState.index];
@@ -115,14 +107,10 @@ export function useAgentNotificationNavigation(
     });
     Notifications.setNotificationHandler({
       handleNotification: (notification) => {
-        const onInboxScreen =
-          routeKindRef.current === "decisions" ||
-          (routeKindRef.current === "home" && isHomeInboxTabActive());
+        // In the app no alert drops over the screen; out of it, alerts show (foregroundNotificationBehavior.ts).
         const behavior = foregroundNotificationBehavior(
           notification,
-          threadOnScreenWith(deepLinkOnScreen.current),
           AppState.currentState === "active",
-          onInboxScreen,
           sharedNotificationFatiguePolicy,
         );
         // One event, one banner: a push for an alert this phone already showed from the computer's socket stays
@@ -163,20 +151,7 @@ export function useAgentNotificationNavigation(
   );
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one native alert reader per connected environment.
-  useEffect(
-    () =>
-      startMobileBotAttention(registry, (target) => {
-        const task = activeTask.current;
-        const environmentId =
-          task?.attentionEnvironment ?? registry.get(mobileGoatBotHomeEnvironmentIdAtom);
-        return (
-          environmentId === target.environmentId &&
-          (task?.botId ?? MAIN_BOT_ID) === target.botId &&
-          task?.taskId === target.taskId
-        );
-      }, () => localeRef.current),
-    [registry],
-  );
+  useEffect(() => startMobileBotAttention(registry, () => localeRef.current), [registry]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one Live Activity and Watch feed for the app session.
   useEffect(
@@ -242,9 +217,20 @@ export function useAgentNotificationNavigation(
     };
     const readCatalog = () => registry.get(environmentCatalog.catalogValueAtom);
     const doorbellTap = { current: 0 };
+    const tapRoute = (doorbell: Doorbell, catalog: ReturnType<typeof readCatalog>) => {
+      const botRef = loadedMobileGoatBotSelection(registry.get(mobilePreferencesAtom))?.botRef ?? null;
+      return doorbellTapRoute(doorbell, {
+        isKnownEnvironment: (environmentId) =>
+          catalog.isReady && catalog.entries.has(EnvironmentId.make(environmentId)),
+        botChat: botRef,
+      });
+    };
     const routeDoorbell = async (doorbell: Doorbell) => {
       doorbellTap.current += 1;
       const tap = doorbellTap.current;
+      // A tap while the app is warm opens its conversation at once.
+      const warm = readCatalog();
+      if (warm.isReady) return tapRoute(doorbell, warm);
       const catalog = await new Promise<ReturnType<typeof readCatalog>>((resolve) => {
         const timer = setTimeout(() => finish(readCatalog()), DOORBELL_CATALOG_WAIT_MS);
         let unsubscribe: (() => void) | undefined;
@@ -269,10 +255,7 @@ export function useAgentNotificationNavigation(
       });
       // A newer tap or leaving the screen tree wins over this one.
       if (tap !== doorbellTap.current || lifetime.signal.aborted) return null;
-      return doorbellTapRoute(doorbell, {
-        isKnownEnvironment: (environmentId) =>
-          catalog.isReady && catalog.entries.has(EnvironmentId.make(environmentId)),
-      });
+      return tapRoute(doorbell, catalog);
     };
     const handleResponse = (response: Notifications.NotificationResponse) =>
       routeAgentNotificationResponseOnce({

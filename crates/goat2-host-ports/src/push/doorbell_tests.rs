@@ -679,6 +679,44 @@ async fn without_a_relay_every_alert_it_lets_through_reaches_the_phone_feed_alon
     assert_eq!(d.stats().skipped_creds, 0);
 }
 #[tokio::test]
+async fn the_preview_reaches_the_phone_socket_and_never_the_push_relay() {
+    let (url, mut relay_rx, task) = relay(vec![accepted(ALL_ACCEPTED)]).await;
+    let hub = PhoneAlertHub::default();
+    let mut rx = hub.subscribe();
+    let d = Doorbell::spawn_routes(
+        Some(Relay {
+            cfg: PushRelayConfig {
+                base_url: url,
+                account_override: None,
+                suppress_window: Duration::from_secs(60),
+            },
+            creds: Arc::new(Credentials),
+        }),
+        Arc::new(Gate::allow(true)),
+        Arc::new(FixedProbe(None)),
+        Timeouts::default(),
+        Some(hub.clone()),
+    )
+    .expect("doorbell HTTP client");
+    let mut reply = event(PushKind::BotReply);
+    reply.preview = Some("Deploy key rotated for staging".into());
+    d.ring(reply);
+    let alert = next_alert(&mut rx).await;
+    assert_eq!(
+        alert.preview.as_deref(),
+        Some("Deploy key rotated for staging")
+    );
+    assert!(alert.via_push);
+    let (_, body) = receive(&mut relay_rx).await;
+    verify(&body);
+    assert_eq!(body["kind"], "bot_reply");
+    assert!(
+        !body.to_string().contains("Deploy key"),
+        "the relay body carries no message text: {body}"
+    );
+    task.abort();
+}
+#[tokio::test]
 async fn without_a_relay_the_host_still_keeps_alerts_off_the_phone_while_the_person_is_at_the_desktop()
  {
     let hub = PhoneAlertHub::default();

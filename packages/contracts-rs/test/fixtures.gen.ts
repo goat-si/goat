@@ -7725,6 +7725,16 @@ export const host_frame__phone_alert = {
   "viaPush": false
 } satisfies HostFrame;
 
+export const host_frame__phone_alert_preview = {
+  "botId": "main",
+  "eventId": "evt_00000000000000000000000000000003",
+  "kind": "bot_reply",
+  "preview": "PR #12 is open and green.",
+  "threadId": "thr_00000000000000000000000000000001",
+  "type": "phone_alert",
+  "viaPush": false
+} satisfies HostFrame;
+
 export const host_frame__phone_alert_turn = {
   "eventId": "evt_00000000000000000000000000000002",
   "kind": "turn_completed",

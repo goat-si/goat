@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   postAndroidLocalAlert: vi.fn(() => false),
   pushes: { value: false },
   alertSinks: new Map<string, (alert: unknown) => void>(),
+  watchGoatBotAttention: vi.fn((_input: unknown) => () => {}),
 }));
 
 vi.mock("react-native", () => ({
@@ -39,7 +40,7 @@ vi.mock("@goat2/client-runtime/goatBot", () => ({
   allowsGoatBotAlert: () => true,
   attentionCursorKey: (id: string) => "cursor_" + id,
   goatBotAttentionTitle: () => "title",
-  watchGoatBotAttention: vi.fn(() => () => {}),
+  watchGoatBotAttention: mocks.watchGoatBotAttention,
 }));
 vi.mock("../../persistence/namespaced-secure-store", () => ({
   secureStore: {
@@ -70,6 +71,7 @@ const atoms = vi.hoisted(() => ({}) as {
   shells: Atom.Writable<ReadonlyArray<unknown>>;
   capabilities: Atom.Writable<Record<string, unknown> | null>;
   shellState: Atom.Writable<{ readonly status: string }>;
+  attentionAllowed: Atom.Writable<boolean>;
 });
 
 vi.mock("../../state/presentation", async () => {
@@ -93,7 +95,19 @@ vi.mock("../../state/preferences", async () => {
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   atoms.shells = Atom.make<ReadonlyArray<unknown>>([]);
-  return { environmentThreadShells: { quietThreadShellsAtom: atoms.shells } };
+  type Shell = { readonly environmentId: string; readonly id: string };
+  return {
+    environmentThreadShells: {
+      quietThreadShellsAtom: atoms.shells,
+      quietThreadShellAtom: (ref: { readonly environmentId: string; readonly threadId: string }) =>
+        Atom.make(
+          (get) =>
+            (get(atoms.shells) as ReadonlyArray<Shell>).find(
+              (shell) => shell.environmentId === ref.environmentId && shell.id === ref.threadId,
+            ) ?? null,
+        ),
+    },
+  };
 });
 vi.mock("../../state/shell", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -107,8 +121,8 @@ vi.mock("../../state/server", async () => {
 });
 vi.mock("../../state/channels", async () => {
   const { Atom } = await import("effect/reactivity");
-  const denied = Atom.make(false);
-  return { channelEnvironment: { listBotAttention: { permissionAtom: () => denied } } };
+  atoms.attentionAllowed = Atom.make(false);
+  return { channelEnvironment: { listBotAttention: { permissionAtom: () => atoms.attentionAllowed } } };
 });
 
 // Loaded here so the test atoms exist whichever of these the code under test reads.
@@ -118,7 +132,6 @@ import "../../state/threads";
 import "../../state/shell";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
 import { resetClaimedAlertEventsForTests } from "./phoneAlerts";
-import { markBotChatOnScreen, resetBotChatOnScreenForTests } from "./botChatOnScreen";
 
 const ENV = "env-1";
 
@@ -142,6 +155,7 @@ function shell(
     readonly botSession?: boolean;
     readonly archived?: boolean;
     readonly unread?: boolean;
+    readonly answer?: string;
   } = {},
 ) {
   return {
@@ -158,6 +172,7 @@ function shell(
     source: {
       status: source.status ?? "idle",
       ...(source.botSession ? { botSession: true, botId: "main" } : {}),
+      latestAnswerExcerpt: source.answer ?? "",
       latestRunCompletedAt: source.completedAt ? DateTime.makeUnsafe(source.completedAt) : null,
       activityRunStartedAt: source.startedAt ? DateTime.makeUnsafe(source.startedAt) : null,
       pendingRuntimeRequest: source.pendingRequestId
@@ -178,7 +193,6 @@ beforeEach(() => {
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
   resetClaimedAlertEventsForTests();
-  resetBotChatOnScreenForTests();
   mocks.pushes.value = false;
   mocks.channels.ready = Promise.resolve(true);
   mocks.getPermissionsAsync.mockReset().mockImplementation(async () => ({ ...mocks.permission }));
@@ -188,6 +202,7 @@ beforeEach(() => {
   });
   mocks.scheduleNotificationAsync.mockClear();
   mocks.postAndroidLocalAlert.mockClear();
+  mocks.watchGoatBotAttention.mockClear();
 });
 
 afterEach(() => {
@@ -197,7 +212,7 @@ afterEach(() => {
 });
 
 function start() {
-  stop = startMobileBotAttention(registry, () => false);
+  stop = startMobileBotAttention(registry);
 }
 
 describe("the first OS notification prompt on a paired phone", () => {
@@ -280,21 +295,26 @@ describe("alerts a GOAT 2 computer decides", () => {
     mocks.store.set("goat.notifications.permission-prompted", "1");
     registry.set(atoms.preferences, AsyncResult.success({}));
     registry.set(atoms.capabilities, {});
-    registry.set(atoms.shells, [shell("t1"), shell("t2", { botSession: true })]);
+    registry.set(atoms.shells, [
+      shell("t1", { answer: "```sh\nls\n```\n**Build** fixed in [PR #12](https://example.test/12)\nDetails" }),
+      shell("t2", { botSession: true }),
+    ]);
     registry.set(atoms.connected, [ENV]);
+    // Out of the app: alerts show (in the app nothing drops over it, below).
+    mocks.appState.currentState = "background";
   });
 
-  it("shows each alert the computer lets through as a push doorbell with the thread's title", async () => {
+  it("shows each alert the computer lets through as a push doorbell headed by the thread and its status", async () => {
     start();
     await settle();
-    deliver(ask());
+    deliver(ask({ preview: "Merge PR #12 now?" }));
     await settle();
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
       identifier: "local-" + ENV + "-evt-1",
       content: {
-        title: "Needs you",
-        body: "Thread t1",
+        title: "Thread t1 · Needs you",
+        body: "Merge PR #12 now?",
         data: {
           v: 1,
           kind: "needs_you",
@@ -313,12 +333,15 @@ describe("alerts a GOAT 2 computer decides", () => {
     mocks.platform.OS = "android";
     start();
     await settle();
-    deliver(ask({ eventId: "evt-2", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
+    deliver(
+      ask({ eventId: "evt-2", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined, preview: "PR is open" }),
+    );
     await settle();
     expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         content: expect.objectContaining({
-          title: "Bot replied",
+          title: "Thread t2 · Replied",
+          body: "PR is open",
           data: expect.objectContaining({ kind: "bot_reply", threadId: "t2", botId: "main" }),
         }),
         identifier: "goat-bot-reply",
@@ -327,21 +350,52 @@ describe("alerts a GOAT 2 computer decides", () => {
     );
   });
 
-  it("stays quiet for the bot conversation being read in front, and shows other threads and the same one in the background", async () => {
+  it("without the computer's preview, uses the answer this phone already holds, and never an old answer for an ask", async () => {
     start();
     await settle();
-    const release = markBotChatOnScreen(ENV, "t2");
-    deliver(ask({ eventId: "evt-read", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
+    deliver(ask({ eventId: "evt-done", kind: "turn_completed", requestId: undefined }));
+    await settle();
+    deliver(ask({ eventId: "evt-ask" }));
+    await settle();
+    const contents = (mocks.scheduleNotificationAsync.mock.calls as unknown as Array<[{ content: unknown }]>).map(
+      ([request]) => request.content,
+    );
+    expect(contents).toEqual([
+      expect.objectContaining({ title: "Thread t1 · Finished", body: "Build fixed in PR #12" }),
+      expect.objectContaining({ title: "Thread t1 · Needs you", body: "" }),
+    ]);
+  });
+
+  it("drops nothing over the app while it is in front, for any alert, and shows them once it is left", async () => {
+    mocks.appState.currentState = "active";
+    start();
+    await settle();
+    for (const kind of ["bot_reply", "turn_completed", "turn_failed", "needs_you"]) {
+      deliver(ask({ eventId: "evt-in-" + kind, kind, botId: "main" }));
+    }
     await settle();
     expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
-    deliver(ask({ eventId: "evt-other", kind: "bot_reply", threadId: "t1", botId: "main", requestId: undefined }));
-    await settle();
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
     mocks.appState.currentState = "background";
     deliver(ask({ eventId: "evt-away", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
     await settle();
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
-    release();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops no GOAT Bot attention alert over the app either", async () => {
+    registry.set(atoms.capabilities, { goatBotAttention: true });
+    registry.set(atoms.attentionAllowed, true);
+    start();
+    await settle();
+    const [input] = mocks.watchGoatBotAttention.mock.calls.at(-1) as unknown as [
+      { present: (event: unknown, mode: unknown, active: () => boolean) => Promise<void> },
+    ];
+    const event = { eventId: "att-1", botId: "main", taskId: "task", kind: "result", generation: 1 };
+    mocks.appState.currentState = "active";
+    await input.present(event, "all", () => true);
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    mocks.appState.currentState = "background";
+    await input.present({ ...event, eventId: "att-2" }, "all", () => true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
   });
 
   it("leaves an alert to the push only in the background with a registration, and shows the computer's fallback", async () => {
@@ -368,15 +422,12 @@ describe("alerts a GOAT 2 computer decides", () => {
     mocks.pushes.value = false;
     deliver(ask({ eventId: "evt-unregistered", viaPush: true }));
     await settle();
-    // In front: the phone shows it, and the foreground handler hides the push that repeats it.
+    // In front: nothing drops over the app; the app shows it live.
     mocks.pushes.value = true;
     mocks.appState.currentState = "active";
     deliver(ask({ eventId: "evt-front", viaPush: true }));
     await settle();
-    // The same event again (a reconnect replay): shown once.
-    deliver(ask({ eventId: "evt-front", viaPush: true }));
-    await settle();
-    expect(shown()).toEqual(["evt-local", "evt-pushed", "evt-unregistered", "evt-front"]);
+    expect(shown()).toEqual(["evt-local", "evt-pushed", "evt-unregistered"]);
   });
 
   it("stays quiet without OS permission, with bot alerts on this device off, or for a frame it does not understand", async () => {
