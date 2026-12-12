@@ -95,6 +95,19 @@ fetch_release_metadata() {
  [ "$response" != limited ] || fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
  fail "could not fetch release metadata for $version"
 }
+# Report an unpublished Stable channel only on HTTP 404, including after redirects.
+fetch_stable_feed() {
+ if command -v curl >/dev/null 2>&1; then
+  status=$(curl -fsSL -w '%{http_code}' "$1" -o "$2") && return 0
+ elif command -v wget >/dev/null 2>&1; then
+  wget -S "$1" -O "$2" 2>"$work/stable-feed-wget.log" && return 0
+  status=$(awk '$1 ~ /^HTTP\// { code=$2 } END { print code }' "$work/stable-feed-wget.log")
+ else
+  fail 'curl or wget is required'
+ fi
+ if [ "$status" = 404 ]; then fail 'no Stable host release is available yet; retry with --channel nightly'; fi
+ return 1
+}
 # Private staging is on the same filesystem as the final versions for atomic rename.
 mkdir -p "$prefix/versions"
 work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create staging directory'
@@ -244,7 +257,11 @@ if [ -z "$archive$binary" ]; then
   feed_base=${GOAT2_RELEASE_FEED_BASE_URL:-https://raw.githubusercontent.com/$repo/main/feeds}
   feed_base=${feed_base%/}
   feed_url=$feed_base/host-$feed_channel.json
-  fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  if [ "$channel" = stable ]; then
+   fetch_stable_feed "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  else
+   fetch "$feed_url" "$work/host-feed.json" || fail "could not fetch release feed ($feed_url)"
+  fi
   parse_code=0; parsed=$(parse_host_feed "$os-$arch" < "$work/host-feed.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch is not published in $channel feed ($feed_url)"
   [ "$parse_code" -eq 0 ] || fail "invalid release feed JSON ($feed_url)"

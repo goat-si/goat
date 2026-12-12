@@ -67,3 +67,62 @@ async fn missing_cli_reports_missing_and_clears_usage() {
         Some(goat2_contracts::ServerProviderCli::Missing)
     );
 }
+
+/// #5555 (E2E-Linux): OpenCode lists the model snapshot built into its binary until `<XDG cache>/opencode/models.json`
+/// exists, and that snapshot can name models models.dev no longer serves (`opencode/flint-40b-free`). A first probe
+/// therefore refreshes the catalog (`opencode models --refresh`) before its server reads the inventory.
+#[cfg(unix)]
+mod first_run_models {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A fake `opencode`: records each call in `$PWD/calls.txt`; `models --refresh` writes the cache file as OpenCode
+    /// does; `serve` exits at once (the probe then reports it could not start the server).
+    const FAKE: &str = r#"#!/bin/sh
+echo "$*" >> "$PWD/calls.txt"
+case "$1" in
+--version) echo 1.19.6 ;;
+models) mkdir -p "$XDG_CACHE_HOME/opencode" && printf '{}' > "$XDG_CACHE_HOME/opencode/models.json" ;;
+*) exit 1 ;;
+esac
+"#;
+
+    #[tokio::test]
+    async fn a_first_probe_refreshes_the_model_catalog_before_the_server_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("opencode");
+        std::fs::write(&binary, FAKE).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = dir.path().join("cache");
+        let _ = probe(ProbeParams {
+            instance_id: "opencode".into(),
+            cwd: Some(dir.path().to_path_buf()),
+            launch: Some(LaunchSpec {
+                binary: Some(binary),
+                args: vec![],
+                // Empty values hide the runner's own catalog settings, so only the cache folder decides.
+                env: [
+                    ("XDG_CACHE_HOME", cache.display().to_string()),
+                    ("OPENCODE_MODELS_PATH", String::new()),
+                    ("OPENCODE_MODELS_URL", String::new()),
+                    ("OPENCODE_DISABLE_MODELS_FETCH", String::new()),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+            }),
+            external: None,
+        })
+        .await
+        .unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("calls.txt")).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(calls.first(), Some(&"--version"), "{calls:?}");
+        assert_eq!(calls.get(1), Some(&"models --refresh"), "{calls:?}");
+        assert!(
+            calls.get(2).is_some_and(|line| line.starts_with("serve")),
+            "{calls:?}"
+        );
+        assert!(cache.join("opencode/models.json").is_file());
+    }
+}

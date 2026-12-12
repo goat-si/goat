@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "Usar \"{slug}\"",
   "onboarding.j0.ownerHint": "Aparece em todas as suas máquinas. Você pode mudar depois.",
   "onboarding.j0.ownerLabel": "Seu nome",
+  "onboarding.j0.ownerTooLong": "Use no máximo {count} caracteres.",
   "onboarding.j0.save": "Salvar",
   "onboarding.j0.saving": "Salvando…",
   "onboarding.j0.sharedImage": "Muitas máquinas se chamam “{name}”: uma imagem de nuvem ou de contêiner dá esse nome a todas as máquinas. Escolha um nome que só esta máquina tenha.",

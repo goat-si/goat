@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "원본 대화 열기",
   "chat.openSubagent": "하위 에이전트 열기: {title}",
   "chat.openThread": "스레드 열기: {title}",
+  "chat.openUncInExplorerDescription": "공유 폴더를 열려면 파일 탐색기 주소 표시줄에 프로젝트 경로를 붙여넣으세요.",
+  "chat.openUncInExplorerTitle": "파일 탐색기에서 이 네트워크 경로를 여세요",
   "chat.openWith": "다음으로 열기",
   "chat.outputDisplayTruncated": "출력의 끝부분을 표시하고 있어요 (전체 {size}바이트). 앞부분은 숨겨져 있어요. 복사 버튼으로 전체를 복사할 수 있어요.",
   "chat.outputLoadError": "출력을 불러오지 못했어요: {error}",

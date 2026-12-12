@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "使用“{slug}”",
   "onboarding.j0.ownerHint": "显示在你所有的设备上，之后可以修改。",
   "onboarding.j0.ownerLabel": "你的名字",
+  "onboarding.j0.ownerTooLong": "请使用不超过 {count} 个字符。",
   "onboarding.j0.save": "保存",
   "onboarding.j0.saving": "正在保存…",
   "onboarding.j0.sharedImage": "很多设备都叫“{name}”：云或容器镜像会给每台设备起这个名字。请选择一个只有这台设备使用的名称。",
