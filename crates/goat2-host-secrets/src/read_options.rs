@@ -141,7 +141,7 @@ impl ReadFailure {
 
 fn seconds(duration: Duration) -> String {
     let millis = duration.as_millis();
-    if millis % 1000 == 0 {
+    if millis.is_multiple_of(1000) {
         format!("{} s", millis / 1000)
     } else {
         format!("{}.{} s", millis / 1000, (millis % 1000) / 100)
