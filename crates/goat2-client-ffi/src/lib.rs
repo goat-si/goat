@@ -8,24 +8,33 @@
 //!
 //! This crate is the one Rust library the app links ("megazord"); later mobile Rust surfaces join it. Bindings:
 //! `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh`.
+//!
+//! P12-9 adds the socket ingress: the phone's reader thread passes every raw host frame to
+//! [ClientCoreEngine::classify_and_ingest_raw], which keeps routed `text_append` deltas in Rust (see `raw_ingress`),
+//! and the child-card and follower indexes ([CardIndexes]).
 
 uniffi::setup_scaffolding!("goat_client_core");
 
 mod activity;
 mod engine;
 mod error;
+mod indexes;
 mod listener;
+mod raw_ingress;
 mod records;
 mod types;
 
 pub use activity::{MonotonicClock, SystemClock};
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
+pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
+pub use raw_ingress::{NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,
-    MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, ScopeWindow, SourceWindow,
-    TransportActivity, WindowCursor, WindowEntry, WindowRequest,
+    MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, MAX_ROUTES, RawIngestAction,
+    RawIngestDecision, ResyncRequest, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
+    WindowEntry, WindowRequest,
 };
 
 /// The default limits (see [EngineConfig]).

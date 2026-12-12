@@ -9,19 +9,23 @@
 //! - A Rust panic inside an exported call is caught by UniFFI and reaches Swift or Kotlin as an error. If it
 //!   happened while the core lock was held, the core state is unknown, and every later call returns
 //!   `ClientCoreError::Poisoned` instead of reading it.
+//! - Raw socket frames (`classify_and_ingest_raw`, see `raw_ingress`) are decoded with no lock held and applied under
+//!   the core lock, which also holds the subscription routes, so a frame applies only while its route still stands.
 
 use crate::activity::{ActivityState, MonotonicClock, SystemClock};
 use crate::error::ClientCoreError;
 use crate::listener::{ActivityListener, ChangeListener, ListenerError};
+use crate::raw_ingress::{self, Applied, Head};
 use crate::records::{
-    ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, ScopeWindow, SourceWindow,
-    TransportActivity, WindowCursor, WindowEntry, WindowRequest,
+    ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ROUTES,
+    RawIngestAction, RawIngestDecision, ScopeWindow, SourceWindow, TransportActivity, WindowCursor,
+    WindowEntry, WindowRequest,
 };
 use goat2_client_core::{
     AppendOutcome, CHANGE_OVERHEAD_BYTES, ChangeBatch, ClientCore, CursorOutcome, StreamScope,
     TextAppendInput, ThreadCursor,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,6 +35,10 @@ struct CoreState {
     /// True until a wake-up is sent; every `drain_changes` arms it again (under this lock, so a change queued
     /// right after a drain always finds it armed).
     wake_armed: bool,
+    /// Subscription id -> the scope its raw frames apply to (`route_subscription`).
+    routes: BTreeMap<String, StreamScope>,
+    /// Scopes a route opened: the last route to such a scope removes it.
+    route_opened: BTreeSet<StreamScope>,
 }
 
 impl CoreState {
@@ -45,6 +53,21 @@ impl CoreState {
             revision: self.core.revision(),
             pending_changes,
         })
+    }
+
+    /// Remove a route-opened scope no route points at any more (queues `ScopeRemoved`).
+    fn release_if_unrouted(&mut self, scope: &StreamScope) {
+        if self.route_opened.contains(scope) && !self.routes.values().any(|held| held == scope) {
+            self.route_opened.remove(scope);
+            self.core.remove_scope(scope);
+        }
+    }
+
+    /// Forget the routes of every scope the core no longer holds.
+    fn drop_routes_of_removed_scopes(&mut self) {
+        let held: BTreeSet<StreamScope> = self.core.scopes().into_iter().collect();
+        self.routes.retain(|_, scope| held.contains(scope));
+        self.route_opened.retain(|scope| held.contains(scope));
     }
 }
 
@@ -64,6 +87,10 @@ pub struct ClientCoreEngine {
     listeners: Mutex<Listeners>,
     activity: Mutex<ActivityState>,
     listener_failures: AtomicU64,
+    /// `routes.len()`, readable without the lock: with no route a raw frame passes without being decoded.
+    route_count: AtomicU64,
+    raw_consumed: AtomicU64,
+    raw_rejected: AtomicU64,
     clock: Box<dyn MonotonicClock>,
 }
 
@@ -99,11 +126,16 @@ impl ClientCoreEngine {
             state: Mutex::new(CoreState {
                 core: ClientCore::with_line_window(config.line_window),
                 wake_armed: true,
+                routes: BTreeMap::new(),
+                route_opened: BTreeSet::new(),
             }),
             config,
             listeners: Mutex::new(Listeners::default()),
             activity: Mutex::new(ActivityState::default()),
             listener_failures: AtomicU64::new(0),
+            route_count: AtomicU64::new(0),
+            raw_consumed: AtomicU64::new(0),
+            raw_rejected: AtomicU64::new(0),
             clock,
         })
     }
@@ -115,9 +147,19 @@ impl ClientCoreEngine {
 
     /// Run `change` on the core under its lock, then send the wake-up it owes with no lock held.
     fn mutate<R>(&self, change: impl FnOnce(&mut ClientCore) -> R) -> Result<R, ClientCoreError> {
+        self.mutate_state(|state| change(&mut state.core))
+    }
+
+    /// `mutate` with the routes in reach.
+    fn mutate_state<R>(
+        &self,
+        change: impl FnOnce(&mut CoreState) -> R,
+    ) -> Result<R, ClientCoreError> {
         let (out, wake) = {
             let mut state = locked(&self.state)?;
-            let out = change(&mut state.core);
+            let out = change(&mut state);
+            self.route_count
+                .store(state.routes.len() as u64, Ordering::Relaxed);
             (out, state.take_wake())
         };
         if let Some(signal) = wake {
@@ -309,7 +351,11 @@ impl ClientCoreEngine {
 
     /// Stop holding `scope` and forget its state (queues `ScopeRemoved`). False when not held.
     pub fn remove_scope(&self, scope: StreamScope) -> Result<bool, ClientCoreError> {
-        self.mutate(|core| core.remove_scope(&scope))
+        self.mutate_state(|state| {
+            let removed = state.core.remove_scope(&scope);
+            state.drop_routes_of_removed_scopes();
+            removed
+        })
     }
 
     /// Remove every scope opened under another account generation; returns how many.
@@ -317,7 +363,11 @@ impl ClientCoreEngine {
         &self,
         account_generation: u64,
     ) -> Result<u64, ClientCoreError> {
-        self.mutate(|core| core.retain_account_generation(account_generation))
+        self.mutate_state(|state| {
+            let removed = state.core.retain_account_generation(account_generation);
+            state.drop_routes_of_removed_scopes();
+            removed
+        })
     }
 
     /// The scopes held, in order.
@@ -376,6 +426,83 @@ impl ClientCoreEngine {
         let outcome = self.mutate(|core| core.apply_text_append(&scope, &frame))?;
         self.record_activity(1, bytes)?;
         Ok(outcome)
+    }
+
+    /// Route the raw frames of host subscription `sub_id` (its `subId`) to `scope` (see `classify_and_ingest_raw`),
+    /// opening the scope when it is not held; a scope opened here is removed again with its last route. Route before
+    /// sending the subscribe frame: frames that arrive before the route go to JavaScript. Moving a held route to
+    /// another scope releases the old one. True when the route is new or moved; refused past `MAX_ROUTES`.
+    pub fn route_subscription(
+        &self,
+        sub_id: String,
+        scope: StreamScope,
+    ) -> Result<bool, ClientCoreError> {
+        self.mutate_state(|state| {
+            if !state.routes.contains_key(&sub_id) && state.routes.len() >= MAX_ROUTES as usize {
+                return Err(ClientCoreError::TooManyRoutes {
+                    max: u64::from(MAX_ROUTES),
+                });
+            }
+            if state.core.open_scope(&scope) {
+                state.route_opened.insert(scope.clone());
+            }
+            let previous = state.routes.insert(sub_id, scope.clone());
+            if let Some(old) = previous.as_ref().filter(|old| **old != scope) {
+                state.release_if_unrouted(old);
+            }
+            Ok(previous.as_ref() != Some(&scope))
+        })?
+    }
+
+    /// Stop routing `sub_id` (after its unsubscribe); a scope its route opened goes with its last route. False when
+    /// not routed.
+    pub fn unroute_subscription(&self, sub_id: String) -> Result<bool, ClientCoreError> {
+        self.mutate_state(|state| match state.routes.remove(&sub_id) {
+            Some(scope) => {
+                state.release_if_unrouted(&scope);
+                true
+            }
+            None => false,
+        })
+    }
+
+    /// Decide what happens to one raw host frame, as the socket read it, and apply it when Rust takes it (see
+    /// `raw_ingress` for the rules). Call it from the socket's reader thread, in frame order, before the frame is
+    /// queued for JavaScript. `Consumed` frames count as transport activity; the others reach JavaScript, which
+    /// counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and every later one
+    /// to JavaScript.
+    pub fn classify_and_ingest_raw(
+        &self,
+        raw_utf8: String,
+    ) -> Result<RawIngestDecision, ClientCoreError> {
+        if self.route_count.load(Ordering::Relaxed) == 0 {
+            return Ok(RawIngestDecision::passthrough());
+        }
+        let Some(head) = Head::parse(&raw_utf8) else {
+            return Ok(RawIngestDecision::passthrough());
+        };
+        let Some(sub_id) = head.routable_sub_id() else {
+            return Ok(RawIngestDecision::passthrough());
+        };
+        let Some(scope) = locked(&self.state)?.routes.get(sub_id).cloned() else {
+            return Ok(RawIngestDecision::passthrough());
+        };
+        let Some(frame) = head.decode() else {
+            self.raw_rejected.fetch_add(1, Ordering::Relaxed);
+            return Ok(RawIngestDecision::passthrough());
+        };
+        let applied = self.mutate_state(|state| {
+            // Unrouted (or moved) while the frame was decoded: it is no longer this scope's.
+            if state.routes.get(sub_id) != Some(&scope) {
+                return Applied::pass();
+            }
+            raw_ingress::apply(&mut state.core, &scope, sub_id, frame)
+        })?;
+        if applied.decision.action == RawIngestAction::Consumed {
+            self.raw_consumed.fetch_add(1, Ordering::Relaxed);
+            self.record_activity(1, applied.text_bytes)?;
+        }
+        Ok(applied.decision)
     }
 
     /// Take queued changes in order within `byte_budget` (clamped to 64..=`max_drain_bytes`), and arm the next
@@ -497,13 +624,15 @@ impl ClientCoreEngine {
 
     /// Counters for diagnostics.
     pub fn stats(&self) -> Result<EngineStats, ClientCoreError> {
-        let (revision, pending_changes, scopes) = self.read(|core| {
+        let (revision, pending_changes, scopes, routes) = {
+            let state = locked(&self.state)?;
             (
-                core.revision(),
-                core.pending_changes(),
-                core.scopes().len() as u64,
+                state.core.revision(),
+                state.core.pending_changes(),
+                state.core.scopes().len() as u64,
+                state.routes.len() as u64,
             )
-        })?;
+        };
         let listeners = plain(&self.listeners);
         Ok(EngineStats {
             revision,
@@ -512,6 +641,9 @@ impl ClientCoreEngine {
             change_listener: listeners.change.is_some(),
             activity_listeners: listeners.activity.len() as u64,
             listener_failures: self.listener_failures.load(Ordering::Relaxed),
+            routes,
+            raw_consumed: self.raw_consumed.load(Ordering::Relaxed),
+            raw_rejected: self.raw_rejected.load(Ordering::Relaxed),
         })
     }
 }
