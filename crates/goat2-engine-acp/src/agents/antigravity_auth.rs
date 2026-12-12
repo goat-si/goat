@@ -1703,6 +1703,33 @@ mod tests {
         assert!(unified_dst.is_file());
         assert!(!legacy_dst.exists());
 
+        // GOAT 1 adoption must recognize the unified token as already signed in and NEVER copy a
+        // legacy token alongside it.
+        let goat1_acp = user_home
+            .join(".goat")
+            .join("userdata")
+            .join("providers")
+            .join("antigravity")
+            .join(instance_key("antigravity"))
+            .join("antigravity-acp");
+        std::fs::create_dir_all(&goat1_acp).unwrap();
+        std::fs::write(
+            goat1_acp.join(LEGACY_OAUTH_TOKEN_FILE),
+            r#"{"access_token":"goat1-legacy"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::agents::antigravity_goat1_sign_in::adopt(
+                &acp_dir,
+                &[user_home.join(".goat")],
+                &instance_key("antigravity"),
+            )
+            .unwrap(),
+            crate::agents::antigravity_goat1_sign_in::Adoption::AlreadySignedIn
+        );
+        assert!(unified_dst.is_file());
+        assert!(!legacy_dst.exists());
+
         // Corrupt unified source fails closed without falling back to legacy.
         std::fs::write(&unified_src, "not-json").unwrap();
         assert_eq!(

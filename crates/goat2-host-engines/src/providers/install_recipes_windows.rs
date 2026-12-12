@@ -469,19 +469,12 @@ pub async fn remove_for_host(
             let _ = std::fs::remove_dir_all(&work);
             return Err(format!("Could not start removing {}.", recipe.display_name));
         }
+        let args = windows_remove_args(&wrapper, prefix);
         let res = installs
             .remove_npm(
                 recipe,
                 Path::new("powershell.exe"),
-                &[
-                    "-NoLogo".into(),
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-File".into(),
-                    wrapper.display().to_string(),
-                ],
+                &args,
                 prefix,
                 super::REMOVE_TIMEOUT,
             )
@@ -575,6 +568,55 @@ pub fn describe_failure(recipe: &super::Recipe, exit: Option<i32>, output: &str)
         "{name}'s installer exited with code {}.",
         exit.unwrap_or_default()
     )
+}
+
+/// Build the PowerShell argv for Windows npm removal (`-Prefix <prefix>` by name; never Unix's
+/// `goat2-remove` positional sentinel).
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "Called on Windows and verified cross-platform in unit tests"
+    )
+)]
+pub(super) fn windows_remove_args(wrapper: &Path, prefix: &Path) -> Vec<String> {
+    vec![
+        "-NoLogo".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-File".into(),
+        wrapper.display().to_string(),
+        "-Prefix".into(),
+        prefix.display().to_string(),
+    ]
+}
+
+#[cfg(windows)]
+pub(super) fn windows_prepare_suspended(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+    command.creation_flags(goat2_engine_api::spawn_guard::CREATE_NO_WINDOW | CREATE_SUSPENDED);
+}
+
+#[cfg(windows)]
+pub(super) fn windows_own_and_resume(
+    child: &mut tokio::process::Child,
+    name: &str,
+) -> Result<goat2_engine_api::windows_job::Job, String> {
+    let pid = child
+        .id()
+        .ok_or_else(|| format!("Could not start removing {name}."))?;
+    let job = goat2_engine_api::windows_job::own(pid).ok_or_else(|| {
+        let _ = child.start_kill();
+        format!("Could not start removing {name}.")
+    })?;
+    if !goat2_engine_api::windows_job::resume_suspended(pid) {
+        let _ = child.start_kill();
+        return Err(format!("Could not start removing {name}."));
+    }
+    Ok(job)
 }
 
 #[cfg(test)]
@@ -678,5 +720,21 @@ mod tests {
             windows_find_installed("claudeAgent", "claude", &[], &dirs),
             Some(exe_path)
         );
+    }
+
+    #[test]
+    fn windows_remove_args_binds_named_prefix_without_unix_sentinel() {
+        let wrapper = Path::new(r"C:\Temp\goat2-remove-1\remove.ps1");
+        let prefix = Path::new(r"C:\Users\dev\.goat2\npm-prefix");
+        let args = windows_remove_args(wrapper, prefix);
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-File" && w[1].ends_with("remove.ps1"))
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "-Prefix" && w[1] == prefix.display().to_string())
+        );
+        assert!(!args.iter().any(|a| a == "goat2-remove"));
     }
 }

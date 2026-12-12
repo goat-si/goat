@@ -496,10 +496,12 @@ impl RecipeInstalls {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             command.no_console_window();
         }
+        command.args(args);
+        #[cfg(not(windows))]
+        command.arg("goat2-remove").arg(prefix);
+        #[cfg(windows)]
+        let _ = prefix;
         command
-            .args(args)
-            .arg("goat2-remove")
-            .arg(prefix)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -509,10 +511,14 @@ impl RecipeInstalls {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
+        #[cfg(windows)]
+        super::install_recipes_windows::windows_prepare_suspended(&mut command);
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
             .map_err(|_| format!("Could not start removing {name}."))?;
+        #[cfg(windows)]
+        let _job = super::install_recipes_windows::windows_own_and_resume(&mut child, name)?;
         #[cfg(unix)]
         let mut group = child.id().map(group::Group::new);
         let mut stderr = child.stderr.take();
@@ -534,6 +540,10 @@ impl RecipeInstalls {
                 #[cfg(unix)]
                 if let Some(group) = &group {
                     group.kill();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = child.start_kill();
                 }
                 let _ = child.wait().await;
                 Ok((None, Vec::new()))

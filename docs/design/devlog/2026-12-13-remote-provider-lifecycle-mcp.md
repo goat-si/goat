@@ -181,8 +181,8 @@ Placed in lazy `crates/goat2-host-mcp-catalog/src/catalog/provider_lifecycle.jso
   - Lazy catalog in `crates/goat2-host-mcp-catalog/src/catalog/provider_lifecycle.json`, codegen synced (`antigravity_goat_tools.rs`).
   - Explicitly separated Local (`auth_local.rs`) vs Remote (`auth_remote.rs`) auth adapters in `crates/goat2-host-mcp-dispatch/src/mcp/provider_lifecycle/`.
   - `SecretRequests::consume_provider_auth_secret_if` (`require_code_kind = true` on remote Pen 2 boundary refuses generic `Secret` API keys with `AnswerMismatch` while accepting `Code` refs; restores on validation error).
-  - Per-action `GatePolicy` (`provider.remove`, `provider.logout`, `provider.install` remove with `allow_session: false`; `provider.login` `aside:` with `full_access_bypass: false`, `allow_session: false`) and peer-scoped `clientRequestId` in `crates/goat2-host-core/src/ws/remote_settings.rs`.
-  - `aside repl --file -` pipes JSON-escaped OAuth URL over private stdin (`handOff(tab, { reason })`), never via argv or temp files.
+  - Per-action `GatePolicy` (`provider.remove`, `provider.logout`, `provider.install` remove with `allow_session: false` scoped to the current run; `provider.login` `aside:` with `full_access_bypass: false`, `allow_session: false`) and peer-scoped `clientRequestId` in `crates/goat2-host-core/src/ws/remote_settings.rs`.
+  - Non-`aside` browser sign-in intentionally does not spawn an OS browser from the Rust host daemon (obeying `os-side-effect-apis`): the active `ProviderAuthState` streams to the GOAT UI's Provider Authentication card where the user clicks Sign In, or the caller uses `handoff: "aside"` (`aside repl --file -` pipes JSON-escaped OAuth URL over private stdin with `handOff(tab, { reason })`, never via argv or temp files).
 
 ### Fresh Local Verification Receipts (macOS arm64)
 - `cargo fmt --all --check`: **PASS** (exit 0)

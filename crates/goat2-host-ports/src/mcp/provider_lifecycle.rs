@@ -259,9 +259,49 @@ const STATIC_API_KEY_PREFIXES: &[&str] = &[
     "sk-", "xai-", "aiza", "ghp_", "gho_", "glpat-", "eyj", "ya29.", "1//", "bearer ",
 ];
 
+fn has_static_api_key_pattern(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if STATIC_API_KEY_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    lower
+        .split(|c: char| c.is_whitespace() || matches!(c, '=' | '&' | '?' | ':' | ','))
+        .any(|token| {
+            !token.is_empty()
+                && STATIC_API_KEY_PREFIXES
+                    .iter()
+                    .any(|prefix| token.starts_with(prefix.trim()))
+        })
+}
+
+fn is_allowed_remote_callback_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if matches!(h.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1") {
+        return true;
+    }
+    matches!(
+        h.as_str(),
+        "antigravity.google"
+            | "accounts.google.com"
+            | "auth.openai.com"
+            | "chatgpt.com"
+            | "claude.ai"
+            | "console.anthropic.com"
+            | "cursor.com"
+            | "authenticator.cursor.sh"
+            | "x.ai"
+            | "console.x.ai"
+            | "accounts.x.ai"
+    )
+}
+
 /// Validate a one-shot OAuth callback URL or authorization code BEFORE it crosses Pen 2.
-/// Rejects static API keys / long-lived tokens so a generic secret cannot be relabeled as an OAuth
-/// callback to bypass the Pen 2 credential boundary.
+/// Rejects static API keys / long-lived tokens (both raw and embedded in `code=` query params)
+/// so a generic secret cannot be relabeled as an OAuth callback to bypass the Pen 2 credential
+/// boundary.
 pub fn validate_remote_oauth_callback_value(
     accepts_callback: bool,
     raw: &str,
@@ -273,11 +313,7 @@ pub fn validate_remote_oauth_callback_value(
     if trimmed.chars().any(char::is_control) {
         return Err("OAuth callback/code must not contain control characters");
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if STATIC_API_KEY_PREFIXES
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-    {
+    if has_static_api_key_pattern(trimmed) {
         return Err(
             "static API keys and long-lived tokens cannot be sent as a remote OAuth callback",
         );
@@ -291,14 +327,39 @@ pub fn validate_remote_oauth_callback_value(
         if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err("OAuth callback URL must not contain userinfo");
         }
-        let has_code = parsed
-            .query_pairs()
-            .any(|(k, v)| k == "code" && !v.trim().is_empty());
-        if !has_code {
+        let host = parsed
+            .host_str()
+            .ok_or("OAuth callback URL must have a valid host")?;
+        if !is_allowed_remote_callback_host(host) {
+            return Err("OAuth callback URL host must be loopback or an allowlisted provider host");
+        }
+        let mut saw_code = false;
+        for (k, v) in parsed.query_pairs() {
+            if has_static_api_key_pattern(&v) {
+                return Err(
+                    "static API keys and long-lived tokens cannot be sent in OAuth callback parameters",
+                );
+            }
+            if k == "code" && !v.trim().is_empty() {
+                saw_code = true;
+            }
+        }
+        if !saw_code {
             return Err("OAuth callback URL must contain a non-empty code query parameter");
         }
-    } else if trimmed.chars().any(char::is_whitespace) {
-        return Err("OAuth authorization code must not contain whitespace");
+    } else {
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err("OAuth authorization code must not contain whitespace");
+        }
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            for (_k, v) in parsed.query_pairs() {
+                if has_static_api_key_pattern(&v) {
+                    return Err(
+                        "static API keys and long-lived tokens cannot be sent as a remote OAuth code",
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -428,7 +489,7 @@ pub fn pre_key_gate_target(path: &str, args: &Value) -> Option<Option<String>> {
                     .unwrap_or("unknown");
                 return Some(Some(match raw_host {
                     Some(h) => format!("aside:{inst}|mcp_host:{h}"),
-                    None => format!("aside:{inst}|local"),
+                    None => format!("aside:local:{inst}"),
                 }));
             }
             Some(raw_host.map(|h| format!("mcp_host:{h}")))
@@ -638,6 +699,27 @@ mod tests {
         assert!(validate_remote_oauth_callback_value(false, "AIzaSyD-secret").is_err());
         assert!(validate_remote_oauth_callback_value(true, "sk-proj-1234567890").is_err());
         assert!(validate_remote_oauth_callback_value(true, "http://127.0.0.1:1455/cb").is_err());
+        // API keys embedded in query params or non-prefix tokens are rejected.
+        assert!(
+            validate_remote_oauth_callback_value(
+                true,
+                "http://127.0.0.1:1455/cb?code=sk-proj-1234567890"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_remote_oauth_callback_value(
+                false,
+                "https://antigravity.google/oauth-callback?code=xai-secret-key"
+            )
+            .is_err()
+        );
+        assert!(validate_remote_oauth_callback_value(false, "token sk-proj-1234").is_err());
+        // Untrusted remote callback host is rejected.
+        assert!(
+            validate_remote_oauth_callback_value(true, "https://evil.example/cb?code=abc123")
+                .is_err()
+        );
         assert!(
             validate_remote_oauth_callback_value(
                 true,
@@ -646,6 +728,15 @@ mod tests {
             .is_ok()
         );
         assert!(validate_remote_oauth_callback_value(false, "4/0A-valid-oauth-code").is_ok());
+
+        // Local aside pre-key target matches auth_local.rs (`aside:local:<instanceId>`).
+        assert_eq!(
+            pre_key_gate_target(
+                "provider.login",
+                &json!({"instanceId": "antigravity", "handoff": "aside"})
+            ),
+            Some(Some("aside:local:antigravity".to_owned()))
+        );
     }
 
     #[test]
