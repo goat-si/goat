@@ -192,6 +192,8 @@ fn a_failover_shows_after_two_keeper_reads_in_a_row() {
     assert_eq!(confirm_failover(&mut seen, asleep).unwrap().failover, None);
 }
 
+/// A host whose start ran with the Pool switch off (GOAT2_POOL=0): these tests turn it on
+/// themselves where they need it.
 async fn open_host(dir: &Path) -> Host {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let host = Host::open(
@@ -206,6 +208,7 @@ async fn open_host(dir: &Path) -> Host {
     )
     .unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.bot_services().pool_switch.set(false).unwrap();
     host.start(&[]).await.unwrap();
     host
 }
@@ -234,7 +237,7 @@ async fn host_status_carries_the_brain_only_with_the_switch_on() {
     assert_eq!(
         <Host as WsHost>::host_status(&host).unwrap().pool_brain,
         None,
-        "GOAT2_POOL off: no poolBrain, so clients show nothing"
+        "GOAT2_POOL=0: no poolBrain, so clients show nothing"
     );
     host.bot_services().pool_on.store(true, Ordering::Relaxed);
     assert_eq!(

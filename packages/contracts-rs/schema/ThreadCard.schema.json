@@ -1,5 +1,30 @@
 {
   "$defs": {
+    "BackgroundProcessSummary": {
+      "description": "Compact in-memory summary of a host-managed background process currently running for a thread.\nNever persisted to disk; overlaid on `ThreadCard` by the owning host while active.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "mode": {
+          "description": "`\"completion\"` or `\"monitor\"`.",
+          "type": "string"
+        },
+        "processId": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "processId",
+        "label",
+        "mode",
+        "startedAt"
+      ],
+      "type": "object"
+    },
     "BotId": {
       "description": "A bot. Each bot owns one `bot` thread.",
       "type": "string"
@@ -1375,6 +1400,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "One row per thread. Every text field is bounded.",
   "properties": {
+    "activeBackgroundProcesses": {
+      "description": "Active host-managed background processes (`process.run`) owned by this thread.\nIn memory only (never persisted to card.json or the index); absent when empty.",
+      "items": {
+        "$ref": "#/$defs/BackgroundProcessSummary"
+      },
+      "type": "array"
+    },
     "activeRunId": {
       "$ref": "#/$defs/RunId",
       "description": "Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an\nactive run is still running; `latestRunOutcome` describes only the last finished run.\n\nPopulated by the store since goat2 9c135e0: set from Fold.activeRunId in refresh_counts\n(also when a card is loaded, so cached and old cards are corrected), present while a run is\nactive (including `needs_you` mid-run), cleared by restart settlement. So on a card a\ncurrent host serves, absence means no active run. On a relayed card (`machine` is set)\nabsence is unknown: MeshHello carries no protocol bump or capability for this field, so a\nclient cannot tell whether the originating machine's store sets it.\n\nPersisted in card.json and checkpoints (not wire-only). Once populated, the store\nrecomputes it on every load, so a stale stored value does not survive, and run start\nand end republish the card, so the cards stream carries it."

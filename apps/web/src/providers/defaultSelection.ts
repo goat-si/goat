@@ -1,7 +1,6 @@
 // What a new thread or bot runs, and whether it may start (split out of ModelChip.tsx, which renders the picker):
 // the selection type, explicit choice, and the send-time start check.
-import englishCatalog from "../i18n/translations/en.ts";
-import { webT } from "../i18n/index.ts";
+import { englishWebText, webT } from "../i18n/index.ts";
 import { title } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 
@@ -26,11 +25,11 @@ export function defaultSelection(_entries: ReadonlyArray<ServerProviderEntry> | 
 
 /** Why a new thread or bot cannot start when defaultSelection found nothing to run: the English source sentence.
  *  startableSelection returns it in the language shown when it is called. */
-export const noModelReason: string = englishCatalog["welcome.defaults.chooseModelFirst"];
+export const noModelReason: string = englishWebText("welcome.defaults.chooseModelFirst");
 
 /** Why a new thread or bot cannot start yet while the provider list has not arrived (connected host with a list); English
  *  source, translated by startableSelection. */
-export const modelsLoadingReason: string = englishCatalog["providers.modelChip.loading"];
+export const modelsLoadingReason: string = englishWebText("providers.modelChip.loading");
 
 /**
  * Whether a new thread or bot may start on this selection, checked when it is sent (round-2 review of gap G14). A pick

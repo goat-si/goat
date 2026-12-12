@@ -1,7 +1,8 @@
 import Foundation
 import Network
 
-// Standalone tests for InboundBatcher and PenLANDiscovery (compiled with swiftc by run.sh; no Expo, no device).
+// Standalone tests for InboundBatcher, NativeFrameIngress and PenLANDiscovery (compiled with swiftc by run.sh; no Expo,
+// no device).
 
 var failures = 0
 func check(_ cond: @autoclosure () -> Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
@@ -36,7 +37,9 @@ final class Manual {
 
 func testDefaults() {
   let m = Manual()
-  check(m.batcher.windowNs == 16_000_000, "window is 16 ms, got \(m.batcher.windowNs)")
+  // The Android twin (InboundBatcher.kt) and GoatPenModule's comments say 2 ms; a 16 ms default held every burst frame
+  // after the first for up to 16 ms.
+  check(m.batcher.windowNs == 2_000_000, "window is 2 ms, got \(m.batcher.windowNs)")
   check(m.batcher.maxFrames == 64, "frame cap 64")
   check(m.batcher.maxBytes == 256 * 1024, "byte cap 256 KiB")
 }
@@ -46,7 +49,7 @@ func testIdleFrameGoesAtOnce() {
   m.batcher.enqueue("s", "a", bytes: 1)
   check(m.delivered.count == 1 && m.delivered[0].frames == ["a"], "first frame delivered at once")
   check(m.pendingTimers().isEmpty, "no timer for an idle frame")
-  m.now += 16_000_000
+  m.now += 2_000_000
   m.batcher.enqueue("s", "b", bytes: 1)
   check(m.delivered.count == 2 && m.delivered[1].frames == ["b"], "a frame after a full idle window goes at once")
 }
@@ -59,7 +62,7 @@ func testBurstWaitsTheWindowAndKeepsOrder() {
   m.now += 500_000
   m.batcher.enqueue("s", "c", bytes: 1)
   check(m.delivered.count == 1, "burst frames are held")
-  check(m.pendingTimers() == [16_000_000], "one 16 ms timer for the burst, got \(m.pendingTimers())")
+  check(m.pendingTimers() == [2_000_000], "one 2 ms timer for the burst, got \(m.pendingTimers())")
   m.fire()
   check(m.delivered.count == 2 && m.delivered[1].frames == ["b", "c"], "burst delivered together in order")
   // Within the window of that delivery, the next frame is held again.
@@ -125,6 +128,45 @@ func testFinishDropReset() {
   m.batcher.reset()
   m.fire()
   check(m.flat == ["a", "b", "c", "e"], "reset discards every stream: \(m.flat)")
+}
+
+/// A sink that records what it saw and answers with `decide`.
+final class RecordingSink: NativeFrameSink, @unchecked Sendable {
+  let decide: (String) -> NativeFrameDecision
+  var seen: [String] = []
+  var closed: [String] = []
+  init(_ decide: @escaping (String) -> NativeFrameDecision) { self.decide = decide }
+  func ingest(socketId: String, text: String) -> NativeFrameDecision {
+    seen.append("\(socketId):\(text)")
+    return decide(text)
+  }
+  func socketClosed(socketId: String) { closed.append(socketId) }
+}
+
+func testNativeFrameIngress() {
+  let ingress = NativeFrameIngress()
+  check(ingress.route(socketId: "s", text: "frame") == .passthrough, "no sink: every frame goes to JS")
+  ingress.closed(socketId: "s")
+
+  let a = RecordingSink { _ in NativeFrameDecision(deliverToJS: false, reply: "resync") }
+  let b = RecordingSink { _ in .passthrough }
+  check(!ingress.register(socketId: "a", sink: a), "a socket that never opened takes no sink")
+  ingress.opened(socketId: "a")
+  ingress.opened(socketId: "b")
+  check(ingress.register(socketId: "a", sink: a) && ingress.register(socketId: "b", sink: b), "two sockets register")
+  check(ingress.register(socketId: "a", sink: a), "the same sink again is fine")
+  check(!ingress.register(socketId: "a", sink: b), "another sink for a held socket is refused")
+  check(ingress.route(socketId: "a", text: "1") == NativeFrameDecision(deliverToJS: false, reply: "resync"), "a's sink decides a's frame")
+  check(ingress.route(socketId: "b", text: "2") == .passthrough, "b's sink decides b's frame")
+  check(ingress.route(socketId: "c", text: "3") == .passthrough, "a socket without a sink delivers")
+  check(a.seen == ["a:1"] && b.seen == ["b:2"], "each socket asks only its own sink: \(a.seen) \(b.seen)")
+
+  ingress.closed(socketId: "a")
+  ingress.closed(socketId: "a")
+  check(a.closed == ["a"], "close tells the sink once: \(a.closed)")
+  check(ingress.route(socketId: "a", text: "late") == .passthrough && a.seen == ["a:1"], "a closed socket's sink is gone")
+  check(!ingress.register(socketId: "a", sink: a), "a closed socket takes no sink (nothing would release it)")
+  check(ingress.unregister(socketId: "b") && !ingress.unregister(socketId: "b") && ingress.count == 0, "unregister")
 }
 
 func testDiscoveryHelpers() {
@@ -318,6 +360,7 @@ testBurstWaitsTheWindowAndKeepsOrder()
 testCaps()
 testStreamsAreSeparate()
 testFinishDropReset()
+testNativeFrameIngress()
 testDiscoveryHelpers()
 testDiscoveryPermissionAndAddresses()
 testDiscoveryStatusEventsAndPathChange()

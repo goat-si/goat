@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Close window",
+  "popout.dock": "Dock back to main window",
+  "popout.failed.description": "GOAT could not open a window for this thread. Try again from the thread menu.",
+  "popout.failed.title": "Could not pop out the thread",
+  "popout.limit.description": "Up to {limit} threads can be popped out at once. Close one to pop out another.",
+  "popout.limit.title": "Too many popped-out threads",
+  "popout.loading": "Opening thread…",
+  "popout.menu.popOut": "Pop out thread",
+  "popout.refused": "GOAT did not accept this device, so this thread cannot be shown.",
+  "popout.status.failed": "Failed",
+  "popout.status.idle": "Idle",
+  "popout.status.needsYou": "Needs you",
+  "popout.status.queued": "Queued",
+  "popout.status.running": "Running",
+  "popout.unavailable": "This thread is unavailable. It may have been archived or deleted.",
+  "popout.windowTitle": "Thread"
+}

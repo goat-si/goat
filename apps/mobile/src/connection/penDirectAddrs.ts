@@ -1,3 +1,4 @@
+import { loadPenNative } from "../native/lazyNativeModules";
 import { secureStore } from "../persistence/namespaced-secure-store";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, type PenMachine } from "./penMachines";
 import { nodeItems, type SecureItems } from "./penSecureItems";
@@ -8,8 +9,6 @@ export interface PenDirectAddrsNative {
   forgetDirectAddrs(nodeId: string): Promise<void>;
   clearDirectAddrs(): Promise<void>;
 }
-
-const loadPenNative = (): Promise<PenDirectAddrsNative> => import("@goat/mobile-pen-native");
 
 /**
  * Unpairing a machine (removing its environment) drops the direct addresses its node told this phone, so they stay

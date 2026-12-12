@@ -193,6 +193,7 @@ mod tests {
             recommended: None,
             questions,
             expires_at: None,
+            non_blocking: None,
             client_request_id: None,
         }
     }

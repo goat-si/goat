@@ -176,19 +176,40 @@ impl McpSurface {
                 "a decision needs at least two options",
             );
         }
+        let non_blocking = args.non_blocking == Some(true);
+        if non_blocking && kind == RequestKind::Approval {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "approval requests cannot be non-blocking",
+            );
+        }
         let summary = clamp_chars(&args.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
-        let handoff = |request_id: &RequestId, state: &str| SurfaceResult::NeedsHuman {
-            handoff: Handoff {
-                handoff_id: request_id.to_string(),
-                approval: None,
-                kind: format!("{kind:?}").to_lowercase(),
-                title: summary.clone(),
-                state: state.to_owned(),
-                expires_at: None,
-                target_path: "request.ask".to_owned(),
-            },
-            next: None,
-            cell_abort: None,
+        let response_for = |request_id: &RequestId, state: &str| {
+            if non_blocking {
+                SurfaceResult::ok(json!({
+                    "requestId": request_id.as_str(),
+                    "kind": format!("{kind:?}").to_lowercase(),
+                    "title": summary.clone(),
+                    "state": state,
+                    "nonBlocking": true,
+                    "message": "Async question posted; continue working. The user's reply will be delivered when answered."
+                }))
+            } else {
+                SurfaceResult::NeedsHuman {
+                    handoff: Handoff {
+                        handoff_id: request_id.to_string(),
+                        approval: None,
+                        kind: format!("{kind:?}").to_lowercase(),
+                        title: summary.clone(),
+                        state: state.to_owned(),
+                        expires_at: None,
+                        target_path: "request.ask".to_owned(),
+                    },
+                    next: None,
+                    cell_abort: None,
+                }
+            }
         };
         let expires_at = match args.expires_at.as_deref().map(crate::bot::asks::expiry) {
             Some(Err(message)) => {
@@ -211,7 +232,7 @@ impl McpSurface {
                 .fold(&caller.thread_id)
                 .is_some_and(|f| f.open_requests.iter().any(|r| r.request_id == request_id))
             {
-                return handoff(&request_id, "open");
+                return response_for(&request_id, "open");
             }
             let seen = match self.whole_log(&caller.thread_id).await {
                 Ok(lines) => lines.iter().any(
@@ -220,7 +241,7 @@ impl McpSurface {
                 Err(e) => return *e,
             };
             if seen {
-                return handoff(&request_id, "resolved");
+                return response_for(&request_id, "resolved");
             }
         }
         // Questions with choices: the waiting item goes into the timeline first, so the card
@@ -254,7 +275,7 @@ impl McpSurface {
             id
         });
         let opened = RequestOpened {
-            response_mode: None,
+            response_mode: non_blocking.then_some(goat2_contracts::RequestResponseMode::Async),
             restart_questions: None,
             resumed_after_restart: None,
             computer_use_app: None,
@@ -302,7 +323,7 @@ impl McpSurface {
                 opened,
             ));
         }
-        handoff(&request_id, "open")
+        response_for(&request_id, "open")
     }
 
     /// The [McpHost::attachment_prepare_upload] effect.

@@ -26,6 +26,7 @@ import { isForegroundHandoffActive } from "../lib/foreground-handoff";
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
+import { loadPenNative } from "../native/lazyNativeModules";
 import { appAtomRegistry } from "../state/atom-registry";
 import {
   FOREGROUND_WAKE_WATCH_INTERVAL_MS,
@@ -90,8 +91,8 @@ export function createMobilePenSocket(
   const loadNoiseKey =
     options.loadNoiseKey ??
     (async (phoneKeyRef: string) => {
-      const secureStore = await import("expo-secure-store");
-      const key = await secureStore.getItemAsync(phoneKeyRef);
+      const { nativeSecretStore } = await import("../persistence/namespaced-secure-store");
+      const key = await nativeSecretStore.getItemAsync(phoneKeyRef);
       if (key === null) throw new Error("Phone Pen identity is unavailable");
       return key;
     });
@@ -288,16 +289,6 @@ export const layerConnectivity = Layer.effect(
 );
 
 let accountRoomStateSyncQueue: Promise<void> = Promise.resolve();
-
-/** The Pen native module, loaded once on first use (account rooms, the direct re-race). */
-let penNativeModule: Promise<typeof import("@goat/mobile-pen-native")> | undefined;
-const loadPenNative = () => {
-  penNativeModule ??= import("@goat/mobile-pen-native");
-  penNativeModule.catch(() => {
-    penNativeModule = undefined;
-  });
-  return penNativeModule;
-};
 
 function syncActiveAccountRoomsNetworkState(state: MobileAccountRoomNetworkState): void {
   accountRoomStateSyncQueue = accountRoomStateSyncQueue

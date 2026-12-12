@@ -81,6 +81,7 @@ import {
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
 import { useBrowsePathInput } from "./use-browse-path-input";
+import { useBrowseNewFolder } from "./use-browse-new-folder";
 import {
   isMissingCloneParentBrowseFailure,
   resolveAddProjectEnvironment,
@@ -585,6 +586,15 @@ function FolderBrowser(props: {
     browseState.data?.entries ?? [],
     browseFilterQuery,
   );
+  const newFolder = useBrowseNewFolder({
+    environmentId: props.environment.environmentId,
+    browseDirectoryPath: browsePath.directoryPath,
+    typedName: browseFilterQuery,
+    existingNames: (browseState.data?.entries ?? []).map((entry) => entry.name),
+    caseInsensitive: isWindowsPlatform(props.environment.platform),
+    enabled: canReadFiles && browsePath.isBrowsing && browseState.data !== null,
+    navigateToBrowsePath: props.navigateToBrowsePath,
+  });
   return (
     <>
       <SectionTitle>{gt("Browse folders")}</SectionTitle>
@@ -629,6 +639,22 @@ function FolderBrowser(props: {
             }}
           />
         ) : null}
+        {newFolder.open ? (
+          <ListRow
+            title={gt("New folder")}
+            icon={
+              <SymbolView
+                name="folder.badge.plus"
+                size={Platform.OS === "android" ? 24 : 17}
+                tintColorClassName="accent-icon-muted"
+                type="monochrome"
+              />
+            }
+            isFirst={!browsePath.canBrowseUp}
+            right={null}
+            onPress={newFolder.open}
+          />
+        ) : null}
         {visibleBrowseEntries.map((entry, index) => (
           <ListRow
             key={entry.fullPath}
@@ -641,7 +667,7 @@ function FolderBrowser(props: {
                 type="monochrome"
               />
             }
-            isFirst={index === 0 && !browsePath.canBrowseUp}
+            isFirst={index === 0 && !browsePath.canBrowseUp && !newFolder.open}
             right={null}
             onPress={() => {
               void props.navigateToBrowsePath({
@@ -652,6 +678,7 @@ function FolderBrowser(props: {
           />
         ))}
       </ListSection>
+      {newFolder.sheet}
     </>
   );
 }

@@ -57,11 +57,28 @@ fn project_script_edits_need_settings_write_and_other_project_edits_do_not() {
         "type": "create_project", "reqId": "r", "clientRequestId": "c",
         "title": "P", "workspaceRoot": "/repo", "scripts": []
     }));
+    // P15-PR5: task folder members carry their own scripts, and project secrets choose what a
+    // script's environment gets: both are script edits, removing secrets (null) included.
+    let update_members = frame(json!({
+        "type": "update_project", "reqId": "r", "clientRequestId": "c",
+        "projectId": "p", "memberRoots": [{ "path": "/repo/web" }]
+    }));
+    let update_secrets = frame(json!({
+        "type": "update_project", "reqId": "r", "clientRequestId": "c",
+        "projectId": "p", "secrets": { "env": [{ "key": "API_KEY", "reference": "op://v/i/f" }] }
+    }));
+    let clear_secrets = frame(json!({
+        "type": "update_project", "reqId": "r", "clientRequestId": "c",
+        "projectId": "p", "secrets": null
+    }));
     for edit in [
         &create_with_scripts,
         &create_empty_scripts,
         &update_scripts,
         &clear_scripts,
+        &update_members,
+        &update_secrets,
+        &clear_secrets,
     ] {
         assert!(!phone_frame_allowed_for_scopes(edit, &operate), "{edit:?}");
         assert!(

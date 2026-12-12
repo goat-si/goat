@@ -18,6 +18,38 @@ const makeIds = () => {
 };
 
 describe("Outbox", () => {
+  it("adopts another client's kept entries once, as unconfirmed when they were sending, never the confirmed ones", () => {
+    const store = memoryStorage();
+    const box = new Outbox(store, makeIds(), () => "2026-12-12T00:00:00.000Z");
+    const mine = box.add({ threadId: "t1" }, "from the main window", "followup");
+    const kept = (clientRequestId: string, status: OutboxEntry["status"]): OutboxEntry => ({
+      clientRequestId,
+      target: { threadId: "t2" },
+      text: "from a popout " + status,
+      mode: "followup",
+      reqIds: status === "queued" ? [] : ["r-" + clientRequestId],
+      status,
+      error: null,
+      createdAt: "2026-12-12T00:00:00.000Z",
+    });
+    const joined = box.adopt([
+      kept("p-queued", "queued"),
+      kept("p-sending", "sending"),
+      kept("p-failed", "failed"),
+      kept("p-confirmed", "confirmed"),
+      { ...mine, status: "failed" },
+    ]);
+    expect(joined).toBe(3);
+    expect(box.list().map((e) => [e.clientRequestId, e.status])).toEqual([
+      [mine.clientRequestId, "queued"],
+      ["p-queued", "queued"],
+      ["p-sending", "unconfirmed"],
+      ["p-failed", "failed"],
+    ]);
+    expect(store.saved.map((e) => e.clientRequestId)).toEqual(box.list().map((e) => e.clientRequestId));
+    expect(box.adopt([kept("p-queued", "queued")])).toBe(0);
+  });
+
   it("preserves exact trace -> storage -> listener -> send ordering on add and flush", () => {
     const events: string[] = [];
     let saved: OutboxEntry[] = [];

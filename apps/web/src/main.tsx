@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "./app.css";
 // v1 CSS scoped to [data-v1] (postcss.config.js); loaded with the app so the bot-home baselines prove it leaks nothing.
@@ -9,6 +9,7 @@ import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvide
 import { App } from "./App.tsx";
 import { preloadHostedViews } from "./app/hostedGate.tsx";
 import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
+import { preloadStartTerminals } from "./terminal/deferredThreadTerminals.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
@@ -31,10 +32,16 @@ function rootElement(): HTMLElement {
 
 const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");
+// P15: a desktop thread popout window (/popout/thread/<id>) draws one thread; its page is its own chunk.
+const ThreadPopoutRoute = lazy(() => import("./popout/ThreadPopoutRoute.tsx").then((m) => ({ default: m.ThreadPopoutRoute })));
 /** How long the first render waits for its start route chunks before it renders with their placeholders. */
 const FIRST_FRAME_WAIT_MS = 3_000;
 
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
+  if (location.pathname.startsWith("/popout/thread/")) {
+    createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host}><Suspense fallback={null}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
+    return;
+  }
   const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
   if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
   // P14-4a: the bots and threads screens are route chunks (app/workspaceRoutes.tsx), and the hosted full-screen views
@@ -42,9 +49,10 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   // first commit draws the route itself; one that did not load renders anyway and the route boundary shows the error
   // with its reload, and one still loading after FIRST_FRAME_WAIT_MS renders with its placeholder rather than keep the
   // page blank. A hosted origin paints its sign-in gate first, so there both load behind the gate instead of holding the
-  // first paint; a hosted ?fake= scene draws its view at once, so it waits for it.
+  // first paint; a hosted ?fake= scene draws its view at once, so it waits for it. P14-4b: a terminal the threads start
+  // draws (its thread's open drawer, a restored Space's pane) loads with the route (terminal/deferredThreadTerminals.tsx).
   const hostedOrigin = isHostedBrowserOrigin() && !scene;
-  const loads = [preloadWorkspaceRoute(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
+  const loads = [preloadWorkspaceRoute(ui.get()), preloadStartTerminals(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
     .filter((load) => load !== null)
     .map((load) => load.catch(() => undefined));
   if (hostedOrigin || loads.length === 0) render(host, ui);

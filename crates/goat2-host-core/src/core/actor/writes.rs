@@ -545,15 +545,8 @@ impl Actor {
             rt.process_generation = pgen;
             rt.live_subagents = live_subagents;
         });
-        if promote_changed && let Some(card) = self.host.inner.store.card(&self.id) {
-            self.host.note_read_refreshed(&self.id);
-            let _ = self
-                .host
-                .inner
-                .cards_tx
-                .send(crate::api::CardUpdate::Refreshed(Arc::new(
-                    self.host.with_fence(card),
-                )));
+        if promote_changed {
+            self.host.refresh_overlay_card(&self.id);
         }
     }
 }

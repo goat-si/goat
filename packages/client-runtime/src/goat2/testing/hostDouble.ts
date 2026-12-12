@@ -213,5 +213,12 @@ export function makeHostDouble(options: Options = {}) {
     },
   };
   queueMicrotask(() => push(options.hello ?? defaultHello));
-  return { socket, sent, push, drop, raw(data: unknown) { dispatch("message", { type: "message", data }); } };
+  return {
+    socket, sent, push, drop,
+    raw(data: unknown) { dispatch("message", { type: "message", data }); },
+    /** The phone socket's "activity" event: inbound frames native code kept from "message" (PenSocket, P12-9). */
+    activity() { dispatch("activity", { type: "activity" }); },
+    /** Listeners the socket holds for an event type. */
+    listenerCount(type: string) { return listeners.get(type)?.size ?? 0; },
+  };
 }

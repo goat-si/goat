@@ -1,0 +1,216 @@
+[
+  {
+    "path": "process.run",
+    "hostRoutable": false,
+    "name": "goat_process_run",
+    "summary": "Run a shell command asynchronously in the host and wake this thread on completion or matching output",
+    "description": "Start a host-managed background command for this thread without spawning a subagent. Optionally waits up to waitMs (max 30000) to return fast commands inline; otherwise returns immediately with processId and automatically wakes this thread when the process exits, times out, or emits matching stdout lines in monitor mode. Retry with the same clientRequestId to reuse the handle.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "process.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Shell command to execute."
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Working directory (defaults to the thread workspace; relative paths resolve against it)."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short human-readable description shown in thread status and wake notices."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000,
+          "description": "Optional initial wait in milliseconds before returning a running handle (default 0, max 30000)."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 7200000,
+          "description": "Maximum runtime before termination (completion: default 30m / max 2h; monitor: default 5m / max 30m)."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["completion", "monitor"],
+          "description": "completion (default): wake once on exit/timeout; monitor: wake on matching stdout lines plus final exit."
+        },
+        "matchPattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional substring filter for monitor mode; omitted matches every non-empty stdout line."
+        },
+        "wakeMode": {
+          "type": "string",
+          "enum": ["followup", "steer"],
+          "description": "followup (default) queues/wakes cleanly; steer injects mid-turn when a run is active."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key so retries return the existing process handle instead of spawning duplicates."
+        }
+      },
+      "required": ["command", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Run a long CLI command asynchronously and wake when done",
+        "args": {
+          "command": "cargo test --workspace",
+          "label": "Run workspace tests",
+          "waitMs": 5000,
+          "clientRequestId": "run-tests-1"
+        }
+      },
+      {
+        "title": "Monitor stdout events as they arrive",
+        "args": {
+          "command": "tail -F /tmp/deploy.log",
+          "label": "Watch deploy log for completion",
+          "mode": "monitor",
+          "matchPattern": "DEPLOY_",
+          "timeoutMs": 300000,
+          "clientRequestId": "watch-deploy-1"
+        }
+      }
+    ],
+    "guide": "Use process.run for long-running CLI commands, builds, tests, or log/event watchers instead of spawning a subagent just to wait on a command. After process.run returns status:\"running\", continue independent work or end your turn; GOAT automatically wakes this thread with redacted exit output or monitor events. Host credentials are stripped from the child environment and output is redacted. Refused in Plan mode; requires approval in ApprovalRequired mode.",
+    "annotations": {
+      "title": "Run an asynchronous background process",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "process.read",
+    "hostRoutable": false,
+    "name": "goat_process_read",
+    "summary": "Read status and redacted output tail of a background process",
+    "description": "Inspect the current status, exit code, duration, log path, and redacted output tail of a background process started by this thread.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "processId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tailBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536,
+          "description": "Maximum trailing bytes to return (default 16384, max 65536)."
+        }
+      },
+      "required": ["processId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Inspect a background process",
+        "args": {
+          "processId": "proc_0123456789ab"
+        }
+      }
+    ],
+    "guide": "Read status and redacted output for a process owned by this thread without polling in a loop. Prefer waiting for the automatic completion/monitor wake.",
+    "annotations": {
+      "title": "Read a background process",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "process.list",
+    "hostRoutable": false,
+    "name": "goat_process_list",
+    "summary": "List background processes owned by this thread",
+    "description": "List currently running background processes (and optionally recently finished ones) started by this thread.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "includeEnded": {
+          "type": "boolean",
+          "description": "Include recently completed, failed, timed-out, or stopped processes (default false)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List running background processes",
+        "args": {}
+      }
+    ],
+    "guide": "Reconcile process.run calls or inspect active background monitors on this thread.",
+    "annotations": {
+      "title": "List thread background processes",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "process.stop",
+    "hostRoutable": false,
+    "name": "goat_process_stop",
+    "summary": "Stop a running background process owned by this thread",
+    "description": "Terminate a running background process group owned by this thread (graceful SIGTERM followed by SIGKILL) and suppress its completion wake.",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "process.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "processId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key so retries reconcile cleanly."
+        }
+      },
+      "required": ["processId", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop a background process",
+        "args": {
+          "processId": "proc_0123456789ab",
+          "clientRequestId": "stop-proc-1"
+        }
+      }
+    ],
+    "guide": "Stop a background process or monitor owned by this thread. Terminates its entire process group cleanly.",
+    "annotations": {
+      "title": "Stop a background process",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

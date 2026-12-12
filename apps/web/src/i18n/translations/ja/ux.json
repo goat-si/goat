@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "GOAT 台帳のタスクを報告：{count}",
   "ux.runtime.goat.cloud-machine-change": "クラウドマシンを変更：{count}",
   "ux.runtime.goat.cloud-machine-list": "クラウドマシン一覧を確認：{count}",
+  "ux.runtime.goat.code-run": "Code Mode を実行：{count}",
   "ux.runtime.goat.connection-add": "SSH 接続を保存：{count}",
   "ux.runtime.goat.connection-list": "保存済み接続一覧を確認：{count}",
   "ux.runtime.goat.connection-remove": "保存済み接続を削除：{count}",

@@ -53,6 +53,8 @@ export interface PaletteHostPort {
 export interface CreatedProjectAlias {
   readonly project: Project;
   readonly created: boolean;
+  /** Present when the project was added/opened on a remote machine. */
+  readonly machine?: MachineRef;
 }
 
 let installedPort: PaletteHostPort | null = null;

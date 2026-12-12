@@ -90,6 +90,33 @@ impl PenLinks {
         }
     }
 
+    /// A member bound just now (it joined this fleet, or this host meets it for the first time): read its status
+    /// at once through the unlinked probe instead of up to one probe interval later, so the person watching the
+    /// fleet sees it live as it joins (#5517). One status read, no card link; only while someone observes this host
+    /// and Pen sees the member online, and not when a link (which reads its own status) is already there.
+    pub(super) fn probe_new_member(&self, node_id: &str) {
+        if !self.has_active_observer() {
+            return;
+        }
+        let Some(device_id) = self.bindings.device_of(node_id) else {
+            return;
+        };
+        let reachable = self
+            .members
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(node_id)
+            .is_some_and(|m| m.info.online && !m.connected);
+        if !reachable || self.links.has_link(&device_id) {
+            return;
+        }
+        self.pending_rechecks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(node_id.to_owned(), device_id);
+        self.probe_wake.notify_one();
+    }
+
     /// Replace the machines that threads a person has open launched children on (the host computes
     /// them from its dispatch ledger and live thread subscriptions), newest launch first. They are
     /// wanted like a host hold, rank above idle holds for the `max_active_links` slots, and those
@@ -377,6 +404,7 @@ impl PenLinks {
                                 last_hello: None,
                                 last_seen_at: None,
                                 last_status: None,
+                                last_status_at: None,
                                 version_mismatch: false,
                                 host_unreachable: false,
                                 rpc_failures: 0,

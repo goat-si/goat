@@ -133,3 +133,66 @@ it("Add project with This machine in Run on opens this machine's sources", async
   expect(option("Git URL")).not.toBeNull();
   expect(palette()?.querySelector('[role="alert"]')).toBeNull();
 });
+
+it("shows Choose a machine when Add project opens outside New chat and lands in New chat on the chosen remote machine", async () => {
+  setGoat2HostProjects(demoLocalProjects());
+  const host = new FakeHost(demoWorld(), { now: () => "2026-12-12T00:00:00.000Z" });
+  host.world.machineOptions = demoMachineOptions([]);
+  host.world.machineBrowse = demoMachineBrowse();
+  host.showFleetSnapshot(demoFleetSnapshot());
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "machine-picker" });
+  let openedNewThread = 0;
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  await act(async () => root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <V1CommandPalette
+        browse={async (partialPath, cwd, machine) => {
+          const r = await client.command({ type: "browse_directory", partialPath, ...(cwd ? { cwd } : {}), ...(machine ? { machine } : {}) });
+          return (r.ok ? r.value?.directoryBrowse : undefined) ?? { error: r.error ?? { message: "refused" } };
+        }}
+        openProjectFolder={(r, opts, machine) => openPaletteProject(client, r, opts, machine)}
+        cards={() => ({})}
+        openThread={() => {}}
+        openNewThread={() => { openedNewThread += 1; }}
+        openBot={() => {}}
+        projectsUnavailable={() => null}
+        searcher={null}
+        connected
+        bots={[]}
+        isNewChatOpen={() => false}
+      />
+    </HostProvider>,
+  ));
+  cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
+
+  const { openCommandPalette } = await import("../commandPaletteBus");
+  await act(async () => openCommandPalette({ open: "add-project" }));
+  await expect.poll(() => palette()?.textContent ?? "").toContain("Choose a machine");
+  await expect.poll(() => option("cc-07") !== null).toBe(true);
+  await userEvent.click(option("cc-07")!);
+  await expect.poll(() => palette()?.textContent ?? "").toContain("Add project on cc-07");
+  await userEvent.click(option("Local folder")!);
+  const input = () => palette()!.querySelector<HTMLInputElement>("input")!;
+  await userEvent.fill(input(), "~/Developer/api/");
+  const add = () => Array.from(palette()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((b) => /^(Create & )?Add/.test(b.textContent ?? "")) ?? null;
+  await expect.poll(add).not.toBeNull();
+  await userEvent.click(add()!);
+  await expect.poll(() => palette()).toBeNull();
+  expect(openedNewThread).toBeGreaterThan(0);
+  expect(readNewThreadDraft().machine?.nodeId).toBe("cc-07");
+  expect(newThreadProject().workspaceRoot).toBe("/home/ubuntu/Developer/api");
+});
+
+it("offers 'Add project on another machine…' right inside New chat's This machine sources", async () => {
+  await mount();
+  await expect.poll(() => trigger()?.textContent).toBe("This machine");
+  await clickAddProjectRow();
+  await expect.poll(() => option("Add project on another machine") !== null).toBe(true);
+  await userEvent.click(option("Add project on another machine")!);
+  await expect.poll(() => palette()?.textContent ?? "").toContain("Choose a machine");
+  await expect.poll(() => option("cc-07") !== null).toBe(true);
+  await userEvent.click(option("cc-07")!);
+  await expect.poll(() => palette()?.textContent ?? "").toContain("Add project on cc-07");
+});

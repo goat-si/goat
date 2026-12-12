@@ -75,7 +75,7 @@
   "onboarding.j3.waiting": "{peerName}에서 이 {machineObj} 허락하기를 기다리는 중…",
   "onboarding.j4.accountSubtitle": "내 계정으로 로그인한 기기입니다. 아래 코드가 일치하는지 확인한 뒤 플릿 접속을 허용하세요.",
   "onboarding.j4.allowAction": "허용",
-  "onboarding.j4.codeLabel": "보안 코드",
+  "onboarding.j4.codeLabel": "확인 코드",
   "onboarding.j4.denyAction": "거부",
   "onboarding.j4.eyebrow": "참여 요청",
   "onboarding.j4.metaAccount": "계정",

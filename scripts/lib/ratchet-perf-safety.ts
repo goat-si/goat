@@ -32,7 +32,7 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
   "ime-enter-guard-missing":
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
   "mobile-unsafe-dynamic-imports":
-    "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json",
+    "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package",
 };
 
 export interface MobileLazyImportEntry {
@@ -370,6 +370,14 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
 
 // mobile-unsafe-dynamic-imports -------------------------------------------------------------------------------------
 const NATIVE_SPECIFIER = /^(?:react-native(?:$|[/-])|expo(?:$|[/-])|@expo(?:$|\/)|@react-native(?:$|[/-])|@goat\/mobile(?:$|[/-]))/u;
+/** The one module that may load the bridges, and the bridges: each is one `export * from` an expo or app package. */
+export const LAZY_NATIVE_LOADER = "apps/mobile/src/native/lazyNativeModules.ts";
+export const LAZY_NATIVE_BRIDGES = "apps/mobile/src/native/lazy/";
+/**
+ * What a bridge may re-export: Expo and app packages, ESM builds with plain exports. Metro compiles `export *` into a
+ * read of every export, so a CommonJS package with getters (react-native's PushNotificationIOS) would throw in Release.
+ */
+const BRIDGEABLE_SPECIFIER = /^(?:expo(?:$|[/-])|@expo\/|@goat\/mobile(?:$|[/-]))/u;
 
 /** The native module an import() loads (a template literal's leading text for import(`expo-${x}`)), or null. */
 function nativeImportSpecifier(node: ts.Node): string | null {
@@ -387,6 +395,53 @@ function nativeImports(source: ts.SourceFile): ts.CallExpression[] {
   };
   visit(source);
   return out;
+}
+
+/** The fixed leading text of a module specifier: a literal, a template's head or the left end of a + chain. */
+function specifierHead(arg: ts.Expression | undefined): { readonly text: string; readonly computed: boolean } | null {
+  if (!arg) return null;
+  if (ts.isStringLiteralLike(arg)) return { text: arg.text, computed: false };
+  if (ts.isTemplateExpression(arg)) return { text: arg.head.text, computed: true };
+  if (ts.isParenthesizedExpression(arg)) return specifierHead(arg.expression);
+  if (ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = specifierHead(arg.left);
+    return left && { text: left.text, computed: true };
+  }
+  return null;
+}
+
+/** True when the specifier, relative to `file`, lands in the bridge folder or, being computed, could. */
+function reachesLazyBridges(file: string, head: { readonly text: string; readonly computed: boolean }): boolean {
+  if (!head.text.startsWith(".")) return false;
+  const target = NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(file), head.text));
+  const dir = target.endsWith("/") ? target : `${target}/`;
+  return dir.startsWith(LAZY_NATIVE_BRIDGES) || (head.computed && LAZY_NATIVE_BRIDGES.startsWith(target));
+}
+
+/** Value imports, re-exports, require() and import() in `file` that reach a bridge (each would load a native module). */
+function lazyBridgeReaches(file: string, node: ts.Node): string | null {
+  let head: ReturnType<typeof specifierHead> = null;
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) head = specifierHead(node.arguments[0]);
+  else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "require") head = specifierHead(node.arguments[0]);
+  else if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) head = specifierHead(node.moduleSpecifier);
+  else if (ts.isExportDeclaration(node) && !node.isTypeOnly && node.moduleSpecifier) head = specifierHead(node.moduleSpecifier);
+  return head !== null && reachesLazyBridges(file, head) ? head.text : null;
+}
+
+/** Statements of a bridge past its one `export * from "<expo or app package>"`. */
+function bridgeStrayStatements(source: ts.SourceFile): ts.Statement[] {
+  return source.statements.filter(
+    (statement, index) =>
+      index > 0 ||
+      !(
+        ts.isExportDeclaration(statement) &&
+        !statement.isTypeOnly &&
+        statement.exportClause === undefined &&
+        statement.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        BRIDGEABLE_SPECIFIER.test(statement.moduleSpecifier.text)
+      ),
+  );
 }
 
 function parse(file: string, text: string): ts.SourceFile {
@@ -421,7 +476,9 @@ export function perfSafetyFindings(
   const wantStores = /\buse[A-Z]\w*Store\s*\(/u.test(text);
   const wantConcat = text.includes("+=") || /\b([A-Za-z_$][\w$]*)\s*=\s*\1\s*(?:\+|\.concat\()/u.test(text);
   const wantEnter = !isMobile(file) && (/Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text));
-  const wantNative = (isMobile(file) || file.startsWith("packages/")) && /\bimport\s*\(/u.test(text);
+  const isBridge = file.startsWith(LAZY_NATIVE_BRIDGES);
+  const wantNative =
+    isBridge || ((isMobile(file) || file.startsWith("packages/")) && (/\bimport\s*\(/u.test(text) || (isMobile(file) && text.includes("lazy"))));
   if (!wantStores && !wantConcat && !wantEnter && !wantNative) return [];
   const source = parse(file, text);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -449,6 +506,19 @@ export function perfSafetyFindings(
         continue;
       }
       findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `import("${specifier}")` });
+    }
+    if (file !== LAZY_NATIVE_LOADER) {
+      const visit = (node: ts.Node): void => {
+        const bridge = lazyBridgeReaches(file, node);
+        if (bridge !== null) findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(node), detail: `"${bridge}" loads a native bridge outside ${LAZY_NATIVE_LOADER}` });
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+    if (isBridge) {
+      for (const statement of bridgeStrayStatements(source)) {
+        findings.push({ ratchet: "mobile-unsafe-dynamic-imports", file, line: lineOf(statement), detail: "a native bridge holds one export * from an expo or @goat/mobile package" });
+      }
     }
   }
   return findings;

@@ -1,4 +1,4 @@
-//! The Pool main bot's replica (W2-Pool Step 4, `GOAT2_POOL=1`): copies the main bot's
+//! The Pool main bot's replica (W2-Pool Step 4, on unless `GOAT2_POOL=0`): copies the main bot's
 //! conversation and memory to the other desktops of the Pool, so the desktop that takes the brain
 //! over while the main bot's machine sleeps answers live with them.
 //!
@@ -25,8 +25,8 @@
 //!   again (its runs stop, its queue is held), so this machine's Bot home shows the main bot's
 //!   machine again.
 //!
-//! Off unless `GOAT2_POOL=1`: nothing here runs, a push is refused (`pool_off`) and no file is
-//! written.
+//! Off (`GOAT2_POOL=0`): nothing here runs, a push is refused (`pool_off`) and no file is
+//! written. On by default, it runs only on a machine whose join journal names the Pool's main.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -998,26 +998,35 @@ pub(crate) async fn replicate_proactive_claims_quorum(
     Ok(())
 }
 
-/// Hook (the brain keeper, after each tick): runs [`sync_once`] in its own task unless one still
-/// runs, so a slow desktop never holds up the brain lease's renewal.
+/// Hook (the brain keeper, after each tick): wakes this host's one replication worker, which runs
+/// [`sync_once`] in its own task, so a slow desktop never holds up the brain lease's renewal. A kick
+/// while a step runs is kept (one more step follows). The worker is started and tracked once per
+/// host, so a tick adds no task however long the host runs.
 pub(crate) fn kick(host: &Host) {
     let state = host.bot_services();
-    if !state.pool_on.load(Ordering::Relaxed)
-        || state.pool_sync_running.swap(true, Ordering::AcqRel)
-    {
+    if !state.pool_on.load(Ordering::Relaxed) {
         return;
     }
-    let h = host.clone();
-    let task = tokio::spawn(async move {
-        let report = sync_once(&h, &MeshLink(h.clone())).await;
-        if !report.failed.is_empty() {
-            tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");
-        }
-        h.bot_services()
-            .pool_sync_running
-            .store(false, Ordering::Release);
-    });
-    host.track(&task);
+    if !state.pool_sync_worker.swap(true, Ordering::AcqRel) {
+        let h = host.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                h.bot_services().pool_sync_wake.notified().await;
+                h.bot_services()
+                    .pool_sync_running
+                    .store(true, Ordering::Release);
+                let report = sync_once(&h, &MeshLink(h.clone())).await;
+                if !report.failed.is_empty() {
+                    tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");
+                }
+                h.bot_services()
+                    .pool_sync_running
+                    .store(false, Ordering::Release);
+            }
+        });
+        host.track(&task);
+    }
+    state.pool_sync_wake.notify_one();
 }
 
 mod standin;

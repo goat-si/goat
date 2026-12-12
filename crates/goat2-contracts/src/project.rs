@@ -647,6 +647,19 @@ pub struct Project {
     #[schemars(with = "bool")]
     pub repository_actions_enabled: Option<bool>,
     pub scripts: Vec<ProjectScript>,
+    /// The folders of a multi-repo task folder (P15-PR5); absent for a single-folder project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<crate::TaskFolderMember>>")]
+    pub member_roots: Vec<crate::TaskFolderMember>,
+    /// Secrets the project's processes get on the machine that runs them (references only).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectSecrets")]
+    pub secrets: Option<crate::ProjectSecrets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub pinned_at: Option<String>,

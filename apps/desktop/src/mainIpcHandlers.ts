@@ -7,6 +7,7 @@ import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuar
 import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
+  GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
   type DesktopThreadDeepLink,
 } from "./app/deepLinks.ts";
@@ -22,6 +23,7 @@ import {
 } from "./preview/channels.ts";
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import type { HostState } from "./hostSupervisor.ts";
+import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
@@ -44,7 +46,13 @@ export interface MainIpcBindings {
   readonly isAppUrl: (url: string | undefined) => boolean;
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
   readonly createWindow: () => Electron.BrowserWindow;
-  readonly windowLoader: () => { setPendingUrl(url: string): void; isLoaded(win: Electron.BrowserWindow): boolean };
+  readonly windowLoader: () => {
+    setPendingUrl(url: string): void;
+    isLoaded(win: Electron.BrowserWindow): boolean;
+    load(win: Electron.BrowserWindow, url?: string): void;
+  };
+  /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
+  readonly threadPopoutWindow: ThreadPopoutWindowOptions;
   readonly reveal: (win: Electron.BrowserWindow) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
@@ -172,6 +180,58 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (!b.trustedInvoke(event)) return;
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) b.reveal(win);
+  };
+
+  // P15 thread popouts (window/threadPopoutWindow.ts): built on the first request, from the subsystems chunk.
+  let threadPopouts: ThreadPopouts | undefined;
+  const popouts = (): ThreadPopouts =>
+    (threadPopouts ??= b.lazy().installThreadPopouts({
+      ...b.threadPopoutWindow,
+      applicationUrl: b.applicationUrl,
+      isAppUrl: b.isAppUrl,
+      openExternalIfSafe: b.openExternalIfSafe,
+      openAppUrl: (url) => {
+        openAppLink(url);
+      },
+      log: b.log,
+      mainWindow: b.mainWindow,
+      secretCapture: secretCaptureGuard,
+      load: (win, url) => b.windowLoader().load(win, url),
+      onClosed: (ref) => {
+        const contents = b.mainWindow()?.webContents;
+        if (contents !== undefined && !contents.isDestroyed() && b.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.THREAD_POPOUT_CLOSED, ref);
+      },
+    }));
+  /** Opens a thread in its own window, or focuses the one it has; past the cap the renderer is told so. */
+  const openThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    const request = b.lazy().parseThreadPopoutRequest(payload);
+    if (request === null) throw new Error("Invalid thread popout request.");
+    return popouts().open(request);
+  };
+  /** Closes a thread's popout; with dock, shows the thread in the main window (also for a thread with no popout). */
+  const closeThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    const ref = b.lazy().parseThreadPopoutRef(payload);
+    if (ref === null) throw new Error("Invalid thread popout request.");
+    const closed = threadPopouts?.close(ref) ?? false;
+    if ((payload as { readonly dock?: unknown }).dock === true) {
+      deliverThreadDeepLink({
+        kind: "thread",
+        threadId: b.lazy().threadOpenKey(ref),
+        url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
+      });
+      const main = b.mainWindow();
+      if (main !== undefined && !main.isDestroyed()) b.reveal(main);
+    }
+    return { closed };
+  };
+  const listThreadPopouts = (event: Electron.IpcMainInvokeEvent) =>
+    b.trustedInvoke(event) ? (threadPopouts?.list() ?? []) : [];
+  const installThreadPopoutIpc = (ipcMain: IpcMain) => {
+    ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_OPEN, (event, payload) => openThreadPopout(event, payload));
+    ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_CLOSE, (event, payload) => closeThreadPopout(event, payload));
+    ipcMain.handle(IPC_CHANNELS.THREAD_POPOUT_LIST, (event) => listThreadPopouts(event));
   };
   // The dock / taskbar badge (v1 ipc/methods/notificationBadge.ts:10-47: same payload checks, a PNG overlay on Windows,
   // the badge count elsewhere). GOAT 2 shows the inbox count (PRD part6/health.md 알림 "배지 숫자 = 인박스 숫자"), so it is
@@ -433,6 +493,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
     if (classified === null) return false;
     if (classified.kind === "thread") {
+      // P15: a link to a thread that is popped out brings its popout forward.
+      if (threadPopouts?.focusThread(classified.threadId) === true) return true;
       deliverThreadDeepLink(classified);
       return true;
     }
@@ -464,6 +526,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
         liveAppWindows: () => b.liveAppWindows(),
         isAppUrl: (url) => b.isAppUrl(url),
         reveal: (win) => b.reveal(win),
+        focusThreadWindow: (threadId) => threadPopouts?.focusThread(threadId) ?? false,
         log: (line) => b.log(line),
         supported: () => Notification.isSupported(),
         appUserModelId: b.appUserModelId,
@@ -482,6 +545,18 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   return {
     setSecretCapture,
     installNotificationIpc,
+    installThreadPopoutIpc,
+    openThreadPopout,
+    closeThreadPopout,
+    isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,
+    threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
+    closeThreadPopouts: () => threadPopouts?.closeAll(),
+    threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
+    /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
+    frontAppWindow: (): Electron.BrowserWindow | undefined => {
+      const focused = BrowserWindow.getFocusedWindow();
+      return focused !== null && !focused.isDestroyed() && threadPopouts?.isPopout(focused) === true ? focused : b.mainWindow();
+    },
     onUiStrings,
     onPermissionDockReady,
     onPromptReady,

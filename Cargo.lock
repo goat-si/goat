@@ -1329,6 +1329,8 @@ version = "0.0.0"
 dependencies = [
  "camino",
  "goat2-client-core",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "uniffi 0.33.0",
@@ -2393,10 +2395,12 @@ dependencies = [
 name = "goat2-host-projects"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "chrono",
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-assets",
+ "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-testkit",
  "goat2-host-worktree",
@@ -2604,6 +2608,8 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-secret-redaction",
  "libc",
  "serde",
  "serde_json",
@@ -2632,6 +2638,7 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-kit",
  "goat2-host-testkit",
  "goat2-secret-redaction",
  "libc",

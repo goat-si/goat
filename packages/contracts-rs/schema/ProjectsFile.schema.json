@@ -138,6 +138,13 @@
         "id": {
           "$ref": "#/$defs/ProjectId"
         },
+        "memberRoots": {
+          "description": "The folders of a multi-repo task folder (P15-PR5); absent for a single-folder project.",
+          "items": {
+            "$ref": "#/$defs/TaskFolderMember"
+          },
+          "type": "array"
+        },
         "pinnedAt": {
           "type": [
             "string",
@@ -173,6 +180,10 @@
             "$ref": "#/$defs/ProjectScript"
           },
           "type": "array"
+        },
+        "secrets": {
+          "$ref": "#/$defs/ProjectSecrets",
+          "description": "Secrets the project's processes get on the machine that runs them (references only)."
         },
         "title": {
           "minLength": 1,
@@ -260,6 +271,13 @@
         "id": {
           "$ref": "#/$defs/ProjectId"
         },
+        "memberRoots": {
+          "description": "The folders of a multi-repo task folder (P15-PR5); absent for a single-folder project.",
+          "items": {
+            "$ref": "#/$defs/TaskFolderMember"
+          },
+          "type": "array"
+        },
         "pinnedAt": {
           "type": [
             "string",
@@ -295,6 +313,10 @@
             "$ref": "#/$defs/ProjectScript"
           },
           "type": "array"
+        },
+        "secrets": {
+          "$ref": "#/$defs/ProjectSecrets",
+          "description": "Secrets the project's processes get on the machine that runs them (references only)."
         },
         "title": {
           "minLength": 1,
@@ -667,6 +689,48 @@
         }
       ]
     },
+    "ProjectSecretBinding": {
+      "description": "One environment variable and the reference its value is read from. `Debug` shows the key only.",
+      "properties": {
+        "key": {
+          "description": "The variable's name: a letter or `_` first, then letters, digits and `_` (at most 128).",
+          "type": "string"
+        },
+        "reference": {
+          "description": "`op://...` or `aws://<region>/<secret-id>[#<json-key>]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "ProjectSecrets": {
+      "description": "The secrets a project's processes get on the machine that starts them, as environment variables,\nand the password-manager options their references read with.",
+      "properties": {
+        "awsProfile": {
+          "description": "AWS CLI profile for `aws://` references (else the CLI's default credentials).",
+          "type": "string"
+        },
+        "env": {
+          "items": {
+            "$ref": "#/$defs/ProjectSecretBinding"
+          },
+          "type": "array"
+        },
+        "onePasswordAccount": {
+          "description": "1Password account (sign-in address or id) for `op://` references.",
+          "type": "string"
+        },
+        "onePasswordVault": {
+          "description": "Vault an `op://<item>/<field>` reference (vault left out) reads from.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "ProviderInstanceId": {
       "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
       "type": "string"
@@ -809,6 +873,49 @@
       },
       "required": [
         "canonicalKey"
+      ],
+      "type": "object"
+    },
+    "TaskFolderMember": {
+      "description": "One folder of a task folder project, as the host stores it.",
+      "properties": {
+        "id": {
+          "description": "Stable within the project: 1-24 of `[a-z0-9-]`, a letter or digit first.",
+          "type": "string"
+        },
+        "isGit": {
+          "description": "Whether the folder held a git repository when it was added.",
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder's real path on the project's machine.",
+          "type": "string"
+        },
+        "primary": {
+          "description": "Exactly one member is primary: the project's `workspaceRoot`.",
+          "type": "boolean"
+        },
+        "scripts": {
+          "description": "Scripts that replace the project's script of the same id here (others are inherited).",
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "secrets": {
+          "$ref": "#/$defs/ProjectSecrets",
+          "description": "Secrets that replace the project's secret of the same key here, and options that replace\nthe project's (others are inherited)."
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "label",
+        "isGit",
+        "primary"
       ],
       "type": "object"
     },

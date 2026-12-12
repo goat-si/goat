@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FleetMachine, FleetSnapshot, PhoneRow } from "@goat2/contracts-rs";
+import { __resetCloudAccountStoreForTests, buildFakeAccountSnapshot } from "../auth/cloudAccountClient.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { OutboxEntry } from "../host/outbox.ts";
@@ -729,5 +730,148 @@ describe("AccountSettingsPage states and interactions", () => {
     rerender({ cloudAuthEnabled: false, onOpenMachines: vi.fn() });
     expect(container.textContent).toContain("클라우드 로그인");
     expect(container.textContent).toContain("예정됨");
+  });
+});
+describe("Settings > Account Google sign-in on a phone or plain browser (popup blockers)", () => {
+  type FakeTab = { closed: boolean; opener: unknown; location: { replace: ReturnType<typeof vi.fn> }; close: ReturnType<typeof vi.fn> };
+  const fakeTab = (): FakeTab => {
+    const tab: FakeTab = { closed: false, opener: window, location: { replace: vi.fn() }, close: vi.fn(() => { tab.closed = true; }) };
+    return tab;
+  };
+  const DEVICE_URL = "https://auth.trygoat.ai/device?code=PHON-1234";
+  const loginBody = { provider: "google", deviceCode: "dev_phone", userCode: "PHON-1234", verificationUri: DEVICE_URL, expiresAtMs: Date.now() + 600_000, intervalSec: 5 };
+  const anonymousStatus = { authenticated: false, authGateRequired: true, status: "anonymous", loginUrl: "https://auth.trygoat.ai", providers: { google: "enabled", github: "disabled" }, account: null, earlyAccess: null };
+  const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const signedOutSnapshot = () => ({ ...buildFakeAccountSnapshot("auth-gate"), fakeMode: null });
+
+  function liveStore(login: () => Promise<Response>) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const pathname = new URL(typeof input === "string" ? input : input.toString()).pathname;
+      if (pathname === "/api/account/login") return login();
+      if (pathname === "/api/account/login/complete") return jsonResponse({ error: "authorization_pending" }, 428);
+      return jsonResponse(anonymousStatus);
+    });
+    // A phone reaches the host over its LAN or Tailscale address, never loopback.
+    __resetCloudAccountStoreForTests({ snapshot: signedOutSnapshot(), config: { baseUrl: "http://100.101.102.103:4193", token: "tok" }, fetchImpl: fetchMock });
+  }
+  async function settle() {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
+    });
+  }
+
+  afterEach(() => {
+    __resetCloudAccountStoreForTests({ config: null });
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  });
+
+  it("reserves the sign-in tab inside the tap, before the host answers, then points it at the sign-in page", async () => {
+    let answer: (r: Response) => void = () => {};
+    liveStore(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const tab = fakeTab();
+    const opened: unknown[][] = [];
+    vi.spyOn(window, "open").mockImplementation((...args: unknown[]) => { opened.push(args); return tab as unknown as Window; });
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
+    expect(signInBtn).not.toBeNull();
+    act(() => signInBtn!.click());
+    expect(opened, "a mobile browser only allows a new tab during the tap itself").toHaveLength(1);
+    await act(async () => {
+      answer(jsonResponse(loginBody));
+      await new Promise((r) => setTimeout(r, 0)); // discipline-allow: test-fixed-sleep zero-delay yield so the mocked fetch's answer reaches React, no fake child
+    });
+    expect(opened).toHaveLength(1);
+    expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith(DEVICE_URL);
+    expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("PHON-1234");
+    expect(container.querySelector("[data-account-open-browser]"), "the sheet still offers the page if the tab was closed").not.toBeNull();
+  });
+
+  it("closes the reserved tab and says why when the page has no host to ask", async () => {
+    __resetCloudAccountStoreForTests({ snapshot: signedOutSnapshot(), config: null });
+    const tab = fakeTab();
+    vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(tab.close).toHaveBeenCalled();
+    expect(container.textContent).toContain("Sign-in can't start: this page isn't connected to a GOAT host. Reload the page and try again.");
+  });
+
+  it("shows the host's error and closes the reserved tab when sign-in cannot start", async () => {
+    liveStore(async () => jsonResponse({ error: "login service unavailable" }, 503));
+    writeLocalOnlyPreference(true);
+    const tab = fakeTab();
+    vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.replace).not.toHaveBeenCalled();
+    expect(container.textContent?.split("login service unavailable").length, "the host's error shows once").toBe(2);
+    expect(readLocalOnlyPreference(), "a sign-in that never started keeps the local-only choice").toBe(true);
+    expect(container.querySelector<HTMLButtonElement>("[data-account-sign-in]")?.disabled, "the person can try again").toBe(false);
+  });
+
+  it("keeps the desktop app's opener: no tab is reserved when an opener hook is given", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const onOpenExternalUrl = vi.fn();
+    const { container } = mountAccount({ cloudAuthEnabled: true, onOpenExternalUrl });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(windowOpen).not.toHaveBeenCalled();
+    expect(onOpenExternalUrl).toHaveBeenCalledWith(DEVICE_URL);
+  });
+
+  const BLOCKED_NOTICE = "Your browser didn't open the sign-in page. Tap Open sign-in page to continue.";
+
+  it("opens the system browser through the desktop app's own opener, as Settings mounts it in production", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const openExternal = vi.fn(async (_url: string) => true);
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(windowOpen, "the desktop app never reserves a browser tab").not.toHaveBeenCalled();
+    expect(openExternal.mock.calls).toEqual([[DEVICE_URL]]);
+    expect(container.textContent).not.toContain(BLOCKED_NOTICE);
+  });
+
+  it("says so on the code sheet when the desktop app could not open the browser", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal: vi.fn(async (_url: string) => false) };
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+    expect(container.querySelector("[data-account-open-browser]")).not.toBeNull();
+  });
+
+  it("says so on the code sheet when a phone browser blocked the tab", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("PHON-1234");
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+  });
+
+  it("signs in again from a refused mesh join through the same tap path, and says why when it cannot", async () => {
+    const base = buildFakeAccountSnapshot("auth-gate-mesh-pending");
+    const meshJoin = { ...base.data!.meshJoin!, state: "refused" as const, requiresSignIn: true, canRetry: true, reason: null };
+    __resetCloudAccountStoreForTests({ snapshot: { ...base, fakeMode: null, data: { ...base.data!, meshJoin } }, config: null });
+    const tab = fakeTab();
+    vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    const retry = container.querySelector<HTMLButtonElement>("[data-mesh-join-retry-signin]");
+    expect(retry).not.toBeNull();
+    act(() => retry!.click());
+    expect(window.open, "the retry reserves the tab inside the tap too").toHaveBeenCalledTimes(1);
+    await settle();
+    expect(tab.close).toHaveBeenCalled();
+    expect(container.textContent).toContain("Sign-in can't start: this page isn't connected to a GOAT host. Reload the page and try again.");
   });
 });

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use goat2_contracts::{
     ContentStreamKind, ItemId, NoticeSeverity, PlanId, PlanStep, PlanStepStatus, TurnItemBody,
     TurnItemStatus,
@@ -40,7 +42,9 @@ impl TurnProjector {
                 let Some(text) = content_text(update.get("content")) else {
                     return;
                 };
-                self.close_assistant(out);
+                // Callers that know the turn's turn-holding timers close the reply first with them
+                // ignored; here every running tool keeps a reply unfinished.
+                self.close_assistant_for_thought(&HashSet::new(), out);
                 let (item_id, delta, release) =
                     self.append_segment(true, &text, chunk_message_id(update), out);
                 if let Some(delta) = delta {
@@ -64,6 +68,7 @@ impl TurnProjector {
                     self.tool_ordinals.contains_key(&id) || self.written_tools.contains(&id);
                 if !already_projected {
                     self.close_unnamed_segments(out);
+                    self.reply_ends_in_text = false;
                     if let Some(assistant) = self.assistant.as_mut() {
                         assistant.work_intervened = true;
                     }
