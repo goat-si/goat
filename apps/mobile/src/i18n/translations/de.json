@@ -3695,5 +3695,8 @@
   "a45e6582cc56c734": "Direktnachrichten",
   "e7e31d6db8891721": "Kanäle lesen, denen der Bot nicht angehört",
   "e8188cfc4f6ed8be": "Berechtigungen noch nicht geprüft; sie erscheinen nach dem Verbindungsaufbau.",
-  "424e9d370b3a1718": "Slack-Suche erlauben. Auch deine GOAT-Gespräche brauchen diese Einstellung und dein Benutzer-Token."
+  "424e9d370b3a1718": "Slack-Suche erlauben. Auch deine GOAT-Gespräche brauchen diese Einstellung und dein Benutzer-Token.",
+  "80a48bf24ca282fd": "Computer-Design",
+  "9ec451507a618489": "Computer-Design synchronisieren",
+  "57cea370d0498283": "Benutzerdefinierte Farben und das Layout deines verbundenen Computers verwenden."
 }

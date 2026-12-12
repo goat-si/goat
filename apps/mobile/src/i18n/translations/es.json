@@ -3695,5 +3695,8 @@
   "a45e6582cc56c734": "mensajes directos",
   "e7e31d6db8891721": "leer canales a los que no pertenece el bot",
   "e8188cfc4f6ed8be": "Permisos aún sin comprobar; aparecerán cuando se ejecute la conexión.",
-  "424e9d370b3a1718": "Permite buscar en Slack. Tus conversaciones de GOAT también necesitan esta opción y tu token de usuario."
+  "424e9d370b3a1718": "Permite buscar en Slack. Tus conversaciones de GOAT también necesitan esta opción y tu token de usuario.",
+  "80a48bf24ca282fd": "Tema del equipo",
+  "9ec451507a618489": "Sincronizar tema del equipo",
+  "57cea370d0498283": "Usa los colores y el diseño personalizados configurados en tu equipo conectado."
 }

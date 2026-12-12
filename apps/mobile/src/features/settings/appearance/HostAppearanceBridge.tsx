@@ -82,13 +82,13 @@ export function HostAppearanceReviewBanner(props: {
 
 export function HostAppearanceBridge() {
   const { settings, act } = useHostAppearance();
-  const { setHostAppearance } = useAppearancePreferences();
+  const { setHostAppearance, syncHostTheme = true } = useAppearancePreferences();
   // oxlint-disable-next-line goat/react-effect-budget -- hands the host value to the provider above navigation.
   useEffect(() => {
     setHostAppearance(settings, act);
   }, [settings, act, setHostAppearance]);
   const review = settings?.themeReview;
-  if (!settings || !review) return null;
+  if (!syncHostTheme || !settings || !review) return null;
   return (
     <HostAppearanceReviewBanner
       settings={settings}
