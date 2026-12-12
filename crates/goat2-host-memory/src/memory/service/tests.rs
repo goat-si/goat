@@ -2756,3 +2756,100 @@ async fn memory_edit_automatically_clears_semantic_stale_files_via_debounced_vec
 
     svc.shutdown();
 }
+
+/// #5709: Settings memory search (the `memory_search` UI command) includes registered external folders for an
+/// unscoped or user-scope search, as the MCP tool does, and never for a project, thread or project-scope filter.
+#[cfg(unix)]
+#[tokio::test]
+async fn ui_commands_search_includes_external_folders_only_without_a_narrower_filter() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let svc = MemoryService::open(dir.path().to_path_buf(), "dev-5709", true, false)
+        .expect("open service");
+    let vault_base = tempfile::Builder::new()
+        .prefix("mem5709-vault-")
+        .tempdir()
+        .unwrap();
+    let vault = vault_base.path().join("notes");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(
+        vault.join("external.md"),
+        "# External\n\nexternal memory needle disposition alpha\n",
+    )
+    .unwrap();
+    let added = svc
+        .external_source_add(vault.to_string_lossy().into_owned(), Some("Notes".into()))
+        .await
+        .expect("add external folder");
+    assert_eq!(added.sources[0].file_count, 1);
+    let ext_path = format!("external/{}/external.md", added.sources[0].id);
+    // A memory file matches too, so the search runs the v2 branch (not only the exact-search fallback).
+    svc.write_file(EditRequest {
+        path: "concepts/disposition.md".to_owned(),
+        content: "# Disposition\n\n- Disposition alpha is the internal note.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .expect("write memory file");
+
+    let search = |scope: Option<MemoryScope>, project: Option<&str>, thread: Option<&str>| {
+        crate::memory::commands::search(
+            &svc,
+            "disposition alpha".to_owned(),
+            scope,
+            project.map(str::to_owned),
+            thread.map(ThreadId::new),
+            Some(10),
+        )
+    };
+    for scope in [None, Some(MemoryScope::User)] {
+        let res = search(scope, None, None)
+            .await
+            .expect("search")
+            .memory_search
+            .expect("search payload");
+        let hit = res
+            .hits
+            .iter()
+            .find(|h| h.path == ext_path)
+            .unwrap_or_else(|| panic!("external hit for {scope:?}: {res:?}"));
+        assert_eq!(hit.external_source.as_ref().unwrap().label, "Notes");
+        assert!(
+            res.hits.iter().any(|h| h.path == "concepts/disposition.md"),
+            "{res:?}"
+        );
+        assert!(!res.incomplete, "{res:?}");
+    }
+    for (scope, project, thread) in [
+        (Some(MemoryScope::Project), None, None),
+        (None, Some("demo"), None),
+        (None, None, Some("thr-5709")),
+    ] {
+        let res = search(scope, project, thread)
+            .await
+            .expect("filtered search")
+            .memory_search
+            .expect("search payload");
+        assert!(
+            res.hits.iter().all(|h| !h.path.starts_with("external/")),
+            "{scope:?} {project:?} {thread:?}: {res:?}"
+        );
+    }
+    // The limit still holds with external hits merged in.
+    let one = crate::memory::commands::search(
+        &svc,
+        "disposition alpha".to_owned(),
+        None,
+        None,
+        None,
+        Some(1),
+    )
+    .await
+    .expect("limited search")
+    .memory_search
+    .expect("search payload");
+    assert_eq!(one.hits.len(), 1, "{one:?}");
+}

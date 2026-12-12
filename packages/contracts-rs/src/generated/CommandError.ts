@@ -47,7 +47,9 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  *
  * The project frames (`create_project`, `update_project`, `delete_project`,
  * `open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,
- * `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`.
+ * `project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`. A workspace
+ * root that does not exist answers `not_found` / `workspace_root_not_found` (the same reason as
+ * `workspace_list_entries`), so a caller can offer to create the folder.
  */
 export type CommandError = { code: AgentSurfaceErrorCode,
 /**

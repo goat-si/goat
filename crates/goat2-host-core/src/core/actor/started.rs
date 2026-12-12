@@ -61,7 +61,12 @@ impl Actor {
                     .as_ref()
                     .ok()
                     .map(|store| store.mutation_epoch());
-                if capabilities.mcp_servers_epoch != current_mcp_servers_epoch {
+                let current_mcp_servers_fingerprint = Some(mcp_server_settings_fingerprint(
+                    &self.host.inner.settings.get(),
+                ));
+                if capabilities.mcp_servers_epoch != current_mcp_servers_epoch
+                    || capabilities.mcp_servers_fingerprint != current_mcp_servers_fingerprint
+                {
                     handle.session.shutdown().await;
                     drop(permit);
                     self.maybe_start();
@@ -182,6 +187,7 @@ impl Actor {
                         screen_capable: capabilities.screen_capable,
                         provider_instance_id: capabilities.provider_instance_id,
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
+                        mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
                         capability_policy: capabilities.policy,

@@ -90,6 +90,39 @@ fn successful_add_edit_enable_disable_and_remove_bump_mutation_epoch() {
 }
 
 #[test]
+fn removing_server_clears_lazy_and_eager_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+
+    store
+        .upsert(
+            &settings,
+            "stalelazy",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "npx".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    settings
+        .update(|s| {
+            s.mcp_eager_servers = vec!["other".into(), "stalelazy".into()];
+            s.mcp_lazy_start_servers = vec!["stalelazy".into(), "other".into()];
+        })
+        .unwrap();
+
+    store.remove(&settings, "stalelazy").unwrap();
+
+    let after = settings.get();
+    assert!(!after.mcp_servers.contains_key("stalelazy"));
+    assert_eq!(after.mcp_eager_servers, vec!["other".to_owned()]);
+    assert_eq!(after.mcp_lazy_start_servers, vec!["other".to_owned()]);
+}
+
+#[test]
 fn persists_secrets_in_file_store_preserves_sentinel_and_zero_plaintext_in_settings_json() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = SettingsStore::open(tmp.path());

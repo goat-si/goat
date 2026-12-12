@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
 import { getRoutinesCopy } from "./copy.ts";
@@ -8,12 +9,17 @@ import {
   summarizeRoutines,
   type CreateRoutineInput,
   type RoutineEntry,
+  type RoutinesListResult,
   type RoutinesMutationResult,
   type RoutinesStorePort,
   type RoutineStatusFilter,
   type RoutineSummaryCounts,
   type UpdateRoutineInput,
 } from "./types.ts";
+
+/** How often an open Routines page lists its routines again while one shows Running (#5704): the host sends no
+ * routine frame, so a run that ends is seen only by asking. */
+export const ROUTINE_RUNNING_REFRESH_MS = 5_000;
 
 export type RoutinesLoadState =
   | { readonly kind: "loading" }
@@ -100,8 +106,24 @@ export function useRoutinesController({
   };
 
   const activeStore = store ?? createHostRoutinesStore(hostClient);
+  // Moves at the start and the end of every create, update, toggle, run and delete: a refresh that was out across
+  // either point answers with routines older than that mutation's, so it is dropped (#5704).
+  const mutationGeneration = useRef(0);
+  const mutate = <T>(run: () => Promise<T>): Promise<T> => {
+    mutationGeneration.current += 1;
+    const pending = run();
+    const settled = () => {
+      mutationGeneration.current += 1;
+    };
+    // Registered before the caller awaits, so the generation moves before the caller applies its answer.
+    pending.then(settled, settled);
+    return pending;
+  };
+  const hasRunning = useLatestRef(
+    loadState.kind === "ready" && loadState.routines.some((item) => item.lastRunStatus === "running"),
+  );
 
-  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry
+  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry, and lists them again while one runs (#5704)
   useEffect(() => {
     let active = true;
     const resolvedStore = store ?? createHostRoutinesStore(hostClient);
@@ -128,15 +150,34 @@ export function useRoutinesController({
         const message = error instanceof Error ? error.message : undefined;
         setLoadState({ kind: "error", ...(message ? { message } : {}) });
       });
+    // #5704: the host sends no routine frame, so while a listed routine runs the page asks again, one request at a time;
+    // an answer that was out across a mutation is older than that mutation's and is dropped.
+    let refreshing = false;
+    const refresh = setInterval(() => {
+      if (!hasRunning.current || refreshing) return;
+      refreshing = true;
+      const generation = mutationGeneration.current;
+      const settle = (result: RoutinesListResult | null) => {
+        refreshing = false;
+        if (!active || !result?.ok || generation !== mutationGeneration.current) return;
+        setLoadState((prev) =>
+          prev.kind === "ready"
+            ? { ...prev, routines: result.routines, ...(result.timeZone ? { timeZone: result.timeZone } : {}) }
+            : prev,
+        );
+      };
+      void resolvedStore.listRoutines().then(settle, () => settle(null));
+    }, ROUTINE_RUNNING_REFRESH_MS);
     return () => {
       active = false;
+      clearInterval(refresh);
     };
   }, [store, hostClient, reloadNonce]);
 
   const handleCreateRoutine = async (
     input: CreateRoutineInput,
   ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.createRoutine(input);
+    const result = await mutate(() => activeStore.createRoutine(input));
     if (result.ok) {
       if (result.routine) {
         const created = result.routine;
@@ -164,7 +205,7 @@ export function useRoutinesController({
     id: string,
     input: UpdateRoutineInput,
   ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.updateRoutine(id, input);
+    const result = await mutate(() => activeStore.updateRoutine(id, input));
     if (result.ok) {
       setLoadState((prev) => {
         if (prev.kind !== "ready") return prev;
@@ -190,7 +231,7 @@ export function useRoutinesController({
     id: string,
     enabled: boolean,
   ): Promise<RoutinesMutationResult<RoutineEntry>> => {
-    const result = await activeStore.setRoutineEnabled(id, enabled);
+    const result = await mutate(() => activeStore.setRoutineEnabled(id, enabled));
     if (result.ok) {
       setLoadState((prev) => {
         if (prev.kind !== "ready") return prev;
@@ -208,7 +249,7 @@ export function useRoutinesController({
 
   const handleRunNow = async (id: string): Promise<RoutinesMutationResult<RoutineEntry>> => {
     const existing = loadState.kind === "ready" ? loadState.routines.find((item) => item.id === id) : undefined;
-    const result = await activeStore.runRoutineNow(id);
+    const result = await mutate(() => activeStore.runRoutineNow(id));
     if (result.ok) {
       const startedTitle = result.routine?.title ?? existing?.title ?? id;
       setLoadState((prev) => {
@@ -228,7 +269,7 @@ export function useRoutinesController({
 
   const handleDelete = async (id: string): Promise<RoutinesMutationResult> => {
     const existing = loadState.kind === "ready" ? loadState.routines.find((item) => item.id === id) : undefined;
-    const result = await activeStore.deleteRoutine(id);
+    const result = await mutate(() => activeStore.deleteRoutine(id));
     if (result.ok) {
       const deletedTitle = existing?.title ?? id;
       setLoadState((prev) => {

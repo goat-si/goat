@@ -823,15 +823,14 @@ impl McpServerStore {
                 self.secrets.set(&store_key, &encoded)?;
                 rollback.push((store_key, previous));
             }
-            // Move the epoch before the settings commit becomes visible. A turn that starts after
-            // a successful mutation therefore always sees the new epoch; a rolled-back write only
-            // causes a conservative extra restart.
-            self.note_mutation();
             settings
                 .update(|s| {
                     s.mcp_servers.insert(name.to_owned(), next_config.clone());
                 })
                 .map_err(|err| McpServerError::Settings(redact::redact_diagnostic(&err)))?;
+            // The epoch marks a committed configuration. A start that captured the old epoch but
+            // read this committed snapshot is rejected at admission; a failed write never bumps it.
+            self.note_mutation();
             Ok(next_config)
         })();
 
@@ -862,14 +861,17 @@ impl McpServerStore {
             .cloned()
             .ok_or_else(|| McpServerError::NotFound(name.to_owned()))?;
 
-        // Move the epoch before the removal commit becomes visible, so a successful remove can
-        // never race a reuse check and still leave the old process eligible for the next turn.
-        self.note_mutation();
         settings
             .update(|s| {
                 s.mcp_servers.remove(name);
+                s.mcp_eager_servers.retain(|item| item.as_str() != name);
+                s.mcp_lazy_start_servers
+                    .retain(|item| item.as_str() != name);
             })
             .map_err(|err| McpServerError::Settings(redact::redact_diagnostic(&err)))?;
+        // The epoch marks a committed removal. A start racing the commit keeps the old epoch and
+        // is rejected at admission; a failed removal never invalidates sessions.
+        self.note_mutation();
 
         let keep_none = HashSet::new();
         self.remove_stale_secrets_for_server(name, Some(&existing), &keep_none)?;

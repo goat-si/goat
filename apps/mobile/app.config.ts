@@ -444,6 +444,9 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
+    // goat-pen-rs (the Rust client core and conversation cache) is linked only when its native artifacts match the
+    // sources; otherwise autolinking leaves it out with a warning (GOAT_MOBILE_REQUIRE_PEN_RS=1 fails instead).
+    "./plugins/withGoatPenRs.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.

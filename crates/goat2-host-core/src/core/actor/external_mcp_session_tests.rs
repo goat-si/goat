@@ -2,7 +2,7 @@ use super::*;
 use crate::api::WsHost;
 use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::engine::{ExternalMcpTransport, ResolvedExternalMcpServer};
+use crate::engine::{EngineEvent, ExternalMcpTransport, ResolvedExternalMcpServer};
 use crate::secrets::{ReferenceReader, SecretValue};
 use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
@@ -267,6 +267,178 @@ async fn mcp_server_write_restarts_idle_session_before_next_turn() {
             .iter()
             .any(|server| server.name == "private-server"),
         "the added server must reach the replacement session"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_server_write_does_not_cancel_queued_continuation() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let thread = bot.session_thread_id.clone();
+    send_test_input(&host, &thread, "mcp-continuation-input-1").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's active turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(fake.finish_turn(&thread, "first done"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .runtime_of(&thread)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's finished turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(fake.emit(
+        &thread,
+        EngineEvent::ContinuationRequested {
+            key: "continue-key".into(),
+            text: "continue".into(),
+        },
+    ));
+    // The removal lands before the actor can process the continuation offer. The continuation is
+    // part of the turn already held by this process, so it must run there rather than be cancelled
+    // with the process; the restart is deferred until the next fresh prompt.
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .remove(&host.inner.settings, "private-server")
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let continuation_at = fake.calls().iter().position(|call| {
+                matches!(
+                    call,
+                    crate::engine::fake::FakeCall::Continuation { thread_id, key, .. }
+                        if thread_id == &thread && key == "continue-key"
+                )
+            });
+            if continuation_at.is_some() {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll for the queued continuation start
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the continuation must run on the session that offered it");
+    let calls = fake.calls();
+    let continuation_at = calls
+        .iter()
+        .position(|call| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Continuation { thread_id, key, .. }
+                    if thread_id == &thread && key == "continue-key"
+            )
+        })
+        .unwrap();
+    assert!(
+        !calls[..continuation_at].iter().any(|call| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == &thread
+            )
+        }),
+        "the MCP write must not stop the session before its continuation"
+    );
+
+    assert!(fake.finish_turn(&thread, "continuation done"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .runtime_of(&thread)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the finished continuation
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    send_test_input(&host, &thread, "mcp-continuation-input-2").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.start_external_mcp_servers().len() < 2 {
+            // discipline-allow: test-fixed-sleep bounded poll for the deferred replacement start
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next fresh prompt must restart the stale session");
+    assert!(
+        fake.start_external_mcp_servers()[1].is_empty(),
+        "the replacement after the continuation must not receive the removed server"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_server_write_does_not_replace_non_resumable_session() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let thread = bot.session_thread_id.clone();
+    send_test_input(&host, &thread, "mcp-nonresumable-input-1").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's active turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(fake.finish_turn(&thread, "first done"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .runtime_of(&thread)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's finished turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    fake.set_resumable(&thread, false);
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .remove(&host.inner.settings, "private-server")
+        .unwrap();
+    send_test_input(&host, &thread, "mcp-nonresumable-input-2").await;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the non-resumable follow-up
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the non-resumable session must still accept its follow-up");
+    assert_eq!(
+        fake.start_external_mcp_servers().len(),
+        1,
+        "a non-resumable session cannot be replaced without losing its conversation"
+    );
+    assert!(
+        !fake.calls().iter().any(|call| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == &thread
+            )
+        }),
+        "the MCP write must not strand a non-resumable thread by stopping its session"
     );
     host.shutdown().await;
 }

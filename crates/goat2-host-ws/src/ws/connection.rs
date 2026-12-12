@@ -14,6 +14,8 @@ struct FrameCx<'a> {
     preview_sub_counts: &'a PreviewSubCounts,
     live_view_queue: &'a Arc<LiveViewControlQueue>,
     vcs_slots: &'a Arc<tokio::sync::Semaphore>,
+    find_slots: &'a Arc<tokio::sync::Semaphore>,
+    find_cancels: &'a mut HashMap<ThreadId, Arc<AtomicBool>>,
     relay_seq: Option<u64>,
     providers_subs: &'a ProvidersFlush,
     dismiss_forwarder: &'a mut Option<Sub>,
@@ -88,6 +90,9 @@ pub(super) async fn connection(
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
     let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
+    // In-thread Cmd+F scans on this connection: bounded concurrency + per-thread supersede cancel.
+    let find_slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let mut find_cancels: HashMap<ThreadId, Arc<AtomicBool>> = HashMap::new();
     // Thread searches on this connection: two running, eight waiting, then search_busy (P5-S).
     let search_gate = crate::search::ws::Gate::default();
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
@@ -620,7 +625,7 @@ pub(super) async fn connection(
                             });
                             continue;
                         }
-                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
+                        dispatch::dispatch(frame, FrameCx { app: &app, tx: &tx, subs: &mut subs, push_policy: &push_policy, preview_sub_counts: &preview_sub_counts, live_view_queue: &live_view_queue, vcs_slots: &vcs_slots, find_slots: &find_slots, find_cancels: &mut find_cancels, relay_seq, providers_subs: &providers_subs, dismiss_forwarder: &mut dismiss_forwarder, conn_alive: &conn_alive, conn_id, phone: &phone }).await;
                     }
                     Message::Close(_) => break,
                     _ => {}
@@ -697,6 +702,9 @@ pub(super) async fn connection(
                 send(&tx,HostFrame::Ping {at:util::now_rfc3339()});
             }
         }
+    }
+    for cancel in find_cancels.into_values() {
+        cancel.store(true, Ordering::Relaxed);
     }
     // Every subscription's task stops with the connection ([Sub]).
     drop(subs);

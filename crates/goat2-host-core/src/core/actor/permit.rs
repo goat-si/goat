@@ -235,10 +235,28 @@ impl Actor {
             .as_ref()
             .ok()
             .map(|store| store.mutation_epoch());
-        let mcp_servers_changed = self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.mcp_servers_epoch != current_mcp_servers_epoch);
+        let current_mcp_servers_fingerprint = Some(mcp_server_settings_fingerprint(
+            &self.host.inner.settings.get(),
+        ));
+        let mcp_servers_snapshot_changed = self.session.as_ref().is_some_and(|s| {
+            s.mcp_servers_epoch != current_mcp_servers_epoch
+                || s.mcp_servers_fingerprint != current_mcp_servers_fingerprint
+        });
+        // A continuation is the remainder of the turn this process already holds. Restarting
+        // here would cancel it; let it finish on the existing process, then restart before the
+        // next fresh prompt. A non-resumable session cannot be replaced without losing its
+        // conversation, so it keeps the pre-existing behavior rather than breaking follow-ups.
+        let next_input_is_continuation = self.pending().first().is_some_and(|q| {
+            self.continuations
+                .iter()
+                .any(|(id, _)| *id == q.input_id)
+        });
+        let mcp_servers_changed = mcp_servers_snapshot_changed
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.session.is_resumable())
+            && !next_input_is_continuation;
         // P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
@@ -528,6 +546,8 @@ impl Actor {
                     );
                     spec.instance = Some(target);
                     let settings = host.inner.settings.get();
+                    started_caps.mcp_servers_fingerprint =
+                        Some(mcp_server_settings_fingerprint(&settings));
                     let browser_available = browser_skill_available(
                         has_goat_tools && screen_capable,
                         host.inner.screen.tab_port().tabs_ready(),

@@ -22,7 +22,7 @@ const statusWith = (value: unknown): Record<string, unknown> => ({
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
   storageCleanupBackground: value, checkpointRevertMarkers: value, decisionFreeText: value, threadPrTracking: value,
-  slackChannel: value, fleetUsage: value,
+  threadFind: value, slackChannel: value, fleetUsage: value,
 });
 
 describe("readHostStatusFlags", () => {
@@ -40,7 +40,7 @@ describe("readHostStatusFlags", () => {
       remoteMoreThreadCommandsSupported: null, remoteThreadWorkspaceSupported: null, remoteMergeAndReceiptsSupported: null,
       remoteRemoveWorktreeSupported: null, remoteWorktreeScriptsSupported: null, storageCleanupBackgroundSupported: false,
       checkpointRevertMarkersSupported: null, remotePreviewSupported: null, decisionFreeTextSupported: null,
-      threadPrTrackingSupported: null, slackChannelSupported: null, fleetUsageSupported: null, pullRequestMethods: new Set(),
+      threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, pullRequestMethods: new Set(),
     });
   });
 
@@ -53,7 +53,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.remoteSettings).toBe(true);
     for (const key of ["workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
       "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
-      "slackChannelSupported", "fleetUsageSupported"] as const) expect(flags[key], key).toBe(true);
+      "threadFindSupported", "slackChannelSupported", "fleetUsageSupported"] as const) expect(flags[key], key).toBe(true);
   });
 
   it("reads a status without the fields as an older host: false, except softDeleteReceipts stays unknown", () => {
@@ -66,6 +66,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.checkpointRevertMarkersSupported).toBe(false);
     expect(flags.decisionFreeTextSupported).toBe(false);
     expect(flags.threadPrTrackingSupported).toBe(false);
+    expect(flags.threadFindSupported).toBe(false);
     expect(flags.slackChannelSupported).toBe(false);
     expect(flags.fleetUsageSupported).toBe(false);
     expect(readHostStatusFlags({ type: "host_status", softDeleteReceipts: false }, "status").softDeleteReceipts).toBe(false);

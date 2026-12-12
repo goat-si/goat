@@ -481,6 +481,9 @@ impl WsHost for Host {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         Some(self.inner.settings.watch())
     }
+    fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
+        self.inner.settings.read_issue()
+    }
 
     fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
         Some(self.inner.settings.live_access())
