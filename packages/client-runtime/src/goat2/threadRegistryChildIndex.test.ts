@@ -263,7 +263,8 @@ function runDifferential(seed: number, steps: number): void {
   const rand = prng(seed);
   const pick = <T,>(values: ReadonlyArray<T>): T => values[Math.floor(rand() * values.length)]!;
   const hostNodeId = "uuid-h";
-  const threadIds = ["t0", "t1", "t2", "t3", "t4", "t5"];
+  // The last id is a local thread id that itself decodes as a remote one.
+  const threadIds = ["t0", "t1", "t2", "t3", "t4", "t5", "goat2-remote:uuid-a:t1"];
   const nodes = [null, "uuid-a", "uuid-b", "uuid-c"] as const;
   const envs = [null, "", " uuid-a ", "uuid-b", "uuid-c", "goat2-local", "uuid-h", "env-h", "pen-x"];
   const wire = { hostNodeId } as Wire;
@@ -271,6 +272,8 @@ function runDifferential(seed: number, steps: number): void {
   const candidates = [
     ...threadIds,
     ...threadIds.flatMap((id) => nodes.flatMap((node) => (node ? [encodeRemoteMachineThreadId(node, id)] : []))),
+    // This host under its own node id reads no local children.
+    ...threadIds.map((id) => encodeRemoteMachineThreadId(hostNodeId, id)),
     "goat2-remote:uuid%2Da:t1",
     "t-absent",
     encodeRemoteMachineThreadId("uuid-z", "t0"),
@@ -328,6 +331,13 @@ function runDifferential(seed: number, steps: number): void {
       const changed = previous.length !== actual.length || previous.some((c, i) => c !== actual[i]);
       const membersChanged = ids(previous).join() !== ids(actual).join();
       if (membersChanged) expect(calls.get(key), where + " changed but was not told").toBeGreaterThan(0);
+      // A listed child whose row changes (title, status or run) is told too.
+      const rowChanged =
+        !membersChanged &&
+        previous.some(
+          (c, i) => c.title !== actual[i]!.title || c.status !== actual[i]!.status || c.activeRunId !== actual[i]!.activeRunId,
+        );
+      if (rowChanged) expect(calls.get(key), where + " row changed but was not told").toBeGreaterThan(0);
       if ((calls.get(key) ?? 0) > 0) expect(changed, where + " told but unchanged").toBe(true);
     }
     const fresh = { hostNodeId } as Wire;
