@@ -325,7 +325,7 @@ describe("Add a machine › computers on your tailnet", () => {
     expect(container.textContent).not.toContain("Turn it on");
     await act(async () => button(container, "Rescan").click());
     await flush();
-    expect(container.querySelector('a[href="https://tailscale.com/download"]')?.textContent).toBe("Install");
+    expect(container.querySelector('a[href="https://tailscale.com/download"]')?.textContent).toBe("Download Tailscale");
     expect(container.textContent).not.toContain("Sign in to Tailscale");
     unmount();
   });
