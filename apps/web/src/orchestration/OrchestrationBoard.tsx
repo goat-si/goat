@@ -7,6 +7,7 @@ import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { CircleStopIcon, ExternalLinkIcon, GitPullRequestArrowIcon, LaptopIcon, ServerIcon, TriangleAlertIcon } from "../components/solar/index.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import { toastManager } from "../components/ui/toast.tsx";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
 import { boardView, forceStopRequest, formatCost, statusKey, stoppable, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
@@ -47,7 +48,7 @@ export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread
     });
     if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.stopFailed"));
     // The thread has not taken the stop yet (an engine that does not answer): it runs when it does.
-    else if (answer.value?.forceStop?.status === "pending") onError(webT("orchestration.board.stopPending", { title }));
+    else if (answer.value?.forceStop?.status === "pending") toastManager.add({ type: "info", title: webT("orchestration.board.stopPending", { title }) });
   };
 
   return (

@@ -37,9 +37,10 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
     void port.changeOrchestration(request).then((answer) => {
       if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.changeFailed"));
     });
-  // A click folds or opens one section; what this device remembers is written with it.
+  // A click folds or opens one section; what this device remembers is written with it, read fresh so another
+  // project's sections (or the same group shown under two projects) keep their folds.
   const toggle = (groupId: string) => {
-    const next = new Set(collapsed);
+    const next = new Set(readCollapsedGroups());
     if (!next.delete(groupId)) next.add(groupId);
     setCollapsed(next);
     writeCollapsedGroups(next);

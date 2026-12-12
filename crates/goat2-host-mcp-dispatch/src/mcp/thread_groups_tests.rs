@@ -420,6 +420,39 @@ async fn spawn_groups_the_parent_with_the_children_that_started() {
         thread_count(&fx),
         "the derived child key dedupes the child"
     );
+    // The same spawn repeated (an answer lost on the way) finds its group and starts no child again.
+    let groups = store(&fx.host).unwrap().list(&Default::default()).len();
+    let repeat = value(
+        call(
+            &fx,
+            "thread_group.spawn",
+            json!({
+                "title": "Release",
+                "tasks": [
+                    {"task": "Run the Linux tests", "title": "Linux"},
+                    {"task": "Check the docs", "title": "Docs"},
+                    {"task": "Build elsewhere", "target": {"host": "nowhere"}}
+                ],
+                "clientRequestId": "spawn-1"
+            }),
+        )
+        .await,
+    );
+    assert_eq!(
+        repeat["group"]["groupId"],
+        json!(group.group_id),
+        "{repeat}"
+    );
+    assert_eq!(
+        repeat["group"]["members"].as_array().unwrap().len(),
+        3,
+        "{repeat}"
+    );
+    assert_eq!(before, thread_count(&fx), "no child starts twice");
+    assert_eq!(
+        store(&fx.host).unwrap().list(&Default::default()).len(),
+        groups
+    );
     fx.host.shutdown().await;
 }
 

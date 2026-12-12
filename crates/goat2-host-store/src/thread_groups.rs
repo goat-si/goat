@@ -260,11 +260,13 @@ impl ThreadGroupStore {
             request_key,
             false,
         )
+        .map(|(group, _)| group)
     }
 
     /// [Self::create] for a spawn: the group is marked until [Self::finish_spawn] or
     /// [Self::rollback_if_empty], and a store opened with the mark still there rolls it back. A repeat with the
-    /// same `request_key` answers the group the first call made.
+    /// same `request_key` answers the group the first call made while it is still kept, with `true`: that group
+    /// belongs to the first call, which adds its children or rolls it back; a repeat does neither.
     pub fn create_spawn_group(
         &self,
         owner_machine: &str,
@@ -272,7 +274,7 @@ impl ThreadGroupStore {
         input: ThreadGroupCreateInput,
         now: &str,
         request_key: Option<&str>,
-    ) -> Result<ThreadGroup, ThreadGroupError> {
+    ) -> Result<(ThreadGroup, bool), ThreadGroupError> {
         self.create_inner(
             owner_machine,
             created_by,
@@ -305,12 +307,12 @@ impl ThreadGroupStore {
         now: &str,
         request_key: Option<&str>,
         spawn: bool,
-    ) -> Result<ThreadGroup, ThreadGroupError> {
+    ) -> Result<(ThreadGroup, bool), ThreadGroupError> {
         let title = normalize_thread_group_title(input.title.as_deref())
             .map_err(ThreadGroupError::invalid)?;
         let mut state = self.lock();
         if let Some(group) = replayed_group(&state, request_key) {
-            return Ok(group);
+            return Ok((group, true));
         }
         if state.groups.len() >= THREAD_GROUPS_MAX_PER_HOST {
             return Err(ThreadGroupError::new(
@@ -353,14 +355,14 @@ impl ThreadGroupStore {
             || serde_json::json!({ "group": group }),
         );
         self.commit(&mut state, next)?;
-        Ok(group)
+        Ok((group, false))
     }
 
     /// Change a group. With `expectedRevision` the change applies only to that revision. Removing the last
-    /// member besides the parent of a `rollbackOnEmpty` group deletes it.
+    /// member besides the parent of a `rollbackOnEmpty` group deletes it. A member named without a machine is on the
+    /// group's owner machine.
     pub fn update(
         &self,
-        owner_machine: &str,
         input: ThreadGroupUpdateInput,
         now: &str,
         request_key: Option<&str>,
@@ -384,6 +386,7 @@ impl ThreadGroupStore {
             return Err(ThreadGroupError::not_found(&input.group_id));
         };
         check_revision(&current, input.expected_revision)?;
+        let owner_machine = current.owner_machine.clone();
         let mut group = current;
         if let Some(title) = title {
             group.title = title;
@@ -395,11 +398,13 @@ impl ThreadGroupStore {
         group.members.retain(|m| {
             !input.remove_members.iter().any(|r| {
                 r.thread_id == m.thread_id
-                    && r.machine_id.as_deref().unwrap_or(owner_machine) == m.machine_id
+                    && r.machine_id.as_deref().unwrap_or(&owner_machine) == m.machine_id
             })
         });
         let removed = group.members.len() < before;
-        add_members(&mut group.members, owner_machine, &input.add_members)?;
+        // A member named without a machine is on the group's owner machine, even when this machine's id has changed
+        // since (Pen turned on after the group was made).
+        add_members(&mut group.members, &owner_machine, &input.add_members)?;
         group.revision += 1;
         group.updated_at = now.to_owned();
         let mut next = clone_state(&state);
@@ -556,8 +561,11 @@ fn remembered_in(state: &State, key: &str) -> Option<Value> {
         .map(|r| r.outcome.clone())
 }
 
+/// The group a remembered create made, as it is now; none once it is gone (a repeat then makes a new one).
 fn replayed_group(state: &State, key: Option<&str>) -> Option<ThreadGroup> {
-    serde_json::from_value(remembered_in(state, key?)?["group"].clone()).ok()
+    let made: ThreadGroup =
+        serde_json::from_value(remembered_in(state, key?)?["group"].clone()).ok()?;
+    state.groups.get(&made.group_id).cloned()
 }
 
 fn remember(state: &mut State, key: Option<&str>, outcome: impl FnOnce() -> Value) {

@@ -91,15 +91,14 @@ fn an_update_at_a_stale_revision_changes_nothing() {
     let mut update = ThreadGroupUpdateInput::new(group.group_id.clone());
     update.expected_revision = Some(7);
     update.title = Some("Renamed".into());
-    let error = store.update("studio", update, LATER, None).unwrap_err();
+    let error = store.update(update, LATER, None).unwrap_err();
     assert_eq!(error.code, "revision_conflict");
     assert_eq!(store.get(&group.group_id).unwrap(), group);
 
     let mut update = ThreadGroupUpdateInput::new(group.group_id.clone());
     update.expected_revision = Some(1);
     update.title = Some(String::new());
-    let ThreadGroupUpdated::Changed(changed) = store.update("studio", update, LATER, None).unwrap()
-    else {
+    let ThreadGroupUpdated::Changed(changed) = store.update(update, LATER, None).unwrap() else {
         panic!("changed")
     };
     assert_eq!((changed.revision, changed.title.as_deref()), (2, None));
@@ -121,7 +120,7 @@ fn the_spawn_rollback_deletes_only_the_revision_it_wrote_and_only_when_empty() {
     // Someone added a member meanwhile: the rollback of revision 1 keeps the group.
     let mut update = ThreadGroupUpdateInput::new(group.group_id.clone());
     update.add_members = vec![member(Some("mini"), "child-1", ThreadGroupRoleKnown::Child)];
-    store.update("studio", update, LATER, None).unwrap();
+    store.update(update, LATER, None).unwrap();
     assert!(!store.rollback_if_empty(&group.group_id, 1).unwrap());
     assert!(store.get(&group.group_id).is_some());
 
@@ -150,14 +149,14 @@ fn removing_the_last_child_rolls_a_batch_back_but_keeps_a_section() {
         member(None, "child-1", ThreadGroupRoleKnown::Child),
         member(Some("mini"), "child-2", ThreadGroupRoleKnown::Child),
     ];
-    store.update("studio", add, LATER, None).unwrap();
+    store.update(add, LATER, None).unwrap();
     let mut remove = ThreadGroupUpdateInput::new(group.group_id.clone());
     remove.remove_members = vec![ThreadGroupMemberRef {
         machine_id: None,
         thread_id: ThreadId::new("child-1"),
     }];
     assert!(matches!(
-        store.update("studio", remove, LATER, None).unwrap(),
+        store.update(remove, LATER, None).unwrap(),
         ThreadGroupUpdated::Changed(_)
     ));
     let mut remove = ThreadGroupUpdateInput::new(group.group_id.clone());
@@ -166,7 +165,7 @@ fn removing_the_last_child_rolls_a_batch_back_but_keeps_a_section() {
         thread_id: ThreadId::new("child-2"),
     }];
     assert_eq!(
-        store.update("studio", remove, LATER, None).unwrap(),
+        store.update(remove, LATER, None).unwrap(),
         ThreadGroupUpdated::RolledBack(group.group_id.clone())
     );
     assert!(store.get(&group.group_id).is_none());
@@ -189,8 +188,7 @@ fn removing_the_last_child_rolls_a_batch_back_but_keeps_a_section() {
         machine_id: None,
         thread_id: ThreadId::new("t1"),
     }];
-    let ThreadGroupUpdated::Changed(left) = store.update("studio", remove, LATER, None).unwrap()
-    else {
+    let ThreadGroupUpdated::Changed(left) = store.update(remove, LATER, None).unwrap() else {
         panic!("a section stays")
     };
     assert!(left.members.is_empty());
@@ -237,7 +235,7 @@ fn moving_a_group_renumbers_the_order() {
     let c = batch(&store);
     let mut update = ThreadGroupUpdateInput::new(c.group_id.clone());
     update.position = Some(0);
-    store.update("studio", update, LATER, None).unwrap();
+    store.update(update, LATER, None).unwrap();
     let order: Vec<_> = store
         .list(&ThreadGroupListInput::default())
         .into_iter()
@@ -264,17 +262,20 @@ fn a_spawn_cut_short_by_a_restart_leaves_no_empty_group() {
     };
     let cut = store
         .create_spawn_group("studio", "parent", parent(), NOW, None)
-        .unwrap();
+        .unwrap()
+        .0;
     let done = store
         .create_spawn_group("studio", "parent", parent(), NOW, None)
-        .unwrap();
+        .unwrap()
+        .0;
     let mut add = ThreadGroupUpdateInput::new(done.group_id.clone());
     add.add_members = vec![member(Some("mini"), "child", ThreadGroupRoleKnown::Child)];
-    store.update("studio", add, LATER, None).unwrap();
+    store.update(add, LATER, None).unwrap();
     store.finish_spawn(&done.group_id).unwrap();
     let kept = store
         .create_spawn_group("studio", "parent", parent(), NOW, None)
-        .unwrap();
+        .unwrap()
+        .0;
     store.finish_spawn(&kept.group_id).unwrap();
     drop(store);
     let reopened = ThreadGroupStore::open(dir.path()).unwrap();
@@ -351,28 +352,43 @@ fn bad_members_are_refused_and_members_are_unique() {
 }
 
 #[test]
-fn a_repeated_keyed_spawn_finds_the_group_the_first_made() {
+fn a_repeated_keyed_spawn_finds_the_group_the_first_made_while_it_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = ThreadGroupStore::open(dir.path()).unwrap();
     let parent = || ThreadGroupCreateInput {
         members: vec![member(None, "parent", ThreadGroupRoleKnown::Parent)],
         ..Default::default()
     };
-    let first = store
-        .create_spawn_group("studio", "parent", parent(), NOW, Some("spawn:parent:k1"))
+    let key = Some("spawn:parent:k1");
+    let (first, replayed) = store
+        .create_spawn_group("studio", "parent", parent(), NOW, key)
         .unwrap();
-    let again = store
-        .create_spawn_group("studio", "parent", parent(), LATER, Some("spawn:parent:k1"))
+    assert!(!replayed);
+    let (again, replayed) = store
+        .create_spawn_group("studio", "parent", parent(), LATER, key)
         .unwrap();
     assert_eq!(
         again.group_id, first.group_id,
         "a retry makes no second group"
     );
-    let other = store
+    assert!(replayed, "the retry is told the group is the first call's");
+    let (other, _) = store
         .create_spawn_group("studio", "parent", parent(), LATER, Some("spawn:parent:k2"))
         .unwrap();
     assert_ne!(other.group_id, first.group_id);
-    assert_eq!(store.list(&ThreadGroupListInput::default()).len(), 2);
+    // The first call found nothing started and rolled its group back: a retry then makes a new group rather than
+    // answer one that is gone.
+    assert!(
+        store
+            .rollback_if_empty(&first.group_id, first.revision)
+            .unwrap()
+    );
+    let (after, replayed) = store
+        .create_spawn_group("studio", "parent", parent(), LATER, key)
+        .unwrap();
+    assert!(!replayed);
+    assert_ne!(after.group_id, first.group_id);
+    assert!(store.get(&after.group_id).is_some());
 }
 
 #[tokio::test]

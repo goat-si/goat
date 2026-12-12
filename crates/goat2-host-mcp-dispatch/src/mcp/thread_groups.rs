@@ -279,7 +279,7 @@ async fn update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
         Ok(guard) => guard,
         Err(e) => return *e,
     };
-    match store.update(&owner, input, &now(), None) {
+    match store.update(input, &now(), None) {
         Ok(outcome) => SurfaceResult::ok(updated_value(outcome)),
         Err(e) => store_err(e),
     }
@@ -400,7 +400,7 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
     };
     // Marked as a spawn until it ends: a host that stops in between rolls the empty group back at its
     // next start ([ThreadGroupStore::create_spawn_group]).
-    let created = {
+    let (created, replayed) = {
         let _fenced = match host.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -412,7 +412,8 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             rollback_on_empty: Some(rollback_on_empty),
             client_request_id: None,
         };
-        // A repeat of a keyed spawn finds the group the first one made (its children replay by their keys).
+        // A repeat of a keyed spawn finds the group the first one made while it is kept (its children replay by their
+        // keys); that group stays the first call's to fill or roll back.
         let key = input
             .client_request_id
             .as_deref()
@@ -424,10 +425,13 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             &now(),
             key.as_deref(),
         ) {
-            Ok(group) => group,
+            Ok(made) => made,
             Err(e) => return store_err(e),
         }
     };
+    // Children started here are on the group's owner machine (this machine's id may have changed since a replayed
+    // group was made).
+    let owner = created.owner_machine.clone();
     let answers = join_all(
         tasks
             .into_iter()
@@ -474,7 +478,7 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
     }
     if spawned.is_empty() {
         // Compare-and-swap rollback: only the revision this spawn wrote, only while it holds no child.
-        let rolled_back = if rollback_on_empty && !needs_human {
+        let rolled_back = if rollback_on_empty && !needs_human && !replayed {
             match store.rollback_if_empty(&created.group_id, created.revision) {
                 Ok(done) => done,
                 Err(e) => return store_err(e),
@@ -482,7 +486,10 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
         } else {
             false
         };
-        if !rolled_back && let Err(e) = store.finish_spawn(&created.group_id) {
+        if !rolled_back
+            && !replayed
+            && let Err(e) = store.finish_spawn(&created.group_id)
+        {
             return store_err(e);
         }
         let group = (!rolled_back)
@@ -504,20 +511,22 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             role: Some(ThreadGroupRoleKnown::Child),
         })
         .collect();
-    let group = match store.update(&owner, add, &now(), None) {
+    let group = match store.update(add, &now(), None) {
         Ok(ThreadGroupUpdated::Changed(group)) => Some(group),
         Ok(ThreadGroupUpdated::RolledBack(_)) => None,
         Err(e) => {
             // The children started; only the group record could not take them (removed meanwhile). A group
             // left with its parent alone goes, as a spawn where nothing started does.
             tracing::warn!(group = %created.group_id, reason = e.code, "spawned children not added to their group");
-            if let Err(e) = store.rollback_if_empty(&created.group_id, created.revision) {
+            if !replayed
+                && let Err(e) = store.rollback_if_empty(&created.group_id, created.revision)
+            {
                 tracing::warn!(group = %created.group_id, reason = e.code, "empty spawn group not rolled back");
             }
             None
         }
     };
-    if let Err(e) = store.finish_spawn(&created.group_id) {
+    if !replayed && let Err(e) = store.finish_spawn(&created.group_id) {
         tracing::warn!(group = %created.group_id, reason = e.code, "spawn mark not cleared");
     }
     ok(&ThreadGroupSpawnResult {
@@ -548,7 +557,9 @@ fn live_session(host: &Host, id: &ThreadId) -> Option<Arc<dyn EngineSession>> {
 /// Whether the engine may be torn down from outside a busy actor: `session` is still the thread's live session
 /// and, when the caller named a run, the thread's runtime still runs it and is not ending it. The actor marks a
 /// run as ending, then clears it, before the card shows the end, so a run ending on its own (whose session the
-/// next queued run may take) is never torn down from here.
+/// next queued run may take) is never torn down from here. A run an ordinary Stop is already ending looks the
+/// same, so a force stop after a Stop stuck on the engine waits for the actor (`pending`), which then tears the
+/// engine down itself.
 fn still_targeted(
     host: &Host,
     id: &ThreadId,
@@ -779,7 +790,7 @@ pub(crate) async fn person_orchestration(
                 .map_err(|e| surface_to_command(*e))?;
             let group_id = input.group_id.clone();
             match store
-                .update(&owner, input, &now(), Some(&key))
+                .update(input, &now(), Some(&key))
                 .map_err(command_err)?
             {
                 ThreadGroupUpdated::Changed(group) => Ok(CommandValue {

@@ -85,12 +85,23 @@ tracked there.
   the person's section the thread was in (never an agent's group); a new section from a local thread belongs to its
   project; Move up and down move past this project's neighbouring section; the row menu waits at most 400 ms for its
   chunk; the board says when a stop is pending and names each member's buttons.
-- Open (P2, follow-ups): the groups snapshot is not paged (at the store caps it could pass the host frame limit); an
-  omitted `machineId` resolves against the current owner machine rather than the group's `ownerMachine`; no hard
-  teardown of a remote member's engine; no mobile sections or board (#5498).
+- Open (P2, follow-ups): the groups snapshot is not paged (at the store caps it could pass the host frame limit); no
+  hard teardown of a remote member's engine; no mobile sections or board (#5498).
 - Layout: the L3 feature `apps/web/src/features/orchestration/` holds the groups feed hook, the section logic, the
   board model and the open-board state; the shell `apps/web/src/orchestration/` renders the sections, their row menu
   and the board with the shell's i18n, icons and dialogs (L3 may not import the shell), as lazy chunks.
+
+## C-gate round 2 (head ca02d501ef)
+
+- Review 2: PASS. Fixed forward: a section's fold reads what this device remembers fresh (another project's sections
+  keep theirs); a pending stop shows as an info toast; a force stop after an ordinary Stop that is stuck on the engine
+  waits for the actor (`pending`), which then tears the engine down itself (doc on `still_targeted`).
+- Review 1: its P1 closed; a new P1 in the keyed spawn: a repeat replayed the remembered group even after it was
+  rolled back, and could roll back a group the first call was still filling. Now a repeat finds the group only while
+  it is kept, is told it is a replay, and never rolls the group back or clears its spawn mark. The repeat test then
+  found the group with 5 members (the same two children under `local` and under this host's node id, which became
+  known in between): the store resolves a member named without a machine against the group's `ownerMachine` (review
+  2's P2), and a spawn records its children on the group's owner machine. Now 3 members.
 
 ## Verification (local, on the branch head before the PR)
 

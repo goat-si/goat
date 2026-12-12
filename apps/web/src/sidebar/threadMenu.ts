@@ -648,11 +648,9 @@ export function openSidebarThreadMenu(input: {
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
   // "Move to section" comes with its own chunk; one that fails or takes longer than 400 ms leaves the menu without it.
+  // A host without thread groups shows the menu at once, as before.
   const sections = input.threadSections ?? null;
-  const sectionMenu = sections
-    ? Promise.race([loadThreadSectionMenu().catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), 400))])
-    : Promise.resolve(null);
-  void sectionMenu.then(async (menu) => {
+  const show = (menu: Awaited<ReturnType<typeof loadThreadSectionMenu>> | null) => void (async () => {
     const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
     const picked = await showContextMenuFallback(sectionItem ? withSectionItem(items, sectionItem) : items, position);
     if (picked === null) return;
@@ -691,5 +689,10 @@ export function openSidebarThreadMenu(input: {
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,
     }, { remoteThreadCommands, remoteSideChatFork });
-  });
+  })();
+  if (!sections) return show(null);
+  void Promise.race([
+    loadThreadSectionMenu().catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+  ]).then(show);
 }

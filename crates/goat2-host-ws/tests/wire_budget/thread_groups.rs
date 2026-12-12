@@ -121,7 +121,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     // A change to the group is the next thing the feed sends; whatever came before it came during the progress.
     let mut rename = ThreadGroupUpdateInput::new(group.group_id.clone());
     rename.title = Some("Thread groups rollout (done)".into());
-    groups.update(OWNER, rename, NOW, None).expect("rename");
+    groups.update(rename, NOW, None).expect("rename");
     let mut after = until(&mut ws, |v| v["type"] == "thread_groups").await;
     let sentinel = after.pop().expect("the change's frame");
     let measured: Vec<Frame> = snapshot.iter().chain(after.iter()).cloned().collect();
