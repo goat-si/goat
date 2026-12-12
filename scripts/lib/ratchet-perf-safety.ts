@@ -216,14 +216,18 @@ export const HOT_MAP_CONTEXT_READERS: Readonly<Record<string, readonly HotMapCon
   }],
 };
 
-/** use(X) / useContext(X) (or React.use / React.useContext) with one identifier argument. */
-function isContextCall(node: ts.Expression | undefined): boolean {
+/** React's use(X) / useContext(X) (by the names this file imports them under from "react") with one identifier argument. */
+function isContextCall(node: ts.Expression | undefined, contextHooks: ReadonlySet<string>): boolean {
   if (!node) return false;
   const call = unwrap(node);
   if (!ts.isCallExpression(call) || call.arguments.length !== 1 || !ts.isIdentifier(call.arguments[0] as ts.Expression)) return false;
-  const name = calleeName(call);
-  return name === "use" || name === "useContext";
+  const callee = unwrap(call.expression);
+  return ts.isIdentifier(callee) && contextHooks.has(callee.text);
 }
+
+/** Local names of React's use and useContext in this file. */
+const reactContextHooks = (source: ts.SourceFile): Set<string> =>
+  new Set([...importedNames(source, /^react$/u, "use"), ...importedNames(source, /^react$/u, "useContext")]);
 
 /** Whether `statement` is if (!v) / if (v == null) / if (v === null) with a lone throw and no else. */
 function isMissingContextGuard(statement: ts.Statement, binding: string): boolean {
@@ -243,12 +247,13 @@ function declaresContextReader(source: ts.SourceFile, hook: string): boolean {
   const declaration = source.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === hook);
   const statements = declaration?.body?.statements;
   if (!statements) return false;
+  const contextHooks = reactContextHooks(source);
   const [first, second, third] = statements;
-  if (statements.length === 1) return !!first && ts.isReturnStatement(first) && isContextCall(first.expression);
+  if (statements.length === 1) return !!first && ts.isReturnStatement(first) && isContextCall(first.expression, contextHooks);
   if (statements.length !== 3 || !first || !second || !third || !ts.isVariableStatement(first)) return false;
   if (!(first.declarationList.flags & ts.NodeFlags.Const) || first.declarationList.declarations.length !== 1) return false;
   const binding = first.declarationList.declarations[0];
-  if (!binding || !ts.isIdentifier(binding.name) || !isContextCall(binding.initializer)) return false;
+  if (!binding || !ts.isIdentifier(binding.name) || !isContextCall(binding.initializer, contextHooks)) return false;
   const name = binding.name.text;
   return isMissingContextGuard(second, name) && ts.isReturnStatement(third) && !!third.expression && ts.isIdentifier(unwrap(third.expression)) &&
     (unwrap(third.expression) as ts.Identifier).text === name;
