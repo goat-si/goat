@@ -608,7 +608,18 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
             (target) => target.environmentId === removeEnvironmentId,
           );
           if (removed?._tag === "Goat2PenConnectionTarget") {
-            const { nodeId } = removed;
+            const { environmentId, nodeId } = removed;
+            // The direct-address cache uses the secure machine record to resolve the environment.
+            yield* Effect.tryPromise({
+              try: async () => {
+                const { forgetPenDirectAddrsForEnvironment } = await import("./penDirectAddrs");
+                await forgetPenDirectAddrsForEnvironment(environmentId, penItems);
+              },
+              catch: () => catalogError("remove", "Could not clear the paired machine's address cache."),
+            }).pipe(
+              Effect.timeout(5_000),
+              Effect.catch(() => Effect.logWarning("Could not clear Pen direct addresses.", { environmentId })),
+            );
             // Remove both sources of recovery before the catalog forgets the connection.
             yield* Effect.tryPromise({
               try: async () => {

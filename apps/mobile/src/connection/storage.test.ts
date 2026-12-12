@@ -28,6 +28,7 @@ vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
 }));
+vi.mock("./penDirectAddrs", () => ({ forgetPenDirectAddrsForEnvironment: vi.fn() }));
 
 import {
   CATALOG_METADATA_KEY,
@@ -39,6 +40,7 @@ import {
   shardedCredentialKey,
 } from "./catalog-store";
 import * as ConnectionStorage from "./storage";
+import { forgetPenDirectAddrsForEnvironment } from "./penDirectAddrs";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX } from "./penMachines";
 import { createMemoryKvBackend, resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
@@ -94,6 +96,10 @@ describe("mobile connection catalog storage (sharded Keychain + fast local metad
         [`goat.pen.pairing.${nodeId}`]: "{}",
       });
       const localStore = createMemoryKvBackend();
+      const recordExistsDuringAddressCleanup = vi.fn();
+      vi.mocked(forgetPenDirectAddrsForEnvironment).mockImplementationOnce(async (id) => {
+        recordExistsDuringAddressCleanup(id, memory.values.has(MACHINE_KEY_PREFIX + nodeId));
+      });
       const layer = ConnectionStorage.makeLayer({ localStore }).pipe(
         Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, memory.storage)),
       );
@@ -109,6 +115,7 @@ describe("mobile connection catalog storage (sharded Keychain + fast local metad
         Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
       );
       expect((yield* reloaded.read).targets).toEqual([]);
+      expect(recordExistsDuringAddressCleanup).toHaveBeenCalledExactlyOnceWith(environmentId, true);
       expect(memory.deleted).toEqual([`goat.pen.pairing.${nodeId}`, MACHINE_KEY_PREFIX + nodeId]);
     }),
   );
