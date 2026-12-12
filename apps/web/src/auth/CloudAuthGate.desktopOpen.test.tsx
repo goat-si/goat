@@ -124,7 +124,7 @@ describe("desktop app: the OS browser does not open", () => {
     expect(container.querySelector("[data-auth-gate-popup-blocked]")).not.toBeNull();
   });
 
-  it("shows no failure when the OS browser opened", async () => {
+  it("allows copying the pending link even when the desktop opener reports success", async () => {
     const bridgeOpen = vi.fn(async () => true);
     const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
     const { container } = startDesktopSignIn(bridgeOpen);
@@ -138,7 +138,7 @@ describe("desktop app: the OS browser does not open", () => {
     expect(windowOpen).not.toHaveBeenCalled();
     expect(container.querySelector("[data-auth-gate-direct-wait]")).not.toBeNull();
     expect(container.querySelector("[data-auth-gate-popup-blocked]")).toBeNull();
-    expect(container.querySelector("[data-auth-gate-copy-link]")).toBeNull();
+    expect(container.querySelector("[data-auth-gate-copy-link]")).not.toBeNull();
   });
 
   it("treats a bridge that throws like one that refused", async () => {
