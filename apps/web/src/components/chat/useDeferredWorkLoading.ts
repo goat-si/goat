@@ -18,7 +18,9 @@ type HostFoldRow = {
 /**
  * A fold row of a settled turn whose work the host's replay left out (subscribe_thread foldSettledTurns, Perf-R6a).
  * Opening it, by a click or a disclosure remembered from an earlier visit, asks the client for the omitted lines; the
- * row shows the work skeleton until they arrive, and a failed load says so and retries on the next click.
+ * row shows the work skeleton until they arrive, and a failed load says so and retries on the next click (a collapsed
+ * row's click also opens it). Resting on a collapsed row's header may load the work early (TurnFoldTimelineRow); a
+ * failure there stays quiet until the row is opened.
  */
 function useHostFoldLoading(row: HostFoldRow, onToggle: () => void) {
   const ctx = use(TimelineRowCtx);
@@ -34,12 +36,12 @@ function useHostFoldLoading(row: HostFoldRow, onToggle: () => void) {
     if (wantsLoad) loadOnExpand();
   }, [wantsLoad]);
   const toggle = () => {
-    if (failed && row.expanded) load();
-    else onToggle();
+    if (!failed || !row.expanded) onToggle();
+    if (failed) load();
   };
   return {
     loading: row.expanded && hostFold !== undefined && !failed,
-    error: failed ? WORK_LOAD_ERROR : null,
+    error: failed && row.expanded ? WORK_LOAD_ERROR : null,
     toggle,
   };
 }

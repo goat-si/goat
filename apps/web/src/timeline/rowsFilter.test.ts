@@ -252,6 +252,11 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  historyControls,\n  hostFoldedTurns,\n  onExpandHostFoldedTurn,\n", "  historyControls,\n");
   s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    hostFoldedTurns,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
   s = cut(s, "    onToggleTurnFold,\n    onExpandHostFoldedTurn: onExpandHostFoldedTurn ?? null,\n", "    onToggleTurnFold,\n");
+  // P14-2 (2026-12-12): resting on a collapsed host-folded turn's "Worked for" header for 120 ms loads its work ahead of
+  // the click (hooks/useHoverPrefetch.ts; never on Save-Data, cellular or 3G and slower).
+  s = cut(s, 'import { useHoverPrefetch } from "~/hooks/useHoverPrefetch";\n', "");
+  s = cut(s, "  // A collapsed turn whose work the host's replay left out (and that is not loading or failed): resting on its\n  // \"Worked for\" header loads that work ahead of the click (P14-2), so the click opens it at once.\n  const hostFold = row.hostFold;\n  const prefetchable =\n    !row.expanded && hostFold !== undefined && !hostFold.loading && hostFold.error === null;\n  const prefetch = useHoverPrefetch(() => {\n    if (prefetchable) ctx.onExpandHostFoldedTurn?.(row.runId);\n  }, prefetchable);\n", "");
+  s = cut(s, "        <button\n          {...prefetch}\n          type=\"button\"\n          aria-expanded={row.expanded}\n          data-scroll-anchor-ignore\n          onClick={toggle}\n", "        <button\n          type=\"button\"\n          aria-expanded={row.expanded}\n          data-scroll-anchor-ignore\n          onClick={toggle}\n");
   // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
   // open does not push the rows under the reader down by the page's height.
   s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");

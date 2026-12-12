@@ -21,6 +21,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 from typing import Any
 
 CRATE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -83,6 +84,30 @@ def load_metadata(repo_root: pathlib.Path, metadata_path: str | None) -> dict[st
         text=True,
     )
     return json.loads(raw)
+
+
+def load_toml_workspace(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Workspace packages from the Cargo.toml files alone, in the shape of cargo metadata's name/manifest_path.
+
+    The changes job plans PR test shards with this: it installs no Rust toolchain. The live test in
+    scripts/ci-select-rust-crates.test.py checks it against cargo metadata.
+    """
+    root_manifest = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
+    workspace = root_manifest.get("workspace", {})
+    excluded = {(repo_root / e).resolve() for e in workspace.get("exclude", [])}
+    packages: list[dict[str, Any]] = []
+    seen: set[pathlib.Path] = set()
+    for member in workspace.get("members", []):
+        for crate_dir in sorted(repo_root.glob(member)):
+            manifest = crate_dir / "Cargo.toml"
+            resolved = crate_dir.resolve()
+            if resolved in excluded or resolved in seen or not manifest.is_file():
+                continue
+            seen.add(resolved)
+            name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+            if name:
+                packages.append({"name": name, "manifest_path": str(manifest.resolve()), "dependencies": []})
+    return {"packages": packages, "workspace_root": str(repo_root.resolve())}
 
 
 def build_workspace_graph(
@@ -301,6 +326,124 @@ def select_from_changed_paths(
     }
 
 
+# PR opt-in Rust tests (label ci:rust-test) run in the buckets of the lane=full rust-tests job (scripts/ci-rust-tests.sh),
+# but only for the crates the PR touched. These rules mirror that script's family(); the live test in
+# scripts/ci-select-rust-crates.test.py checks every crate and goat2-host test target against its --print output.
+HOST_CRATE = "goat2-host"
+HOST_BIN_CRATES = ("goat2-parity",)
+SMOKE_SHARD = "smoke"
+SHARD_ORDER = ("core", "engines", "host-crates", "host-lib")
+
+
+def host_it_total(workflow_text: str) -> int:
+    """n of the host-it-<i>-of-<n> shards in ci.yml's rust-tests matrix."""
+    parts = workflow_text.split("\n  rust-tests:\n", 1)
+    job = parts[1].split("\n  rust:\n", 1)[0] if len(parts) == 2 else ""
+    totals = {int(n) for n in re.findall(r"\bhost-it-\d+-of-(\d+)\b", job)}
+    if len(totals) != 1:
+        raise ValueError(f"rust-tests matrix needs host-it-<i>-of-<n> shards for one n, found totals {sorted(totals)}")
+    return totals.pop()
+
+
+def crate_bucket(name: str) -> str:
+    if name == HOST_CRATE or name in HOST_BIN_CRATES:
+        return HOST_CRATE
+    if name.startswith("goat2-host-"):
+        return "host-crates"
+    if name.startswith("goat2-engine-"):
+        return "engines"
+    return "core"
+
+
+def host_test_targets(tests_dir: pathlib.Path) -> list[str]:
+    """goat2-host integration test targets as Cargo auto-discovers them: tests/<x>.rs and tests/<x>/main.rs."""
+    if not tests_dir.is_dir():
+        return []
+    names = {p.stem for p in tests_dir.glob("*.rs")}
+    names |= {p.parent.name for p in tests_dir.glob("*/main.rs")}
+    return sorted(names)
+
+
+def host_targets_for_path(rel: str, tests_dir: pathlib.Path, targets: list[str]) -> list[str]:
+    """Integration test targets a changed path under goat2-host/tests/ affects (rel is relative to tests/)."""
+    head, _, rest = rel.partition("/")
+    if not rest:
+        stem = head.removesuffix(".rs")
+        if head.endswith(".rs"):
+            # A deleted target has nothing left to run.
+            return [stem] if stem in targets else []
+        return list(targets)
+    hit = {head} & set(targets)
+    # Shared folders: modules (mod <dir>; / #[path = "<dir>/..."]) and fixtures (include_str!("<dir>/...")).
+    module_re = re.compile(rf"\bmod\s+{re.escape(head)}\s*;|\"{re.escape(head)}/")
+    for target in targets:
+        source = tests_dir / f"{target}.rs"
+        if not source.is_file():
+            source = tests_dir / target / "main.rs"
+        if source.is_file() and module_re.search(source.read_text(encoding="utf-8", errors="replace")):
+            hit.add(target)
+    if hit:
+        return sorted(hit)
+    # Nothing names the file: run every target unless the file is gone.
+    return list(targets) if (tests_dir / rel).exists() else []
+
+
+def plan_pr_rust_tests(
+    paths: list[str],
+    crate_dirs: dict[str, str],
+    rdeps: dict[str, set[str]],
+    repo_root: pathlib.Path,
+    host_it_n: int,
+) -> dict[str, list[str]]:
+    """Cargo commands per PR test shard, for the touched crates only (no reverse dependencies)."""
+    touched = select_from_changed_paths(paths, crate_dirs, rdeps, force_workspace=False, include_rdeps=False)["touched"]
+    buckets: dict[str, list[str]] = {}
+    host_lib = False
+    host_tests: set[str] = set()
+    host_bin_crates: list[str] = []
+    host_dir = crate_dirs.get(HOST_CRATE)
+    tests_dir = repo_root / host_dir / "tests" if host_dir else repo_root / "missing"
+    targets = host_test_targets(tests_dir)
+    for name in touched:
+        bucket = crate_bucket(name)
+        if name in HOST_BIN_CRATES:
+            host_bin_crates.append(name)
+        elif bucket != HOST_CRATE:
+            buckets.setdefault(bucket, []).append(name)
+    if HOST_CRATE in touched:
+        prefix = f"{host_dir}/tests/"
+        host_paths = [p.strip().removeprefix("./") for p in paths]
+        for path in host_paths:
+            if path.startswith(prefix):
+                host_tests.update(host_targets_for_path(path[len(prefix):], tests_dir, targets))
+            elif path == host_dir or path.startswith(f"{host_dir}/"):
+                host_lib = True
+        # Touched through a mapped non-crate path (pen/): its library tests.
+        if not any(p == host_dir or p.startswith(f"{host_dir}/") for p in host_paths):
+            host_lib = True
+
+    plan: dict[str, list[str]] = {}
+    for shard in ("core", "engines", "host-crates"):
+        if shard in buckets:
+            args = " ".join(f"-p {c}" for c in sorted(buckets[shard]))
+            plan[shard] = [f"cargo test --locked --no-fail-fast {args}"]
+    if host_lib:
+        plan["host-lib"] = [f"cargo test --locked --no-fail-fast -p {HOST_CRATE} --lib"]
+    for i in range(1, host_it_n + 1):
+        mine = [t for k, t in enumerate(targets) if k % host_it_n + 1 == i and t in host_tests]
+        cmds = [f"cargo test --locked --no-fail-fast -p {HOST_CRATE} " + " ".join(f"--test {t}" for t in mine)] if mine else []
+        if i == 1 and host_bin_crates:
+            # As in host-it-1 of lane=full: these crates' tests run target/debug/goat2-host.
+            cmds.append(f"cargo build --locked -p {HOST_CRATE} --bins")
+            cmds.append("cargo test --locked --no-fail-fast " + " ".join(f"-p {c}" for c in sorted(host_bin_crates)))
+        if cmds:
+            plan[f"host-it-{i}-of-{host_it_n}"] = cmds
+    if not plan:
+        # Cargo.lock, toolchain or CI-only Rust changes: one quick crate proves the workspace still builds and tests.
+        plan[SMOKE_SHARD] = ["cargo test --locked --no-fail-fast -p goat2-contracts"]
+    return plan
+
+
 def format_output(result: dict[str, Any], fmt: str) -> str:
     if fmt == "json":
         return json.dumps(result, sort_keys=True)
@@ -332,9 +475,22 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--include-rdeps", dest="include_rdeps", action="store_true", default=None)
     parser.add_argument("--no-rdeps", dest="include_rdeps", action="store_false")
     parser.add_argument("--format", choices=("json", "github-output"), default="json")
+    parser.add_argument(
+        "--pr-shards",
+        action="store_true",
+        help="Print the PR opt-in Rust test shards (JSON array) for the changed paths; reads Cargo.toml, no cargo",
+    )
+    parser.add_argument(
+        "--pr-shard",
+        default=None,
+        help="Print the cargo commands of one PR opt-in Rust test shard, one per line; reads Cargo.toml, no cargo",
+    )
+    parser.add_argument("--workflow", default=".github/workflows/ci.yml", help="ci.yml whose rust-tests matrix sets n")
     args = parser.parse_args(argv)
 
     repo_root = pathlib.Path(args.repo_root).resolve()
+    if args.pr_shards or args.pr_shard is not None:
+        return pr_main(args, repo_root)
     try:
         meta = load_metadata(repo_root, args.metadata)
         crate_dirs, rdeps = build_workspace_graph(meta)
@@ -394,6 +550,36 @@ def main(argv: list[str]) -> int:
         include_rdeps=include_rdeps,
     )
     print(format_output(result, args.format))
+    return 0
+
+
+def pr_main(args: argparse.Namespace, repo_root: pathlib.Path) -> int:
+    """--pr-shards / --pr-shard: fail-closed (a wrong plan must not pass as a green opt-in run)."""
+    try:
+        meta = load_metadata(repo_root, args.metadata) if args.metadata else load_toml_workspace(repo_root)
+        crate_dirs, rdeps = build_workspace_graph(meta)
+        workflow = pathlib.Path(args.workflow)
+        host_it_n = host_it_total((workflow if workflow.is_absolute() else repo_root / workflow).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError) as exc:
+        print(f"ci-select-rust-crates: PR shard plan: {exc}", file=sys.stderr)
+        return 2
+    changed: list[str] = list(args.changed_file)
+    if args.changed_stdin:
+        changed.extend(sys.stdin.read().splitlines())
+    elif args.git_diff:
+        diff_paths, diff_err = compute_git_diff_paths(repo_root, args.event, args.before_sha)
+        if diff_err is not None or diff_paths is None:
+            print(f"ci-select-rust-crates: PR shard plan: {diff_err or 'diff-error'}", file=sys.stderr)
+            return 2
+        changed.extend(diff_paths)
+    plan = plan_pr_rust_tests(changed, crate_dirs, rdeps, repo_root, host_it_n)
+    if args.pr_shard is None:
+        print(json.dumps(list(plan), separators=(",", ":")))
+        return 0
+    if args.pr_shard not in plan:
+        print(f"ci-select-rust-crates: no touched crates in PR shard {args.pr_shard}", file=sys.stderr)
+        return 2
+    print("\n".join(plan[args.pr_shard]))
     return 0
 
 

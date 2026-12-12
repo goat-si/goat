@@ -19,7 +19,11 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { settlePromise, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@goat2/client-runtime/state/runtime";
 import {
   CommonActions,
   StackActions,
@@ -36,6 +40,7 @@ import {
   AuthOrchestrationOperateScope,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
+  type EnvironmentId,
 } from "@goat2/contracts";
 
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
@@ -101,6 +106,10 @@ import { selectIncomingShareAttachmentsForServer } from "../sharing/incoming-sha
 import { resolveHandedIncomingShare } from "../sharing/incoming-share-presentation";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
+import { useSafeGT } from "../../i18n/safeGT";
+import { machineTransportId } from "../../lib/fleetMachineKey";
+import { newTaskFleetMachineSelectable } from "./new-task-fleet-machines";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 // A draft has no thread projection yet, so it never carries cloud follow-up limits.
 const DRAFT_CLOUD_STATE = deriveCloudTaskState(null);
@@ -133,7 +142,15 @@ export function NewTaskDraftScreen(props: {
     reserveShare,
   } = useIncomingShare();
   const { projectScopes, selectedProject, selectedProjectKey } = flow;
-  const verifiedThreadHosts = useThreadContextHosts(selectedProject?.environmentId ?? null);
+  const gt = useSafeGT();
+  const { fleetTarget } = flow;
+  // A fleet machine's draft talks to the paired host that relays it: that host's connection and scopes apply.
+  const transportEnvironmentId = selectedProject
+    ? machineTransportId(selectedProject.environmentId)
+    : null;
+  const verifiedThreadHosts = useThreadContextHosts(
+    fleetTarget === null ? (selectedProject?.environmentId ?? null) : null,
+  );
   useRememberThreadProject(
     servesRoute &&
       selectedProject &&
@@ -153,18 +170,17 @@ export function NewTaskDraftScreen(props: {
     return scope?.title ?? selectedProject.title;
   })();
   const { onReconnectEnvironment } = useRemoteConnections();
-  const environmentRuntime = useRemoteEnvironmentRuntime(selectedProject?.environmentId ?? null);
+  const environmentRuntime = useRemoteEnvironmentRuntime(transportEnvironmentId);
   const connectionState = environmentRuntime?.connectionState ?? "offline";
-  const selectedEnvironmentServerConfig = useEnvironmentServerConfig(
-    selectedProject?.environmentId ?? null,
+  const pairedEnvironmentServerConfig = useEnvironmentServerConfig(
+    fleetTarget === null ? (selectedProject?.environmentId ?? null) : null,
   );
+  const selectedEnvironmentServerConfig =
+    fleetTarget === null ? pairedEnvironmentServerConfig : flow.environmentServerConfig;
   const environmentConnected = connectionState === "connected";
-  const canOperate = useEnvironmentScope(
-    selectedProject?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
+  const canOperate = useEnvironmentScope(transportEnvironmentId, AuthOrchestrationOperateScope);
   const projectCloneState = useProjectClone(
-    selectedProject
+    selectedProject && fleetTarget === null
       ? { environmentId: selectedProject.environmentId, projectId: selectedProject.id }
       : null,
   );
@@ -194,6 +210,7 @@ export function NewTaskDraftScreen(props: {
     }
   };
   const deleteProject = useAtomCommand(projectEnvironment.delete, { reportFailure: false });
+  const startFleetThread = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
   const removeClonedProject = async () => {
     if (!selectedProject) return;
     const removed = selectedProject;
@@ -309,13 +326,38 @@ export function NewTaskDraftScreen(props: {
   const isComposerInteractionLocked =
     isIncomingShareTransferPending || flow.submitting || isImportingContext;
   const { environments, selectedEnvironmentId, switchEnvironment, switchingToEnvironmentId } = flow;
+  // An offline or switched-off fleet machine is listed for its status but cannot be cycled to.
+  const cyclableEnvironments = environments.filter(
+    (environment) =>
+      environment.fleet === undefined || newTaskFleetMachineSelectable(environment.fleet.status),
+  );
+  // A fleet machine that only asked for a project choice leaves the draft where it is; the next press moves past it.
+  const cycleAnchorRef = useRef<{
+    readonly selected: EnvironmentId | null;
+    readonly anchor: EnvironmentId;
+  } | null>(null);
   const cycleEnvironment = () => {
     if (isComposerInteractionLocked) return true;
-    const next = nextEnvironmentId(environments, switchingToEnvironmentId ?? selectedEnvironmentId);
-    if (next !== null) void switchEnvironment(next);
+    const anchor =
+      cycleAnchorRef.current?.selected === selectedEnvironmentId ? cycleAnchorRef.current.anchor : null;
+    cycleAnchorRef.current = null;
+    const next = nextEnvironmentId(
+      cyclableEnvironments,
+      switchingToEnvironmentId ?? anchor ?? selectedEnvironmentId,
+    );
+    if (next === null) return true;
+    if (environments.some((environment) => environment.environmentId === next && environment.fleet)) {
+      // Without its copy of the draft's project the draft stays; the person picks one of that machine's projects.
+      void flow.switchToFleetMachine(next).then((outcome) => {
+        if (outcome !== "chooseProject") return;
+        cycleAnchorRef.current = { selected: selectedEnvironmentId, anchor: next };
+        navigation.navigate("NewTaskProject", { machine: String(next) });
+      });
+    } else void switchEnvironment(next);
     return true;
   };
-  const cycleEnvironmentCommands = environments.length > 1 ? (["cycleHost"] as const) : [];
+  const cycleEnvironmentCommands =
+    cyclableEnvironments.length > 1 ? (["cycleHost"] as const) : [];
   useHardwareKeyboardCommand(cycleEnvironmentCommands, cycleEnvironment);
   const preventRemove =
     (isIncomingShareTransferPending && !isProjectPickerReturnActive) ||
@@ -713,12 +755,25 @@ export function NewTaskDraftScreen(props: {
     }
     if (
       environmentConnected &&
-      !readEnvironmentScope(selectedProject.environmentId, AuthOrchestrationOperateScope)
+      !readEnvironmentScope(
+        machineTransportId(selectedProject.environmentId),
+        AuthOrchestrationOperateScope,
+      )
     ) {
       return null;
     }
     const draft = getComposerDraftSnapshot(draftKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[draftKey]) return null;
+    if (fleetTarget !== null && draft.attachments.length > 0) {
+      // The relayed start carries no attachments (execute_remote_start refuses them): say so before anything is sent.
+      Dialog.alert(
+        gt("Attachments can't go to {machine} yet", { machine: fleetTarget.label }),
+        gt("Remove the attachments to start the thread on {machine}.", {
+          machine: fleetTarget.label,
+        }),
+      );
+      return null;
+    }
     const modelSelection =
       resolveSelectableModelSelection(
         selectedEnvironmentServerConfig,
@@ -787,6 +842,10 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    if (fleetTarget !== null) {
+      return startOnFleetMachine(draftKey);
+    }
+
     const editingPendingTask = flow.editingPendingTask;
 
     const metadata = editingPendingTask
@@ -840,6 +899,52 @@ export function NewTaskDraftScreen(props: {
     return message.messageId;
   }
 
+  /**
+   * Starts the thread on New Thread's fleet machine through the paired host that relays it, then opens it. The host
+   * answers once that machine has the thread, so nothing is queued: a refusal (the machine went offline, an older
+   * GOAT 2 there) keeps the draft and says why.
+   */
+  async function startOnFleetMachine(
+    draftKey: string,
+  ): Promise<import("@goat2/contracts").MessageId | null> {
+    const start = flow.buildFleetThreadStart(creationMetadata);
+    if (start === null) return null;
+    flow.setSubmitting(true);
+    const result = await startFleetThread({
+      environmentId: start.transportEnvironmentId,
+      input: start.input,
+    });
+    flow.setSubmitting(false);
+    if (!AsyncResult.isSuccess(result)) {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          gt("Could not start the thread on {machine}", { machine: start.machineLabel }),
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : gt("{machine} did not answer. Try again.", { machine: start.machineLabel }),
+        );
+      }
+      return null;
+    }
+    const created =
+      "threadId" in result.value && typeof result.value.threadId === "string"
+        ? result.value.threadId
+        : start.threadId;
+    promptInputRef.current?.blur();
+    navigation.dispatch(
+      CommonActions.setParams(
+        submittedThreadParams(String(start.transportEnvironmentId), String(created)),
+      ),
+    );
+    abortComposerDraftOperations(draftKey);
+    clearComposerDraftContent(draftKey, {
+      clearModelSelection: true,
+      clearWorkspaceSelection: true,
+    });
+    return start.input.message.messageId;
+  }
+
   // Keep the current surface until the local draft selection is ready. Publishing
   // an empty loading surface here flashes between two already-cached threads.
   if (!selectedProject) return null;
@@ -872,9 +977,15 @@ export function NewTaskDraftScreen(props: {
   };
   const environmentControl = (
     <DraftEnvironmentControl
-      connectionState={connectionState}
+      connectionState={
+        fleetTarget !== null && !newTaskFleetMachineSelectable(fleetTarget.status)
+          ? "offline"
+          : connectionState
+      }
       label={selectedEnvironmentLabel}
-      machineKind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
+      machineKind={resolveEnvironmentMachineKind(
+        fleetTarget === null ? selectedEnvironmentServerConfig : null,
+      )}
       disabled={isComposerInteractionLocked}
       onChooseEnvironment={() => openContextPicker("NewTaskEnvironment")}
     />
@@ -1147,7 +1258,9 @@ export function NewTaskDraftScreen(props: {
         onStopThread={() => {}}
         onResumeQueue={null}
         onSendMessage={handleStart}
-        onReconnectEnvironment={() => onReconnectEnvironment(selectedProject.environmentId)}
+        onReconnectEnvironment={() =>
+          onReconnectEnvironment(machineTransportId(selectedProject.environmentId))
+        }
         canSwitchThreadProvider
         onUpdateThreadModelSelection={(selection) =>
           flow.setSelectedModelKey(`${selection.instanceId}:${selection.model}`, selection.options)
