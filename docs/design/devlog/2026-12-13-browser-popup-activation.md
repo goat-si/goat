@@ -1,0 +1,7 @@
+# Require user activation for native Browser popups
+
+- Issue [#5763](https://github.com/goat-si/goat/issues/5763). The reported desktop nightly was `41e5670357fad55acd4e924e289dfd165220ade7`. Implementation baseline `dda50f1b054158d6045c61f559c3b6ac07c5fecd`.
+- Electron 45's public window-open details omit user activation. Its native `-add-new-contents` event exposes Chromium's per-child gesture flag before a native window is created. `apps/desktop/src/preview/PopupLifecycle.ts` cancels the event before Electron's listener and hosts only gesture-activated children. It applies the same rule to nested popups, and blocked requests leave the existing document popup quota available.
+- The focused regression in `apps/desktop/src/preview/PopupLifecycle.test.ts` verifies repeated gestureless denial, one intentional opening, nested gestureless denial, and listener cleanup. `pnpm -C apps/desktop test` passed with 1,828 passed and five skipped. `pnpm -C apps/desktop typecheck` passed. `bash scripts/test-pr-evidence-upload.sh` passed on Bash 5.
+- A Linux Electron 45.5.0 fixture running the production popup lifecycle verified that a real click opens exactly one managed native window with its original child web contents and a live two-way opener relationship.
+- NOT RUN: full GOAT desktop UI, macOS desktop UI, and real Electron gestureless and nested paths. The latter two paths were exercised in the focused lifecycle regression. NOT RUN: Rust and Bash 3 tests on this Linux change.
