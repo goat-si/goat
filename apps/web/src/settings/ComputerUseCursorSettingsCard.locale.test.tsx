@@ -26,10 +26,12 @@ afterEach(() => {
   resetAgentCursorSettingsForTests();
 });
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
+/** Yields inside act() until the card shows `text` (the Korean catalog is a lazy import), for at most 10 s. */
+async function settleUntilShows(container: HTMLElement, text: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!container.textContent?.includes(text) && Date.now() < deadline) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, 10)); // discipline-allow: test-fixed-sleep a poll turn for a lazy catalog import under act(); the loop ends on the text or its 10 s bound, no fake child
     });
   }
 }
@@ -64,7 +66,7 @@ describe("Computer use cursor card in Korean (#5632)", () => {
     resetWebCatalogsForTest();
     document.documentElement.lang = "ko-KR";
     const container = renderCard();
-    await settle();
+    await settleUntilShows(container, "에이전트 커서 표시");
     expect(container.textContent).toContain("에이전트 커서 표시");
     expect(container.textContent).toContain("창 테두리");
     expect(container.textContent).not.toContain("Show agent cursor");
@@ -74,7 +76,7 @@ describe("Computer use cursor card in Korean (#5632)", () => {
     resetWebCatalogsForTest();
     document.documentElement.lang = "en";
     const container = renderCard("ko");
-    await settle();
+    await settleUntilShows(container, "에이전트 커서 표시");
     expect(container.textContent).toContain("에이전트 커서 표시");
     expect(container.textContent).not.toContain("Show agent cursor");
   });

@@ -40,7 +40,7 @@ function useClipboard(writeText: ((text: string) => Promise<void>) | null) {
 async function settle() {
   for (let i = 0; i < 8; i += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0)); // discipline-allow: test-fixed-sleep 0 ms macrotask turn so FakeHost's frames reach React under act(), no fake child
     });
   }
 }

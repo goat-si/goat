@@ -1896,7 +1896,14 @@ async fn the_live_invite_ending_is_announced_once_with_its_reason() {
     let a = phones.create_invite().await.unwrap();
     lines.recv().await.unwrap();
     let (waiting_on_a, _) = phones
-        .start_pairing(&a.invite_id, KEY_A, "111111".into(), "a".into(), "ios".into(), None)
+        .start_pairing(
+            &a.invite_id,
+            KEY_A,
+            "111111".into(),
+            "a".into(),
+            "ios".into(),
+            None,
+        )
         .unwrap();
     drain(&mut events);
     let b = phones.create_invite().await.unwrap();
@@ -1927,7 +1934,14 @@ async fn the_live_invite_ending_is_announced_once_with_its_reason() {
     let c = phones.create_invite().await.unwrap();
     lines.recv().await.unwrap();
     let (accepted, _) = phones
-        .start_pairing(&c.invite_id, KEY_A, "222222".into(), "a".into(), "ios".into(), None)
+        .start_pairing(
+            &c.invite_id,
+            KEY_A,
+            "222222".into(),
+            "a".into(),
+            "ios".into(),
+            None,
+        )
         .unwrap();
     drain(&mut events);
     phones.answer(&accepted, true).await.unwrap();
@@ -1939,7 +1953,10 @@ async fn the_live_invite_ending_is_announced_once_with_its_reason() {
     );
     assert!(matches!(
         after_accept.first(),
-        Some(PairingEvent::Ended { outcome: PhonePairingOutcome::Accepted, .. })
+        Some(PairingEvent::Ended {
+            outcome: PhonePairingOutcome::Accepted,
+            ..
+        })
     ));
     while lines.try_recv().is_ok() {}
 
@@ -1988,7 +2005,10 @@ async fn the_expiry_timer_announces_only_a_live_invite() {
     lines.recv().await.unwrap();
     assert_eq!(
         drain(&mut events),
-        vec![invite_end(&replaced.invite_id, PhoneInviteEndReason::Replaced)]
+        vec![invite_end(
+            &replaced.invite_id,
+            PhoneInviteEndReason::Replaced
+        )]
     );
 
     tokio::time::advance(std::time::Duration::from_millis(INVITE_LIFETIME_MS + 1)).await;
@@ -2013,9 +2033,11 @@ fn the_kept_invite_ends_are_bounded() {
             expires_at_ms: 0,
             starts: 0,
         });
-        assert!(state
-            .take_live_invite(&id, PhoneInviteEndReason::Replaced, 1_000)
-            .is_some());
+        assert!(
+            state
+                .take_live_invite(&id, PhoneInviteEndReason::Replaced, 1_000)
+                .is_some()
+        );
         assert!(
             state
                 .take_live_invite(&id, PhoneInviteEndReason::Replaced, 1_000)
@@ -2024,13 +2046,20 @@ fn the_kept_invite_ends_are_bounded() {
         );
     }
     assert_eq!(state.invite_ends.len(), INVITE_ENDS_KEPT);
-    assert_eq!(state.invite_ends.front().unwrap().1.invite_id, format!("{:0>16}", 10));
+    assert_eq!(
+        state.invite_ends.front().unwrap().1.invite_id,
+        format!("{:0>16}", 10)
+    );
     // ends older than an invite's lifetime are dropped when the next one is recorded
     state.invite = Some(LiveInvite {
         id: "late".into(),
         expires_at_ms: 0,
         starts: 0,
     });
-    state.take_live_invite("late", PhoneInviteEndReason::Expired, 1_000 + INVITE_LIFETIME_MS + 1);
+    state.take_live_invite(
+        "late",
+        PhoneInviteEndReason::Expired,
+        1_000 + INVITE_LIFETIME_MS + 1,
+    );
     assert_eq!(state.invite_ends.len(), 1);
 }
