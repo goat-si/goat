@@ -73,6 +73,7 @@ pub use bindings::*;
 pub use card_source::*;
 use interest::*;
 use mux_conn::*;
+pub use peers::PenHubState;
 use tasks::*;
 pub use transport::*;
 
@@ -425,6 +426,9 @@ impl RemoteAttemptTracker {
         *self.started_at.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
+/// Callback invoked when a bound Pen peer link connects (receives the peer's `device_id`).
+pub type PeerConnectedCallback = Arc<dyn Fn(String) + Send + Sync>;
+
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
@@ -460,6 +464,10 @@ pub struct PenLinks {
     usage_cache: Mutex<HashMap<String, usage::CachedPeerUsage>>,
     /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
+    /// Verified Pen founder `node_id` (Pen Hub) loaded from `<pen_dir>/mesh.json`, if available.
+    founder_node_id: Mutex<Option<String>>,
+    /// Optional hook invoked whenever a bound peer link connects (e.g. to trigger memory sync).
+    on_peer_connected: Mutex<Option<PeerConnectedCallback>>,
     /// Optional predicates for additional active local UI/phone clients (e.g. paired phone streams,
     /// active `subscribe_fleet*` UI feeds).
     active_client_checks: Mutex<Vec<ActiveClientCheck>>,
@@ -631,6 +639,8 @@ impl PenLinks {
             lru_evictions: AtomicU64::new(0),
             usage_cache: Mutex::new(HashMap::new()),
             peer_access: Mutex::new(None),
+            founder_node_id: Mutex::new(None),
+            on_peer_connected: Mutex::new(None),
             active_client_checks: Mutex::new(Vec::new()),
             observer_count: Arc::new(AtomicUsize::new(0)),
             reaper_task: Mutex::new(None),

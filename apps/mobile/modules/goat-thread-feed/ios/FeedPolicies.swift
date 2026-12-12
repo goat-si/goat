@@ -152,6 +152,19 @@ struct PinnedTailAnchor: Sendable {
     return (max(0, contentHeight - viewport), emit())
   }
 
+  /// A send (or another explicit "go to the end"): pin again and scroll to the tail.
+  mutating func repin(contentHeight: Double, viewport: Double) -> (target: Double?, emit: ScrollPositionEvent?) {
+    pinned = true
+    nearBottom = true
+    return (max(0, contentHeight - viewport), emit())
+  }
+
+  /// A jump to a row: stop following the tail until the user returns to it or the caller re-pins.
+  mutating func unpin() -> ScrollPositionEvent? {
+    pinned = false
+    return emit()
+  }
+
   private mutating func emit() -> ScrollPositionEvent? {
     let current = ScrollPositionEvent(pinned: pinned, nearBottom: nearBottom)
     if current == emitted { return nil }

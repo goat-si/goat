@@ -443,6 +443,8 @@ impl MemoryDreamEngine {
             conflicts,
             watermarks: watermarks.into_values().collect(),
             bounded,
+            executed_tier: Some("tier0_deterministic".to_owned()),
+            fallback_reason: None,
         };
         self.store_last_report(report.clone());
         Ok(report)
@@ -475,6 +477,8 @@ pub(super) fn skipped_report(run_id: String, ts: &str) -> MemoryDreamReport {
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
+        executed_tier: None,
+        fallback_reason: None,
     }
 }
 
@@ -496,6 +500,8 @@ pub(super) fn failed_report(run_id: String, ts: &str) -> MemoryDreamReport {
         conflicts: Vec::new(),
         watermarks: Vec::new(),
         bounded: false,
+        executed_tier: None,
+        fallback_reason: None,
     }
 }
 

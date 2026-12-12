@@ -115,6 +115,14 @@ impl Host {
             initial_settings.memory_dream_require_l1_approval,
             initial_settings.memory_semantic_enabled,
         );
+        if !initial_settings
+            .memory_dream_authorized_providers
+            .is_empty()
+        {
+            memory.sync_dream_authorized_providers(
+                &initial_settings.memory_dream_authorized_providers,
+            );
+        }
         let scheduled_tasks = crate::scheduled_tasks::ScheduledTaskService::open(
             &opts.data_dir,
             opts.schedule_clock.clone(),
@@ -451,8 +459,7 @@ impl Host {
                     project_clones,
                     project_scripts,
                 ),
-                title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
-                title_running: Mutex::new(Default::default()),
+                text_jobs: Default::default(),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: host_pressure::PressureState::new(&opts),
                 mesh: host_mesh::MeshState::new(&opts.data_dir, pen_links),

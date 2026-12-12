@@ -53,6 +53,8 @@ describe("goat2 notificationsMethods", () => {
           ok: true,
           canWrite: true,
           goatBotAlerts: "needs_you",
+          // Absent on an older host's settings: the host default (on).
+          promptSuggestions: true,
           notifications: {
             quietHours: { enabled: true, start: "22:00", end: "07:30", timezone: "UTC" },
             turnCompleteMode: "long_only",
@@ -105,6 +107,14 @@ describe("goat2 notificationsMethods", () => {
           notifications: { turnCompleteMode: "always", phoneOnlyWhenAway: false, heldEscalationSecs: 0 },
         });
         expect(Object.keys(sent ?? {}).sort()).toEqual(["clientRequestId", "notifications", "reqId", "type"]);
+
+        // The composer's prompt suggestions switch goes the same narrow way, on its own.
+        const switched = yield* updateGoat2NotificationSettings(wire as unknown as Goat2Wire, {
+          promptSuggestions: false,
+        });
+        expect(switched).toMatchObject({ ok: true, promptSuggestions: false });
+        const sentSwitch = host.sent.filter((f) => f.type === "update_settings").at(-1);
+        expect(Object.keys(sentSwitch ?? {}).sort()).toEqual(["clientRequestId", "promptSuggestions", "reqId", "type"]);
       }),
     ),
   );

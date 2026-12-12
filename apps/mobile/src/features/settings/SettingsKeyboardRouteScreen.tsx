@@ -15,6 +15,7 @@ import {
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { HostPromptSuggestionsSetting } from "./HostPromptSuggestionsSetting";
 import { useGT } from "../../i18n/I18nProvider";
 
 function enterBehaviorOptions(gt: ReturnType<typeof useGT>): ReadonlyArray<{
@@ -80,6 +81,7 @@ export function SettingsKeyboardRouteScreen() {
         <Text className="px-2 text-sm text-foreground-muted">
           {gt("Applies to the composer when a hardware keyboard is connected.")}
         </Text>
+        <HostPromptSuggestionsSetting />
       </ScrollView>
     </View>
   );

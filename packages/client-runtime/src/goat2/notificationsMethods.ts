@@ -58,6 +58,7 @@ export function readGoat2NotificationSettings(
       ok: true,
       notifications: frame.settings.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       goatBotAlerts: frame.settings.goatBotAlerts,
+      promptSuggestions: frame.settings.promptSuggestions ?? true,
       canWrite,
     };
     return result;
@@ -80,7 +81,11 @@ export function updateGoat2NotificationSettings(
   patch: Goat2NotificationSettingsPatch,
 ): Effect.Effect<Goat2NotificationSettingsUpdateResult> {
   return Effect.gen(function* () {
-    if (patch.notifications === undefined && patch.goatBotAlerts === undefined) {
+    if (
+      patch.notifications === undefined &&
+      patch.goatBotAlerts === undefined &&
+      patch.promptSuggestions === undefined
+    ) {
       const result: Goat2NotificationSettingsUpdateResult = {
         ok: false,
         message: "No notification settings were provided.",
@@ -91,11 +96,13 @@ export function updateGoat2NotificationSettings(
       type: "update_settings",
       ...(patch.notifications !== undefined ? { notifications: patch.notifications } : {}),
       ...(patch.goatBotAlerts !== undefined ? { goatBotAlerts: patch.goatBotAlerts } : {}),
+      ...(patch.promptSuggestions !== undefined ? { promptSuggestions: patch.promptSuggestions } : {}),
     });
     const result: Goat2NotificationSettingsUpdateResult = {
       ok: true,
       notifications: patch.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       ...(patch.goatBotAlerts !== undefined ? { goatBotAlerts: patch.goatBotAlerts } : {}),
+      ...(patch.promptSuggestions !== undefined ? { promptSuggestions: patch.promptSuggestions } : {}),
     };
     return result;
   }).pipe(

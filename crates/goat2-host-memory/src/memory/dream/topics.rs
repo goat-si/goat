@@ -4,12 +4,21 @@
 use super::*;
 
 /// Fact key derived from a claim's subject (Unicode-safe, so Korean subjects keep distinct keys);
-/// an empty subject falls back to a hash of the claim text.
+/// an empty or symbol-only subject falls back to a deterministic hash of the claim text so
+/// unrelated non-ASCII facts can never collapse onto `fact:---` or `fact:default`.
 pub(super) fn fact_key_for_subject(subject: &str, text: &str) -> String {
-    if subject.trim().is_empty() {
-        sha256_str_hex(text)[..12].to_owned()
+    let trimmed = subject.trim();
+    if trimmed.is_empty() {
+        return format!("h-{}", &sha256_str_hex(text)[..12]);
+    }
+    let slug = sanitize_label_slug(trimmed);
+    if slug.is_empty()
+        || slug.chars().all(|c| c == '-')
+        || (slug == "default" && !trimmed.eq_ignore_ascii_case("default"))
+    {
+        format!("h-{}", &sha256_str_hex(text)[..12])
     } else {
-        sanitize_label_slug(subject)
+        slug
     }
 }
 
@@ -139,14 +148,40 @@ pub(super) fn topic_path_for_episodic(
     }
     // Memory v3: people, organizations, non-coding work, procedures and commitments go to
     // `entities/`, `work/`, `playbooks/` and `tasks/` instead of a concept page.
-    if let Some(route) = entry
-        .bullets
-        .iter()
-        .find_map(|b| goat2_memory::taxonomy::classify(b, &facts.taxonomy))
-    {
-        return route.path;
+    // Use majority/consensus routing across bullets so a single passing entity mention (e.g.
+    // bullet 3 mentioning `aside exec`) cannot hijack an unrelated multi-bullet entry.
+    if let Some(path) = consensus_taxonomy_path(&entry.bullets, &facts.taxonomy) {
+        return path;
     }
     topic_routing::concept_page_for_bullets(&entry.bullets)
+}
+
+fn consensus_taxonomy_path(
+    bullets: &[String],
+    taxonomy: &goat2_memory::taxonomy::TaxonomyIndex,
+) -> Option<String> {
+    let mut counts: BTreeMap<String, (usize, usize, goat2_memory::taxonomy::TaxonomyCategory)> =
+        BTreeMap::new();
+    for (idx, b) in bullets.iter().enumerate() {
+        let Some(route) = goat2_memory::taxonomy::classify(b, taxonomy) else {
+            continue;
+        };
+        counts
+            .entry(route.path)
+            .and_modify(|(count, _, _)| *count += 1)
+            .or_insert((1, idx, route.category));
+    }
+    let (best_path, (best_count, _, best_cat)) = counts
+        .into_iter()
+        .max_by(|(_, (ca, ia, _)), (_, (cb, ib, _))| ca.cmp(cb).then_with(|| ib.cmp(ia)))?;
+    // A lone incidental entity match inside a 3+ bullet entry must not hijack the whole entry.
+    if best_cat == goat2_memory::taxonomy::TaxonomyCategory::Entity
+        && bullets.len() >= 3
+        && best_count == 1
+    {
+        return None;
+    }
+    Some(best_path)
 }
 
 /// [topic_path_for_episodic]'s `page_exists` for the live store: a regular file at the logical
@@ -157,24 +192,119 @@ pub(super) fn memory_page_exists(service: &MemoryService) -> impl Fn(&str) -> bo
     }
 }
 
+/// Returns `true` when `needle` appears in `hay` starting on a token boundary (not mid-word, so
+/// `"저는 "` never matches inside `"브라우저는 "`, `"내 "` never matches inside `"안내 "`, and
+/// `"my "` never matches inside `"economy "`).
+fn contains_token_start_marker(hay: &str, needle: &str) -> bool {
+    let mut from = 0usize;
+    while let Some(rel) = hay[from..].find(needle) {
+        let start = from + rel;
+        let left_ok = hay[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok {
+            return true;
+        }
+        let step = hay[start..].chars().next().map_or(1, char::len_utf8);
+        from = start + step;
+    }
+    false
+}
+
+/// Rejects assistant self-narration, colloquial vocatives/profanity, raw agent-prohibition
+/// commands, ultra-short fragments, and long raw chat dumps from being promoted into `USER.md`.
+pub(super) fn is_unsuitable_for_user_l1(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_low_signal_markdown_fragment(trimmed) {
+        return true;
+    }
+    // Reject overly long unrefined raw chat transcripts (USER.md prompt slot is only 2,000 chars).
+    if trimmed.chars().count() > 220 {
+        return true;
+    }
+    // Reject ultra-short fragments and bare list numbers like `2.` or `1)`.
+    let substantive_chars = trimmed
+        .chars()
+        .filter(|c| c.is_alphanumeric() || is_cjk_char(*c))
+        .count();
+    if substantive_chars < 5
+        || trimmed
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ')' | '-' | ' '))
+    {
+        return true;
+    }
+    let lower: String = trimmed.nfc().collect::<String>().to_lowercase();
+    // Assistant-voiced execution/status narration must never enter USER.md.
+    const ASSISTANT_NARRATION: &[&str] = &[
+        "정리했습니다",
+        "멈췄습니다",
+        "멈췄고",
+        "완료했습니다",
+        "수정했습니다",
+        "추가했습니다",
+        "확인했습니다",
+        "적용했습니다",
+        "삭제했습니다",
+        "진행했습니다",
+        "구현했습니다",
+        "실행했습니다",
+        "테스트했습니다",
+        "커밋했습니다",
+        "푸시했습니다",
+        "대신하지 않고",
+        "이 턴에 쓸 수 없",
+        "i cleaned up",
+        "i stopped here",
+        "i have updated",
+        "i have fixed",
+        "i ran the",
+    ];
+    if ASSISTANT_NARRATION.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    // Colloquial chat vocatives / profanity / raw agent-directed prohibitions belong in chat (or
+    // curated MEMORY.md operating rules), never in USER.md.
+    const RAW_CHAT_OR_PROFANITY: &[&str] = &[
+        "야 ", "야,", "씨발", "시발", "병신", "좆", "개새", "fuck", "wtf",
+    ];
+    if RAW_CHAT_OR_PROFANITY
+        .iter()
+        .any(|p| contains_token_start_marker(&lower, p))
+    {
+        return true;
+    }
+    // Agent-directed coding prohibitions (e.g. `구현은 절대 ... 하지말고`) are operating rules, not
+    // user profile facts.
+    if (lower.contains("하지말고") || lower.contains("하지 마"))
+        && (lower.contains("구현은") || lower.contains("절대"))
+    {
+        return true;
+    }
+    false
+}
+
 pub(super) fn is_user_profile_fact(text: &str) -> bool {
-    if is_ephemeral_session_imperative(text) {
+    if is_ephemeral_session_imperative(text) || is_unsuitable_for_user_l1(text) {
         return false;
     }
     let lower = text.nfc().collect::<String>().to_lowercase();
-    const MARKERS: &[&str] = &[
+    const BOUNDARY_MARKERS: &[&str] = &[
         "i prefer",
         "i use ",
         "i am ",
         "i'm ",
         "my ",
         "user prefers",
-        "선호",
         "내 ",
         "나는 ",
         "저는 ",
     ];
-    MARKERS.iter().any(|m| lower.contains(m))
+    lower.contains("선호")
+        || BOUNDARY_MARKERS
+            .iter()
+            .any(|m| contains_token_start_marker(&lower, m))
 }
 
 pub(super) fn is_operating_rule_fact(text: &str) -> bool {
@@ -340,7 +470,7 @@ pub(super) fn parse_fact_comment(
             }
         }
     }
-    if key.is_empty() {
+    if key.is_empty() || key.chars().all(|c| c == '-') {
         key = fact_key_for_subject(&extract_subject(fallback_text), fallback_text);
     }
     (key, observed, provenance)
@@ -363,7 +493,10 @@ pub(super) fn consolidate_topic_page(
     for entry in entries {
         for raw_bullet in &entry.bullets {
             let clean = neutralize_memory_tags(raw_bullet.trim());
-            if clean.is_empty() || scan_for_secrets_and_pii(&clean).is_err() {
+            if clean.is_empty()
+                || is_low_signal_markdown_fragment(&clean)
+                || scan_for_secrets_and_pii(&clean).is_err()
+            {
                 continue;
             }
             if tombstones

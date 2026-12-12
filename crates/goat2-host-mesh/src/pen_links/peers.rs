@@ -1,8 +1,86 @@
-//! Member restarts, stop and peer resolution.
+//! Member restarts, stop, Pen Hub identity, and peer resolution.
 
 use super::*;
 
+/// How this host relates to the Pen mesh founder (Pen Hub) for single-leader dreaming and sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PenHubState {
+    /// This machine is the Pen mesh founder (Pen Hub).
+    LocalHub,
+    /// Another active mesh member is the Pen Hub and has an established TOFU device binding.
+    RemoteHubBound {
+        pen_node_id: String,
+        device_id: String,
+    },
+    /// Another active mesh member is the Pen Hub, but its TOFU device binding has not completed
+    /// (or is blocked by an identity alert): fail closed to prevent split-brain dreaming.
+    RemoteHubPendingBinding { pen_node_id: String },
+    /// Founder is unknown (e.g. `mesh.json` absent) or no longer an active mesh member (revoked).
+    Unknown,
+}
+
 impl PenLinks {
+    /// Records the verified Pen mesh founder `node_id` (Pen Hub) loaded from `<pen_dir>/mesh.json`.
+    pub fn set_founder_node_id(&self, founder_node_id: Option<String>) {
+        let normalized = founder_node_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        *self
+            .founder_node_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = normalized;
+    }
+
+    /// Returns the verified Pen mesh founder `node_id`, if known.
+    pub fn founder_node_id(&self) -> Option<String> {
+        self.founder_node_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Registers a lightweight hook invoked whenever a bound peer link connects (receives `device_id`).
+    pub fn set_on_peer_connected(&self, hook: Option<PeerConnectedCallback>) {
+        *self
+            .on_peer_connected
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    /// Resolves this host's relationship to the Pen mesh founder (Pen Hub) using the live
+    /// snapshot member set, TOFU device bindings, and identity alerts.
+    pub fn pen_hub_state(&self) -> PenHubState {
+        let Some(founder) = self.founder_node_id() else {
+            return PenHubState::Unknown;
+        };
+        if founder == self.self_id {
+            return PenHubState::LocalHub;
+        }
+        if !self.has_member(&founder) {
+            return PenHubState::Unknown;
+        }
+        if self.alerts.claimed(&founder).is_none()
+            && let Some(device_id) = self.bindings.device_of(&founder)
+            && !device_id.trim().is_empty()
+        {
+            return PenHubState::RemoteHubBound {
+                pen_node_id: founder,
+                device_id,
+            };
+        }
+        PenHubState::RemoteHubPendingBinding {
+            pen_node_id: founder,
+        }
+    }
+
+    /// Returns the bound `device_id` of the remote Pen Hub, if this host is a non-hub member
+    /// whose founder is active and bound.
+    pub fn remote_pen_hub_device_id(&self) -> Option<String> {
+        match self.pen_hub_state() {
+            PenHubState::RemoteHubBound { device_id, .. } => Some(device_id),
+            _ => None,
+        }
+    }
     /// Restart only these members' tasks (the nodes a forget or trust changed); other linked members keep their link.
     /// Caller must hold `self.reconcile_lock`.
     pub(super) fn restart_members(self: &Arc<Self>, nodes: &[&str]) {
