@@ -16,12 +16,17 @@ function initialWidth() {
   } catch { return DEFAULT; }
 }
 
-/** Keeps the chat mounted while the split pane occupies the main area. */
-export function SplitThreadLayout({ chat, panel, split, onClose }: {
-  chat: ReactNode; panel: ReactNode; split: boolean; onClose: () => void;
+/** Keeps the chat mounted while the split pane occupies the main area. rowRef: the row the chat and the panel share
+ * (a stable callback, read once), which caps the width of a panel that resizes itself. */
+export function SplitThreadLayout({ chat, panel, split, onClose, rowRef }: {
+  chat: ReactNode; panel: ReactNode; split: boolean; onClose: () => void; rowRef?: (row: HTMLDivElement | null) => void;
 }) {
   const t = useWebT();
   const container = useRef<HTMLDivElement>(null);
+  const [attachRow] = useState(() => (row: HTMLDivElement | null) => {
+    container.current = row;
+    rowRef?.(row);
+  });
   const menuButton = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ x: number; width: number; current: number; pointer: number } | null>(null);
   const [containerWidth, setContainerWidth] = useState<number | null>(null);
@@ -44,7 +49,7 @@ export function SplitThreadLayout({ chat, panel, split, onClose }: {
     setPreferredWidth(value);
     try { localStorage.setItem(STORAGE_KEY, String(value)); } catch { /* storage can be unavailable */ }
   };
-  return <div ref={container} data-split-layout="" style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
+  return <div ref={attachRow} data-split-layout="" style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
     <div data-split-main="" inert={narrow || undefined} aria-hidden={narrow || undefined} style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, visibility: narrow ? "hidden" : undefined }}>{chat}</div>
     {split ? <div data-split-panel="" style={{ display: "flex", flexDirection: "column", flex: "none", minHeight: 0, width: narrow ? "100%" : width, position: narrow ? "absolute" : "relative", inset: narrow ? 0 : undefined, background: "var(--goat2-canvas)" }} onKeyDown={(event) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposingEvent(event)) return;

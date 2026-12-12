@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "Modifiez les actions du projet de {machine} dans GOAT 2 sur cette machine.",
   "rightPanel.remoteScriptsHostOutdated": "Mettez à jour GOAT 2 sur l'hôte connecté pour afficher les scripts du projet de {machine}.",
   "rightPanel.rename": "Renommer",
+  "rightPanel.resize": "Redimensionner le panneau",
   "rightPanel.scrollLeft": "Faire défiler les onglets à gauche",
   "rightPanel.scrollRight": "Faire défiler les onglets à droite",
   "rightPanel.scrollTabs": "Faire défiler les onglets du panneau",

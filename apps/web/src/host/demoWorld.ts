@@ -725,22 +725,30 @@ export function withLongBotAnswer(w: FakeWorld): FakeWorld {
 }
 
 /** Verification scene "bot-file-links" (owner bug 2026-12-11): the Reviewer bot answers with links to a folder and files
- * outside its workspace, as a bot does after writing notes under the person's documents (e2e/bot-file-links.spec.ts). */
+ * outside its workspace, as a bot does after writing notes under the person's documents (e2e/bot-file-links.spec.ts), a
+ * file:// link to a line range, and the study guide it saved as an artifact (e2e/bot-panel-links.spec.ts, owner 2026-12-12). */
 export const BOT_FILE_LINKS_FOLDER = "/Users/jun/Documents/GEHI084";
 export const BOT_FILE_LINKS_ANSWER = [
   "정리 끝났어요. 강의 자료는 [📁 GEHI084](" + BOT_FILE_LINKS_FOLDER + ") 폴더에 있고, 목차는 [M↓ INDEX.md](" + BOT_FILE_LINKS_FOLDER + "/INDEX.md)에 정리했어요.",
   "",
   "- 요약본: [대운하요약.pdf](" + BOT_FILE_LINKS_FOLDER + "/대운하요약.pdf)",
   "- 필기: [1강~14강 필기.hwp](<" + BOT_FILE_LINKS_FOLDER + "/1강~14강 필기.hwp>)",
+  "- 1주차 메모: [week01.md](file://" + BOT_FILE_LINKS_FOLDER + "/notes/week01.md#L1-L3)",
 ].join("\n");
-export function withBotFileLinks(w: FakeWorld): FakeWorld {
+/** machine: the Reviewer bot runs on another machine (scene "bot-file-links-remote"), so its links and artifact are that
+ * machine's. */
+export function withBotFileLinks(w: FakeWorld, machine: { readonly nodeId: string; readonly name: string } | null = null): FakeWorld {
   const t = w.threads["t-reviewer"];
   if (!t) return w;
+  if (machine) t.card = { ...t.card, machine };
   const asked = at(15, 8);
   const answered = at(15, 9);
   t.lines.push(
     line(0, asked, userIn("in-r3", "GEHI084 강의 자료 정리해서 어디 있는지 알려줘.")),
     line(0, asked, { type: "run.started", runId: "run-r3", inputIds: ["in-r3"], generation: 1, engineRef: null }),
+    line(0, answered, { type: "item.completed", runId: "run-r3", engineLocator: null,
+      item: item("t-reviewer", "run-r3", "r3-art", answered, { type: "dynamic_tool", toolName: "mcp__goat__goat_artifact_create", input: { title: "GEHI084 study guide", kind: "markdown", clientRequestId: "demo-bot-art-1" }, outputOmitted: true,
+        outputMeta: { artifact: { artifactId: DEMO_ARTIFACT_IDS.studyGuide, version: 1, kind: "markdown", title: "GEHI084 study guide" } } }) }),
     line(0, answered, say("t-reviewer", "run-r3", "r3-a", answered, BOT_FILE_LINKS_ANSWER)),
     line(0, answered, { type: "run.finished", runId: "run-r3", outcome: "completed" }),
   );

@@ -708,6 +708,8 @@ export declare const V1ThreadRightPanel: ComponentType<{
   readonly cwd: string | null;
   /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
   readonly container: HTMLElement | null;
+  /** The narrowest the chat column beside the panel may become (default 360 px); the bot chat keeps 480 (UX audit R13). */
+  readonly siblingMinWidth?: number | undefined;
   /** The panel is the whole page (the Artifacts page, no chat column): it always fills the row, with no width cap, resize
    * handle or Maximize, and stays inline below 980px instead of becoming a sheet. */
   readonly fullPane?: boolean | undefined;

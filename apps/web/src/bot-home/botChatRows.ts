@@ -4,7 +4,8 @@
 // timeline still derives every row as v1 does and only the bot chat leaves some out.
 //
 // Kept: messages (the person's, the bot's, sent messages), the answer's meta row, pages the bot made
-// for the person (html-render, mcp-app), v1's standalone events except thread cards (a stopped run's "Run interrupted" with
+// for the person (html-render, mcp-app), the artifacts a turn made (artifact-cards: the chip that opens one, owner
+// 2026-12-12), v1's standalone events except thread cards (a stopped run's "Run interrupted" with
 // its reason, an engine error, a secret request), and the single-entry work rows v1 emits on their own for the person
 // (MessagesTimeline.logic.ts ~1611-1628: system notices such as routine runs and "Asked: ... · waiting", notifications,
 // errors, answered questions). Left out: coding-thread live working rows (BotChat mounts BotLiveStatusFooter instead),
@@ -24,7 +25,7 @@
 // own decisions (a handoff ask, a secret request). Any other event type, including one a newer host adds before this list
 // knows it, stays in the thread view, so tool and engine plumbing never reaches the bot chat by default.
 
-const BOT_CHAT_ROW_KINDS = new Set(["message", "sent-message", "assistant-meta", "html-render", "mcp-app"]);
+const BOT_CHAT_ROW_KINDS = new Set(["message", "sent-message", "assistant-meta", "html-render", "mcp-app", "artifact-cards"]);
 /** Standalone events the person acts on or must see: a run's end, an engine error, a handoff ask, a secret request. */
 const PERSON_FACING_EVENT_TYPES = new Set(["run_interrupt_result", "error", "human_handoff", "secret_request"]);
 const PERSON_FACING_WORK_TYPES = new Set(["system_notice", "notification", "error"]);

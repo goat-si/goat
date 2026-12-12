@@ -32,3 +32,14 @@ it("follows a remote bot through its machine-keyed panel id", () => {
   useRightPanelStore.getState().openFile(rightPanelThreadRef(keyed), "/srv/notes.md");
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
+
+it("calls back when a chat artifact chip opens an artifact in the bot thread's panel (owner 2026-12-12)", () => {
+  const onOpen = vi.fn();
+  const keyed = threadKey("t-bot", { nodeId: "node-b" });
+  stops.push(subscribeBotPanelFileOpens(keyed, onOpen));
+  const tab = { artifactId: "art-1", machine: { nodeId: "node-b", name: "Studio" }, title: "Report", version: 2 };
+  useRightPanelStore.getState().openArtifact(rightPanelThreadRef("t-bot"), tab);
+  expect(onOpen).not.toHaveBeenCalled();
+  useRightPanelStore.getState().openArtifact(rightPanelThreadRef(keyed), tab);
+  expect(onOpen).toHaveBeenCalledTimes(1);
+});

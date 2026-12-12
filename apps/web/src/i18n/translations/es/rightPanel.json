@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "Cambia las acciones del proyecto de {machine} en GOAT 2 en esa máquina.",
   "rightPanel.remoteScriptsHostOutdated": "Actualiza GOAT 2 en el host conectado para ver los scripts del proyecto de {machine}.",
   "rightPanel.rename": "Renombrar",
+  "rightPanel.resize": "Cambiar el tamaño del panel",
   "rightPanel.scrollLeft": "Desplazar pestañas a la izquierda",
   "rightPanel.scrollRight": "Desplazar pestañas a la derecha",
   "rightPanel.scrollTabs": "Desplazar pestañas del panel",

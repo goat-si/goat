@@ -54,6 +54,7 @@ export interface FakeArtifactSeed {
 export const DEMO_ARTIFACT_IDS = {
   flicker: "art_" + "0f1c".repeat(8),
   studio: "art_" + "5d10".repeat(8),
+  studyGuide: "art_" + "9e7a".repeat(8),
 } as const;
 
 export class FakeArtifacts {
@@ -323,6 +324,14 @@ export function seedDemoArtifacts(store: FakeArtifacts, nowMs: number) {
   store.seed({
     machine: { nodeId: "studio-node", name: "Mac Studio" }, artifactId: DEMO_ARTIFACT_IDS.studio, title: "Fleet load dashboard", kind: "html", projectId: "goat", createdAtMs: nowMs - 2 * hour,
     texts: [page("Fleet load dashboard", "<h1 id=t>Fleet load dashboard</h1><p>Served by Mac Studio.</p>")],
+  });
+}
+
+/** Scene "bot-file-links" (e2e/bot-panel-links.spec.ts): the study guide the Reviewer bot saved as an artifact. */
+export function seedDemoBotArtifact(store: FakeArtifacts, nowMs: number, machine: { readonly nodeId: string; readonly name: string } | null = null) {
+  store.seed({
+    machine, artifactId: DEMO_ARTIFACT_IDS.studyGuide, title: "GEHI084 study guide", kind: "markdown", projectId: "opencodex", threadId: "t-reviewer", createdAtMs: nowMs - 600_000,
+    texts: ["# GEHI084 study guide\n\n- Weeks 1-7: summarized\n- Weeks 8-14: examples to add\n"],
   });
 }
 

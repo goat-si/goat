@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "请在 {machine} 上的 GOAT 2 中修改其项目操作。",
   "rightPanel.remoteScriptsHostOutdated": "请更新所连接主机上的 GOAT 2，以显示 {machine} 的项目脚本。",
   "rightPanel.rename": "重命名",
+  "rightPanel.resize": "调整面板大小",
   "rightPanel.scrollLeft": "向左滚动标签",
   "rightPanel.scrollRight": "向右滚动标签",
   "rightPanel.scrollTabs": "滚动面板标签",

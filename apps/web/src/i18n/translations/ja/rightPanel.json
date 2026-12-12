@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "{machine} のプロジェクトのアクションは、そのマシンの GOAT 2 で変更してください。",
   "rightPanel.remoteScriptsHostOutdated": "{machine} のプロジェクトスクリプトを表示するには、接続中のホストの GOAT 2 を更新してください。",
   "rightPanel.rename": "名前を変更",
+  "rightPanel.resize": "パネルのサイズを変更",
   "rightPanel.scrollLeft": "タブを左にスクロール",
   "rightPanel.scrollRight": "タブを右にスクロール",
   "rightPanel.scrollTabs": "パネルタブをスクロール",
