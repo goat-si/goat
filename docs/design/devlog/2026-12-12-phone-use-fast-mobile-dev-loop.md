@@ -68,3 +68,21 @@ Two independent audits, both FAIL on the first plan, all P1s fixed in the build:
 - Not taken (P2, follow-up): the resident core pointer says "read when needed or on error"; a build loop is not a
   phone error, so a trigger phrase in `PHONE_USE_SKILL_CORE` would surface section 5 sooner, at a prompt-budget cost.
   This PR keeps the core byte-identical as the brief requires.
+
+## Check (C)
+
+Grok 4.7 post-build review (task `thr_6f75775fae4795f7b51af37ca2a28e56`) of `2d1d7a9bd4`: PASS-WITH-NITS, no P0/P1.
+Both A-gate P1s fixed. Fixed forward before the PR: P2 `npx expo-updates fingerprint:generate` needs `--platform ios`
+or `--platform android` (it rejects a missing value and `ios|android`); P3 Tier 4 names the `simctl install` path and
+the prebuild line names `--clean` for an `ios/` prebuilt for another variant.
+
+## Done (D)
+
+Verification on the PR head (see the PR for the SHA): `cargo fmt --all --check` ok; `cargo test -p goat2-host-skills`
+58 passed; `cargo test -p goat2-host-mcp-catalog` 14 passed; `cargo test -p goat2-host-mcp device` 1 passed and
+`registry` 19 passed; `cargo clippy -p goat2-host-skills -p goat2-host-mcp-catalog --all-targets --no-deps -- -D
+warnings` clean; `pnpm check:ratchets` exit 0 (prompt-budget 15029 / 15129, no input file of it changed;
+mcp-catalog-codegen in sync); `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+
+NOT RUN: the Tier 1, 3 and 4 `xcodebuild` lines, Expo, Gradle, Roborazzi and Flutter commands themselves (guide text
+only; checked against the repo scripts and the tools' documentation).

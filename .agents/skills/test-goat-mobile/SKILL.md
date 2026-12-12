@@ -37,7 +37,7 @@ recipes and the rebuild circuit breaker are in the built-in phone-use skill (`re
 
    ```sh
    cd apps/mobile
-   APP_VARIANT=development EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform ios   # only when ios/ is missing or native config changed
+   APP_VARIANT=development EXPO_NO_GIT_STATUS=1 npx expo prebuild --platform ios   # only when native config changed or ios/GOAT2Dev.xcworkspace is missing; add --clean when ios/ was prebuilt for another variant
    APP_VARIANT=development xcodebuild -workspace ios/GOAT2Dev.xcworkspace -scheme GOAT2Dev -configuration Debug \
      -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' -derivedDataPath ~/.cache/goat2/derived/<lane> build
    ```
@@ -72,7 +72,9 @@ recipes and the rebuild circuit breaker are in the built-in phone-use skill (`re
    ```
 
    Do not use `node scripts/mobile-testflight.ts --simulator` here: it builds only the production or preview variant
-   on the release Pen channel. Install that app on `GOAT Dev iPhone`, then follow the procedure below.
+   on the release Pen channel. Install the app on `GOAT Dev iPhone`
+   (`xcrun simctl install <udid> ~/.cache/goat2/derived/<lane>/Build/Products/Release-iphonesimulator/GOAT2Dev.app`),
+   then follow the procedure below.
 
 ## Procedure
 
