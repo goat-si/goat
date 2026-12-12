@@ -72,8 +72,6 @@ const info = ipcRenderer.sendSync("goat2:host-info") as {
   token: string | null;
   status?: unknown;
   build: Goat2Build | null;
-  /** Only in bench mode (main.ts): install installBenchProbe. */
-  bench?: boolean;
 };
 type DesktopNotificationShow = { id: string; title: string; body?: string; silent?: boolean; requireInteraction?: boolean; threadId: string; ask?: boolean };
 
@@ -782,116 +780,7 @@ if (hostTrusted) {
     }
   });
 }
-
-// Part 14 P14-0 bench mode (bench/desktopBench.ts): installed only when main answered goat2:host-info with bench: true,
-// which main does only in bench mode and only to a trusted top frame. Without it this page gets no listener, observer
-// or channel from here. Every timing is a duration on this renderer's own clock (event.timeStamp and performance.now()
-// share it), sent to main as data; main never subtracts receipt times:
-//   C8  a composer keydown, from this window capture listener (installed before any page script) to the window bubble
-//       listener below, so the composer's own handlers run in between; a keydown that never bubbles back
-//       (stopPropagation) is counted as missed;
-//   A8  a composer keydown, from its timeStamp to the first task after the next animation frame;
-//   A3  the Enter keydown that sends, to a new user row in the timeline (thread-created);
-//   A4  the same keydown, to the first assistant row with text that was not on screen before (first-word).
-if (hostTrusted && info.bench === true) installBenchProbe();
-
-function installBenchProbe(): void {
-  const COMPOSER = '[data-testid="composer-editor"]';
-  const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
-  const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
-  const MAX_TIMINGS = 10_000;
-  const report = (payload: Record<string, unknown>): void => ipcRenderer.send("goat2:bench-renderer", payload);
-  const handlerMs: number[] = [];
-  const frameMs: number[] = [];
-  const pending = new Map<Event, number>();
-  let missed = 0;
-  let usableSent = false;
-  let sent: { readonly at: number; readonly path: string; readonly userRows: number; readonly answers: ReadonlySet<Element> } | null = null;
-  let createdSent = false;
-  let wordSent = false;
-  const inComposer = (target: EventTarget | null): boolean => target instanceof Element && target.closest(COMPOSER) !== null;
-  const check = (): void => {
-    if (!usableSent) {
-      const composer = document.querySelector(COMPOSER);
-      if (composer !== null && composer.getAttribute("aria-disabled") !== "true" && hostEndpoint.status === "ready") {
-        usableSent = true;
-        report({ kind: "usable" });
-      }
-    }
-    if (sent === null) return;
-    const sinceSendMs = performance.now() - sent.at;
-    if (!createdSent) {
-      const rows = document.querySelectorAll(USER_ROW).length;
-      if (rows > sent.userRows || (rows > 0 && location.pathname !== sent.path)) {
-        createdSent = true;
-        report({ kind: "thread-created", sinceSendMs });
-      }
-    }
-    if (!wordSent) {
-      for (const row of document.querySelectorAll(ANSWER_ROW)) {
-        if (!sent.answers.has(row) && (row.textContent ?? "").trim() !== "") {
-          wordSent = true;
-          report({ kind: "first-word", sinceSendMs });
-          break;
-        }
-      }
-    }
-  };
-  const observer = new MutationObserver(check);
-  observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-disabled"] });
-  hostEndpointListeners.add(() => check());
-  window.addEventListener("keydown", (event) => {
-    if (!inComposer(event.target)) return;
-    pending.set(event, performance.now());
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      sent = {
-        at: event.timeStamp,
-        path: location.pathname,
-        userRows: document.querySelectorAll(USER_ROW).length,
-        answers: new Set(document.querySelectorAll(ANSWER_ROW)),
-      };
-      createdSent = false;
-      wordSent = false;
-    }
-    const at = event.timeStamp;
-    requestAnimationFrame(() => setTimeout(() => {
-      if (frameMs.length < MAX_TIMINGS) frameMs.push(performance.now() - at);
-    }, 0));
-  }, true);
-  window.addEventListener("keydown", (event) => {
-    const start = pending.get(event);
-    if (start === undefined) return;
-    pending.delete(event);
-    if (handlerMs.length < MAX_TIMINGS) handlerMs.push(performance.now() - start);
-  });
-  ipcRenderer.on("goat2:bench-command", (_event: unknown, command: unknown) => {
-    const op = typeof command === "object" && command !== null ? (command as { op?: unknown }).op : undefined;
-    if (op === "focus-composer") {
-      const composer = document.querySelector<HTMLElement>(COMPOSER);
-      if (composer === null || composer.getAttribute("aria-disabled") === "true") {
-        report({ kind: "focused", ok: false, reason: composer === null ? "no composer on screen" : "the composer is disabled" });
-        return;
-      }
-      composer.focus();
-      const ok = composer.contains(document.activeElement);
-      report({ kind: "focused", ok, reason: ok ? "" : "focus did not land in the composer" });
-    } else if (op === "flush-keys") {
-      // After the next frame, so the last keystroke's frame time has landed.
-      requestAnimationFrame(() => setTimeout(() => {
-        missed += pending.size;
-        pending.clear();
-        report({ kind: "key-timings", handlerMs: handlerMs.splice(0), frameMs: frameMs.splice(0), missed });
-      }, 0));
-    } else if (op === "sample-memory") {
-      process.getProcessMemoryInfo().then(
-        (memory) => report({ kind: "memory", privateKb: memory.private }),
-        (error: unknown) => report({ kind: "probe-error", reason: "getProcessMemoryInfo failed: " + String(error) }),
-      );
-    }
-  });
-  check();
-}
-
+if (hostTrusted && (info as { bench?: unknown }).bench === true) (require("./bench/benchProbe.ts") as typeof import("./bench/benchProbe.ts")).installPreloadBenchProbe(ipcRenderer, () => hostEndpoint.status, hostEndpointListeners); // Part 14 bench mode only
 const trustedDesktopApi = Object.freeze({
   noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {

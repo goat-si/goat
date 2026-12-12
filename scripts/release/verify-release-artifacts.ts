@@ -102,14 +102,9 @@ async function verifyAppBundle(
     if (issues.length === 0) ctx.checks.push(`${label}: Info.plist metadata and bundle ID`);
     else for (const issue of issues) ctx.problems.push(`${label}: Info.plist: ${issue}`);
   }
-  // The Linux/Windows fuse policy, read from every slice of the shipped .app's Electron Framework; a signed release
-  // also needs codesign to verify that framework under the team, so the 7/7 readout is of the signed bytes
-  // (audit-electron-fuses.ts).
-  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts");
-  await checkMacDesktopFuses({
-    appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks,
-    signing: { requireSigned: ctx.requireSigning, team: ctx.team, runner: ctx.runner },
-  });
+  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // fuses 7/7 in every framework slice; signed: codesign-verified bytes
+  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks,
+    signing: { requireSigned: ctx.requireSigning, team: ctx.team, runner: ctx.runner } });
 
   const entRes = await readXmlDict(ctx.runner, "codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   if (!entRes.ok) {
@@ -529,19 +524,10 @@ export async function verifyPlatformArtifacts(
         bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
           stagedAppDir, channel: options.channel, arch, problems, checks,
         });
-        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
+        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity; reported signed: read post-sign
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
-        // When a signing step reported the desktop exe signed (and the installer rebuilt around it), the fuse readout
-        // must come from that exe with a valid signature: post-sign. Enforced signing of a leg whose exe was not signed
-        // fails after the evidence uploads (goat2-windows-release.yml, audit-electron-fuses.ts --signing-from-env).
-        await checkDesktopFuses({
-          platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks,
-          signing: {
-            requireSigned: authenticodeScopes.includes("desktop-exe"),
-            ...(options.authenticode !== undefined ? { trust: options.authenticode.trust } : {}),
-            runner,
-          },
-        });
+        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks,
+          signing: { requireSigned: authenticodeScopes.includes("desktop-exe"), ...(options.authenticode !== undefined ? { trust: options.authenticode.trust } : {}), runner } });
         await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
         const installedLabel = `${desktopName} installed`;
         await checkAuthenticodeScope({ expected: options.authenticode, scope: "desktop-exe", label: installedLabel, files: [join(stagedAppDir, exeName)], runner, problems, checks });
