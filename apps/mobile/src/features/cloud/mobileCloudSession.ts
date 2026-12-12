@@ -3,7 +3,7 @@
  *
  * Security invariants enforced here:
  * - Sensitive material (`noiseKey`, `roomKey`, `entitlement`) is persisted ONLY in iOS Keychain /
- *   Android Keystore via `expo-secure-store`, split into <= 2048-byte items.
+ *   Android Keystore via `nativeSecretStore` (expo-secure-store), split into <= 2048-byte items.
  * - Zero raw tokens, assertions, or keys are ever logged or exposed on UI snapshot fields.
  * - Sign-out IMMEDIATELY stops the E2EE Account Room, wipes all Keychain/Keystore entries, and
  *   drops in-memory credentials (T4).
@@ -17,6 +17,7 @@ import type {
   AccountPhoneAdmitResult,
   NodePresence,
 } from "@goat/mobile-pen-native";
+import { loadPenNative } from "../../native/lazyNativeModules";
 import type { MobileAccountMeshMember, MobileOAuthProvider } from "./mobileOAuth";
 import { sanitizeMobileAuthError } from "./mobileOAuth";
 
@@ -31,10 +32,12 @@ export interface SecureKeyValueStore {
   deleteItemAsync(key: string): Promise<void>;
 }
 
+// Loaded on first use, like the GoatPen module, so importing the session loads no keychain module.
+const secretStore = async () => (await import("../../persistence/namespaced-secure-store")).nativeSecretStore;
 const defaultSecureStore: SecureKeyValueStore = {
-  getItemAsync: async (k) => (await import("expo-secure-store")).getItemAsync(k),
-  setItemAsync: async (k, v) => (await import("expo-secure-store")).setItemAsync(k, v),
-  deleteItemAsync: async (k) => (await import("expo-secure-store")).deleteItemAsync(k),
+  getItemAsync: async (k) => (await secretStore()).getItemAsync(k),
+  setItemAsync: async (k, v) => (await secretStore()).setItemAsync(k, v),
+  deleteItemAsync: async (k) => (await secretStore()).deleteItemAsync(k),
 };
 
 export interface MobileCloudMachineEntry {
@@ -203,7 +206,7 @@ export function createMobileCloudSessionController(deps?: {
   const pruneAccountMachines = deps?.pruneAccountMachines;
   const loadBridge =
     deps?.loadPenBridge ??
-    (async () => (await import("@goat/mobile-pen-native")) as unknown as MobileAccountRoomBridge);
+    (async () => (await loadPenNative()) as unknown as MobileAccountRoomBridge);
 
   let snapshot: MobileCloudSessionSnapshot = {
     status: "signed_out",

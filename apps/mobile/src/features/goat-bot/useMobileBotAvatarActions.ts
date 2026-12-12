@@ -5,6 +5,7 @@ import type { MediaGenerateImageArgs } from "@goat2/client";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { sanitizeBotAvatarPath } from "@goat2/bot-face/shapes";
 import { environmentPresentations } from "../../state/presentation";
+import { loadImagePicker } from "../../native/lazyNativeModules";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
 import { fetchPenAssetToCache, PEN_HTTP_HOST } from "../../connection/penHttpTunnel";
 import {
@@ -77,11 +78,6 @@ function decodeBase64Bytes(base64: string): Uint8Array {
     if (outIdx < outLen) bytes[outIdx++] = bits & 0xff;
   }
   return bytes;
-}
-
-/** Loads `expo-image-picker` outside the hook body so React Compiler compiles `useMobileBotAvatarActions` cleanly. */
-async function loadImagePicker() {
-  return await import("expo-image-picker");
 }
 
 async function pickAndUploadAvatarPhoto(

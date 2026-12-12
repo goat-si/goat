@@ -40,6 +40,7 @@ import {
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { uuidv4 } from "./uuid";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 export type UploadedMobileAttachment =
   | UploadChatImageAttachment
@@ -218,7 +219,7 @@ async function composerImageAttachmentDataUrl(
   }
   const release = retainComposerAttachmentFileForPreview(attachment);
   try {
-    const { File, Paths } = await import("expo-file-system");
+    const { File, Paths } = await loadFileSystem();
     const uri =
       resolveOwnedComposerAttachmentFileUri(attachment.fileUri, Paths.document.uri) ??
       attachment.fileUri;
@@ -236,7 +237,7 @@ async function uploadFileBytes(
   signal: AbortSignal,
   onProgress?: (progress: number) => void,
 ): Promise<void> {
-  const { File, Paths, UploadType } = await import("expo-file-system");
+  const { File, Paths, UploadType } = await loadFileSystem();
   if (signal.aborted) throw new Error("Upload cancelled.");
   if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
     throw new Error("This connection cannot upload attachments.");

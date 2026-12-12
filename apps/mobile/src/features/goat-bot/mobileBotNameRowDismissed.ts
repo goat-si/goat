@@ -4,7 +4,7 @@ import {
   type BotNameRowDismissals,
 } from "@goat2/client-runtime/goatBot";
 import type { EnvironmentId } from "@goat2/contracts";
-import * as SecureStore from "expo-secure-store";
+import { nativeSecretStore } from "../../persistence/namespaced-secure-store";
 import { useSyncExternalStore } from "react";
 
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
@@ -29,7 +29,7 @@ function load() {
     let stored: ReadonlyArray<string> = [];
     try {
       await whenProtectedDataAvailable();
-      const raw = await SecureStore.getItemAsync(storageKey);
+      const raw = await nativeSecretStore.getItemAsync(storageKey);
       const value: unknown = raw === null ? [] : JSON.parse(raw);
       if (Array.isArray(value))
         stored = value.filter((key): key is string => typeof key === "string");
@@ -50,7 +50,7 @@ function persist() {
       unwritten = false;
       try {
         await whenProtectedDataAvailable();
-        await SecureStore.setItemAsync(storageKey, JSON.stringify(dismissed ?? []));
+        await nativeSecretStore.setItemAsync(storageKey, JSON.stringify(dismissed ?? []));
       } catch {
         // Hidden for this session; stated in the PR as a limit.
       }

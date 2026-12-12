@@ -1,11 +1,11 @@
 import Constants from "expo-constants";
 import * as Crypto from "expo-crypto";
 import * as Notifications from "expo-notifications";
-import * as SecureStore from "expo-secure-store";
 import { AppState, Platform } from "react-native";
 
+import { loadPenNative } from "../../native/lazyNativeModules";
 import { loadOrCreateAgentAwarenessDeviceId } from "../../persistence/imperative";
-import { secureStore } from "../../persistence/namespaced-secure-store";
+import { nativeSecretStore, secureStore } from "../../persistence/namespaced-secure-store";
 import { createPenPushRegistrar, type NativePushToken, type PenPushNative, type PenPushRegistrar } from "./penPushRegistration";
 import { configPenPushTarget, parsePenPushEntitlement, parsePenPushTarget } from "./penPushTarget";
 import { pushChannelsReadyWithin } from "./pushChannelsReady";
@@ -20,7 +20,7 @@ const CHANNELS_WAIT_MS = 30_000;
 
 async function loadNative(): Promise<PenPushNative | null> {
   try {
-    const native = await import("@goat/mobile-pen-native");
+    const native = await loadPenNative();
     return typeof native.registerPushDevice === "function" && typeof native.unregisterPushDevice === "function"
       ? native
       : null;
@@ -67,7 +67,7 @@ let registrar: PenPushRegistrar | null = null;
 function penPushRegistrar(): PenPushRegistrar {
   return (registrar ??= createPenPushRegistrar({
     loadNative,
-    loadNoiseKey: (phoneKeyRef) => SecureStore.getItemAsync(phoneKeyRef),
+    loadNoiseKey: (phoneKeyRef) => nativeSecretStore.getItemAsync(phoneKeyRef),
     readPushToken,
     deviceId: loadOrCreateAgentAwarenessDeviceId,
     environment: () =>

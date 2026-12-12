@@ -4,6 +4,7 @@ import type { FileBackedComposerAttachment } from "./composerImages";
 import { resolveOwnedComposerAttachmentFileUri } from "./composerAttachmentFiles";
 import { shareLocalAttachment, type AttachmentPreviewFile } from "./attachmentDownload";
 import { retainComposerAttachmentFileForPreview } from "./composerAttachmentPreviewRetention";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 export async function loadLocalAttachmentPreview(
   attachment: FileBackedComposerAttachment,
@@ -12,7 +13,7 @@ export async function loadLocalAttachmentPreview(
   if (signal.aborted) return null;
   const release = retainComposerAttachmentFileForPreview(attachment);
   try {
-    const { File, Paths } = await import("expo-file-system");
+    const { File, Paths } = await loadFileSystem();
     if (signal.aborted) {
       release();
       return null;

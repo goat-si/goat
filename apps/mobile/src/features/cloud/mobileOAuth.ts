@@ -11,6 +11,7 @@
  */
 import type * as WebBrowser from "expo-web-browser";
 import { APP_SCHEMES, MOBILE_APP_IDENTITY, PRODUCTION_SCHEME } from "@goat2/client/mobile-app-identity";
+import { loadCrypto, loadPenNative, loadWebBrowser } from "../../native/lazyNativeModules";
 
 export const DEFAULT_MOBILE_LOGIN_URL = "https://auth.trygoat.ai";
 export const ALLOWED_MOBILE_OAUTH_SCHEMES: ReadonlyArray<string> = APP_SCHEMES;
@@ -213,7 +214,7 @@ export async function createMobilePkceSession(deps?: {
   let rand = deps?.getRandomBytes;
   let sha256 = deps?.sha256Hex;
   if (!rand || !sha256) {
-    const Crypto = await import("expo-crypto");
+    const Crypto = await loadCrypto();
     rand ??= Crypto.getRandomBytes;
     sha256 ??= (input: string) =>
       Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, input, {
@@ -378,7 +379,7 @@ export async function openSystemAuthBrowser(
   if (parsedAuth.protocol !== "https:" && !(parsedAuth.protocol === "http:" && isLoopback)) {
     throw new Error("Authentication URL must use HTTPS.");
   }
-  const open = openFn ?? (await import("expo-web-browser")).openAuthSessionAsync;
+  const open = openFn ?? (await loadWebBrowser()).openAuthSessionAsync;
   return open(authUrl, redirectUri, {
     preferEphemeralSession: false,
     showInRecents: false,
@@ -412,7 +413,7 @@ export async function startSignedMobileDeviceLogin(params: {
 }): Promise<MobileDeviceLoginStart> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
   const startFn =
-    params.nativeStart ?? (await import("@goat/mobile-pen-native")).startMobileDeviceLoginNative;
+    params.nativeStart ?? (await loadPenNative()).startMobileDeviceLoginNative;
   const started = await startFn({
     noiseKey: params.noiseKey,
     loginUrl: base,
@@ -463,7 +464,7 @@ export async function pollSignedMobileDeviceTokenOnce(params: {
 }): Promise<MobileDeviceTokenPollOutcome> {
   const base = sanitizeLoginBaseUrl(params.loginUrl);
   const pollFn =
-    params.nativePoll ?? (await import("@goat/mobile-pen-native")).pollMobileDeviceTokenNative;
+    params.nativePoll ?? (await loadPenNative()).pollMobileDeviceTokenNative;
   const res = await pollFn({
     noiseKey: params.noiseKey,
     loginUrl: base,

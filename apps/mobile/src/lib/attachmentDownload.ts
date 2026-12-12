@@ -11,6 +11,7 @@ import {
 } from "../connection/penHttpTunnel";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
+import { loadClipboard, loadExpo, loadFileSystem, loadHaptics, loadSharing } from "../native/lazyNativeModules";
 
 const ATTACHMENT_DOWNLOAD_DIRECTORY = LEGACY_ATTACHMENT_DOWNLOAD_DIRECTORY;
 const DOWNLOAD_RETENTION_MS = 24 * 60 * 60_000;
@@ -70,7 +71,7 @@ export interface AttachmentPreviewFile {
 
 async function availableSharing(signal: AbortSignal) {
   if (signal.aborted) return null;
-  const Sharing = await import("expo-sharing");
+  const Sharing = await loadSharing();
   const canShare = await Sharing.isAvailableAsync();
   if (signal.aborted) return null;
   if (!canShare) {
@@ -80,7 +81,7 @@ async function availableSharing(signal: AbortSignal) {
 }
 
 async function createCachedAttachmentFile(attachment: AttachmentFileMetadata) {
-  const { Directory, File, Paths } = await import("expo-file-system");
+  const { Directory, File, Paths } = await loadFileSystem();
   const cache = new Directory(Paths.cache, ATTACHMENT_DOWNLOAD_DIRECTORY);
   cache.create({ idempotent: true, intermediates: true });
   const now = Date.now();
@@ -203,7 +204,7 @@ async function downloadRemoteAttachmentToFile(input: {
     }
     return;
   }
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   await File.downloadFileAsync(input.url, input.destination, { signal: input.signal });
 }
 
@@ -213,8 +214,8 @@ export async function openAttachmentInViewer(input: {
   readonly signal: AbortSignal;
   readonly environmentId?: EnvironmentId;
 }): Promise<void> {
-  const { File } = await import("expo-file-system");
-  const { requireNativeModule } = await import("expo");
+  const { File } = await loadFileSystem();
+  const { requireNativeModule } = await loadExpo();
   if (input.signal.aborted) return;
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
@@ -305,7 +306,7 @@ export async function shareLocalAttachment(input: {
   readonly sourceIdentifier?: string;
 }): Promise<void> {
   if ((await availableSharing(input.signal)) === null) return;
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
     if (input.signal.aborted) return;
@@ -371,7 +372,7 @@ export async function copyImageAttachmentToClipboard(input: {
   if (dataMatch && dataMatch[1]) {
     base64 = dataMatch[1];
   } else {
-    const { File } = await import("expo-file-system");
+    const { File } = await loadFileSystem();
     const cached = await createCachedAttachmentFile(input.attachment);
     try {
       if (input.signal.aborted) return;
@@ -392,9 +393,9 @@ export async function copyImageAttachmentToClipboard(input: {
     }
   }
   if (input.signal.aborted) return;
-  const Clipboard = await import("expo-clipboard");
+  const Clipboard = await loadClipboard();
   await Clipboard.setImageAsync(base64);
-  void import("expo-haptics")
+  void loadHaptics()
     .then((Haptics) => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light))
     .catch(() => undefined);
 }

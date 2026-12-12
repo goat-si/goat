@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import type { File } from "expo-file-system";
 
 import { decodeIncomingShareDraft, type IncomingShareDraft } from "./incoming-share-model";
+import { loadFileSystem } from "../../native/lazyNativeModules";
 
 const INCOMING_SHARE_DIRECTORY = "incoming-shares";
 
@@ -23,14 +24,14 @@ function fileName(shareId: string): string {
 }
 
 async function getDirectory() {
-  const { Directory, Paths } = await import("expo-file-system");
+  const { Directory, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, INCOMING_SHARE_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   return directory;
 }
 
 async function getFile(shareId: string, suffix = "") {
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   return new File(await getDirectory(), `${fileName(shareId)}${suffix}`);
 }
 
@@ -38,7 +39,7 @@ async function readSavedDraft(file: File) {
   try {
     return { file, draft: decodeIncomingShareDraft(JSON.parse(await file.text()) as unknown) };
   } catch (cause) {
-    const { File } = await import("expo-file-system");
+    const { File } = await loadFileSystem();
     const backup = new File(file.parentDirectory, `${file.name}.bak`);
     if (!backup.exists) throw cause;
     return {
@@ -52,7 +53,7 @@ export async function loadIncomingShareDrafts(options?: {
   readonly strict?: boolean;
 }): Promise<ReadonlyArray<IncomingShareDraft>> {
   try {
-    const { File } = await import("expo-file-system");
+    const { File } = await loadFileSystem();
     const drafts: IncomingShareDraft[] = [];
     for (const entry of (await getDirectory()).list()) {
       if (!(entry instanceof File)) continue;

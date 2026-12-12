@@ -1,5 +1,5 @@
 import { addDismissedFailover, parseDismissedFailovers } from "@goat2/client/pool-brain";
-import * as SecureStore from "expo-secure-store";
+import { nativeSecretStore } from "../../../persistence/namespaced-secure-store";
 import { useSyncExternalStore } from "react";
 import { whenProtectedDataAvailable } from "../../../lib/protectedData";
 
@@ -13,7 +13,7 @@ const emit = () => { for (const listener of listeners) listener(); };
 function load() {
   loading ??= (async () => {
     let stored: readonly string[] = [];
-    try { await whenProtectedDataAvailable(); stored = parseDismissedFailovers(await SecureStore.getItemAsync(key)); } catch { /* Keep session dismissals when protected storage is unavailable. */ }
+    try { await whenProtectedDataAvailable(); stored = parseDismissedFailovers(await nativeSecretStore.getItemAsync(key)); } catch { /* Keep session dismissals when protected storage is unavailable. */ }
     for (const id of ids ?? []) stored = addDismissedFailover(stored, id);
     ids = stored;
     emit();
@@ -30,7 +30,7 @@ export function dismissPoolFailover(id: string) {
   void (async () => {
     while (dirty) {
       dirty = false;
-      try { await whenProtectedDataAvailable(); await SecureStore.setItemAsync(key, JSON.stringify(ids)); } catch { /* Dismissal remains for this session. */ }
+      try { await whenProtectedDataAvailable(); await nativeSecretStore.setItemAsync(key, JSON.stringify(ids)); } catch { /* Dismissal remains for this session. */ }
     }
     writing = false;
   })();
