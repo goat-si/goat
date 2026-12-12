@@ -196,5 +196,18 @@ WARNING: Target was revoked as COMPROMISED. Mandatory key & credential rotation 
             }
             Some(msg.to_owned())
         }
+        ConnectCommand::JoinQr => {
+            let state = value.get("state")?.as_str()?;
+            if state != "pending_approval" {
+                return Some(format!(
+                    "This machine is not waiting for approval to join a mesh (state: {state})."
+                ));
+            }
+            if value.get("shownOnTerminal").and_then(Value::as_bool) == Some(true) {
+                Some("Waiting for approval. When the QR above expires, run goat2 connect join-qr again for a new one.".to_owned())
+            } else {
+                Some("This machine waits for approval. Run goat2 connect join-qr in a terminal to see the approval QR and its code; they are never written to a pipe, a log or --json output.".to_owned())
+            }
+        }
     }
 }

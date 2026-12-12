@@ -9,6 +9,7 @@
 
 pub mod cli;
 pub mod connect;
+pub(crate) mod qr;
 
 // Path aliases for the moved bodies: `crate::config::...`, `crate::scheduled_tasks::...` and the rest
 // name what goat2-host re-exports at those paths.

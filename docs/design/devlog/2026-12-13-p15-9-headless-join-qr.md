@@ -31,9 +31,9 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
 |---|---|
 | Encoder | `src/qr.rs`: a port of Project Nayuki's QR Code generator (MIT, notice kept), the library the web vendors: byte mode, levels L/M/Q/H with the same boost, versions 1-40, the same mask choice. Pure, no dependency. |
 | Terminal | `QrCode::to_terminal`: two module rows per line with half blocks, black on white through 256-color escapes (the same on dark and light themes), 4-module quiet zone. |
-| Approval | `connect/join_qr.rs` `approval(meshJoin, now)`: only `pending_approval`, every field valid by `buildMeshJoinQrUri`'s rules (22-char challenge, 43-char key hash, safe ids, 12-64-char request id, account id present), the approver fallback of the window, a QR that has not expired and lives at most 120 s, and a six-digit code; URI keys in the window's order. Anything else: no QR. |
-| Command | `goat2 connect join-qr`: `account.status`; not waiting for approval -> the state only, exit 0, no refresh; QR missing, expired or <= 25 s left -> one `account.join.qr.refresh` (mutation timeout), merged over `meshJoin`; still no valid QR -> error `join_qr_unavailable`. |
-| Disclosure | The QR and the code are written to stderr only when a person is at the terminal (the `ssh add` rule). The outcome on stdout (human or `--json`) is `{state, expiresAt, shownOnTerminal}`: never the code or the challenge. Nothing is logged. An automation that drives a pseudo-terminal counts as a terminal; the code lives at most 120 s and one wrong entry burns it. |
+| Approval | `connect/join_qr.rs` `approval(meshJoin, now)`: only `pending_approval`, every field read as the host's `clean_str` hands it to the window and valid by `buildMeshJoinQrUri`'s rules (22-char challenge, 43-char key hash, safe ids, 12-64-char request id, account id present), the window's approver choice (`qrApproverNodeId ?? approverNodeId` if safe, else `queuedBy` if safe, else the mesh id), a QR that has not expired and lives at most 120 s (also with less than 60 s left, as the window keeps it), and a six-digit code; URI keys in the window's order. Anything else: no QR. |
+| Command | `goat2 connect join-qr`: `account.status`; not waiting for approval -> the state only, exit 0, no refresh. Without a person at the terminal -> the state only, nothing refreshed or shown. QR missing, expired or <= 25 s left -> one `account.join.qr.refresh` (mutation timeout); Pen rotates the challenge, request id, expiry and code together, so the new QR is read from that reply alone, never completed from the old status; still no valid QR -> `join_qr_unavailable`. |
+| Disclosure | The QR and the code are written to stderr only when a person is at the terminal (the `ssh add` rule: not `--json`, stdin and stderr terminals). The outcome on stdout (human or `--json`) is `{state, expiresAt?, shownOnTerminal}`: never the code or the challenge. Every failure is a fixed message chosen from the error kind (rate limit recognised by `qr_rate_limited`); Pen's text is never passed on. Nothing is logged. A terminal is not a private screen: a pseudo-terminal, a shared screen or a session log can keep the code beyond its 120 s, and the terminal text says so. |
 | Help | `goat2` usage lists `connect join-qr`; the human output says to run it again for a new QR, or to run it in a terminal. |
 
 ## Acceptance criteria and proving commands
@@ -56,6 +56,13 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
   QR needs a refresh (a Pen mutation) and must never reach JSON.
 - 2026-12-13 (lane): port the encoder rather than add a crate: the web already vendors the same MIT library, so both sides
   draw the same symbol and the golden test can compare module by module.
+- 2026-12-13 (A-Gate R1 on `53abe56aad5`, gpt-6.1-terra xhigh, BLOCK 2 P1 / 4 P2), all taken into the plan above:
+  P1 Pen error text could carry the code or challenge (`map_pen_error` passes it on) -> fixed messages per error kind;
+  P1 merging a partial refresh over the old status could pair an old challenge with a new code (Pen rotates them together,
+  one wrong code burns the challenge) -> the refresh is read whole; P2 a call without a terminal could rotate a QR it cannot
+  show -> no refresh without a terminal; P2 the pseudo-terminal residual -> stated and shown on the terminal; P2 parity ->
+  golden URI cases for 26-120 s left, 121 s, expired, the approver choices and a display-only request id, each checked
+  against the phone's `classifyApproveQrPayload`; P2 timeout -> `account.join.qr.refresh` takes the mutation timeout.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -63,7 +70,24 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
 | `goat2_p15-9-join-qr` | P15-9 lane | unit 3 | baseline `efc938e8249` (2026-12-13) |
 
 ## Verification Proofs
-NOT RUN: everything (plan only).
+RED on this branch, each with one protection put back to the spike's behaviour:
+- Pen error text passed on (`map_pen_error`): `failures_are_fixed_messages_that_never_echo_pen` FAILED
+  "123456 in pen_not_running code 123456 for challenge ...".
+- Refresh merged over the old status: `a_refresh_is_taken_whole_or_not_at_all` FAILED "an old challenge with a new code:
+  Applied ... shownOnTerminal: true".
+
+GREEN (fresh, this branch):
+- `cargo test -p goat2-host-cli`: 106 passed (12 new: 3 `qr::tests`, 9 `connect::join_qr::tests`).
+- `cargo clippy -p goat2-host-cli --all-targets -- -D warnings`: exit 0. `cargo fmt --all --check`: clean.
+- `node scripts/check-discipline.ts origin/goat2`: 0 findings. `pnpm check:ratchets`: no failure.
+  `node scripts/check-surface-parity.ts`: 0 findings.
+- AC5, independent decoder: the Rust encoder's symbols for the mesh URI (version 9, M) and a 1 KiB text (version 27, M),
+  drawn to a PNG, decode back to the exact text with zxing (`zxing-wasm` 3.1.8, local check).
+- The built `goat2` on a scratch data dir with no Pen: `--help` lists `connect join-qr`; `connect join-qr` and `--json` answer
+  `pen_not_running` with the fixed message (exit 1); an extra argument answers the usage error.
+
+NOT RUN: a real headless machine waiting for approval scanned by a phone (needs a second account machine and a phone);
+a screenshot of the terminal QR scanned by a phone camera.
 
 ## Open Gaps
 - `goat2 connect status` does not point to `join-qr` (its JSON is a contract; a later change can add the state).

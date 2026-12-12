@@ -16,7 +16,7 @@ const PEN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PEN_INVITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const PEN_LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -35,7 +35,8 @@ pub fn timeout_for_op(op: &str) -> Duration {
         | "account.login"
         | "account.logout"
         | "account.delete"
-        | "account.early_access.redeem" => PEN_MUTATION_TIMEOUT,
+        | "account.early_access.redeem"
+        | "account.join.qr.refresh" => PEN_MUTATION_TIMEOUT,
         "account.login.complete" => PEN_LOGIN_WAIT_TIMEOUT,
         _ => PEN_READ_TIMEOUT,
     }

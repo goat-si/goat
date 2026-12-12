@@ -162,6 +162,16 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
                 interactive.then_some(&mut terminal as _);
             domains::ssh_cmd::execute_add(&data_dir, cmd, prompt).await
         }
+        args::CliCommand::Connect(crate::connect::ConnectCommand::JoinQr) => {
+            use std::io::IsTerminal as _;
+            // The approval code goes to a person at a terminal only (the trust prompt's rule above).
+            let mut stderr = std::io::stderr();
+            let interactive =
+                !parsed.json && std::io::stdin().is_terminal() && stderr.is_terminal();
+            let terminal: Option<&mut (dyn std::io::Write + Send)> =
+                interactive.then_some(&mut stderr as _);
+            crate::connect::execute_join_qr(&data_dir, terminal).await
+        }
         _ => client::execute(&data_dir, &parsed.command).await,
     };
     output::format_outcome(&outcome, Some(&parsed.command), parsed.json)

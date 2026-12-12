@@ -34,6 +34,16 @@ pub(super) fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, P
         "leave" => parse_connect_leave(rest, json),
         "revoke" => parse_connect_revoke(rest, json),
         "redeem" => parse_connect_redeem(rest, json),
+        "join-qr" => {
+            if !rest.is_empty() {
+                return Err(ParseError::new(
+                    "invalid_arguments",
+                    "usage: goat2 connect join-qr",
+                    json,
+                ));
+            }
+            Ok(CliCommand::Connect(ConnectCommand::JoinQr))
+        }
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",
             format!("unknown option for connect: {other}"),
@@ -42,7 +52,7 @@ pub(super) fn parse_connect(args: &[String], json: bool) -> Result<CliCommand, P
         other => Err(ParseError::new(
             "invalid_arguments",
             format!(
-                "unknown connect subcommand '{other}'; expected status, invite, join, login, logout, unbind, leave, revoke, or redeem"
+                "unknown connect subcommand '{other}'; expected status, invite, join, join-qr, login, logout, unbind, leave, revoke, or redeem"
             ),
             json,
         )),

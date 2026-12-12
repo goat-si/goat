@@ -10,6 +10,7 @@
 //! `connect::<name>` path through the re-exports below.
 
 mod account;
+mod join_qr;
 mod login;
 mod logout;
 mod mesh;
@@ -85,6 +86,8 @@ pub enum ConnectCommand {
         code: String,
         login_url: Option<String>,
     },
+    /// A machine waiting for approval to join the mesh shows the approval QR and code on its terminal.
+    JoinQr,
 }
 
 impl fmt::Debug for ConnectCommand {
@@ -134,6 +137,7 @@ impl fmt::Debug for ConnectCommand {
                 .field("code", &"<redacted>")
                 .field("login_url", login_url)
                 .finish(),
+            Self::JoinQr => f.write_str("JoinQr"),
         }
     }
 }
@@ -142,6 +146,22 @@ impl fmt::Debug for ConnectCommand {
 pub async fn execute(data_dir: &Path, command: &ConnectCommand) -> CliOutcome {
     let transport = UnixPenControlTransport::new(data_dir);
     execute_with_transport(data_dir, command, &transport).await
+}
+
+/// Runs `goat2 connect join-qr` with the person's terminal: the one place the approval code is written. Without one
+/// (`--json`, a pipe, no terminal) nothing is refreshed or shown.
+pub async fn execute_join_qr(
+    data_dir: &Path,
+    terminal: Option<&mut (dyn std::io::Write + Send)>,
+) -> CliOutcome {
+    let transport = UnixPenControlTransport::new(data_dir);
+    join_qr::execute_join_qr(&transport, terminal, &now_ms).await
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Executes one `goat2 connect` subcommand against an injectable [`PenControlTransport`].
@@ -180,6 +200,8 @@ pub async fn execute_with_transport(
         ConnectCommand::Redeem { code, login_url } => {
             execute_redeem(data_dir, code, login_url.as_deref(), transport).await
         }
+        // No terminal here: the code is shown only through [execute_join_qr].
+        ConnectCommand::JoinQr => join_qr::execute_join_qr(transport, None, &now_ms).await,
     }
 }
 
