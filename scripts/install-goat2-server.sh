@@ -69,9 +69,9 @@ fetch_release_metadata() {
   curl -sSL -D "$headers" "$1" -o "$payload" && downloaded=1
  elif command -v wget >/dev/null 2>&1; then
   if wget --help 2>&1 | grep -q -- '--content-on-error'; then
-   wget --content-on-error -S "$1" -O "$payload" 2>"$headers" && downloaded=1
+   wget --content-on-error -S "$1" -O "$payload" 2>"$headers" && return 0
   else
-   wget -S "$1" -O "$payload" 2>"$headers" && downloaded=1
+   wget -S "$1" -O "$payload" 2>"$headers" && return 0
   fi
  else
   fail 'curl or wget is required'
