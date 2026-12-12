@@ -158,9 +158,12 @@ fn pen_failure(err: &PenControlError, refreshing: bool) -> CliOutcome {
     CliOutcome::error(code, message)
 }
 
-/// Whether the code may be written to this process's terminal: a person runs the command (not `--json`, stdin and
-/// stderr both terminals, the rule of `goat2 ssh add`'s trust prompt) and the shell is not a GOAT thread's (an agent's
-/// pseudo-terminal output is stored in its thread: `THREAD_CREDENTIAL_ENV_VARS`, which GOAT sets for every thread).
+/// Whether the code may be written to this process's terminal: not `--json`, stdin and stderr both terminals (the rule
+/// of `goat2 ssh add`'s trust prompt), and no GOAT thread marker (`THREAD_CREDENTIAL_ENV_VARS`). The marker check only
+/// says "a GOAT thread's marker is still set here": Codex puts `GOAT_THREAD_ID` back on its shell commands, which may run
+/// in a pseudo-terminal, while the other engines strip the markers and run their commands with piped stdin and stderr,
+/// so the terminal check refuses those. A shell with no marker is not thereby known to be a person: an agent that opens
+/// its own pseudo-terminal elsewhere (an `ssh -t` to this machine) passes, which is why the guidance names no command.
 pub(crate) fn person_at_terminal(
     json: bool,
     stdin_terminal: bool,

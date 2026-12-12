@@ -35,6 +35,9 @@ test("Machine B automatic Pen mesh join states render cleanly in Light & Dark", 
 
   for (const [scene, selector, expectedText] of [
     ["auth-gate-mesh-pending", '[data-auth-gate-mesh-join="pending_approval"]', "8D65 E213"],
+    // P15-9: Pen's shape (QR fields, no account id) draws the approval QR and its six-digit code.
+    ["auth-gate-mesh-pending-qr", "[data-mesh-join-qr-value]", ""],
+    ["auth-gate-mesh-pending-qr", "[data-mesh-join-verify-code]", "482 913"],
     ["auth-gate-mesh-waiting", '[data-auth-gate-mesh-join="waiting_for_online_member"]', "Waiting"],
     ["auth-gate-mesh-conflict", '[data-auth-gate-mesh-join="conflict_non_solo"]', "paired devices"],
   ] as const) {

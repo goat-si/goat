@@ -3489,3 +3489,27 @@ async fn install_driver_on_macos_refuses_and_writes_nothing() {
     );
     assert!(!data.join("cua-driver").exists());
 }
+
+/// P15-9: a machine that waits for approval and has no person at the terminal is told so without a line an agent could
+/// run to put the code into its own pseudo-terminal (`ssh -t ...`), and `--json` carries the state only.
+#[test]
+fn join_qr_without_a_terminal_names_no_command_to_get_the_code() {
+    use super::args::CliCommand;
+    use crate::connect::ConnectCommand;
+    let cmd = CliCommand::Connect(ConnectCommand::JoinQr);
+    let outcome = json!({"state": "pending_approval", "shownOnTerminal": false});
+    let human = format_outcome(&CliOutcome::Applied(outcome.clone()), Some(&cmd), false);
+    assert_eq!(human.exit_code, EXIT_OK);
+    assert!(
+        human.stdout.contains("your own SSH session"),
+        "{}",
+        human.stdout
+    );
+    assert!(!human.stdout.contains("ssh "), "{}", human.stdout);
+    let as_json = format_outcome(&CliOutcome::Applied(outcome.clone()), Some(&cmd), true);
+    let decoded: Value = serde_json::from_str(&as_json.stdout).unwrap();
+    assert_eq!(
+        decoded,
+        json!({"status": "ok", "state": "pending_approval", "shownOnTerminal": false})
+    );
+}

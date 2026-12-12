@@ -2,7 +2,6 @@
 // joining, pending_approval (with 90s mobile QR + independent 6-digit verification code + desktop fallback),
 // waiting_for_online_member, conflict_non_solo (fail-closed T2 protection), refused, and expired.
 import { useState, useSyncExternalStore } from "react";
-import { buildMeshJoinQrUri, MESH_JOIN_QR_DEFAULT_TTL_SEC } from "@goat2/shared/qrApproval";
 import { QRCodeSvg } from "../components/ui/qr-code.tsx";
 import { CheckIcon, CopyIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
@@ -24,6 +23,7 @@ import {
   SUCCESS_BOX,
 } from "./authGateStyles.ts";
 import type { CloudAccountMeshJoinInfo, CloudAuthProvider } from "./cloudAccountCodec.ts";
+import { buildSafeMeshJoinQrUri } from "./meshJoinQrUri.ts";
 
 export interface AccountMeshJoinPanelProps {
   readonly meshJoin: CloudAccountMeshJoinInfo;
@@ -37,8 +37,6 @@ export interface AccountMeshJoinPanelProps {
   readonly onUseLocalWhileWaiting?: (() => void) | undefined;
   readonly onCancel: () => void;
 }
-
-const SAFE_APPROVER_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 let fallbackClockNowMs = Date.now();
 const fallbackClockListeners = new Set<() => void>();
@@ -83,51 +81,6 @@ function formatQrCountdown(expiresAtMs: number, nowMs: number): string {
   const mins = Math.floor(remainingSec / 60);
   const secs = remainingSec % 60;
   return `${mins}:${String(secs).padStart(2, "0")}`;
-}
-
-function buildSafeMeshJoinQrUri(meshJoin: CloudAccountMeshJoinInfo, nowMs: number): string | null {
-  const { qrChallenge, devicePubKeyHash, targetMeshId, accountId, qrExpiresAt } = meshJoin;
-  const qrRequestId = meshJoin.qrRequestId ?? meshJoin.requestId;
-  const approverNodeId = meshJoin.qrApproverNodeId ?? meshJoin.approverNodeId;
-  if (
-    !qrChallenge ||
-    !devicePubKeyHash ||
-    !targetMeshId ||
-    !qrRequestId ||
-    !accountId ||
-    typeof qrExpiresAt !== "number" ||
-    !Number.isFinite(qrExpiresAt)
-  ) {
-    return null;
-  }
-  const expSec = Math.floor(qrExpiresAt / 1000);
-  const nowSec = Math.floor(nowMs / 1000);
-  if (expSec <= 0) return null;
-  const candidateApprover =
-    approverNodeId && SAFE_APPROVER_ID_RE.test(approverNodeId)
-      ? approverNodeId
-      : meshJoin.queuedBy && SAFE_APPROVER_ID_RE.test(meshJoin.queuedBy)
-        ? meshJoin.queuedBy
-        : targetMeshId;
-  // Keep building the immutable QR URI throughout its 90s lifetime even once <60s remain.
-  const remainingSec = expSec - nowSec;
-  const buildNowMs =
-    remainingSec > 0 && remainingSec < 60
-      ? (expSec - MESH_JOIN_QR_DEFAULT_TTL_SEC) * 1000
-      : nowMs;
-  try {
-    return buildMeshJoinQrUri({
-      joinChallenge: qrChallenge,
-      newDevicePubKeyHash: devicePubKeyHash,
-      targetMeshId,
-      approverNodeId: candidateApprover,
-      requestId: qrRequestId,
-      expSec,
-      nowMs: buildNowMs,
-    });
-  } catch {
-    return null;
-  }
 }
 
 function blockerCopyKey(blocker: string | null): WebTranslationKey {

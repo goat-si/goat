@@ -827,6 +827,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     scene === "auth-gate-device" ||
     scene === "auth-gate-waitlist" ||
     scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
     scene === "auth-gate-mesh-conflict";
   const isHostedQrFake = scene === "hosted-qr";

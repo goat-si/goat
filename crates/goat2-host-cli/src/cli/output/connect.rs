@@ -206,7 +206,7 @@ WARNING: Target was revoked as COMPROMISED. Mandatory key & credential rotation 
             if value.get("shownOnTerminal").and_then(Value::as_bool) == Some(true) {
                 Some("Waiting for approval. When the QR above expires, run goat2 connect join-qr again for a new one.".to_owned())
             } else {
-                Some("This machine waits for approval. Run goat2 connect join-qr in your own terminal (over SSH: ssh -t <host> goat2 connect join-qr) to see the approval QR and its code; they are never written to a pipe, --json output or a GOAT agent's shell.".to_owned())
+                Some("This machine waits for approval. The approval QR and its code are shown only when you run goat2 connect join-qr yourself, at a terminal in your own SSH session; never in a pipe, --json output or a GOAT agent's shell.".to_owned())
             }
         }
     }

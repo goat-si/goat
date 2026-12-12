@@ -114,6 +114,7 @@ export type AuthGateFakeScene =
   | "auth-gate-device"
   | "auth-gate-waitlist"
   | "auth-gate-mesh-pending"
+  | "auth-gate-mesh-pending-qr"
   | "auth-gate-mesh-waiting"
   | "auth-gate-mesh-conflict"
   | "fleet-unified";
@@ -289,6 +290,7 @@ export function isAuthGateFakeScene(scene: string | null | undefined): scene is 
     scene === "auth-gate-device" ||
     scene === "auth-gate-waitlist" ||
     scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
     scene === "auth-gate-mesh-conflict" ||
     scene === "fleet-unified"
@@ -377,11 +379,12 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
   }
   if (
     scene === "auth-gate-mesh-pending" ||
+    scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
     scene === "auth-gate-mesh-conflict"
   ) {
     const meshJoin: CloudAccountMeshJoinInfo =
-      scene === "auth-gate-mesh-pending"
+      scene === "auth-gate-mesh-pending" || scene === "auth-gate-mesh-pending-qr"
         ? {
             state: "pending_approval",
             meshId: null,
@@ -396,6 +399,18 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
             canRetry: false,
             requiresSignIn: false,
             registrationPending: false,
+            // P15-9: the approval QR as Pen sends it (`AccountMeshJoinStatus`): its fields and no account id.
+            ...(scene === "auth-gate-mesh-pending-qr"
+              ? {
+                  qrRequestId: "cmVxdWVzdC1maXh0dXJl",
+                  qrChallenge: "Q2hhbGxlbmdlLWZpeHR1cm",
+                  qrExpiresAt: nowMs + 90_000,
+                  qrApproverNodeId: "node_mac_studio",
+                  approverNodeId: "node_mac_studio",
+                  qrVerifyCode: "482 913",
+                  devicePubKeyHash: "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+                }
+              : {}),
           }
         : scene === "auth-gate-mesh-waiting"
           ? {

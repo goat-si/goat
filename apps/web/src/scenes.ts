@@ -59,6 +59,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "auth-gate-device":
     case "auth-gate-waitlist":
     case "auth-gate-mesh-pending":
+    case "auth-gate-mesh-pending-qr":
     case "auth-gate-mesh-waiting":
     case "auth-gate-mesh-conflict":
     case "account-join-dock":

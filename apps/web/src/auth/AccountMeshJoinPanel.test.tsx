@@ -89,6 +89,18 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
     expect(container.querySelector("[data-mesh-join-fingerprint]")?.textContent).toContain("8D65 E213");
   });
 
+  it("draws the approval QR from a pending join in Pen's own shape, which carries no account id", () => {
+    // P15-9: Pen's meshJoin (AccountMeshJoinStatus) never holds an account id; the joining account is saved only once
+    // the machine is admitted. The URI does not carry it and the phone does not check it.
+    const snap = buildFakeAccountSnapshot("auth-gate-mesh-pending-qr");
+    expect(snap.data?.meshJoin?.accountId).toBeUndefined();
+    const { container } = mountGate({ snapshotOverride: snap });
+    const qrUri = container.querySelector("[data-mesh-join-qr-value]")?.getAttribute("data-mesh-join-qr-value") ?? "";
+    const parsedQr = parseMeshJoinQrUri(qrUri, snap.nowMs);
+    expect(parsedQr.ok).toBe(true);
+    expect(container.querySelector("[data-mesh-join-verify-code]")?.textContent).toBe("482 913");
+  });
+
   it("renders waiting_for_online_member and conflict_non_solo states cleanly", () => {
     const waitingSnap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
     const { container, rerender } = mountGate({ snapshotOverride: waitingSnap });
