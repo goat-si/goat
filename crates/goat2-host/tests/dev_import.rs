@@ -383,15 +383,27 @@ async fn next_json(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
 ) -> Value {
-    let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    next_json_until(ws, tokio::time::Instant::now() + Duration::from_secs(5))
         .await
         .expect("ws frame timeout")
+}
+
+/// The next JSON frame, or None once `deadline` passes.
+async fn next_json_until(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    deadline: tokio::time::Instant,
+) -> Option<Value> {
+    let msg = tokio::time::timeout_at(deadline, ws.next())
+        .await
+        .ok()?
         .expect("ws stream open")
         .expect("ws frame ok");
     let Message::Text(text) = msg else {
         panic!("expected text frame, got {msg:?}");
     };
-    serde_json::from_str(&text).unwrap()
+    Some(serde_json::from_str(&text).unwrap())
 }
 
 async fn wait_for_type(
@@ -408,22 +420,52 @@ async fn wait_for_type(
     }
 }
 
-async fn wait_for_reply_and_status(
+/// Reads frames until the command's `command_result` has arrived and a `host_status` satisfies
+/// `settled`, in either order. The feed sends a `host_status` whenever any part of the status
+/// changes, so one computed before the command committed can come first, and the command's reply
+/// can overtake the status it caused: keeping the last `host_status` seen before the reply compared
+/// a stale snapshot (ci:full 48982395043). The command wakes the feed after it commits, so a settled
+/// frame always follows.
+async fn wait_for_reply_and_status_where(
     ws: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
+    settled: impl Fn(&Value) -> bool,
 ) -> (Value, Value) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut reply: Option<Value> = None;
     let mut status: Option<Value> = None;
+    let mut unsettled: Vec<Value> = Vec::new();
     while reply.is_none() || status.is_none() {
-        let v = next_json(ws).await;
+        let Some(v) = next_json_until(ws, deadline).await else {
+            panic!(
+                "no command_result and settled host_status within 10 s: reply {reply:?}, unsettled devImport {unsettled:?}"
+            );
+        };
         match v.get("type").and_then(Value::as_str) {
             Some("command_result") => reply = Some(v),
-            Some("host_status") => status = Some(v),
+            Some("host_status") if status.is_none() => {
+                if settled(&v) {
+                    status = Some(v);
+                } else {
+                    unsettled.push(v["devImport"].clone());
+                }
+            }
             _ => {}
         }
     }
     (reply.unwrap(), status.unwrap())
+}
+
+/// Queues a `host_status` frame computed before the next command commits: the host's first pressure
+/// reading changes the status (`loadPerCore`) and wakes the feed, which runs before the server reads
+/// the command on this single-threaded test runtime. A running host gets such ticks on its own
+/// (pressure, provider routes, folders), in any order with the command's result (ci:full 48982395043).
+fn queue_status_tick(host: &Host) {
+    host.pressure_reading(&goat2_host::pressure::Sample {
+        load_per_core: Some(0.25),
+        ..Default::default()
+    });
 }
 
 #[tokio::test]
@@ -462,6 +504,7 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
     );
 
     // 2. Run person-only import_from_dev command over local WS.
+    queue_status_tick(&running.host);
     ws.send(Message::Text(
         json!({"type": "import_from_dev", "reqId": "imp-1", "clientRequestId": "cid-imp-1"})
             .to_string()
@@ -469,7 +512,8 @@ async fn fresh_nightly_imports_from_dev_without_touching_source_or_copying_secre
     ))
     .await
     .unwrap();
-    let (reply, updated_status) = wait_for_reply_and_status(&mut ws).await;
+    let (reply, updated_status) =
+        wait_for_reply_and_status_where(&mut ws, |s| s["devImport"]["offerPrompt"] == false).await;
     assert_eq!(reply["reqId"], "imp-1");
     assert_eq!(reply["ok"], true, "reply: {reply}");
     let report = &reply["value"]["devImport"];
@@ -752,6 +796,7 @@ async fn dismiss_persists_once_only_prompt_while_settings_import_remains_availab
     let s1 = wait_for_type(&mut ws, "host_status").await;
     assert_eq!(s1["devImport"]["offerPrompt"], true);
 
+    queue_status_tick(&running.host);
     ws.send(Message::Text(
         json!({"type": "dismiss_dev_import_offer", "reqId": "d1", "clientRequestId": "cid-d1"})
             .to_string()
@@ -759,7 +804,8 @@ async fn dismiss_persists_once_only_prompt_while_settings_import_remains_availab
     ))
     .await
     .unwrap();
-    let (res, s2) = wait_for_reply_and_status(&mut ws).await;
+    let (res, s2) =
+        wait_for_reply_and_status_where(&mut ws, |s| s["devImport"]["offerPrompt"] == false).await;
     assert_eq!(res["ok"], true);
     assert_eq!(
         s2["devImport"],

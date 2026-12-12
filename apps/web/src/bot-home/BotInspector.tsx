@@ -2,6 +2,8 @@
 // ([ Activity | Library | ⚙ ]), and clean grouped rounded cards. Activity stacks Tasks, Routines, Computers, and a
 // quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/bot.ts";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useClient, useHostContext, useHostSelector, useThread } from "../host/HostProvider.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";

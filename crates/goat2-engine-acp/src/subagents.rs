@@ -271,6 +271,8 @@ struct Subagent {
     /// The child's record length when a message last woke it: an idle answer counts only from a
     /// line that starts at or after it (u64::MAX when the length could not be told).
     idle_floor: Option<u64>,
+    /// The child's record length at the last progress sample ([SubagentTracker::child_records_grew]).
+    record_len_seen: Option<u64>,
     /// The terminal status last written as an item (v1 `terminalStatusProjected`).
     written: Option<TurnItemStatus>,
     /// Last live `ItemStarted` payload emitted for this subagent, so visible changes re-emit
@@ -333,6 +335,8 @@ pub struct IdleRead<'a> {
     /// The record's last answer, scrubbed, and where its line starts in the record.
     pub final_response: Option<String>,
     pub step_offset: u64,
+    /// The child's record says its parent stopped it ([crate::flavor::ChildIdle::stopped]).
+    pub stopped: bool,
 }
 
 /// Finished subagents whose child session a session keeps for transcript reads.
@@ -619,6 +623,7 @@ impl SubagentTracker {
                     last_ms: started_ms,
                     activity: 0,
                     idle_floor: None,
+                    record_len_seen: None,
                     written: None,
                     last_live: None,
                     quiet: false,
@@ -1493,6 +1498,11 @@ impl SubagentTracker {
     ///
     /// The record was read off the lock ([IdleRead]); a read taken before the child's latest
     /// activity, or for another turn, no longer counts (review P1).
+    ///
+    /// A child whose record says its parent stopped it ends as stopped (`Cancelled`), with its
+    /// report to its caller if it sent one: it never wakes again, so a read taken before its
+    /// latest activity still holds, and its own transcript (which may end in a line cut off by
+    /// the stop) gives no answer and no error.
     pub fn child_idle(
         &mut self,
         flavor: &dyn AcpFlavor,
@@ -1507,6 +1517,7 @@ impl SubagentTracker {
             seen_activity,
             final_response,
             step_offset,
+            stopped,
         } = read;
         let Some(index) = self.by_child(child) else {
             return;
@@ -1515,8 +1526,9 @@ impl SubagentTracker {
         if subagent.quiet
             || !blocks_settlement(subagent.status.clone())
             || subagent.owner_turn_id != turn_id
-            || subagent.activity != seen_activity
-            || subagent.idle_floor.is_some_and(|floor| step_offset < floor)
+            || (!stopped
+                && (subagent.activity != seen_activity
+                    || subagent.idle_floor.is_some_and(|floor| step_offset < floor)))
         {
             return;
         }
@@ -1538,10 +1550,55 @@ impl SubagentTracker {
             prompt: subagent.prompt.clone(),
             title: subagent.title.clone(),
             model: subagent.model.clone(),
-            status: TurnItemStatus::Completed,
+            status: if stopped {
+                TurnItemStatus::Cancelled
+            } else {
+                TurnItemStatus::Completed
+            },
             result,
         };
         self.apply(flavor, update, turn, out);
+    }
+
+    /// The child sessions of `turn_id`'s running subagents, whose records a look measures
+    /// ([Self::note_child_record_lengths]).
+    pub fn running_children(&self, turn_id: &str) -> Vec<String> {
+        self.subagents
+            .iter()
+            .filter(|s| {
+                s.owner_turn_id == turn_id && !s.quiet && blocks_settlement(s.status.clone())
+            })
+            .filter_map(|s| s.child_session_id.clone())
+            .collect()
+    }
+
+    /// Record lengths measured off the lock ([AcpFlavor::subagent_child_record_len]) for
+    /// `turn_id`'s children: true when the record of a child still running in that turn grew
+    /// since its previous measure, so it works even where the wire shows nothing. The first
+    /// measure of a child only sets its baseline; a length that could not be told, or one for a
+    /// child that finished or belongs to another turn by now, is ignored.
+    pub fn note_child_record_lengths(
+        &mut self,
+        turn_id: &str,
+        lengths: &[(String, Option<u64>)],
+    ) -> bool {
+        let mut grew = false;
+        for (child, len) in lengths {
+            let Some(len) = *len else {
+                continue;
+            };
+            let Some(subagent) = self.subagents.iter_mut().find(|s| {
+                s.child_session_id.as_deref() == Some(child.as_str())
+                    && s.owner_turn_id == turn_id
+                    && !s.quiet
+                    && blocks_settlement(s.status.clone())
+            }) else {
+                continue;
+            };
+            grew |= subagent.record_len_seen.is_some_and(|seen| len > seen);
+            subagent.record_len_seen = Some(len);
+        }
+        grew
     }
 
     /// True while any tracked subagent (including carried-over background subagents after their
@@ -2756,6 +2813,7 @@ mod tests {
             seen_activity,
             final_response: Some("last answer".into()),
             step_offset: 0,
+            stopped: false,
         };
 
         // The child acts again after the read was taken: that read is stale.
@@ -2781,6 +2839,62 @@ mod tests {
         );
         assert!(!tracker.blocks_turn("turn-1"));
         assert_eq!(tracker.idle_watch_due("turn-1", i64::MAX, 0), None);
+    }
+
+    /// A child its parent stopped never wakes again: a read saying so ends it as stopped
+    /// (`Cancelled`) with its report, even when the child acted after the read was taken, and it
+    /// no longer holds the turn. Only a read for its own turn applies.
+    #[test]
+    fn a_stopped_antigravity_child_ends_as_stopped_with_its_report() {
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        let mut tracker = agy_tracker();
+        let mut projector = TurnProjector::new(
+            ThreadId::new("thread-1"),
+            "antigravity",
+            "root",
+            "turn-1",
+            0,
+        );
+        let child = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+        let keep = |text: &str| text.to_owned();
+        let mut out = Vec::new();
+        let mut turn = Some(TurnRef {
+            turn_id: "turn-1",
+            projector: &mut projector,
+        });
+        agy_launch(&flavor, &mut tracker, &mut turn, "call_inv", child);
+        tracker.child_update(
+            &flavor,
+            false,
+            child,
+            &agy_report(child, "Partial findings."),
+            &mut turn,
+            &mut out,
+        );
+        let (_, seen) = the_due(&tracker);
+        let step = json!({"sessionUpdate": "tool_call", "toolCallId": format!("{child}:call_more"), "title": "view_file",
+            "kind": "read", "status": "in_progress"});
+        tracker.child_update(&flavor, false, child, &step, &mut turn, &mut out);
+        let read = |turn_id| IdleRead {
+            turn_id,
+            child,
+            seen_activity: seen,
+            final_response: None,
+            step_offset: u64::MAX,
+            stopped: true,
+        };
+        out.clear();
+        tracker.child_idle(&flavor, read("turn-2"), &keep, &mut turn, &mut out);
+        assert!(subagent_items(&out).is_empty(), "{out:?}");
+        tracker.child_idle(&flavor, read("turn-1"), &keep, &mut turn, &mut out);
+        let finished = subagent_items(&out);
+        assert_eq!(finished.len(), 1, "{out:?}");
+        assert_eq!(finished[0].1.status, TurnItemStatus::Cancelled);
+        assert_eq!(
+            result_of(&finished[0].1).as_deref(),
+            Some("Partial findings.")
+        );
+        assert!(!tracker.blocks_turn("turn-1"));
     }
 
     /// Review round 2 (2026-12-11): a message that wakes an agy child must not let the record's
@@ -2859,7 +2973,7 @@ mod tests {
         let mut complete = |tracker: &mut SubagentTracker, out: &mut Vec<EngineEvent>| {
             let (picked, seen_activity) = the_due(tracker);
             let idle = flavor
-                .subagent_child_idle(&picked, &keep)
+                .subagent_child_idle("root", &picked, &keep)
                 .expect("the record's last line is a DONE answer");
             tracker.child_idle(
                 &flavor,
@@ -2869,6 +2983,7 @@ mod tests {
                     seen_activity,
                     final_response: idle.final_response,
                     step_offset: idle.step_offset,
+                    stopped: false,
                 },
                 &keep,
                 &mut turn,
@@ -2908,6 +3023,7 @@ mod tests {
                 seen_activity,
                 final_response: None,
                 step_offset: u64::MAX - 1,
+                stopped: false,
             },
             &keep,
             &mut turn,
@@ -2963,6 +3079,7 @@ mod tests {
             seen_activity,
             final_response: None,
             step_offset: 0,
+            stopped: false,
         };
         out.clear();
         tracker.child_idle(&flavor, read(seen_activity), &keep, &mut turn, &mut out);

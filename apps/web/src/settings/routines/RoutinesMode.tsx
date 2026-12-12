@@ -1,5 +1,7 @@
 // Dedicated top-level Routines rail screen (`mode: "routines"`).
 // Pairs the unified resizable RoutinesSidebar with the synchronized main floating well.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../../i18n/groups/settings.ts";
 import type { ReactNode } from "react";
 import { SidebarResizeHandle, useThreadSidebarWidth } from "../../surfaces.ts";
 import * as P from "../../paper/parts.tsx";

@@ -67,11 +67,14 @@ impl Shared {
             }
             let flavor = Arc::clone(&self.flavor);
             let redaction = Arc::clone(&self.tool_redaction);
+            let parent = self.session_id();
             let idle = tokio::task::spawn_blocking(move || {
                 due.into_iter()
                     .filter_map(|(child, seen_activity)| {
                         flavor
-                            .subagent_child_idle(&child, &|text| redaction.replace_all(text))
+                            .subagent_child_idle(&parent, &child, &|text| {
+                                redaction.replace_all(text)
+                            })
                             .map(|idle| (child, seen_activity, idle))
                     })
                     .collect::<Vec<_>>()
@@ -101,6 +104,7 @@ impl Shared {
                             seen_activity,
                             final_response: idle.final_response,
                             step_offset: idle.step_offset,
+                            stopped: idle.stopped,
                         },
                         &|text| redaction.replace_all(text),
                         &mut turn,

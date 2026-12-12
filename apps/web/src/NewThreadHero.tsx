@@ -5,15 +5,13 @@
 // v1's "Add project" opens its command palette (commandPaletteBus); thread mode answers that request with GOAT 2's
 // Add project (seam goat2/addProject.ts, lane P5-U, gap G4).
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
-import { useEffect } from "react";
-import type { Project as WireProject } from "@goat2/contracts-rs";
 import { DraftHeroHeadline } from "./components/chat/DraftHeroHeadline";
 import { GoatWordmark } from "./components/GoatWordmark";
 import type { DraftId } from "./composerDraftStore";
 import { V1Boundary } from "./V1Boundary";
 import type { WorkspaceStrategy } from "@goat2/contracts-rs";
 import { InNewThreadHero } from "./inNewThreadHero";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, newThreadWorkspaceStrategy, useNewThreadDraft } from "./newThreadDraft";
 
 export function NewThreadHero() {
   const draft = useNewThreadDraft();
@@ -39,9 +37,8 @@ export function NewThreadHero() {
 }
 
 /** Thread mode publishes the host's projects (subscribe_projects) and its refusal, for v1's project lists. */
-export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
-  useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
-}
+// P14-4b: the hook lives in newThreadDraft.ts, so the entry (app/Workspace.tsx through surfaces.ts) does not load this hero.
+export { usePublishHostProjects } from "./newThreadDraft";
 
 /** The new thread's start: the chosen project's folder (none without a project), its title and its default model;
  * modelKey names the project and its default by value, so a re-sent projects frame (new objects, same values) does not

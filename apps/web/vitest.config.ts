@@ -87,7 +87,7 @@ export default defineConfig({
           exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts"],
           environment: "node",
           // Lets TipTap's deferred editor destroy finish before a jsdom file's environment is torn down.
-          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts"],
         },
       },
       {
@@ -100,7 +100,7 @@ export default defineConfig({
           name: "unit-compiled",
           include: COMPILED_UNIT_TESTS,
           environment: "node",
-          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts"],
+          setupFiles: ["./src/test/drainDeferredEditorDestroy.ts", "./src/test/preloadWebLocale.ts", "./src/test/registerWebCatalogGroups.ts"],
         },
       },
       {
@@ -111,6 +111,7 @@ export default defineConfig({
           include: ["src/**/*.perf.test.ts"],
           environment: "node",
           fileParallelism: false,
+          setupFiles: ["./src/test/registerWebCatalogGroups.ts"],
           // The harness collects the setup's garbage (the store copies its card map per card frame) before each timed
           // step, so a collection owed by setup does not land inside the 16 ms budget.
           pool: "forks",
@@ -125,7 +126,7 @@ export default defineConfig({
           include: ["src/**/*.browser.test.{ts,tsx}"],
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
-          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
+          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },
@@ -138,7 +139,7 @@ export default defineConfig({
           name: "browser-perf",
           include: ["src/**/*.performance.browser.test.tsx"],
           fileParallelism: false,
-          setupFiles: ["./src/test/isolateBrowserStorage.ts"],
+          setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts"],
           browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },
