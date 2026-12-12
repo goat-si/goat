@@ -6,7 +6,12 @@
 //
 // EnableEmbeddedAsarIntegrityValidation: on Windows Electron checks resources\app.asar against the exe's
 // Integrity/ElectronAsar resource, so fuseDesktopExecutable writes that resource first. Linux Electron has no ASAR
-// integrity check; the fuse is set anyway so every platform ships one wire.
+// integrity check; the fuse is set anyway so every platform ships one wire, and the audit names that exception
+// (audit-electron-fuses.ts LINUX_ASAR_INTEGRITY_EXCEPTION).
+//
+// The wire is read by audit-electron-fuses.ts: every wire in the binary (both slices of a universal macOS framework),
+// its version and length, all 7 managed fuses, and with requireSigned the code signature of the file it was read from,
+// so a release check on the signed artifact is a post-sign readout.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,8 +20,8 @@ import { applyElectronFuses } from "../../apps/desktop/scripts/set-electron-fuse
 import {
   ELECTRON_FUSE_SENTINEL,
   expectedElectronFuseStates,
+  FuseState,
   FuseV1Options,
-  readElectronFuseWire,
   resolveElectronFusePolicy,
   type ResolvedElectronFusePolicy,
 } from "../../apps/desktop/scripts/electron-fuses-config.ts";
@@ -26,8 +31,10 @@ import {
   readWindowsAsarIntegrity,
   writeWindowsAsarIntegrity,
 } from "../../apps/desktop/scripts/windows-asar-integrity.ts";
-import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyFuseWireStates, verifyHelperRuntimes } from "../verify-electron-fuses.ts";
-import type { CrossPlatform } from "./release-types.ts";
+import { asarIntegrityFromInfoPlist, verifyAsarBundleIntegrity, verifyHelperRuntimes } from "../verify-electron-fuses.ts";
+import { auditElectronFuses, fuseAuditSummary, type FuseAuditPlatform } from "./audit-electron-fuses.ts";
+import type { CommandRunner, CrossPlatform } from "./release-types.ts";
+import type { SigningTrust } from "./windows-signing.ts";
 
 export const RELEASE_ELECTRON_FUSE_POLICY: ResolvedElectronFusePolicy = resolveElectronFusePolicy({ allowDevInspect: false, runAsNode: false });
 
@@ -35,6 +42,16 @@ export interface DesktopFuseReport {
   readonly ok: boolean;
   readonly checks: readonly string[];
   readonly issues: readonly string[];
+}
+
+export interface DesktopFuseOptions {
+  /** The fuse file must carry a valid signature over its bytes: the check runs on the signed release artifact (post-sign). */
+  readonly requireSigned?: boolean;
+  /** macOS: the Team ID the Electron Framework must be signed by. */
+  readonly team?: string;
+  /** Windows: the Authenticode trust the exe must meet. */
+  readonly trust?: SigningTrust;
+  readonly runner?: CommandRunner;
 }
 
 function appAsarPath(appDir: string): string {
@@ -49,14 +66,29 @@ export async function fuseDesktopExecutable(platform: CrossPlatform, appDir: str
   await applyElectronFuses(exePath, RELEASE_ELECTRON_FUSE_POLICY);
 }
 
-/** Reads the fuse wire at path (an exe, or a macOS .app whose wire is in its Electron Framework) against the release policy. */
-async function auditReleaseFuseWire(path: string, checks: string[], issues: string[]): Promise<Readonly<Record<number, number>> | undefined> {
+/**
+ * Audits the fuse wire at path (an exe, or a macOS .app whose wire is in its Electron Framework) against the release
+ * policy. Returns the RunAsNode state every wire agrees on, or undefined when the wires could not be read or disagree.
+ */
+async function auditReleaseFuseWire(
+  platform: FuseAuditPlatform, path: string, options: DesktopFuseOptions, checks: string[], issues: string[],
+): Promise<number | undefined> {
   try {
-    const wire = await readElectronFuseWire(path);
-    const audit = verifyFuseWireStates(wire, { allowDevInspect: false, expectRunAsNode: "disabled" });
-    issues.push(...audit.issues.map((issue) => `Electron fuse ${issue}`));
-    if (audit.ok) checks.push(`Electron fuses: ${audit.checks.map((c) => `${c.name}=${c.actual}`).join(", ")}`);
-    return wire;
+    const report = await auditElectronFuses({
+      platform, appPath: path, requireSigned: options.requireSigned === true,
+      ...(options.team !== undefined ? { team: options.team } : {}),
+      ...(options.trust !== undefined ? { trust: options.trust } : {}),
+      ...(options.runner !== undefined ? { runner: options.runner } : {}),
+    });
+    issues.push(...report.issues.map((issue) => `Electron fuse ${issue}`));
+    if (report.ok) {
+      checks.push(fuseAuditSummary(report));
+      if (report.signature.valid === true) checks.push(`Electron fuses read from validly signed bytes (${report.signature.kind})`);
+      for (const exception of report.exceptions) checks.push(`Electron fuses: exception: ${exception}`);
+    }
+    const runAsNode = new Set(report.slices.map((slice) => slice.states[FuseV1Options.RunAsNode]));
+    const [state] = [...runAsNode];
+    return runAsNode.size === 1 && (state === FuseState.ENABLE || state === FuseState.DISABLE) ? state : undefined;
   } catch (error) {
     issues.push(`Electron fuse wire unreadable (sentinel ${ELECTRON_FUSE_SENTINEL}): ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
@@ -68,13 +100,13 @@ async function auditReleaseFuseWire(path: string, checks: string[], issues: stri
  * resources/app.asar (no unpacked resources/app, no default_app.asar) and, on Windows, the exe's integrity resource
  * matches the shipped app.asar header.
  */
-export async function verifyDesktopFuses(platform: CrossPlatform, appDir: string, exePath: string): Promise<DesktopFuseReport> {
+export async function verifyDesktopFuses(platform: CrossPlatform, appDir: string, exePath: string, options: DesktopFuseOptions = {}): Promise<DesktopFuseReport> {
   const checks: string[] = [];
   const issues: string[] = [];
-  const wire = await auditReleaseFuseWire(exePath, checks, issues);
-  if (wire !== undefined) {
+  const runAsNode = await auditReleaseFuseWire(platform, exePath, options, checks, issues);
+  if (runAsNode !== undefined) {
     // RunAsNode off: every bundled Node helper must start on the Node shipped in resources/node.
-    const runtimes = verifyHelperRuntimes(join(appDir, "resources"), wire[FuseV1Options.RunAsNode], platform === "windows" ? "win32" : "linux");
+    const runtimes = verifyHelperRuntimes(join(appDir, "resources"), runAsNode, platform === "windows" ? "win32" : "linux");
     issues.push(...runtimes.issues);
   }
 
@@ -118,9 +150,12 @@ export async function assertDesktopFuses(platform: CrossPlatform, appDir: string
 
 /** verify-release-artifacts: runs verifyDesktopFuses and adds its issues and checks under label. */
 export async function checkDesktopFuses(
-  params: { readonly platform: CrossPlatform; readonly appDir: string; readonly exeName: string; readonly label: string; readonly problems: string[]; readonly checks: string[] },
+  params: {
+    readonly platform: CrossPlatform; readonly appDir: string; readonly exeName: string; readonly label: string;
+    readonly problems: string[]; readonly checks: string[]; readonly signing?: DesktopFuseOptions;
+  },
 ): Promise<void> {
-  const report = await verifyDesktopFuses(params.platform, params.appDir, join(params.appDir, params.exeName));
+  const report = await verifyDesktopFuses(params.platform, params.appDir, join(params.appDir, params.exeName), params.signing ?? {});
   for (const issue of report.issues) params.problems.push(`${params.label}: ${issue}`);
   for (const check of report.checks) params.checks.push(`${params.label}: ${check}`);
 }
@@ -130,14 +165,17 @@ export async function checkDesktopFuses(
  * managed fuse in its release state (Electron keeps the wire in Contents/Frameworks/Electron Framework.framework), the
  * app loads only from Contents/Resources/app.asar (no unpacked Resources/app, no default_app.asar) and Info.plist
  * ElectronAsarIntegrity names that archive's SHA-256 header hash. infoPlist: the bundle's parsed Info.plist, or null
- * when it could not be read (already reported by the caller).
+ * when it could not be read (already reported by the caller). requireSigned: the Electron Framework the wire is read from
+ * must carry LC_CODE_SIGNATURE in every slice (the readout is of the signed bundle).
  */
-export async function verifyMacDesktopFuses(appPath: string, infoPlist: Readonly<Record<string, unknown>> | null): Promise<DesktopFuseReport> {
+export async function verifyMacDesktopFuses(
+  appPath: string, infoPlist: Readonly<Record<string, unknown>> | null, options: DesktopFuseOptions = {},
+): Promise<DesktopFuseReport> {
   const checks: string[] = [];
   const issues: string[] = [];
-  const wire = await auditReleaseFuseWire(appPath, checks, issues);
-  if (wire !== undefined) {
-    issues.push(...verifyHelperRuntimes(join(appPath, "Contents", "Resources"), wire[FuseV1Options.RunAsNode], "darwin").issues);
+  const runAsNode = await auditReleaseFuseWire("mac", appPath, options, checks, issues);
+  if (runAsNode !== undefined) {
+    issues.push(...verifyHelperRuntimes(join(appPath, "Contents", "Resources"), runAsNode, "darwin").issues);
   }
   const integrity = infoPlist === null ? { error: "Info.plist unreadable" } : asarIntegrityFromInfoPlist(infoPlist, "Resources/app.asar");
   const asar = verifyAsarBundleIntegrity(appPath, integrity);
@@ -148,9 +186,12 @@ export async function verifyMacDesktopFuses(appPath: string, infoPlist: Readonly
 
 /** verify-release-artifacts (macOS): runs verifyMacDesktopFuses and adds its issues and checks under label. */
 export async function checkMacDesktopFuses(
-  params: { readonly appPath: string; readonly infoPlist: Readonly<Record<string, unknown>> | null; readonly label: string; readonly problems: string[]; readonly checks: string[] },
+  params: {
+    readonly appPath: string; readonly infoPlist: Readonly<Record<string, unknown>> | null; readonly label: string;
+    readonly problems: string[]; readonly checks: string[]; readonly signing?: DesktopFuseOptions;
+  },
 ): Promise<void> {
-  const report = await verifyMacDesktopFuses(params.appPath, params.infoPlist);
+  const report = await verifyMacDesktopFuses(params.appPath, params.infoPlist, params.signing ?? {});
   for (const issue of report.issues) params.problems.push(`${params.label}: ${issue}`);
   for (const check of report.checks) params.checks.push(`${params.label}: ${check}`);
 }

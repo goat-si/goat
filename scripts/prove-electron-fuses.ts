@@ -6,18 +6,22 @@
 // runs them.
 //
 // Cases (each one a fresh copy of Electron.app):
-//   release-app            release policy, intact app.asar: the app starts from app.asar.
-//   release-helper         release policy, ELECTRON_RUN_AS_NODE=1 <exe> helper.js: runs as Node. This is how the host
-//                          starts the engine helper (Decision B1).
-//   run-as-node-off        RunAsNode=false, same helper launch: the binary ignores ELECTRON_RUN_AS_NODE and starts the
-//                          app instead, so every helper would be gone. This is the B1 blocker.
+//   release-app            release policy (all 7 fuses as shipped, RunAsNode off), intact app.asar: the app starts.
+//   release-helper         release policy, ELECTRON_RUN_AS_NODE=1 <exe> helper.js: the binary ignores the variable and
+//                          starts the app instead, so nothing can borrow the signed app as a Node runtime. Bundled
+//                          helpers start on the Node the app ships (Forge Track A; verifyHelperRuntimes).
+//   release-audit          the post-sign fuse audit (scripts/release/audit-electron-fuses.ts) reads 7/7 from the signed
+//                          (ad-hoc here) release copy's Electron Framework.
 //   tampered-header        release policy, app.asar replaced after Info.plist was stamped: refused at start.
 //   tampered-payload       release policy, file bytes in app.asar changed under an intact header: refused on read.
 //   loose-app-folder       release policy, Resources/app folder and no app.asar: the folder is not loaded.
 //   node-options           release policy, NODE_OPTIONS=--require <file>: the file is not loaded.
 //   inspect-flag           release policy, --inspect=0: no inspector opens.
+//   control-run-as-node    every other fuse as released but RunAsNode on (the pre-Forge policy): the same helper launch
+//                          runs as Node, so release-helper passes because of the fuse.
 //   control-*              the same attacks on a copy whose fuses were never flipped succeed (injected code runs, the
-//                          inspector opens, a swapped app.asar runs), so the cases above fail without the fuses.
+//                          inspector opens, a swapped app.asar runs), so the cases above fail without the fuses; the
+//                          audit refuses that copy (control-audit).
 //
 // Usage: node scripts/prove-electron-fuses.ts --electron-app <Electron.app> --work <scratch dir> [--json]
 // The work folder is deleted and recreated. Exit 0 when every case behaves as expected, 1 otherwise.
@@ -27,6 +31,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyElectronFuses } from "../apps/desktop/scripts/set-electron-fuses.ts";
 import { packDirectoryToAsar, readAsarHeader, stampAsarIntegrityPlist } from "../apps/desktop/scripts/pack-app-asar.ts";
+import { auditElectronFuses, type FuseAuditReport } from "./release/audit-electron-fuses.ts";
 
 export const APP_MARK = "GOAT2_PROOF_APP_MODE";
 export const NODE_MARK = "GOAT2_PROOF_NODE_MODE";
@@ -194,14 +199,20 @@ export async function proveElectronFuses(electronApp: string, workDir: string): 
     cases.push({ name, expectation: e.text, ok, observed });
   };
 
-  const release = await makeApp(electronApp, work, "release", { runAsNode: true });
+  const audited = (name: string, expectation: string, report: FuseAuditReport, ok: boolean): void => {
+    cases.push({ name, expectation, ok, observed: "fuses " + report.passed + "/" + report.total + ", " + report.wires + " wire(s)" + (report.issues.length > 0 ? ": " + report.issues.join("; ") : "") });
+  };
+
+  const release = await makeApp(electronApp, work, "release", { runAsNode: false });
   record("release-app", "appStarts", run(release.exe, [], {}, work));
-  record("release-helper", "nodeMode", run(release.exe, [helper], { ELECTRON_RUN_AS_NODE: "1" }, work));
+  record("release-helper", "notNodeMode", run(release.exe, [helper], { ELECTRON_RUN_AS_NODE: "1" }, work));
   record("node-options", "notInjected", run(release.exe, [], { NODE_OPTIONS: "--require " + inject }, work));
   record("inspect-flag", "notInjected", run(release.exe, ["--inspect=0"], {}, work));
+  const releaseAudit = await auditElectronFuses({ platform: "mac", appPath: join(work, "release.app"), requireSigned: false });
+  audited("release-audit", "post-sign audit reads 7/7 from the signed copy's framework", releaseAudit, releaseAudit.ok && releaseAudit.passed === 7);
 
-  const off = await makeApp(electronApp, work, "run-as-node-off", { runAsNode: false });
-  record("run-as-node-off", "notNodeMode", run(off.exe, [helper], { ELECTRON_RUN_AS_NODE: "1" }, work));
+  const runAsNodeOn = await makeApp(electronApp, work, "control-run-as-node", { runAsNode: true });
+  record("control-run-as-node", "nodeMode", run(runAsNodeOn.exe, [helper], { ELECTRON_RUN_AS_NODE: "1" }, work));
 
   const swapAsar = (resources: string, tag: string): void => {
     const swapSrc = join(work, tag + "-swap");
@@ -223,6 +234,8 @@ export async function proveElectronFuses(electronApp: string, workDir: string): 
   record("loose-app-folder", "refused", run(loose.exe, [], {}, work));
 
   const control = await makeApp(electronApp, work, "control", { runAsNode: true, fuses: false });
+  const controlAudit = await auditElectronFuses({ platform: "mac", appPath: join(work, "control.app"), requireSigned: false });
+  audited("control-audit", "the audit refuses the unflipped copy", controlAudit, !controlAudit.ok && controlAudit.passed < 7);
   record("control-node-options", "injected", run(control.exe, [], { NODE_OPTIONS: "--require " + inject }, work));
   record("control-inspect", "inspectorOpens", run(control.exe, ["--inspect=0"], {}, work));
   swapAsar(control.resources, "control");
