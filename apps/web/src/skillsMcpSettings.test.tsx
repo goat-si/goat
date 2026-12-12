@@ -11,6 +11,7 @@ import type {
   MachineRef,
   McpServerConfig,
 } from "@goat2/contracts-rs";
+import { registerSignInReconciler } from "./auth/signInReconcile.ts";
 import { HostClient } from "./host/client.ts";
 import { demoWorld } from "./host/demoWorld.ts";
 import { FakeHost } from "./host/fakeHost.ts";
@@ -859,6 +860,8 @@ describe("SkillsMcpSettingsScreen", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    const oauthReconcile = vi.fn();
+    const unregisterOAuthReconcile = registerSignInReconciler("mcpOAuth", oauthReconcile, () => false);
     try {
       await act(async () => {
         root.render(createElement(Harness));
@@ -890,7 +893,15 @@ describe("SkillsMcpSettingsScreen", () => {
 
       expect(probeRef.current?.isRemoteScope).toBe(true);
       expect(Object.keys(probeRef.current?.settings.mcpServers ?? {})).toEqual([]);
+
+      // #5801: a successful MCP mutation re-reads OAuth connection state even when the settings
+      // scope changed before the mutation answered.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 220));
+      });
+      expect(oauthReconcile).toHaveBeenCalled();
     } finally {
+      unregisterOAuthReconcile();
       await act(async () => {
         root.unmount();
       });

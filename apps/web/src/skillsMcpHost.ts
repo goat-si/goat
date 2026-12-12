@@ -12,6 +12,7 @@ import type {
   MachineRef,
   McpServerInput,
 } from "@goat2/contracts-rs";
+import { requestSignInReconcile } from "./auth/signInReconcile.ts";
 import type { HostClient } from "./host/client.ts";
 import type { CommandResult } from "./host/wire.ts";
 import { useHostCapability } from "./host/hostCapabilityHook.ts";
@@ -327,6 +328,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
         client.upsertMcpServer(name, server, key, target),
       );
       if (!result.ok) return { ok: false, error: result.error?.message || "Could not save MCP server on that machine." };
+      requestSignInReconcile("mcpOAuth");
       const savedConfig = result.value?.mcpServer;
       if (savedConfig && mountedRef.current && mountedClientRef.current === client && scopeGenRef.current === startGen) {
         setLiveSettings((prev) => {
@@ -354,6 +356,10 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
         error: result.error?.message || "Could not save MCP server on the host.",
       };
     }
+    // Server edits can retire an OAuth connection (notably a URL retarget). The settings commit has
+    // already answered here, and the status endpoint derives mismatched records as signed out, so one
+    // reconcile is enough even while the backend's revocation sweep finishes asynchronously.
+    requestSignInReconcile("mcpOAuth");
     if (
       !mountedRef.current ||
       mountedClientRef.current !== client ||
@@ -402,6 +408,7 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
         error: result.error?.message || "Could not remove MCP server on the host.",
       };
     }
+    requestSignInReconcile("mcpOAuth");
     if (
       !mountedRef.current ||
       mountedClientRef.current !== client ||
