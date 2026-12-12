@@ -95,7 +95,7 @@ targeted `@goat2/client` and `@goat2/web` unit and browser tests.
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/e506909d` | E2E fix bundle lane | #5758 #5736 #5739 #5672 | base `dda50f1b05` (2026-12-13) |
+| `goat/e506909d` | E2E fix bundle lane | #5758 #5736 #5739 #5672 | base `dda50f1b05`, code head `a33c99e5c6` (2026-12-13) |
 
 ## Verification Proofs
 
@@ -108,15 +108,20 @@ RED on `dda50f1b05`, GREEN on the fix (each test run with only its fix reverted)
 | #5736 | `vitest --project unit MemorySettingsPage.regressions.test.tsx` (list failure) | empty state rendered under the error | pass |
 | #5758 | `vitest --project unit MemoryExternalSources.test.tsx` (unreadable code) | generic message | pass |
 | #5739 | `vitest --project browser WorktreeTableSection.browser.test.tsx` (light, dark) | unlinked row shows the thread-restore copy | pass |
-| #5672 | `vitest --project unit src/host/client.vcsReads.test.ts` (3 tests) | two of six reads rejected busy; busy read not retried | pass |
+| #5672 | `vitest --project unit src/host/client.vcsReads.test.ts` (scripted host busy limit) | two of six reads rejected busy; busy read not retried | pass |
 
-Gates on `e721f0f123`: `cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --locked -- -D warnings`
-exit 0; `cargo test --locked -p goat2-memory -p goat2-host-memory` 453 passed, 0 failed; `pnpm -r typecheck` exit 0;
-`pnpm check:ratchets` exit 0 (`host-core-src-lines` 119652 / 119810, untouched); `pnpm check:i18n` 9 languages, 0 missing;
-`pnpm check:frontend --changed origin/goat2` exit 0; `pnpm check:parity` 0 findings;
-`node scripts/check-discipline.ts origin/goat2` 0 findings; `pnpm --filter @goat2/client test` 2190 passed;
-web unit (`src/host src/timeline src/state src/changes src/settings/memory src/forge src/components/chat` and storage
-settings) 1977 passed; web browser (`src/changes`, checkpoint rollback dialog, worktree table and settings) 31 passed.
+Later regression checks, each failing with only its fix reverted: an invalid UTF-8 episodic shard in
+`store_core::invalid_utf8...` fails `list_files` without the `episodic.rs` change; `client.vcsReads.test.ts` fails with a
+single shared gate (the per-machine test) and with the first gate version (five attempts expected, six sent).
+
+Gates on the final code (`cfe9ecedb4`, then `a33c99e5c6` for the one test-only change after it; the commit after that changes only this devlog):
+`cargo fmt --all -- --check` exit 0; `cargo clippy --workspace --all-targets --locked -- -D warnings` exit 0;
+`cargo test --locked -p goat2-memory -p goat2-host-memory` 453 passed, 0 failed; `pnpm -r typecheck` exit 0;
+`pnpm check:ratchets` exit 0 (`host-core-src-lines` 119652 / 119810, untouched); `pnpm check:i18n` 9 languages,
+10413 keys, 0 missing; `pnpm check:frontend --changed origin/goat2` exit 0; `pnpm check:parity` 0 findings;
+`node scripts/check-discipline.ts origin/goat2` 0 findings; `pnpm --filter @goat2/client test` 2190 passed; web unit
+(`src/host src/timeline src/state src/changes src/settings/memory src/forge src/components/chat`, storage settings)
+303 files, 1978 passed; web browser (`src/changes`, checkpoint rollback dialog, worktree table and settings) 32 passed.
 
 NOT RUN: `cargo test -p goat2-host-core` (`list_files` callers there only gain the listed file; workspace clippy covers
 the build). NOT RUN: packaged-app E2E on macOS or Windows.
