@@ -123,7 +123,7 @@ export function MobileMediaProvidersSheet({
 
   return (
     <Sheet title={gt("Providers")} onClose={onClose}>
-      <ScrollView contentContainerClassName="gap-3 p-4">
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
         <AppText className="font-sans text-xs text-foreground-muted">{gt("Only enabled and ready providers appear in the model picker.")}</AppText>
         {errorText ? <AppText className="font-sans text-xs text-danger-foreground">{errorText}</AppText> : null}
         {localProviders.length > 0 ? (

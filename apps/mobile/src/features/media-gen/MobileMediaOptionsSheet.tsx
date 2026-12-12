@@ -44,7 +44,7 @@ export function MobileMediaOptionsSheet({ controller, option, onClose }: { reado
     const activeKey = model ? mediaModelKey(model) : null;
     return (
       <Sheet title={titles.model} onClose={onClose}>
-        <ScrollView contentContainerClassName="gap-3 p-4">
+        <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
           {groups.length === 0 ? (
             <AppText className="font-sans text-sm text-foreground-muted">{gt("No enabled models")}</AppText>
           ) : groups.map((group) => (
@@ -104,7 +104,7 @@ export function MobileMediaOptionsSheet({ controller, option, onClose }: { reado
 
   return (
     <Sheet title={titles[option]} onClose={onClose}>
-      <ScrollView contentContainerClassName={option === "ratio" ? "flex-row flex-wrap gap-2 p-4" : "gap-2 p-4"}>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName={option === "ratio" ? "flex-row flex-wrap gap-2 p-4" : "gap-2 p-4"}>
         {choices.map((choice) => (
           <Pressable key={choice.value} accessibilityRole="button" accessibilityLabel={choice.label} onPress={() => select(choice.value)} className="flex-row items-center gap-3 rounded-xl border border-border bg-card-alt p-3 active:opacity-70">
             {option === "ratio" ? <MediaRatioGlyph ratio={choice.value} /> : null}
