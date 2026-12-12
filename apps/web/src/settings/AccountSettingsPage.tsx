@@ -27,7 +27,7 @@ import {
   type CloudAccountDeleteResult,
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
-import { startSignInFromTap } from "../auth/signInTab.ts";
+import { reopenSignInPageFromTap, startSignInFromTap } from "../auth/signInTab.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
@@ -333,6 +333,14 @@ export function AccountSettingsMain({
     if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
     if (started === "failed") throw new SignInStartReported();
     if (started === "blocked") setSignInTabBlocked(true);
+  };
+  // The code sheet's Open sign-in page button: the blocked notice clears on the tap and comes back only when the
+  // browser or the OS refused this retry too. Call from the tap itself (a plain browser reserves the tab in it).
+  const reopenLiveSignInPage = (url: string) => {
+    setSignInTabBlocked(false);
+    void reopenSignInPageFromTap(url, onOpenExternalUrl).then((opened) => {
+      if (mountedRef.current && !opened) setSignInTabBlocked(true);
+    });
   };
   const effectiveOnStartSignIn =
     onStartSignIn ??
@@ -752,6 +760,7 @@ export function AccountSettingsMain({
             onRetry={effectiveOnRetry ? handleRetry : undefined}
             onContinueLocalOnly={hasLocalOnlyControl ? handleContinueLocalOnly : undefined}
             onOpenExternalUrl={onOpenExternalUrl}
+            onOpenSignInPage={useLiveCloudAccount ? reopenLiveSignInPage : undefined}
           />
         ) : null}
 
