@@ -2,7 +2,7 @@
 // from components/projectScriptEditor.tsx, whose dialog is its own chunk (deferredProjectScriptEditorDialog.ts): the
 // project scripts control a thread's details card draws no longer loads the editor form with its first frame.
 import type { ProjectScript, ProjectScriptIcon, ResolvedKeybindingsConfig } from "@goat2/contracts";
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { BugIcon, FlaskConicalIcon, HammerIcon, ListChecksIcon, PlayIcon, WrenchIcon } from "~/components/solar";
 import { keybindingValueForCommand } from "~/lib/projectScriptKeybindings";
 import { commandForProjectScript } from "~/projectScripts";

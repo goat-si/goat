@@ -3,6 +3,7 @@ import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
+import { stagePaletteItems } from "../stagePaletteItems";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
@@ -10,7 +11,7 @@ import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { threadIdCopyAction } from "../../lib/copyThreadReference";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import {
   ActivityIcon,
   BrainIcon,
@@ -199,6 +200,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   } = ctx;
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     browserClaimPaletteItem(),
+    ...stagePaletteItems(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];
   actionItems.push({

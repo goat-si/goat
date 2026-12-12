@@ -31,7 +31,7 @@ import type * as Api from "./surfaces.types.ts";
 export type * from "./surfaces.types.ts";
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat2/contracts";
-import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "./runtime-overrides/client-runtime/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "./lib/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "./components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { tryToServerProvider } from "./providerPort.ts";

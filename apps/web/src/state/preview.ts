@@ -5,7 +5,7 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand } from "~/lib/atomCommands.ts";
 import {
   BrowserPreviewUnavailableError,
   openUrlInPreview,

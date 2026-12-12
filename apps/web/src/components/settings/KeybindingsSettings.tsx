@@ -40,7 +40,7 @@ import {
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 
 import { isElectron } from "../../electronEnv";
 import { useOpenInPreferredEditor } from "../../editorPreferences";

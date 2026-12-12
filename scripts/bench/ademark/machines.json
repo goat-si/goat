@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "machines": [
+    {
+      "id": "macbook-air-m4-16g",
+      "mode": "trend",
+      "match": { "os": "darwin", "arch": "arm64", "cpuModel": "Apple M4", "cpuCount": 10, "memoryMb": 16384 },
+      "notes": "Lane build machine (MacBook Air, Apple M4, 10 cores, 16 GB). Shared with lane work and not a dedicated bench user, so trend only."
+    }
+  ]
+}
+

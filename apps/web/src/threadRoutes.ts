@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import type { EnvironmentThreadState } from "~/runtime-overrides/client-runtime/state/threads.ts";
+import type { EnvironmentThreadState } from "~/lib/threadState.ts";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import type { DraftId } from "./composerDraftStore";

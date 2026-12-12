@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatThreadLink } from "~/runtime-overrides/shared/threadLinks.ts";
+import { formatThreadLink } from "~/lib/threadLinks.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 
 // threadLinkMarkdown writes a local thread's link itself (it must not load packages/shared/src/threadLinks.ts, P14-5);

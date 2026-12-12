@@ -10,7 +10,7 @@ import {
 import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS,
-} from "~/markdownPipeline.ts";
+} from "~/lib/markdownPipeline.ts";
 import type { Nodes } from "hast";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";

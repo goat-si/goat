@@ -451,6 +451,15 @@ export function isSigningEnforced(policy: { readonly enabled: string; readonly r
   return policy.enabled.trim() === "on" && (policy.dryRun !== "false" || policy.required.trim() === "on");
 }
 
+/** isSigningEnforced read from a step's environment: GOAT2_SIGNPATH_ENABLED, GOAT2_SIGNPATH_REQUIRED and DRY_RUN. */
+export function signingRequiredFromEnv(env: Readonly<Record<string, string | undefined>>): boolean {
+  return isSigningEnforced({
+    enabled: env["GOAT2_SIGNPATH_ENABLED"] ?? "",
+    required: env["GOAT2_SIGNPATH_REQUIRED"] ?? "",
+    dryRun: env["DRY_RUN"] ?? "",
+  });
+}
+
 export interface SigningResult {
   readonly binaries: boolean;
   /** Counted only when the installer was rebuilt around the signed exe: otherwise the shipped installer holds the unsigned one. */

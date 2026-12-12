@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Element as HastElement } from "hast";
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { mediaFileReference, mediaUrlReference } from "../../../../../packages/client-runtime/src/mediaReference.ts";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import {

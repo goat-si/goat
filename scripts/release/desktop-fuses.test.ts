@@ -13,6 +13,7 @@ import {
   RELEASE_ELECTRON_FUSE_POLICY,
   fuseDesktopExecutable,
   macAsarIntegrityPlistEntry,
+  releaseElectronFuseWire,
   STOCK_ELECTRON_FUSE_WIRE,
   stageDesktopAppFixture,
   stageMacAppFuseFixture,
@@ -102,7 +103,7 @@ describe("desktop Electron fuses (Linux, Windows)", () => {
         const { appDir, exe } = await stageApp(work, platform, bare);
         await assert.rejects(() => fuseDesktopExecutable(platform, appDir, exe), /sentinel/u);
         const report = await verifyDesktopFuses(platform, appDir, exe);
-        assert.ok(report.issues.some((issue) => /fuse wire unreadable/u.test(issue)), report.issues.join("; "));
+        assert.ok(report.issues.some((issue) => /^Electron fuse no Electron fuse wire/u.test(issue)), report.issues.join("; "));
       } finally {
         await rm(work, { recursive: true, force: true });
       }
@@ -209,7 +210,8 @@ describe("verify-release-artifacts platform: Electron fuses of the shipped deskt
   it("linux: the extracted tarball's exe is checked; an unfused one is refused", async () => {
     const ok = await report("linux", true);
     assert.deepEqual(ok.problems.filter((p) => /Electron fuse|app\.asar/u.test(p)), []);
-    assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses: RunAsNode=DISABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
+    assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses 7\/7 \(1 wire\): RunAsNode=DISABLE, EnableCookieEncryption=ENABLE/u.test(c)), ok.checks.join("\n"));
+    assert.ok(ok.checks.some((c) => /linux-x64\.tar\.gz: Electron fuses: exception: Linux: EnableEmbeddedAsarIntegrityValidation reads ENABLE/u.test(c)), ok.checks.join("\n"));
     const bad = await report("linux", false);
     assert.match(bad.problems.join("\n"), /linux-x64\.tar\.gz: Electron fuse OnlyLoadAppFromAsar: actual DISABLE, expected ENABLE/u);
   });
@@ -239,8 +241,45 @@ describe("macOS .app Electron fuses and ASAR integrity (release verification)", 
       const { app, hash } = await stage(work);
       const report = await verifyMacDesktopFuses(app, plistOf(hash));
       assert.deepEqual(report.issues, []);
-      assert.ok(report.checks.some((c) => c.startsWith("Electron fuses: RunAsNode=DISABLE, EnableCookieEncryption=ENABLE")));
+      assert.ok(report.checks.some((c) => c.startsWith("Electron fuses 7/7 (1 wire): RunAsNode=DISABLE, EnableCookieEncryption=ENABLE")), report.checks.join("\n"));
       assert.ok(report.checks.includes(`ASAR integrity: Resources/app.asar SHA256=${hash}`));
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("reads every slice of a universal framework: a second wire with RunAsNode on is refused", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-mac-fuses-universal-"));
+    try {
+      const { app, hash } = await stage(work);
+      const framework = join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework");
+      const release = releaseElectronFuseWire();
+      const runAsNodeOn = `1${release.slice(1)}`;
+      // The x64 slice keeps the release wire; the arm64 slice was left with RunAsNode on.
+      await writeFile(framework, Buffer.concat([await readFile(framework), withElectronFuseWire(buildMinimalMachOBuffer("arm64"), "linux", runAsNodeOn)]));
+      const report = await verifyMacDesktopFuses(app, plistOf(hash));
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.issues, ["Electron fuse RunAsNode: actual DISABLE / ENABLE, expected DISABLE"]);
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it("post-sign: with signing required the framework must pass codesign --verify under the team", async () => {
+    const work = await mkdtemp(join(tmpdir(), "goat2-mac-fuses-signed-"));
+    try {
+      const { app, hash } = await stage(work);
+      assert.deepEqual((await verifyMacDesktopFuses(app, plistOf(hash))).issues, [], "unsigned is fine when signing is not required");
+      const codesign = (verifyExit: number): CommandRunner => async (_program, args) =>
+        args[0] === "--verify"
+          ? { exitCode: verifyExit, stdout: "", stderr: verifyExit === 0 ? "" : "code object is not signed at all" }
+          : { exitCode: 0, stdout: "", stderr: "TeamIdentifier=TEAM123456\n" };
+      const signed = await verifyMacDesktopFuses(app, plistOf(hash), { requireSigned: true, team: "TEAM123456", runner: codesign(0) });
+      assert.deepEqual(signed.issues, []);
+      assert.ok(signed.checks.includes("Electron fuses read from validly signed bytes (mach-o)"), signed.checks.join("\n"));
+      const report = await verifyMacDesktopFuses(app, plistOf(hash), { requireSigned: true, team: "TEAM123456", runner: codesign(1) });
+      assert.equal(report.issues.length, 1, report.issues.join("; "));
+      assert.match(report.issues[0] ?? "", /^Electron fuse post-sign audit: codesign --verify --strict .*Electron Framework\.framework failed: code object is not signed at all$/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }

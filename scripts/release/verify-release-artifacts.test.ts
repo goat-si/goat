@@ -427,7 +427,8 @@ describe("verifyMacArtifacts (P1-1, P1-7, R2-P1-2)", () => {
       assert.ok(report.checks.some((c) => c.includes("Contents/Resources/bin/goat2-pen Mach-O arm64")), "goat2-pen is a Mach-O arm64 binary");
       assert.ok(report.checks.some((c) => c.endsWith("Contents/Resources/bin/goat2-pen codesign")), "goat2-pen's own signature is verified");
       for (const archive of [".dmg", ".zip"]) {
-        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses: RunAsNode=DISABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.includes("Electron fuses 7/7 (1 wire): RunAsNode=DISABLE")), `${archive} app fuses checked`);
+        assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith("Electron fuses read from validly signed bytes (mach-o)")), `${archive} app fuses read post-sign`);
         assert.ok(report.checks.some((c) => c.includes(archive) && c.endsWith(`ASAR integrity: Resources/app.asar SHA256=${MAC_ASAR_HASH}`)), `${archive} app.asar checked`);
       }
       assert.equal(state.attached, true);
@@ -639,6 +640,19 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
         "platform", "--platform", "windows", "--arch", "x64", "--dir", dir, "--version", STABLE_VERSION, "--channel", "stable",
         "--sha", TEST_SHA, "--report", join(work, "r.json"), "--expect-authenticode", "release",
       ]), /go together/u);
+
+      // A desktop exe reported signed: the fuses are read from it with a valid signature (post-sign); a signature that
+      // no longer verifies fails the fuse readout as well as the Authenticode scope check.
+      assert.ok(all.checks.some((c) => c.endsWith("installed GOAT 2.exe: Electron fuses read from validly signed bytes (authenticode)")), all.checks.join("\n"));
+      assert.ok(!plain.checks.some((c) => c.includes("validly signed bytes")), "nothing claimed signed: no post-sign claim");
+      await assert.rejects(() =>
+        verifyPlatformArtifacts(
+          { ...options, reportPath: join(work, "stale.json"), authenticode: { trust: "release", scopes: ["desktop-exe"] } },
+          withAuthenticode([], "GOAT 2.exe"),
+        ),
+      );
+      const stale = (JSON.parse(await readFile(join(work, "stale.json"), "utf8")) as PlatformVerifyReport).problems;
+      assert.ok(stale.some((p) => /installed GOAT 2\.exe: Electron fuse post-sign audit: GOAT 2\.exe: no Authenticode signature/u.test(p)), stale.join("\n"));
     } finally {
       await rm(work, { recursive: true, force: true });
     }

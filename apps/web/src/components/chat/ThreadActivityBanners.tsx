@@ -15,7 +15,7 @@ import {
   type RunStartHoldPresentation,
   type RunStopPresentation,
 } from "@goat2/client-runtime/state/thread-execution";
-import { childThreadInputsTitle } from "~/runtime-overrides/client-runtime/state/threads.ts";
+import { childThreadInputsTitle } from "~/lib/threadState.ts";
 import {
   ClockIcon,
   GitBranchIcon,

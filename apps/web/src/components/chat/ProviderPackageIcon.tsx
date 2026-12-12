@@ -1,6 +1,6 @@
 import { useId, type CSSProperties, type SVGProps } from "react";
 
-import type { ProviderIcon } from "~/runtime-overrides/provider-core/client.ts";
+import type { ProviderIcon } from "~/lib/providers/core/client.ts";
 
 import { cn } from "~/lib/utils";
 
