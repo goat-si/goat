@@ -43,6 +43,7 @@ import {
   HOT_SHELL_SCHEMA_VERSION,
   readHotShellSnapshotSync,
   readStoredHubEnvironmentIdSync,
+  writeHotShellSnapshotAsync,
   writeHotShellSnapshotSync,
   type CompactMachineStatus,
   type CompactMachineSummary,
@@ -643,6 +644,27 @@ export function persistHotShellSnapshot(
 }
 
 /**
+ * Compacts and writes the current L1 hot-shell snapshot asynchronously via SQLite `runAsync`
+ * so live typing and WebSocket updates never block the JS thread on synchronous disk I/O.
+ */
+export function persistHotShellSnapshotAsync(
+  registry: Pick<AtomRegistry.AtomRegistry, "get" | "set"> = appAtomRegistry,
+  options?: { readonly now?: () => number },
+): Promise<HotShellWriteResult | null> {
+  try {
+    const snapshot = buildHotShellSnapshotFromRegistry(registry, options);
+    const pending = writeHotShellSnapshotAsync(snapshot);
+    const cached = readHotShellSnapshotSync();
+    if (cached !== null) {
+      registry.set(hotShellSnapshotAtom, cached);
+    }
+    return pending.catch(() => null);
+  } catch {
+    return Promise.resolve(null);
+  }
+}
+
+/**
  * Active live machine window capped at MAX_LIVE_MACHINES (1 focused + <= 2 pinned/recent).
  */
 export const liveMachineIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> => {
@@ -752,11 +774,18 @@ export function installHotShellPersistence(
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
 
-  const flush = () => {
+  const flushSync = () => {
     if (disposed) return;
     pendingTimer = null;
     lastWriteAtMs = now();
     persistHotShellSnapshot(registry, { now });
+  };
+
+  const flushAsync = () => {
+    if (disposed) return;
+    pendingTimer = null;
+    lastWriteAtMs = now();
+    void persistHotShellSnapshotAsync(registry, { now });
   };
 
   const scheduleWrite = () => {
@@ -765,16 +794,10 @@ export function installHotShellPersistence(
     const throttleMs = Math.max(0, Math.floor(options?.throttleMs ?? (registry.get(hotShellHasRunningThreadAtom)
       ? HOT_SHELL_STREAMING_PERSIST_THROTTLE_MS : HOT_SHELL_PERSIST_THROTTLE_MS)));
     const elapsed = now() - lastWriteAtMs;
-    if (lastWriteAtMs === 0 || elapsed >= throttleMs) {
-      if (pendingTimer !== null) {
-        clearTimeout(pendingTimer);
-        pendingTimer = null;
-      }
-      flush();
-      return;
-    }
+    const delayMs = lastWriteAtMs === 0 || elapsed >= throttleMs ? 0 : Math.max(0, throttleMs - elapsed);
+    // Always yield off the current keystroke / WS message stack and persist asynchronously.
     if (pendingTimer === null) {
-      pendingTimer = setTimeout(flush, Math.max(0, throttleMs - elapsed));
+      pendingTimer = setTimeout(flushAsync, delayMs);
     }
   };
 
@@ -837,7 +860,7 @@ export function installHotShellPersistence(
     if (pendingTimer !== null) {
       clearTimeout(pendingTimer);
       pendingTimer = null;
-      flush();
+      flushSync();
     }
   });
 

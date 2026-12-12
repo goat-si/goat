@@ -229,6 +229,23 @@ describe("Media Studio page", () => {
         model({ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image", routeKind: "byos_cli", configured: codexEnabled }),
         model({ provider: "antigravity_cli", modelId: "antigravity-cli-image", displayName: "Nano Banana (Antigravity)", routeKind: "byos_cli", configured: false }),
         model({ provider: "grok_cli", modelId: "grok-cli-image", displayName: "Grok CLI Image", routeKind: "byos_cli", configured: true }),
+        model({
+          provider: "grok_cli",
+          modelId: "grok-cli-video",
+          displayName: "Grok CLI Video",
+          kind: "video",
+          operations: ["generate_video"],
+          routeKind: "byos_cli",
+          configured: true,
+          supportsFirstFrame: true,
+          supportsLastFrame: true,
+          maxReferenceImages: 14,
+          maxKeyframes: 4,
+          aspectRatios: ["16:9", "9:16", "1:1"],
+          resolutions: ["480p", "720p", "1080p"],
+          durationsSeconds: [6, 10],
+          r2vMaxResolution: "720p",
+        }),
       ],
       providers: [
         { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: codexEnabled, ready: codexEnabled, hasStoredKey: false, routeDetail: "codex CLI" },
@@ -329,6 +346,13 @@ describe("Media Studio page", () => {
     });
     expect(view.container.querySelector("[data-media-choose-model]")).toBeNull();
     expect((view.container.querySelector("[data-media-generate]") as HTMLButtonElement).disabled).toBe(false);
+
+    // Switching to Video mode exposes Grok CLI Video under Subscription CLI and selects it cleanly.
+    await act(async () => {
+      (view.container.querySelector('[data-media-mode="video"]') as HTMLElement).click();
+    });
+    expect(view.container.querySelector('[data-media-model="grok-cli-video"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-media-chip="model"]')?.textContent).toContain("Grok CLI Video");
     expect(onConnectKey).not.toHaveBeenCalled();
 
     await view.unmount();

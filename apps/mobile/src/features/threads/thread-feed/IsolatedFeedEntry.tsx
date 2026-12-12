@@ -123,7 +123,17 @@ export function deriveIsolatedFeedRowProps(
       const a = expandedWorkRows[`automation:${id}`] ? "1" : "";
       const b = expandedWorkRows[`agent:${id}`] ? "2" : "";
       const c = expandedWorkRows[`message:${id}`] ? "3" : "";
-      if (a || b || c) rowExpandedKey = `${a}${b}${c}`;
+      const d = expandedWorkRows[`pr-watch:${id}`] ? "4" : "";
+      let reports = "";
+      const reportPrefix = `report:${id}:`;
+      for (const [key, value] of Object.entries(expandedWorkRows)) {
+        if (value && key.startsWith(reportPrefix)) {
+          reports = reports ? `${reports},${key.slice(reportPrefix.length)}` : key.slice(reportPrefix.length);
+        }
+      }
+      if (a || b || c || d || reports) {
+        rowExpandedKey = reports ? `${a}${b}${c}${d}|${reports}` : `${a}${b}${c}${d}`;
+      }
     } else if (entry.type === "activity-group") {
       if (expandedWorkRows[entry.id]) {
         rowExpandedKey = `group:${entry.id}`;

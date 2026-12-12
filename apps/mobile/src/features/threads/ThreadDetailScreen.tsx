@@ -268,8 +268,11 @@ function ThreadDetailBody(
     props.environmentId,
     props.selectedThread.id,
   );
+  const dismissKeyboardIfVisible = () => {
+    if (KeyboardController.isVisible()) Keyboard.dismiss();
+  };
   const openDevicePreview = () => {
-    Keyboard.dismiss();
+    dismissKeyboardIfVisible();
     if (
       openInspector(
         { environmentId: props.environmentId, threadId: props.selectedThread.id },
@@ -291,7 +294,7 @@ function ThreadDetailBody(
     goat2Enabled: !props.draftMode,
   });
   const openBrowserPreview = (tabId?: string) => {
-    Keyboard.dismiss();
+    dismissKeyboardIfVisible();
     navigation.navigate("ThreadBrowserPreview", {
       environmentId: props.environmentId,
       threadId: props.selectedThread.id,
@@ -1298,6 +1301,7 @@ function ThreadDetailBody(
     });
   };
   const collapseComposer = () => {
+    if (!ownedInputFocusedRef.current && !KeyboardController.isVisible()) return;
     composerEditorRef.current?.blur();
   };
   const handleUseArtifactTemplate = (template: CodexArtifactTemplate) => {
@@ -1321,6 +1325,12 @@ function ThreadDetailBody(
   const isDarkMode = themeAppearance === "dark";
 
   const handleFeedTouchStart = (event: GestureResponderEvent) => {
+    // Skip tap-to-dismiss tracking entirely when the editor is unfocused and keyboard is closed
+    // so resting feed taps/scrolls never pay JS move math or cross the bridge to call blur().
+    if (!ownedInputFocusedRef.current && !KeyboardController.isVisible()) {
+      feedTouchStartRef.current = null;
+      return;
+    }
     feedTouchStartRef.current = {
       pageX: event.nativeEvent.pageX,
       pageY: event.nativeEvent.pageY,
@@ -1565,7 +1575,7 @@ function ThreadDetailBody(
                   onScrollToEnd={handleScrollToEnd}
                   agents={agentsSegment}
                   onOpenAgents={() => {
-                    Keyboard.dismiss();
+                    dismissKeyboardIfVisible();
                     navigation.navigate("ThreadAgents", {
                       environmentId: props.environmentId,
                       threadId: props.selectedThread.id,
@@ -1573,7 +1583,7 @@ function ThreadDetailBody(
                   }}
                   queuedCount={visibleQueuedCount}
                   onOpenQueue={() => {
-                    Keyboard.dismiss();
+                    dismissKeyboardIfVisible();
                     navigation.navigate("ThreadQueue", {
                       environmentId: props.environmentId,
                       threadId: props.selectedThread.id,

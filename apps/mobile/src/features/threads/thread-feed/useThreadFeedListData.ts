@@ -77,7 +77,6 @@ export function useThreadFeedListData(
     () => ({
       setupDetailsOpen: setupDetails.isOpen,
       formatMessageTime,
-      disclosureLayout,
       detailRef: stableDetailRef,
       environmentId: props.environmentId,
       threadId: props.threadId,
@@ -107,7 +106,6 @@ export function useThreadFeedListData(
     [
       setupDetails.isOpen,
       formatMessageTime,
-      disclosureLayout,
       stableDetailRef,
       props.environmentId,
       props.threadId,
@@ -135,10 +133,12 @@ export function useThreadFeedListData(
     ],
   );
   // LegendList only re-runs renderItem for unchanged data rows when extraData changes;
-  // include row-local triggers here while IsolatedFeedEntry bails out on unaffected rows.
+  // include row-local triggers and outer DisclosureRow motion here while IsolatedFeedEntry
+  // keeps a stable appearanceKey and bails out on unaffected rows.
   const listExtraData = useMemo(
     () => ({
       listAppearanceData,
+      disclosureLayout,
       dispatchingMessageId: props.dispatchingMessageId,
       canEditPending,
       unsettledTurnId,
@@ -147,6 +147,7 @@ export function useThreadFeedListData(
     }),
     [
       listAppearanceData,
+      disclosureLayout,
       props.dispatchingMessageId,
       canEditPending,
       unsettledTurnId,

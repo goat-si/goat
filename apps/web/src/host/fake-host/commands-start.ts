@@ -603,8 +603,17 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         this.touch(thread, { workspace, effectiveCwd: workspace.worktreePath ?? workspace.root });
         return this.ok({});
       }
-      case "handoff_worktree":
-        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "handoff_worktree": {
+        const t = this.world.threads[frame.threadId];
+        if (!this.world.worktreeHandoffScene || !t?.card.workspace) return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+        const worktreePath = `/demo/worktrees/${frame.branch.replace(/[^A-Za-z0-9._-]+/g, "-")}`;
+        const workspace = { mode: "worktree" as const, root: t.card.workspace.root, worktreePath, branch: frame.branch, baseRef: "main", managed: true, preparation: "ready" as const };
+        this.append(t, { type: "thread.changed", workspace });
+        this.touch(t, { workspace, effectiveCwd: worktreePath });
+        return this.ok({ worktreeHandoff: { worktreePath, branch: frame.branch, baseRef: "main", startedFromOrigin: false,
+          setupScript: { status: "completed", scriptName: "pnpm install", exitCode: 1, outputTail: "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with frozen-lockfile" },
+          continuation: { status: "skipped" }, note: null } });
+      }
       // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
       case "create_asset_url": {
         const t = this.world.threads[frame.threadId];

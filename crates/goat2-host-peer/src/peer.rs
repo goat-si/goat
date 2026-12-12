@@ -493,9 +493,15 @@ pub const PEER_LIVE_HEADS_PATH: &str = "/mesh/live_heads";
 /// The peer router's usage ledger RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_USAGE_PATH: &str = "/mesh/usage";
 
-/// Maximum time an explicit `/mesh/usage?refresh=true` request waits for a synchronous rescan
-/// before falling back to the cached snapshot (strictly under the 6 s peer dial timeout).
-pub const PEER_USAGE_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// Maximum time a `/mesh/usage` request waits for a scan: an explicit `refresh=true` rescan
+/// (then it falls back to the cached snapshot) or a cold host's first scan (then it closes without
+/// zeros). A cold first scan of the provider logs takes several seconds, so 4 s closed every cold
+/// peer after a restart; 10 s plus the relay dial and hello stays under the 15 s per-peer read.
+pub const PEER_USAGE_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The whole `/mesh/usage` exchange on the serving side (hello, the bounded wait for a snapshot,
+/// the send): longer than [PEER_USAGE_REFRESH_TIMEOUT] so the wait, and not the stream, decides.
+pub const PEER_USAGE_SERVER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Build the `/mesh/usage` RPC path with optional explicit `refresh=true`.
 pub fn peer_usage_path(refresh: bool) -> &'static str {

@@ -252,3 +252,38 @@ async fn initialize_probe_timeout_kills_grandchild_process_group() {
         panic!("acp_initialize_only grandchild {pid} survived probe cancellation");
     }
 }
+/// The legacy subscription slot signed in by GOAT 2's own xAI sign-in reads as signed in with its
+/// account email even when the CLI's account check says logged out; other slots keep the CLI's answer.
+#[test]
+fn an_xai_signed_in_legacy_slot_is_authenticated_with_its_email() {
+    use crate::agents::grok_slots::{GrokAuthSlot, SlotAuthStatus};
+    let status = |slot: GrokAuthSlot, xai_signed_in: bool| SlotAuthStatus {
+        slot,
+        namespace: "test",
+        grok_home: std::path::PathBuf::from("/slot"),
+        auth_path: std::path::PathBuf::from("/slot/auth.json"),
+        signed_in: true,
+        has_auth_file: true,
+        account_label: None,
+        account_email: Some("person@example.com".into()),
+        xai_signed_in,
+    };
+    let legacy = status(GrokAuthSlot::LegacySub, true);
+    let auth =
+        super::xai_legacy_slot_auth(GrokAuthSlot::LegacySub, Some(&legacy)).expect("signed in");
+    assert_eq!(auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(auth.email.as_deref(), Some("person@example.com"));
+    assert_eq!(
+        auth.profile_id.as_deref(),
+        Some(GrokAuthSlot::LegacySub.id())
+    );
+    assert_eq!(auth.label.as_deref(), Some(GrokAuthSlot::LegacySub.label()));
+
+    // A file the CLI wrote itself (no xAI sign-in by GOAT) keeps the CLI's answer.
+    let cli_written = status(GrokAuthSlot::LegacySub, false);
+    assert!(super::xai_legacy_slot_auth(GrokAuthSlot::LegacySub, Some(&cli_written)).is_none());
+    // The unified slot always keeps the CLI's answer.
+    let unified = status(GrokAuthSlot::Unified, true);
+    assert!(super::xai_legacy_slot_auth(GrokAuthSlot::Unified, Some(&unified)).is_none());
+    assert!(super::xai_legacy_slot_auth(GrokAuthSlot::LegacySub, None).is_none());
+}

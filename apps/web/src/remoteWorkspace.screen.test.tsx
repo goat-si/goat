@@ -43,6 +43,8 @@ function connected(supported: boolean) {
 }
 afterEach(() => installWorkspaceRestorePort(null));
 function inputValue(input: HTMLInputElement, value: string) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); }
+/** The handoff is a thread details row; its branch form opens under it. */
+async function openHandoff(node: HTMLElement) { await act(async () => node.querySelector<HTMLButtonElement>("[data-worktree-handoff-row]")!.click()); }
 function actions(transport: RecordingTransport) { return transport.sent.filter(f => ["get_thread_workspace_status", "restore_thread_workspace", "change_thread_workspace", "handoff_worktree"].includes(f.type)); }
 
 it("reads and restores the remote worktree and hands it off despite a colliding local id", async () => {
@@ -53,6 +55,7 @@ it("reads and restores the remote worktree and hands it off despite a colliding 
     await vi.waitFor(() => expect(node.textContent).toContain("Recreate"));
     await act(async () => [...node.querySelectorAll("button")].find(b => b.textContent === "Recreate")!.click());
     await vi.waitFor(() => expect(actions(transport).some(f => f.type === "restore_thread_workspace")).toBe(true));
+    await openHandoff(node);
     await act(async () => inputValue(node.querySelector("input")!, "feature"));
     await act(async () => { node.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     await vi.waitFor(() => expect(complete).toHaveBeenCalledOnce());
@@ -64,6 +67,7 @@ it("sends nothing to an old connected host and shows refusal, then shows the old
   const { client, transport } = connected(false); const node = document.createElement("div"); document.body.append(node); const root = createRoot(node);
   try {
     await act(async () => root.render(<WorktreeHandoff threadId={key} command={body => client.command(body)} onComplete={() => {}} />));
+    await openHandoff(node);
     await act(async () => inputValue(node.querySelector("input")!, "feature"));
     const submit = () => node.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await act(async () => { submit(); }); expect(node.querySelector('[role="alert"]')?.textContent).toContain("Studio"); expect(actions(transport)).toHaveLength(0);

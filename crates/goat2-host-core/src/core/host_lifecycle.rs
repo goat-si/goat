@@ -107,6 +107,9 @@ impl Host {
             }
         }
         self.start_memory_v2_subsystems();
+        self.inner
+            .usage_ledger
+            .set_cold_warmup(self.inner.opts.usage_cold_warmup);
         self.inner.usage_ledger.start_background();
         self.inner.bot.scheduled_tasks().start_background(self);
         if let Some(service) = self.inner.opts.auto_update_service {

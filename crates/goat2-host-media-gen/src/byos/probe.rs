@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use goat2_contracts::{MediaCapabilitiesResponse, MediaProviderStatus, MediaRouteKind};
 use tokio::sync::Mutex;
 
-use crate::byos::{ByosCliRunner, SystemByosCliRunner, antigravity_cli, codex_cli, grok_cli};
+use crate::byos::{
+    ByosCliRunner, SystemByosCliRunner, antigravity_cli, codex_cli, grok_cli, grok_cli_video,
+};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_XAI_API_KEY, build_capabilities,
 };
@@ -143,9 +145,9 @@ pub fn merge_capabilities(
         live.antigravity_cli_logged_in
             && prefs.is_enabled(antigravity_cli::ANTIGRAVITY_CLI_PROVIDER),
     ));
-    models.push(grok_cli::capability(
-        live.grok_cli_logged_in && prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER),
-    ));
+    let grok_ready = live.grok_cli_logged_in && prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
+    models.push(grok_cli::capability(grok_ready));
+    models.push(grok_cli_video::capability(grok_ready));
 
     let mut providers = Vec::with_capacity(6);
     let codex_enabled = prefs.is_enabled(codex_cli::CODEX_CLI_PROVIDER);

@@ -16,6 +16,9 @@ use goat2_contracts::{
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_MODEL_ID, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_MODEL_ID, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_MODEL_ID, GROK_CLI_PROVIDER};
+use crate::byos::grok_cli_video::{
+    GROK_CLI_VIDEO_DEFAULT_DURATION, GROK_CLI_VIDEO_MODEL_ID, GROK_CLI_VIDEO_PROFILE,
+};
 use crate::byos::probe::LiveRoutesSnapshot;
 use crate::capabilities::{
     MODEL_PROFILES, MediaKindSpec, ModelProfile, SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_PROJECT,
@@ -42,7 +45,7 @@ pub struct ValidatedImageRequest {
     pub output_path: Option<PathBuf>,
 }
 
-/// Validated video request ready for execution (official BYOK APIs only).
+/// Validated video request ready for execution across BYOK APIs or `grok_cli` BYOS CLI.
 #[derive(Debug, Clone)]
 pub struct ValidatedVideoRequest {
     pub profile: &'static ModelProfile,
@@ -430,7 +433,9 @@ fn resolve_image_candidate(
 fn resolve_video_profile(
     provider: Option<&MediaProviderChoice>,
     model: Option<&str>,
+    has_source_video: bool,
     has_secret: &impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> Result<&'static ModelProfile, MediaGenError> {
     if matches!(
@@ -439,11 +444,10 @@ fn resolve_video_profile(
             MediaProviderChoice::LocalCli
                 | MediaProviderChoice::CodexCli
                 | MediaProviderChoice::AntigravityCli
-                | MediaProviderChoice::GrokCli
         )
     ) {
         return Err(MediaGenError::UnsupportedCapability(
-            "Video generation is only supported via official BYOK video providers ('xai' or 'google')."
+            "Video generation is supported via official BYOK providers ('xai', 'google') or signed-in 'grok_cli'."
                 .into(),
         ));
     }
@@ -451,11 +455,54 @@ fn resolve_video_profile(
         || model.is_some_and(|m| m.to_ascii_lowercase().starts_with("sora"))
     {
         return Err(MediaGenError::DeprecatedOrShutdown(
-            "OpenAI video generation (Sora / v1/videos) is permanently sunset. Use xAI (grok-imagine-video-1.5) or Google (gemini-omni-1.2-flash / veo-3.1-generate-001).".into(),
+            "OpenAI video generation (Sora / v1/videos) is permanently sunset. Use xAI (grok-imagine-video-1.5), Google (gemini-omni-1.2-flash / veo-3.1-generate-001), or Grok CLI (grok-cli-video).".into(),
         ));
     }
 
+    if matches!(provider, Some(MediaProviderChoice::GrokCli)) {
+        if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty())
+            && !m.eq_ignore_ascii_case(GROK_CLI_VIDEO_MODEL_ID)
+        {
+            return Err(MediaGenError::UnsupportedCapability(format!(
+                "Provider 'grok_cli' only supports video model '{GROK_CLI_VIDEO_MODEL_ID}' (got '{m}')."
+            )));
+        }
+        if !prefs.is_enabled(GROK_CLI_PROVIDER) {
+            return Err(MediaGenError::AuthMissing(
+                "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
+            ));
+        }
+        if !live.grok_cli_logged_in {
+            return Err(MediaGenError::AuthMissing(
+                "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
+            ));
+        }
+        return Ok(&GROK_CLI_VIDEO_PROFILE);
+    }
+
     if let Some(model_id) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        if model_id.eq_ignore_ascii_case(GROK_CLI_VIDEO_MODEL_ID) {
+            if let Some(p) = provider
+                && *p != MediaProviderChoice::Auto
+                && !p.as_str().eq_ignore_ascii_case(GROK_CLI_PROVIDER)
+            {
+                return Err(MediaGenError::ParamConflict(format!(
+                    "Model '{GROK_CLI_VIDEO_MODEL_ID}' belongs to provider '{GROK_CLI_PROVIDER}', not '{}'.",
+                    p.as_str()
+                )));
+            }
+            if !prefs.is_enabled(GROK_CLI_PROVIDER) {
+                return Err(MediaGenError::AuthMissing(
+                    "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
+                ));
+            }
+            if !live.grok_cli_logged_in {
+                return Err(MediaGenError::AuthMissing(
+                    "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
+                ));
+            }
+            return Ok(&GROK_CLI_VIDEO_PROFILE);
+        }
         let profile = find_model(model_id).ok_or_else(|| {
             MediaGenError::UnsupportedCapability(format!(
                 "Unknown or unsupported media model '{model_id}'."
@@ -522,8 +569,11 @@ fn resolve_video_profile(
                     return Ok(profile);
                 }
             }
+            if !has_source_video && live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
+                return Ok(&GROK_CLI_VIDEO_PROFILE);
+            }
             Err(MediaGenError::AuthMissing(
-                "No configured BYOK media video API key found. Add XAI_API_KEY or GEMINI_API_KEY in Media Studio."
+                "No enabled media video provider is ready. Sign in to Grok CLI or add XAI_API_KEY / GEMINI_API_KEY in Media Studio."
                     .into(),
             ))
         }
@@ -757,25 +807,41 @@ pub fn validate_generate_video(
     policy: &SavePathPolicy,
     has_secret: impl Fn(&str) -> bool,
 ) -> Result<ValidatedVideoRequest, MediaGenError> {
-    validate_generate_video_live(args, policy, has_secret, &MediaProviderPrefs::default())
+    validate_generate_video_live(
+        args,
+        policy,
+        has_secret,
+        &LiveRoutesSnapshot::default(),
+        &MediaProviderPrefs::default(),
+    )
 }
 
 pub fn validate_generate_video_live(
     args: &MediaGenerateVideoArgs,
     policy: &SavePathPolicy,
     has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> Result<ValidatedVideoRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
+    let has_source_video = args
+        .source_video_path
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
     let profile = resolve_video_profile(
         args.provider.as_ref(),
         args.model.as_deref(),
+        has_source_video,
         &has_secret,
+        live,
         prefs,
     )?;
 
     let duration = args.duration_seconds.unwrap_or_else(|| {
-        if profile.durations_seconds.contains(&8) {
+        if profile.provider == GROK_CLI_PROVIDER {
+            GROK_CLI_VIDEO_DEFAULT_DURATION
+        } else if profile.durations_seconds.contains(&8) {
             8
         } else {
             profile.durations_seconds.first().copied().unwrap_or(6)
@@ -863,6 +929,16 @@ pub fn validate_generate_video_live(
         {
             return Err(MediaGenError::ParamConflict(format!(
                 "Model '{}' caps reference-to-video resolution at {r2v_cap} (requested {res}).",
+                profile.model_id
+            )));
+        }
+        if profile.provider == GROK_CLI_PROVIDER
+            && (last_frame.is_some() || !args.keyframes.is_empty())
+            && let Some(cap) = profile.r2v_max_resolution
+            && resolution_rank(res) > resolution_rank(cap)
+        {
+            return Err(MediaGenError::ParamConflict(format!(
+                "Model '{}' caps resolution at {cap} when lastFramePath or keyframes are set (requested {res}).",
                 profile.model_id
             )));
         }

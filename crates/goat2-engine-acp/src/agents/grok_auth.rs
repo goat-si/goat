@@ -43,6 +43,8 @@ pub struct GrokAuth {
     slots: GrokSlotStore,
     verify_endpoint: String,
     flows: Arc<crate::sign_in::SignInFlows>,
+    /// Discovery for the legacy subscription slot's xAI sign-in (None: xAI, or its env override).
+    xai_oauth: Option<super::grok_xai_oauth::XaiOAuthEndpoint>,
 }
 
 impl std::fmt::Debug for GrokAuth {
@@ -61,6 +63,7 @@ impl GrokAuth {
             slots,
             verify_endpoint: XAI_MODELS_URL.to_owned(),
             flows: Arc::default(),
+            xai_oauth: None,
         }
     }
 
@@ -75,6 +78,7 @@ impl GrokAuth {
             slots: GrokSlotStore::under_data_dir(data_dir),
             verify_endpoint: XAI_MODELS_URL.to_owned(),
             flows: Arc::default(),
+            xai_oauth: None,
         }
     }
 
@@ -102,6 +106,22 @@ impl GrokAuth {
     pub fn with_verify_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.verify_endpoint = endpoint.into();
         self
+    }
+
+    /// Override where the legacy subscription slot's xAI sign-in starts (tests pass a local server).
+    pub fn with_xai_oauth_endpoint(
+        mut self,
+        endpoint: super::grok_xai_oauth::XaiOAuthEndpoint,
+    ) -> Self {
+        self.xai_oauth = Some(endpoint);
+        self
+    }
+
+    /// Where the legacy subscription slot's xAI sign-in starts.
+    pub fn xai_oauth_endpoint(&self) -> super::grok_xai_oauth::XaiOAuthEndpoint {
+        self.xai_oauth
+            .clone()
+            .unwrap_or_else(super::grok_xai_oauth::XaiOAuthEndpoint::from_env)
     }
 
     pub fn verify_endpoint(&self) -> &str {

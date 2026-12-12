@@ -80,6 +80,7 @@ import {
   recordGoat2EnvironmentId,
   recordGoat2ProjectRoot,
   recordGoat2ThreadCard,
+  recordGoat2ThreadCards,
   recordGoat2ThreadCardMeta,
   removeGoat2ProjectRoot,
   removeGoat2ThreadCard,
@@ -769,33 +770,41 @@ export function subscribeGoat2Shell(
           { concurrency: "unbounded" },
         );
 
-        // One card frame (card_changed, or one card of cards_changed): kept when not older than the held version.
-        const takeCard = (card: ThreadCard) => {
-          if (!includeRemote && card.machine) return;
-          const key = cardStoreKey(card.id, card.machine);
-          const previous = cards.get(key);
-          if (isStaleCardUpdate(previous, card)) return;
-          cards.set(key, card);
-          rememberRemoteMachine(wire, card.machine);
-          recordGoat2ThreadCard(wire, card);
-          if (!card.machine) {
-            recordGoat2ThreadCardMeta(wire, {
-              threadId: card.id,
-              appliedSeq: card.appliedSeq,
-              cwd: card.engine.cwd,
-              projectId: card.projectId,
-              providerInstanceId: card.engine.providerInstanceId,
-              followUpMode: card.followUpMode,
-              ...(card.openAsks !== undefined ? { openAsks: card.openAsks } : {}),
-            });
-            if (card.botId !== null) notifyGoat2BotTaskChange(wire);
+        // One card or a batch of cards (card_changed / cards_changed): kept when not older than the held version.
+        // Coalesces threadRegistry notifications once per parent across the entire batch so multi-child updates
+        // never trigger N back-to-back synchronous parent projection rebuilds.
+        const takeCards = (batch: ReadonlyArray<ThreadCard>) => {
+          const accepted: Array<ThreadCard> = [];
+          let botTaskChanged = false;
+          for (const card of batch) {
+            if (!includeRemote && card.machine) continue;
+            const key = cardStoreKey(card.id, card.machine);
+            const previous = cards.get(key);
+            if (isStaleCardUpdate(previous, card)) continue;
+            cards.set(key, card);
+            rememberRemoteMachine(wire, card.machine);
+            accepted.push(card);
+            if (!card.machine) {
+              recordGoat2ThreadCardMeta(wire, {
+                threadId: card.id,
+                appliedSeq: card.appliedSeq,
+                cwd: card.engine.cwd,
+                projectId: card.projectId,
+                providerInstanceId: card.engine.providerInstanceId,
+                followUpMode: card.followUpMode,
+                ...(card.openAsks !== undefined ? { openAsks: card.openAsks } : {}),
+              });
+              if (card.botId !== null) botTaskChanged = true;
+            }
+            if (previous === undefined) launcherIndex?.add(card);
+            const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+            if (dirty === null) continue;
+            dirty.add(key);
+            for (const pk of parentStoreKeysFor(card, launcherOwners())) dirty.add(pk);
+            if (previous === undefined) dirtyLauncherChange([card], dirty);
           }
-          if (previous === undefined) launcherIndex?.add(card);
-          const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
-          if (dirty === null) return;
-          dirty.add(key);
-          for (const pk of parentStoreKeysFor(card, launcherOwners())) dirty.add(pk);
-          if (previous === undefined) dirtyLauncherChange([card], dirty);
+          if (accepted.length > 0) recordGoat2ThreadCards(wire, accepted);
+          if (botTaskChanged) notifyGoat2BotTaskChange(wire);
         };
 
         const handleSignal = (signal: Signal) =>
@@ -961,7 +970,7 @@ export function subscribeGoat2Shell(
                 caughtUp = true;
               } else if (f.type === "card_changed" || f.type === "cards_changed") {
                 // cards_changed (push/1): the newest version of each card in one host window, same rules per card.
-                for (const card of f.type === "card_changed" ? [f.card] : f.cards) takeCard(card);
+                takeCards(f.type === "card_changed" ? [f.card] : f.cards);
                 if (live) {
                   if (dirtyCardIds.size > 0) scheduleCardFlush();
                   return;

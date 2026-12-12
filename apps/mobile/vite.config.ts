@@ -284,6 +284,7 @@ const reactTests = [
   "src/features/settings/ActiveWebSessionsSection.test.tsx",
   "src/features/goat-bot/MobileProactiveBriefingCard.test.tsx",
   "src/features/settings/MobileProactiveBotSection.test.tsx",
+  "src/features/threads/ThreadBottomAsyncPerf.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

@@ -10,7 +10,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "12P-1": case "U8-1": return { ...base, pinned: [] };
     case "25D-0": return { ...base, pinned: [], panelThreadId: "t-review-7712" };
     case "1N65-1": return { ...base, mode: "threads", threadId: "t-billing" };
-    case "worktree-restore": case "1NEM-1": case "1OXX-1": return { ...base, mode: "threads", threadId: "t-billing" };
+    case "worktree-restore": case "worktree-handoff": case "1NEM-1": case "1OXX-1": return { ...base, mode: "threads", threadId: "t-billing" };
     // Lane goat2_ts_composer_machine_picker: a fleet of several machines for the new thread's Run on picker.
     case "machine-picker": return { ...base, mode: "threads", threadId: "t-billing" };
     // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.

@@ -35,6 +35,24 @@ interface ScopedLedgerCache {
 const EMPTY_ANSWERS: ReadonlyMap<string, ScopedUsageLedger | null> = new Map();
 const EMPTY_PENDING: ReadonlySet<string> = new Set();
 
+/** How long after a read with warming machines the hook reads that target once more. */
+export const WARMING_RETRY_MS = 6_000;
+
+// Why a reachable machine missed a read while it was still warming up: a cold host scans its logs for several seconds
+// after a restart, and its first answer can miss the read's deadline. The same read a few seconds later answers.
+const WARMING_DETAILS = [
+  "remote host closed before returning usage snapshot",
+  "remote host usage request timed out",
+  "fleet usage read ran out of time",
+] as const;
+
+/** True when a machine in the answer did not report only because it was still warming up (worth one more read). */
+export function hasWarmingMachines(ledger: ScopedUsageLedger): boolean {
+  return ledger.scope.machines.some(
+    (machine) => machine.status === "unreachable" && WARMING_DETAILS.some((detail) => machine.detail?.includes(detail) === true),
+  );
+}
+
 /**
  * The scoped ledger for `target` (null: the connected host's own ledger applies). `supported` is the host's
  * remoteUsageLedger flag: null until the host answered, false for a host that would answer with its own ledger.
@@ -61,6 +79,13 @@ export function useScopedUsageLedger(
   const newest = useRef(new Map<string, number>());
   const latestClientRef = useRef(client);
   const prevEpochRef = useRef(connectionEpoch);
+  // The one pending re-read after an answer with warming machines; cleared by a manual refresh and when the target,
+  // client or connection changes, so it never repeats or outlives the page.
+  const warmingRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelWarmingRetry = () => {
+    if (warmingRetry.current !== null) clearTimeout(warmingRetry.current);
+    warmingRetry.current = null;
+  };
 
   const begin = (forClient: ScopedUsageLedgerClient, forKey: string): number => {
     if (latestClientRef.current !== forClient) {
@@ -90,6 +115,7 @@ export function useScopedUsageLedger(
 
   const refresh = async () => {
     if (client === null || target === null || key === null || supported !== true) return;
+    cancelWarmingRetry();
     const forClient = client;
     const request = begin(forClient, key);
     setCache((previous) => {
@@ -118,11 +144,38 @@ export function useScopedUsageLedger(
     const cachedAnswer = clientChanged ? undefined : activeAnswers.has(key) ? (activeAnswers.get(key) ?? null) : undefined;
     if (!clientChanged && reconnected && cachedAnswer !== null && cachedAnswer !== undefined) return;
     const forClient = client;
+    const forTarget = target;
     const request = begin(forClient, key);
+    // Set by this effect's cleanup: a read that lands after the target, client or connection changed (or after
+    // unmount) never schedules a retry, so it cannot cancel a newer target's retry or read after unmount.
+    let disposed = false;
     void forClient
-      .queryScopedUsageLedger(target)
+      .queryScopedUsageLedger(forTarget)
       .catch(() => null)
-      .then((ledger) => settle(forClient, key, request, ledger));
+      .then((ledger) => {
+        settle(forClient, key, request, ledger);
+        // Machines that missed this read while warming up answer a few seconds later: read once more, keeping
+        // this answer on screen until that one lands. Only the newest read of this target schedules it.
+        if (disposed || ledger === null || !hasWarmingMachines(ledger)) return;
+        if (latestClientRef.current !== forClient || newest.current.get(key) !== request) return;
+        cancelWarmingRetry();
+        warmingRetry.current = setTimeout(() => {
+          warmingRetry.current = null;
+          if (disposed) return;
+          const retry = begin(forClient, key);
+          void forClient
+            .queryScopedUsageLedger(forTarget)
+            .catch(() => null)
+            .then((next) => {
+              // A failed retry keeps the first answer rather than replacing it with a failure.
+              if (next !== null) settle(forClient, key, retry, next);
+            });
+        }, WARMING_RETRY_MS);
+      });
+    return () => {
+      disposed = true;
+      cancelWarmingRetry();
+    };
     // The target is read again only when its key, client, support flag, or connection epoch changes.
   }, [client, key, supported, connectionEpoch]);
 

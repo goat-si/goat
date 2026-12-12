@@ -54,6 +54,7 @@ import { ThreadProjectScriptsControl } from "../terminal/projectScripts";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
 import { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
+import { threadOffersWorktreeHandoff, useWorktreeHandoffFeedback, WorktreeHandoff } from "../threads/WorktreeHandoff";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 
 const noop = () => {};
@@ -265,6 +266,11 @@ function Details({ card, threadId, agents, density, stamp }: {
         <AppAtomRegistryProvider>
           <ThreadProjectScriptsControl threadId={threadId} cwd={writable.cwd} displayMode="panel" />
         </AppAtomRegistryProvider>
+      ) : null}
+      {/* A thread still in its workspace's own folder can move to a worktree of its own (handoff_worktree). */}
+      {density !== "essential" && client && threadOffersWorktreeHandoff(card) ? (
+        <WorktreeHandoff key={threadId} threadId={threadId} command={(body) => client.command(body)}
+          onComplete={(result) => useWorktreeHandoffFeedback.getState().show(threadId, result)} />
       ) : null}
     </ThreadDetailsSection>
     {offersGit && <ThreadDetailsSection headingId="thread-details-version-control-heading" title={t("details.versionControl")} showHeading={false} separated={density === "full"}>

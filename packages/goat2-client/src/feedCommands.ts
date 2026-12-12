@@ -338,6 +338,10 @@ export function refreshUsageLedgerOnce<S, H>(
 /** Which ledger a scoped query_usage reads: one machine (over Pen 2) or the fleet merged. */
 export type UsageLedgerTarget = { readonly machine: MachineRef } | { readonly fleet: true };
 
+/** How long a scoped query_usage may take on the host: its fleet fan-out ends after 20 s (one machine after 15 s),
+ * longer than the default command timeout, so a slow fleet read is not dropped as a refusal. */
+export const SCOPED_USAGE_LEDGER_COMMAND_TIMEOUT_MS = 25_000;
+
 /** query_usage with `machine` or `fleet` (send only while host_status.remoteUsageLedger is true): resolves with
  * the answer `parse` reads from the command value, or null on a refusal, a timeout or while closed. */
 export function queryScopedUsageLedgerOnce<S, H, T>(
