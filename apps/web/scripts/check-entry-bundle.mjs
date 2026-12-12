@@ -9,7 +9,9 @@
 //     one ceiling per state, so a smaller state cannot grow under a larger state's ceiling);
 //   - the entry closure names no key of a lazy English catalog group (apps/web/src/i18n/groups) as a string literal or
 //     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
-//     defines, would show untranslated.
+//     defines, would show untranslated;
+//   - each feature (apps/web/src/slot-features/<name>/, P15-10) is its own chunk outside the entry closure, within its manifest's
+//     budget.chunkGzipMax (the chunk whose facade is the manifest's load() target).
 // The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
 //
 //   node apps/web/scripts/check-entry-bundle.mjs                 build, check, print sizes and the largest parts
@@ -206,6 +208,29 @@ export function budgetProblems(what, size, budget) {
   return problems;
 }
 
+/**
+ * Each feature's own chunk (facade = its load() target) and its gzip size against budget.chunkGzipMax; a feature whose
+ * entry is in the entry closure or has no chunk of its own is a problem.
+ * @param {Record<string, ChunkLike>} bundle
+ * @param {readonly { id: string, entryPath: string, chunkGzipMax: number }[]} features
+ */
+export function featureChunkReport(bundle, features) {
+  const initial = new Set(initialChunkNames(bundle));
+  const rows = [];
+  const problems = [];
+  for (const feature of features) {
+    const fileName = Object.keys(bundle).find((name) => bundle[name].type === "chunk" && normalize(bundle[name].facadeModuleId ?? "").endsWith(feature.entryPath));
+    if (!fileName || initial.has(fileName)) {
+      problems.push(feature.id + ": " + feature.entryPath + (fileName ? " is in the entry closure" : " has no chunk of its own"));
+      continue;
+    }
+    const gzip = measureChunks(bundle, [fileName]).gzip;
+    rows.push({ id: feature.id, fileName, gzip, budget: feature.chunkGzipMax });
+    if (gzip > feature.chunkGzipMax) problems.push(feature.id + " chunk is " + gzip + " B gzip, over its manifest's chunkGzipMax " + feature.chunkGzipMax + " B");
+  }
+  return { rows, problems };
+}
+
 /** Group key for a module id: the npm package, the workspace package, or the apps/web/src folder. */
 export function moduleGroup(id) {
   const clean = normalize(id.replace(/^\0/, "").split("?")[0]);
@@ -331,6 +356,16 @@ async function buildAndCheck(argv) {
   console.log("largest parts of the entry (rendered bytes):");
   const composition = initialComposition(bundle);
   for (const { group, size: bytes } of composition.slice(0, 20)) console.log("  " + fmt(bytes).padStart(11) + "  " + relative(group));
+  const { collectFeatures } = await import(pathToFileURL(path.join(repoRoot, "scripts/lib/feature-index-codegen.ts")).href);
+  const collected = collectFeatures(repoRoot);
+  problems.push(...collected.problems.map((problem) => "feature manifest: " + problem));
+  const featureChunks = featureChunkReport(
+    bundle,
+    collected.features.map((f) => ({ id: f.id, entryPath: f.entryPath, chunkGzipMax: Number(f.data.budget?.chunkGzipMax ?? 0) })),
+  );
+  console.log("feature chunks (gzip, manifest budget):");
+  for (const row of featureChunks.rows) console.log("  " + fmt(row.gzip).padStart(9) + " / " + fmt(row.budget).padStart(9) + "  " + row.id + " (" + row.fileName + ")");
+  problems.push(...featureChunks.problems);
   const chainTo = (test) => {
     for (const entry of entries) {
       const chain = importChain(graph, entry, test);
@@ -353,7 +388,7 @@ async function buildAndCheck(argv) {
       modules: Object.fromEntries(Object.entries(chunk.modules ?? {}).map(([id, info]) => [relative(id), info])),
     }));
     const relGraph = Object.fromEntries(Object.entries(graph).map(([id, next]) => [relative(id), next.map(relative)]));
-    writeFileSync(reportAt, JSON.stringify({ written, initial, size, firstFrame, leaks: leaks.map(relative), composition, entries: entries.map(relative), graph: relGraph, chunks }, null, 1));
+    writeFileSync(reportAt, JSON.stringify({ written, initial, size, firstFrame, featureChunks: featureChunks.rows, leaks: leaks.map(relative), composition, entries: entries.map(relative), graph: relGraph, chunks }, null, 1));
   }
   if (problems.length > 0) {
     console.error("\nentry bundle check failed:\n" + problems.map((problem) => "  - " + problem).join("\n"));

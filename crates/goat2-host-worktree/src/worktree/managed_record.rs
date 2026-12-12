@@ -93,7 +93,7 @@ fn folder_id(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
 /// Volume serial number and file index of an open file (`GetFileInformationByHandle`), the same
 /// reading as goat2-host-core's `mcp::artifact_transfer::windows_file_id` (this crate sits below it).
 #[cfg(windows)]
-fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
+pub(super) fn windows_file_id(file: &std::fs::File) -> io::Result<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
     #[allow(dead_code)] // reason: the documented BY_HANDLE_FILE_INFORMATION layout; two fields are read
     #[repr(C)]

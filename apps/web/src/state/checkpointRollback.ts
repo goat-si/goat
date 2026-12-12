@@ -11,7 +11,7 @@ import type {
   DiffList,
   TurnCheckpoint,
 } from "../host/wire.ts";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebTranslationKey } from "../i18n/index.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { backgroundDiff, isBusyDiffError } from "../timeline/backgroundDiff.ts";
 import {
@@ -634,6 +634,104 @@ export async function refreshThreadCheckpoints(input: {
   return applyDiffListCheckpoints(client, threadId, list, completedRunCount);
 }
 
+/** Structured reason category for a failed checkpoint read (#5532). */
+export type CheckpointLoadErrorReason =
+  | "remote_unreachable"
+  | "run_in_progress"
+  | "disk_pressure"
+  | "missing_file"
+  | "permission_denied"
+  | "timeout"
+  | "busy"
+  | "unknown";
+
+/** Classify a host/RPC checkpoint load failure message into a specific user-facing reason (#5532). */
+export function classifyCheckpointLoadError(
+  error: string | null,
+  context?: { readonly running?: boolean; readonly diskCritical?: boolean },
+): CheckpointLoadErrorReason {
+  if (!error) return "unknown";
+  const lower = error.toLowerCase();
+  if (
+    lower.includes("disk_pressure") ||
+    lower.includes("no space left") ||
+    lower.includes("enospc") ||
+    lower.includes("disk full") ||
+    lower.includes("low disk space")
+  ) {
+    return "disk_pressure";
+  }
+  if (
+    lower.includes("permission_denied") ||
+    lower.includes("permission denied") ||
+    lower.includes("operation not permitted") ||
+    lower.includes("removable volumes") ||
+    lower.includes("full disk access") ||
+    lower.includes("not responding")
+  ) {
+    return "permission_denied";
+  }
+  if (
+    lower.includes("missing_file") ||
+    lower.includes("no such file") ||
+    lower.includes("enoent") ||
+    lower.includes("does not exist") ||
+    lower.includes("no workspace folder") ||
+    lower.includes("before this turn is missing")
+  ) {
+    return "missing_file";
+  }
+  if (
+    lower.includes("peer_unreachable") ||
+    lower.includes("unreachable") ||
+    lower.includes("not connected") ||
+    lower.includes("disconnected") ||
+    lower.includes("remote machine is unavailable") ||
+    lower.includes("offline")
+  ) {
+    return "remote_unreachable";
+  }
+  if (lower.includes("too many diff reads") || lower.includes("busy")) {
+    return "busy";
+  }
+  if (lower.includes("timed out") || lower.includes("timeout") || lower.includes("did not answer")) {
+    return context?.running ? "run_in_progress" : "timeout";
+  }
+  if (context?.diskCritical) {
+    return "disk_pressure";
+  }
+  if (context?.running) {
+    return "run_in_progress";
+  }
+  return "unknown";
+}
+
+/** Translation key for a classified checkpoint load failure reason, or null for unknown. */
+export function checkpointLoadErrorReasonKey(reason: CheckpointLoadErrorReason): WebTranslationKey | null {
+  switch (reason) {
+    case "remote_unreachable": return "rollback.checkpoints.reason.remoteUnreachable";
+    case "run_in_progress": return "rollback.checkpoints.reason.runInProgress";
+    case "disk_pressure": return "rollback.checkpoints.reason.diskPressure";
+    case "missing_file": return "rollback.checkpoints.reason.missingFile";
+    case "permission_denied": return "rollback.checkpoints.reason.permissionDenied";
+    case "timeout": return "rollback.checkpoints.reason.timeout";
+    case "busy": return "rollback.checkpoints.reason.busy";
+    case "unknown": return null;
+  }
+}
+
+/** Localized banner copy and reason tag for a failed checkpoint read (#5532). */
+export function checkpointLoadErrorBanner(
+  error: string | null,
+  running: boolean,
+  tr: (key: WebTranslationKey) => string,
+): { readonly reason: CheckpointLoadErrorReason; readonly label: string } {
+  const reason = classifyCheckpointLoadError(error, { running });
+  const key = checkpointLoadErrorReasonKey(reason);
+  const base = tr("rollback.checkpoints.failed");
+  return { reason, label: key ? `${base} (${tr(key)})` : base };
+}
+
 /** Timeline checkpoint state while authoritative turns load: hidden for the first 300 ms (no flicker), then checking; error after a failed read. */
 export type CheckpointPending = "hidden" | "checking" | "error" | null;
 export function useCheckpointPending(threadId: string, eligible: boolean, loaded: boolean, error: string | null): { readonly pending: CheckpointPending; readonly retry: () => void } {
@@ -800,10 +898,24 @@ export function useThreadCheckpoints(input: {
           // A refresh (reconnect, window back) that fails keeps the list already shown.
           const shown = useCheckpointRollbackStore.getState().checkpointsByThread[threadId];
           if (refresh && shown?.loaded === true && !shown.error) return;
-          const message =
+          const rawCode =
+            typeof err === "object" && err !== null
+              ? (typeof (err as { code?: unknown }).code === "string"
+                  ? (err as { code: string }).code
+                  : typeof (err as { reason?: unknown }).reason === "string"
+                    ? (err as { reason: string }).reason
+                    : null)
+              : null;
+          const baseMessage =
             err instanceof Error && err.message.trim().length > 0
               ? err.message.trim()
               : webT("toast.checkpointHistoryFailed");
+          const message =
+            rawCode &&
+            classifyCheckpointLoadError(baseMessage) === "unknown" &&
+            classifyCheckpointLoadError(rawCode) !== "unknown"
+              ? `${baseMessage} (${rawCode})`
+              : baseMessage;
           useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
             turns: EMPTY_TURNS,
             isGitRepo: false,

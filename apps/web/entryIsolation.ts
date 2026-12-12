@@ -30,8 +30,11 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
-  // The bot inspector (app/Workspace.tsx), the Fleet Update modal and the Add a machine dialog.
-  /[\\/]src[\\/]bot-home[\\/]BotInspector\.tsx$/,
+  // Feature slots (P15-10): every feature (src/slot-features/<name>/, the bot inspector, Media Studio and the MCP app frame
+  // among them), the generated feature index and the slot host that reads it. FeatureSlot.tsx loads them on demand.
+  /[\\/]apps[\\/]web[\\/]src[\\/]features[\\/]/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
+  // The Fleet Update modal and the Add a machine dialog.
   /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
   // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.
@@ -83,6 +86,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // English the first frame never names (i18n/coreCatalog.ts): the lazy catalog groups and the whole-catalog module.
   /[\\/]src[\\/]i18n[\\/]groups[\\/]/,
   /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
+  // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
+  /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
   // P14-5 (devlog 2026-12-13-p14-5-web-entry-bundle-diet). The surfaces barrel: entry modules import the shell seam
   // (surfaces.shell.ts), so what only route and lazy chunks draw stays out of the entry: the timeline, Markdown (with
   // rehype-raw and parse5, and packages/shared's thread link parsers), the composer with TipTap and ProseMirror, and the

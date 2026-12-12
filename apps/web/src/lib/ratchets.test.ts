@@ -55,6 +55,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "host-core-src-lines": [],
     "host-client-lines": [],
     "goat2-client-impure-imports": [],
+    "goat2-client-runtime-zone-impure-imports": [],
     "v1-seam-pkg-v1-imports": [],
     "react-effect-hooks-justified": [],
     "hot-map-subscriptions": [],
@@ -68,6 +69,8 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "client-runtime-nonshim-prod-files": [],
     "deep-relative-package": [],
     "lifted-v1-package-stale-files": [],
+    "core-imports-feature": [],
+    "feature-imports-core-internal": [],
   };
 }
 

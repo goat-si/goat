@@ -1,7 +1,7 @@
 # CI policy (owner, 2026-12-05; modelled on lidge-jun/opencodex + Rust monorepo PR compression):
 # * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
-#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, the @goat2/client suite and the
-#   web/mobile core parity gate) and changed-crate-scoped
+#   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, pnpm lint:oxlint with the
+#   @goat2/oxlint-plugin tests, the @goat2/client suite and the web/mobile core parity gate) and changed-crate-scoped
 #   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
 #   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
@@ -784,10 +784,11 @@ jobs:
 
       # Part 4 bench tooling (Node built-ins only, no pnpm install): the ademark schema, diff and host-boot harness,
       # which boots scripts/bench/ademark/fake-host.ts so no goat2-host build or packaged app is needed, and the
-      # build-info.json writer that stamps hostVersion for every desktop packager.
-      - name: Test the ademark bench harness and build-info writer
+      # build-info.json writer that stamps hostVersion for every desktop packager, and the prepared compile cache
+      # packaging hook (P14-7) with a fake app run.
+      - name: Test the ademark bench harness, build-info writer and compile cache hook
         shell: bash
-        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts
+        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts apps/desktop/scripts/prepare-compile-cache.test.ts
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
@@ -1117,6 +1118,15 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
+      # The seven goat2 oxlint rules (tools/oxlint-plugin-goat2 and .oxlintrc.json, P13-PR3): the plugin's RuleTester
+      # suite, then the rules over the repository. Code that broke a rule before the plugin landed is a per-file warn
+      # override in .oxlintrc.json that only shrinks; any new finding is an error and fails the step (~4 s together).
+      - name: Test @goat2/oxlint-plugin and run pnpm lint:oxlint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          pnpm --filter @goat2/oxlint-plugin test
+          pnpm lint:oxlint
+
       # @goat2/client's own suite (no other job runs it), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's and the phone's own folds, so a
       # change to the client core, the contracts, the web or the phone that splits the two fails here (~5 s).
@@ -1138,6 +1148,12 @@ jobs:
           node --test apps/web/scripts/check-entry-bundle.test.mjs
           node apps/web/scripts/check-entry-bundle.mjs
           pnpm --filter @goat2/web exec vitest run --project unit src/test/entryIsolation.test.ts src/i18n/catalogGroups.test.ts
+
+      # @goat2/features (P15-10): the feature manifest contract's own suite (node --test, ~1 s). The feature index codegen
+      # check and the two feature boundary ratchets run inside check:ratchets above.
+      - name: Test @goat2/features
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm --filter @goat2/features test
 
   fast-rust:
     name: Fast Rust check

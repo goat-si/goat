@@ -168,10 +168,23 @@ impl CheckpointService {
     }
 
     pub(super) fn mark_reservation(&self, thread: &ThreadId, run_id: &RunId, status: &str) {
+        self.mark_reservation_with_reason(thread, run_id, status, None);
+    }
+
+    pub(super) fn mark_reservation_with_reason(
+        &self,
+        thread: &ThreadId,
+        run_id: &RunId,
+        status: &str,
+        error_reason: Option<&str>,
+    ) {
         self.update_index(thread, |index| {
             for entry in &mut index.turns {
                 if entry.run_id.as_ref() == Some(run_id) && entry.status == "pending" {
                     entry.status = status.into();
+                    if let Some(reason) = error_reason {
+                        entry.error_reason = Some(reason.into());
+                    }
                 }
             }
         });
@@ -205,7 +218,14 @@ impl CheckpointService {
             }
             // Git did not answer: the run keeps its turn, which reads unavailable (review r6).
             None => {
-                self.mark_reservation(thread, run_id, "error");
+                tracing::warn!(
+                    target: "goat2_host_checkpoint::checkpoint",
+                    thread = %thread.as_str(),
+                    run_id = %run_id.as_str(),
+                    reason = "timeout",
+                    "checkpoint seal could not inspect git work tree (git did not answer)"
+                );
+                self.mark_reservation_with_reason(thread, run_id, "error", Some("timeout"));
                 return None;
             }
         }
@@ -304,22 +324,26 @@ impl CheckpointService {
             captured = Some(result);
             break;
         }
-        let (status, sealed) = match captured {
+        let (status, error_reason, sealed) = match captured {
             Some(Ok(c)) => (
                 "ready",
+                None,
                 Some(Sealed {
                     commit: c.commit,
                     start,
                 }),
             ),
-            Some(Err(CaptureError::Unsupported(_))) => ("missing", None),
+            Some(Err(CaptureError::Unsupported(_))) => {
+                ("missing", Some("unsupported".to_owned()), None)
+            }
             Some(Err(e)) => {
-                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), error = %e, "checkpoint capture failed");
-                ("error", None)
+                let reason = classify_checkpoint_error(&e.to_string()).to_owned();
+                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), reason = %reason, error = %e, "checkpoint capture failed");
+                ("error", Some(reason), None)
             }
             None => {
                 tracing::warn!(target: "goat2_host_checkpoint::checkpoint", thread = %thread.as_str(), "checkpoint refs kept moving; capture given up");
-                ("error", None)
+                ("error", Some("capture_failed".to_owned()), None)
             }
         };
         if sealed.is_some() {
@@ -345,6 +369,7 @@ impl CheckpointService {
                 commit,
                 reserved_at,
                 start,
+                error_reason: error_reason.clone(),
                 ..IndexTurn::unavailable(turn, run_id, status)
             });
         });

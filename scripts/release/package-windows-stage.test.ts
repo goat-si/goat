@@ -39,6 +39,8 @@ describe("packagePlatformRelease --windows-stage-dir", () => {
       } as const;
       const res = await packagePlatformRelease(options, runner);
 
+      // Tests stage fake binaries, so no prepare run; the CLI asks for one (prepare-compile-cache.ts).
+      assert.equal(res.compileCache, null);
       assert.equal(nsiSeen, join(stageDir, "installer.nsi"));
       const nsi = await readFile(nsiSeen, "utf8");
       assert.ok(nsi.includes(`File /r "${join(stageDir, "app")}\\*.*"`), "the kept script packs the kept app folder");
@@ -64,6 +66,13 @@ describe("packagePlatformRelease --windows-stage-dir", () => {
         ]).windowsStageDir,
         stageDir,
       );
+      const cliArgs = [
+        "--platform", "windows", "--arch", "x64", "--channel", "nightly", "--version", NIGHTLY_VERSION, "--sha", TEST_SHA,
+        "--bin-dir", binDir, "--output-dir", "out", "--server-runtime-dir", serverRuntimeDir,
+      ];
+      assert.equal(parsePackagePlatformArgs(cliArgs).compileCache, "prepare", "the release packager ships a prepared compile cache");
+      assert.equal(parsePackagePlatformArgs([...cliArgs, "--compile-cache", "skip"]).compileCache, "skip");
+      assert.throws(() => parsePackagePlatformArgs([...cliArgs, "--compile-cache", "maybe"]), /--compile-cache must be prepare or skip/u);
     } finally {
       await rm(work, { recursive: true, force: true });
     }

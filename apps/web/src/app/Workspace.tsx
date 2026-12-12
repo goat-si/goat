@@ -30,11 +30,10 @@ import { BOT_HOME_MACHINES_SETTINGS_PATH } from "../bot-home/BotOverviewComputer
 import { BotSidebar } from "../bot-home/BotSidebar.tsx";
 import { poolMainCard, usePoolMain, withPoolMainRow } from "../bot-home/poolMainBot.ts";
 import { HostConnectHub } from "../bot-home/ConnectHub.tsx";
-import type { InspectorTab } from "../bot-home/BotInspector.tsx";
+import type { InspectorTab } from "../feature-sdk/slots.ts";
+import { FeatureSlot } from "../feature-slots/FeatureSlot.tsx";
 import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
-import { deferredSurface } from "../deferredSurface.ts";
-import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
@@ -87,13 +86,10 @@ const UsageMode = lazy(() => import("../usage/UsageMode.tsx").then((m) => ({ def
 const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
-const MediaStudioMode = lazy(() => import("../media-gen/MediaStudioMode.tsx").then((m) => ({ default: m.MediaStudioMode })));
-// Perf-R6 entry split: the bot inspector (overview, work, computers, routines) is its own chunk. It holds the panel's
-// skeleton while the chunk loads, the same one DeferredMount shows on the first commit, so the panel never blanks.
-const BotInspector = deferredSurface(() => import("../bot-home/BotInspector.tsx").then((m) => m.BotInspector), {
-  pending: BotPanelSkeleton,
-  failed: DeferredLoadFailedNotice,
-});
+// Feature slots (P15-10): the bot inspector and Media Studio are features (src/slot-features/), each its own chunk.
+const BOT_PANEL_SLOT = { panel: "bot" };
+const MEDIA_STAGE_SLOT = { mode: "media" };
+const STAGE_LAYOUT = { railWidth: RAIL_WIDTH, titlebarInsetLeft: TITLEBAR_INSET_LEFT };
 
 export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const dreamReview = useMemoryDreamReview();
@@ -589,20 +585,20 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
               </div>
               <V1ThreadRightPanel threadId={bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={botPanelRow} siblingMinWidth={BOT_CHAT_MIN_WIDTH} />
             </V1Boundary>
-          : <DeferredMount key={bot.botId} fallback={<BotPanelSkeleton />}><BotInspector bot={bot} scene={scene} hiddenSuggestions={ui.hiddenBotSuggestions ?? []}
-              focusWorkNonce={botWorkFocusNonce}
-              focusWorkRequest={workFocusRequest?.botId === bot.botId ? workFocusRequest.nonce : null}
-              onFocusWorkHandled={clearWorkFocusRequest}
-              onHideSuggestion={(id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] }))}
-              onOpenTask={(id) => setUi({ panelThreadId: id })}
-              onOpenMemory={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} })}
-              onEdit={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } })}
-              onOpenMachines={() => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} })}
-              onOpenRoutines={() => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId })}
-              onOpenChannels={() => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } })}
-              onOpenMediaStudio={() => leaveBotFor({ mode: "media" })}
-              activeTab={activeInspectorTab}
-              onTabChange={(nextTab) => setInspectorTabState({ botId: bot.botId, tab: nextTab })} /></DeferredMount>)
+          : <DeferredMount key={bot.botId} fallback={<BotPanelSkeleton />}><FeatureSlot slot="thread.sidePanel" context={BOT_PANEL_SLOT} pending={<BotPanelSkeleton />} props={{ bot, scene, hiddenSuggestions: ui.hiddenBotSuggestions ?? [],
+              focusWorkNonce: botWorkFocusNonce,
+              focusWorkRequest: workFocusRequest?.botId === bot.botId ? workFocusRequest.nonce : null,
+              onFocusWorkHandled: clearWorkFocusRequest,
+              onHideSuggestion: (id) => setUi((s) => ({ hiddenBotSuggestions: [...(s.hiddenBotSuggestions ?? []).filter((x) => x !== id), id] })),
+              onOpenTask: (id) => setUi({ panelThreadId: id }),
+              onOpenMemory: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: bot.card?.machine ? { scopeMachine: bot.card.machine.nodeId } : {} }),
+              onEdit: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: bot.card?.machine ? { botId: bot.botId, scopeMachine: bot.card.machine.nodeId } : { botId: bot.botId } }),
+              onOpenMachines: () => leaveBotFor({ mode: "settings", settingsPath: BOT_HOME_MACHINES_SETTINGS_PATH, settingsSearch: {} }),
+              onOpenRoutines: () => leaveBotFor({ mode: "routines", routineDraftBotId: bot.botId }),
+              onOpenChannels: () => leaveBotFor({ mode: "settings", settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: bot.card?.machine ? { channel: "slack", scopeMachine: bot.card.machine.nodeId } : { channel: "slack" } }),
+              onOpenMediaStudio: () => leaveBotFor({ mode: "media" }),
+              activeTab: activeInspectorTab,
+              onTabChange: (nextTab) => setInspectorTabState({ botId: bot.botId, tab: nextTab }) }} /></DeferredMount>)
     : null;
   const botPanelSheet = botPanelShown && responsiveRightPanel.overlayOpen && !ui.splitThreadId;
   // The docked inspector and worker panel resize by their left edge (#4245); a split thread pane and the turn diff
@@ -777,13 +773,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
   } else if (ui.mode === "media") {
+    const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (
-      <LazyRouteBoundary route="media-content"><Suspense fallback={<P.Frame top={renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp)} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}><MediaStudioMode
-        top={renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp)}
-        rail={rail}
-        wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null}
-        onConnectKey={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_SECRETS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-      /><LazyRouteLoaded route="media-content" /></Suspense></LazyRouteBoundary>
+      <LazyRouteBoundary route="media-content"><FeatureSlot slot="thread.stage" context={MEDIA_STAGE_SLOT} failure="throw" pending={<P.Frame top={mediaTop} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}
+        frame={(content) => <P.Frame top={mediaTop} rail={rail} sidebar={null} main={content} />} loaded={<LazyRouteLoaded route="media-content" />}
+        props={{ top: mediaTop, rail, wrapSidebar: responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null, layout: STAGE_LAYOUT, openSettings: (path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })) }} /></LazyRouteBoundary>
     );
   } else if (ui.mode === "pulls") {
     screen = (

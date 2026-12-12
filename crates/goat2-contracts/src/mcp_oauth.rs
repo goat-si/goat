@@ -23,9 +23,11 @@ pub const MCP_OAUTH_REVOKE_PATH: &str = "/api/mcp/oauth/revoke";
 pub const MCP_OAUTH_GATEWAY_PREFIX: &str = "/mcp/gateway/";
 /// Home host, ui token, `?machine=<nodeId>`: another machine's HTTP MCP servers, with the same
 /// bodies and answers as [MCP_OAUTH_STATUS_PATH], [MCP_OAUTH_LOGIN_PATH] and
-/// [MCP_OAUTH_REVOKE_PATH]. The home host relays them over Pen 2; a sign-in returns to this
-/// host's loopback [MCP_OAUTH_CALLBACK_PATH], which hands the answer to that machine. That
-/// machine exchanges the code and keeps the tokens: no token crosses Pen 2.
+/// [MCP_OAUTH_REVOKE_PATH]. The home host relays them over Pen 2; a sign-in returns to
+/// [MCP_OAUTH_CALLBACK_PATH] on a loopback listener the home host opens for that sign-in alone
+/// (`127.0.0.1`, its own port), which hands the answer to that machine once. That machine
+/// exchanges the code and keeps the tokens: no token crosses Pen 2. Too many relayed sign-ins
+/// waiting at once are refused with [McpOAuthErrorCode::TooManySignIns].
 pub const MCP_OAUTH_REMOTE_STATUS_PATH: &str = "/api/mcp/oauth/remote/status";
 /// See [MCP_OAUTH_REMOTE_STATUS_PATH].
 pub const MCP_OAUTH_REMOTE_LOGIN_PATH: &str = "/api/mcp/oauth/remote/login";
@@ -159,6 +161,9 @@ pub enum McpOAuthErrorCode {
     Store,
     /// The request was malformed.
     InvalidRequest,
+    /// Too many sign-ins for other machines are waiting for the browser on this machine (the
+    /// home host's cap per machine or in all); finish or let one expire, then try again.
+    TooManySignIns,
 }
 
 impl McpOAuthErrorCode {
@@ -183,6 +188,9 @@ impl McpOAuthErrorCode {
             Self::AccessDenied => "Sign-in was declined.",
             Self::Store => "The token store could not be read or written.",
             Self::InvalidRequest => "The sign-in request was malformed.",
+            Self::TooManySignIns => {
+                "Too many sign-ins are waiting for the browser. Finish one or wait a few minutes, then try again."
+            }
         }
     }
 }

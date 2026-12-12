@@ -41,8 +41,16 @@ import {
   readShellColdIndex,
   writeShellColdIndex,
 } from "../persistence/shell-cold-index";
+import { part12Flags } from "../perf/part12Flags";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
+import {
+  createConversationCacheThreadPersistence,
+  resolveConversationCacheNative,
+  selectThreadPersistence,
+  setLaunchConversationCache,
+  type ThreadBaselineCodec,
+} from "./conversation-cache";
 import {
   defaultCoalescedCursorKvStore,
   registerAppBackgroundFlushHook,
@@ -386,6 +394,36 @@ export interface MobileGoat2ThreadCursorPersistence extends Goat2ThreadCursorPer
   ) => void;
 }
 
+// Conservative lower bound on JSON-serialized UTF-8 bytes so oversized long threads skip
+// synchronous JSON.stringify + UTF-8 byte scans altogether (every UTF-16 code unit encodes to
+// >= 1 UTF-8 byte and every LogLine object serializes to >= 30 bytes of JSON framing).
+function threadBaselineExceedsLimit(baseline: PersistedThreadBaseline): boolean {
+  let minBytes = 64;
+  for (const line of baseline.state.lines) {
+    minBytes += 30;
+    if (line.type === "input.accepted" && typeof line.text === "string") {
+      minBytes += line.text.length;
+    } else if (line.type === "item.completed" && isPlainObject(line.item)) {
+      const item = line.item as Record<string, unknown>;
+      if (typeof item.text === "string") minBytes += item.text.length;
+      if (typeof item.output === "string") minBytes += item.output.length;
+      if (typeof item.diffStr === "string") minBytes += item.diffStr.length;
+      if (typeof item.markdown === "string") minBytes += item.markdown.length;
+      if (typeof item.input === "string") minBytes += item.input.length;
+    }
+    if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+  }
+  for (const text of Object.values(baseline.state.streaming)) {
+    minBytes += text.length;
+    if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+  }
+  for (const entry of Object.values(baseline.state.toolOutput)) {
+    minBytes += entry.text.length;
+    if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
+  }
+  return false;
+}
+
 export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = defaultHotShellKvStore): {
   readonly shell: MobileGoat2ShellCursorPersistence;
   readonly thread: MobileGoat2ThreadCursorPersistence;
@@ -515,35 +553,6 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
     },
   };
 
-  // Conservative lower bound on JSON-serialized UTF-8 bytes so oversized long threads skip
-  // synchronous JSON.stringify + UTF-8 byte scans altogether (every UTF-16 code unit encodes to
-  // >= 1 UTF-8 byte and every LogLine object serializes to >= 30 bytes of JSON framing).
-  const threadBaselineExceedsLimit = (baseline: PersistedThreadBaseline): boolean => {
-    let minBytes = 64;
-    for (const line of baseline.state.lines) {
-      minBytes += 30;
-      if (line.type === "input.accepted" && typeof line.text === "string") {
-        minBytes += line.text.length;
-      } else if (line.type === "item.completed" && isPlainObject(line.item)) {
-        const item = line.item as Record<string, unknown>;
-        if (typeof item.text === "string") minBytes += item.text.length;
-        if (typeof item.output === "string") minBytes += item.output.length;
-        if (typeof item.diffStr === "string") minBytes += item.diffStr.length;
-        if (typeof item.markdown === "string") minBytes += item.markdown.length;
-        if (typeof item.input === "string") minBytes += item.input.length;
-      }
-      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
-    }
-    for (const text of Object.values(baseline.state.streaming)) {
-      minBytes += text.length;
-      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
-    }
-    for (const entry of Object.values(baseline.state.toolOutput)) {
-      minBytes += entry.text.length;
-      if (minBytes > MAX_THREAD_BASELINE_BYTES) return true;
-    }
-    return false;
-  };
   const oversizedThreadsCleared = new Set<string>();
 
   const thread: MobileGoat2ThreadCursorPersistence = {
@@ -617,7 +626,84 @@ export const {
 
 registerAppBackgroundFlushHook(flushGoat2PendingPersistence);
 setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
-setDefaultGoat2ThreadCursorPersistence(mobileGoat2ThreadCursorPersistence);
+/** The KV path's encoding and per-thread cap, shared with the conversation cache. */
+const mobileThreadBaselineCodec: ThreadBaselineCodec<PersistedThreadBaseline> = {
+  encode: (baseline) => {
+    if (threadBaselineExceedsLimit(baseline)) return null;
+    const text = JSON.stringify(serializeThreadBaseline(baseline));
+    const bytes = text.length > MAX_THREAD_BASELINE_BYTES ? text.length : utf8ByteLength(text);
+    return bytes > MAX_THREAD_BASELINE_BYTES ? null : { text, bytes };
+  },
+  decode: (text, threadId) => parsePersistedThreadBaseline(text, threadId),
+};
+
+let launchThreadPersistence:
+  | Goat2ThreadCursorPersistence
+  | Promise<Goat2ThreadCursorPersistence>
+  | null = null;
+
+/**
+ * mobile.conversationCache (PRD Part 12 P12-15), decided on the first thread persistence call of this launch (flags
+ * are frozen per launch). "off" answers with the KV persistence above, synchronously and unchanged. "on" looks up
+ * GoatConversationCache once (expo through lazyNativeModules) and keeps thread baselines in the Rust conversation
+ * cache when the build has it, else in the KV persistence.
+ */
+function threadPersistenceForLaunch(): Goat2ThreadCursorPersistence | Promise<Goat2ThreadCursorPersistence> {
+  if (launchThreadPersistence !== null) return launchThreadPersistence;
+  const selected = selectThreadPersistence<Goat2ThreadCursorPersistence>({
+    flag: () => part12Flags()["mobile.conversationCache"],
+    resolveNative: resolveConversationCacheNative,
+    kv: mobileGoat2ThreadCursorPersistence,
+    onError: (cause) => console.warn("Conversation cache: the native module could not be loaded", cause),
+    create: (native) => {
+      const cache = createConversationCacheThreadPersistence<PersistedThreadBaseline>({
+        native,
+        codec: mobileThreadBaselineCodec,
+        kv: defaultCoalescedCursorKvStore,
+        // Unknown (before React Native reports a state) counts as not active: such a write is essential.
+        appState: () => AppState.currentState ?? "unknown",
+        isBot: isBotThreadBaseline,
+        unknownBytes: MAX_THREAD_BASELINE_BYTES,
+        onError: (operation, cause) => console.warn(`Conversation cache: ${operation} failed`, cause),
+      });
+      // Baselines a lifecycle refusal held back: written on the return to active and on the background flush.
+      AppState.addEventListener("change", (state) => {
+        if (state === "active") void cache.flushPending();
+      });
+      registerAppBackgroundFlushHook(() => {
+        void cache.flushPending();
+      });
+      setLaunchConversationCache(cache);
+      return cache;
+    },
+  });
+  launchThreadPersistence = selected;
+  if (selected instanceof Promise) {
+    void selected.then((persistence) => {
+      launchThreadPersistence = persistence;
+    });
+  }
+  return selected;
+}
+
+/** Runs use on this launch's thread persistence, after the one lookup "on" needs. */
+function withThreadPersistence<R>(
+  use: (persistence: Goat2ThreadCursorPersistence) => R | Promise<R>,
+): R | Promise<R> {
+  const persistence = threadPersistenceForLaunch();
+  return persistence instanceof Promise ? persistence.then(use) : use(persistence);
+}
+
+setDefaultGoat2ThreadCursorPersistence({
+  loadCursor: (environmentId, threadId) =>
+    withThreadPersistence((persistence) => persistence.loadCursor(environmentId, threadId)),
+  saveCursor: (environmentId, threadId, cursor) =>
+    withThreadPersistence((persistence) => persistence.saveCursor(environmentId, threadId, cursor)),
+  loadBaseline: (environmentId, threadId) =>
+    withThreadPersistence((persistence) => persistence.loadBaseline?.(environmentId, threadId)),
+  saveBaseline: (environmentId, threadId, baseline) =>
+    withThreadPersistence((persistence) => persistence.saveBaseline?.(environmentId, threadId, baseline)),
+});
 
 function dispatchGoat2MachineCommand(
   environmentId: EnvironmentId,

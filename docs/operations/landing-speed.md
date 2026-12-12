@@ -15,14 +15,16 @@ Clippy error, a catalog schema test, an engine race and a mobile test: the fast 
 
    | Touches | Label | Job |
    |---|---|---|
-   | Rust code or tests | `ci:rust-test` | PR Rust tests (opt-in): `cargo test` of the changed crates |
+   | Rust code or tests | `ci:rust-test` | PR Rust tests (opt-in): one job per affected `lane=full` bucket, each testing only the changed crates (#5582) |
    | Rust code, `Cargo.toml`, `Cargo.lock` | `ci:rust-full` | PR Rust clippy (opt-in): workspace check and Clippy |
-   | `apps/web`, `apps/desktop`, web packages | `ci:web` | PR Web & Desktop (opt-in) |
-   | `apps/mobile`, mobile packages | `ci:mobile` | PR Mobile (opt-in) |
+   | `apps/web`, `apps/desktop`, web packages | `ci:web` | PR Web & Desktop (opt-in): `build-desktop` and three web Vitest shards |
+   | `apps/mobile`, mobile packages | `ci:mobile` | PR Mobile (opt-in): two Vitest shards |
    | `pen/` | `ci:pen` | PR Pen (Go) (opt-in) |
 
-   A branch without a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|mobile|pen>`.
-   `lane=full` stays a batch run on the `goat2` tip (`scripts/ci-full.sh`), never per PR.
+   Add only the rows the diff matches: an extra label holds lidge slots other PRs wait for. A branch without a PR runs
+   the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|mobile|pen>`. `lane=full`
+   (`scripts/ci-full.sh`) runs on the `goat2` tip before a release cut and to recover a red base: never per PR, and not
+   continuously between releases.
 2. **Before a manual squash-merge.** The maintainer checks that the jobs from step 1 are green on the exact head SHA,
    not only PR Fast Gate, and merges with `--match-head-commit <head>`. A missing, skipped, cancelled or older-head
    run is not green.
