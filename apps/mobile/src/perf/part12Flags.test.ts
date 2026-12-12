@@ -108,6 +108,22 @@ describe("Part 12 flags", () => {
     expect(loadPart12Launch(kv, guard().value).flags["mobile.fastWorkspaceNavigation"]).toBe("on");
   });
 
+  it("a foreground launch on safe values ends a pending streak", () => {
+    const kv = createMemoryKvBackend();
+    setPart12FlagOverride("mobile.feedThread", "native", kv);
+    loadPart12Launch(kv, guard().value);
+    expect(readPart12Record(kv).pendingLaunches).toBe(1);
+    setPart12FlagOverride("mobile.feedThread", null, kv);
+    loadPart12Launch(kv, guard(false).value);
+    expect(readPart12Record(kv).pendingLaunches).toBe(1);
+    loadPart12Launch(kv, guard().value);
+    expect(readPart12Record(kv).pendingLaunches).toBe(0);
+    // A later crash of another flag starts a new streak instead of completing the old one.
+    setPart12FlagOverride("mobile.clientCore", "rust", kv);
+    expect(loadPart12Launch(kv, guard().value).source).toBe("overrides");
+    expect(loadPart12Launch(kv, guard().value).source).toBe("overrides");
+  });
+
   it("persists the trace-at-launch switch", () => {
     const kv = createMemoryKvBackend();
     setPart12TraceAtLaunch(true, kv);

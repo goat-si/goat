@@ -134,6 +134,10 @@ export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null):
   const resolved = flags as Part12Flags;
   const safe = safeFlags();
   const experimental = flagNames().some((name) => resolved[name] !== safe[name]);
+  if (guard !== null && guard.foreground && !experimental && record.pendingLaunches > 0) {
+    // A foreground launch on safe values ends any streak: an old crash must not pair with a later one.
+    writeRecord(kv, { ...record, pendingLaunches: 0 });
+  }
   if (experimental && guard !== null && guard.foreground) {
     writeRecord(kv, { ...record, pendingLaunches: record.pendingLaunches + 1 });
     guard.whenHealthy(() => {

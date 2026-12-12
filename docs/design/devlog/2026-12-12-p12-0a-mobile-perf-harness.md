@@ -1,73 +1,78 @@
 # P12-0a: mobile 120Hz perf tracing harness, route inventory and stress replay fixtures
 
 Lane: PRD Part 12 Wave A, PABCD lane on mac-studio. Base: `origin/goat2` @ `e4e4d597d2`.
-Branch: `feat/p12-0a-mobile-perf-harness`. Class: C3 (new mobile module wired at app start, restart-persisted local
-state, read by later Part 12 lanes). Owned paths: `apps/mobile/src/perf/**`, plus a one-call wiring site in
-`apps/mobile/src/App.tsx` (see Deviations).
+Branch: `feat/p12-0a-mobile-perf-harness`. Class: C3 (new mobile module installed at app start, restart-persisted local
+state, read by later Part 12 lanes). Owned paths: `apps/mobile/src/perf/**`, plus one install call in
+`apps/mobile/src/App.tsx` and one test mock (see Deviations).
 
 ## Findings before planning (base)
 
 - `CADisableMinimumFrameDurationOnPhone` is not in `apps/mobile/app.config.ts` or any plugin. Prebuild uses Expo's
-  default template (no `--template` in `apps/mobile/package.json` scripts); `expo-template-bare-minimum@58.0.39`
-  (the `sdk-58` tag) ships `ios/HelloWorld/Info.plist` with `CADisableMinimumFrameDurationOnPhone = true`, and
-  `ios.infoPlist` keys merge on top of it. 120Hz is therefore on today; `app.config.ts` stays unchanged (no native
-  fingerprint change). The guard test pins that our config never sets the key to `false` and that prebuild keeps the
-  default template.
+  default template (no `--template` in `apps/mobile/package.json` scripts); npm's `sdk-58` dist-tag is
+  `expo-template-bare-minimum@58.0.39`, whose `ios/HelloWorld/Info.plist` sets the key to `true` (58.0.36 does too), and
+  `ios.infoPlist` keys merge on top of it. 120Hz is on today; `app.config.ts` stays unchanged (no native fingerprint
+  change). A guard test pins it.
 - Routes: 102 `createNativeStackScreen` entries, 95 in `apps/mobile/src/Stack.tsx` and 7 from
-  `apps/mobile/src/features/settings/goat-settings-screens.ts`; `ComponentCatalog` is inside the `__DEV__` branch, so
+  `apps/mobile/src/features/settings/goat-settings-screens.ts`; `ComponentCatalog` sits in the `__DEV__` branch, so
   release builds register 101.
-- `scripts/lib/unwired-seams.ts` (run by `pnpm check:ratchets`) fails on any new exported TS declaration that no
-  other production file mentions and its own file mentions once. Exports used only by tests fail the gate, so the
+- `scripts/lib/unwired-seams.ts` (run by `pnpm check:ratchets`) fails on any new export that only tests use, so the
   module needs a real consumer in the app.
 - `.github/scripts/pr-evidence.cjs`: every production file under `apps/mobile/src` (`.ts` included,
   `.github/scripts/pr-evidence.test.cjs:75`) needs head-tied iOS Simulator evidence. A pure-`.ts` change does not avoid it.
-- Workspace tab switches live in `features/workspace` reducer state (not navigation state), a path this lane must not
-  touch. NAV-02/03/04 are root-stack transitions visible on `rootNavigationRef` (`apps/mobile/src/lib/rootNavigation.ts`).
-- The PRD Part 12 text is not in the repository; the flag value sets below are this lane's choice under the brief's
-  safe defaults (`off` / `rn` / `legacy`).
+- Workspace tab switches live in `features/workspace` reducer state, not navigation state (and that path is not this
+  lane's). NAV-02/03/04 are root-stack transitions visible on `rootNavigationRef` (`apps/mobile/src/lib/rootNavigation.ts`).
+- The PRD Part 12 text is not in the repository; the flag value sets are this lane's choice under the brief's safe
+  defaults (`off` / `rn` / `legacy`).
 
-## Design (`apps/mobile/src/perf/`)
+## Design as built (`apps/mobile/src/perf/`)
 
 | file | role |
 |---|---|
-| `perfClock.ts` | monotonic `performance.now()` (Hermes and Node both have it) |
-| `latencyRing.ts` | fixed-capacity `Float64Array` ring, O(1) push, nearest-rank p50/p95/p99, min/max/mean, overwritten count, frames over the 8.33 ms budget |
-| `perfTrace.ts` | one module boolean gates everything; when off every mark returns before reading the clock and no ring exists. NAV-01..04 begin/painted marks (a new begin abandons the open mark; marks older than 10 s are dropped as abandoned), stream chunk arrival -> frame-batch painted latency, `exportPerfReport()` / JSON (schema `goat.mobile.perf.v1`) with the Part 12 flag snapshot |
-| `routeInventory.ts` | every route name -> group (`root`, `thread`, `bot`, `thread-sheet`, `settings`, ...) and dev-only marker; `navMarkForTransition(from, to)`: any -> `GoatBot` NAV-02, `GoatBot` -> `Thread` NAV-03, `Home` -> `Thread` NAV-04 |
-| `navigationTrace.ts` | attaches to `rootNavigationRef` only while tracing is on: `__unsafe_action__` (dispatch = tap) begins the mark for the pending transition, the `state` event (after commit) plus one animation frame marks it painted |
-| `part12Flags.ts` | registry of the 8 Part 12 flags with value sets and safe defaults; one KV record (`goat.mobile.part12.v1` in `defaultHotShellKvStore`) read once per launch into a frozen snapshot; overrides apply at the next launch (no mid-session path flip); kill switch forces every flag to its safe value; corrupt or unknown values decode to safe defaults; crash-loop guard: a launch with any non-safe flag counts as pending until it survives 10 s, and two pending launches in a row revert to safe defaults |
-| `stressWorkload.ts` | seeded (mulberry32) generator: 28,000-line thread, 47 children (20 active), 15 tool ops (start/progress/finish), 100 streaming chunks with chunk boundaries inside surrogate pairs, ZWJ emoji, regional-indicator flags, skin tones and decomposed Hangul, GOAT Bot followed-thread updates; ordered replay events with logical `atMs`; FNV-1a fingerprint pinned by the test |
-| `stressReplay.ts` | plays a workload's events into a caller sink on an injectable scheduler, reporting stream chunk -> painted latency through `perfTrace` (Vitest: fake scheduler; device: real frames) |
-| `perfHarness.ts` | `installMobilePerfHarness()`: reads the Part 12 record once, re-enables tracing if it was left on, exposes `globalThis.__GOAT_PERF__` (enable, disable, report, reportJson, reset, flags, setFlag, killFlags, replay) |
+| `perfClock.ts` | `perfNow()` (monotonic `performance.now()`); `afterNextPaint()` = two animation frames |
+| `latencyRing.ts` | fixed `Float64Array` ring, O(1) allocation-free push, nearest-rank p50/p95/p99, min/max/mean, overwritten and rejected counts, samples over the 8.33 ms budget |
+| `perfTrace.ts` | off = `null` state: every mark returns after one comparison, no clock read, no ring. NAV-01..04 begin/painted (a replaced open mark or one open over 10 s is counted as abandoned), named latency metrics, stream chunk -> frame-batch latency (`STREAM-BATCH`), `exportPerfReport()` (schema `goat.mobile.perf.v1`, 2048-sample rings, `percentileMethod`, per-metric `p99Reliable` at >= 1000 samples) |
+| `routeInventory.ts` | route -> group for all 102 routes (`dev` = `__DEV__`-only); `navMarkForTransition`: any -> `GoatBot` NAV-02, `GoatBot` -> `Thread` NAV-03, `Home` -> `Thread` NAV-04 |
+| `navigationTrace.ts` | attached once at install, before the container mounts (the ref proxy keeps those listeners and re-adds them to every new root); each listener returns after one boolean check while tracing is off. A forward action (`NAVIGATE`, `PUSH`, `REPLACE`, `JUMP_TO`, `SELECT_WORKSPACE_DETAIL`) starts the clock; the container `state` event (a passive effect after the route commit) plus two frames ends it. No-op actions, back pops, `SET_PARAMS`, same-route and mount commits are ignored; the first action of a tap is kept; a pending action older than 1 s is dropped. Records `route:<group>` for every route change and NAV-02/03/04. Method string in every report: tap-to-first-frame, native transition not included |
+| `part12Flags.ts` | 8 flags with value sets (safe value first). One record `goat.mobile.part12.v1` in `defaultHotShellKvStore` (synchronous SQLite), read once per process (cached on `globalThis` so a module re-run neither re-reads nor re-counts); changes apply at the next launch. Corrupt JSON, unknown flags and values decode to safe values. Kill switch (`manual`) and restore. Crash-loop guard, release builds only: a foreground launch running a non-safe flag counts as pending until 10 s pass or the app reaches the background; two pending launches in a row write `killed: crash-loop` and `pendingLaunches: 0` in one record; background launches never count; a foreground launch on safe values ends a streak |
+| `stressWorkload.ts` | seeded mulberry32: 28,000-line transcript, 47 children (20 active), 15 tool ops (start, 2 progress, finish), 100 stream chunks whose boundaries split surrogate pairs, ZWJ, regional-indicator, skin-tone, variation-selector, decomposed Hangul, combining-mark, CRLF, tag-sequence and keycap sequences plus one whitespace-only chunk, GOAT Bot followed-thread updates for 6 threads; ordered events with logical `atMs`; FNV-1a fingerprint `004178b7` pinned |
+| `stressReplay.ts` | plays a workload into a sink on an injectable scheduler, noting chunks and frame paints for `STREAM-BATCH` |
+| `perfHarness.ts` | `installMobilePerfHarness()` (App.tsx module scope): resolves the launch flags, turns tracing on if the record asks, attaches the tracer, publishes `globalThis.__GOAT_PERF__` (enable/disable with optional persist, report, reportJson, reset, flags, setFlag, killFlags, restoreFlags, measureFrameCadence, replayStress). The generator and replay load on first `replayStress` call |
 
-Flags (safe default first): `mobile.fastWorkspaceNavigation` off|on, `mobile.conversationPreparation` off|on,
+Flags (safe value first): `mobile.fastWorkspaceNavigation` off|on, `mobile.conversationPreparation` off|on,
 `mobile.botStructuralTimeline` legacy|structural, `mobile.incrementalChildIndex` legacy|incremental,
 `mobile.clientCore` rn|rust, `mobile.feedThread` rn|native, `mobile.feedBot` rn|native, `mobile.conversationCache` off|on.
 
+Cost with tracing off: one synchronous KV read at app start, two navigation listeners that return on one boolean
+check per dispatched action, nothing per frame.
+
 ## Deviations from the brief
 
-- `apps/mobile/src/App.tsx`: one import and one `installMobilePerfHarness()` call at module scope. Without it every
-  export is an orphan and `pnpm check:ratchets` fails. Not touched by #5464, #5466 or #5467.
-- iOS Simulator evidence is required (any production `apps/mobile/src` file). Planned in D: `GOAT Dev iPhone`, Hermes build
-  of the head, app past the splash screen, `__GOAT_PERF__` report captured.
-- NAV-01 (tab switch) call site and real stream call sites belong to the lanes that own `features/workspace` and the
-  thread feed; this lane ships the API, the replay consumer and the navigation tracer.
+- `apps/mobile/src/App.tsx`: one import and one `installMobilePerfHarness()` call at module scope (without a consumer every
+  export is an orphan and `pnpm check:ratchets` fails). Not touched by #5464, #5466 or #5467.
+- `apps/mobile/src/features/home/splash-screen-coordinator.test.tsx`: mocks the install like the other App.tsx
+  module-scope side effects it already mocks (its `rootNavigationRef` stand-in has no `addListener`).
+- iOS Simulator evidence is required for this PR and was not produced: mac-studio has no Xcode (`xcode-select` points at
+  the Command Line Tools, no `Xcode.app`).
+- NAV-01 (tab switch) and real stream call sites belong to the lanes that own `features/workspace` and the thread feed;
+  this lane ships `beginNavMark`/`markNavPainted` and `noteStreamChunk`/`noteStreamFramePainted` for them.
 
-## Tests (`apps/mobile/src/perf/*.test.ts`)
+## Known limits
 
-- `latencyRing.test.ts`: percentiles on known data, wrap-around, overwritten count, budget misses.
-- `perfTrace.test.ts`: off = zero clock reads and zero rings; NAV begin/paint, abandon, timeout; stream batches; JSON shape.
-- `navigationTrace.test.ts`: fake ref emitting action/state events -> NAV-02/03/04 samples; no listeners while off.
-- `part12Flags.test.ts`: defaults, corrupt JSON, unknown values, next-launch semantics, kill switch, crash-loop guard.
-- `stressWorkload.test.ts`: exact counts (28,000 lines, 47/20 children, 15 tool ops, 100 chunks), determinism and
-  pinned fingerprint, well-formed UTF-16 after concatenation, the split cases present.
-- `routeInventory.test.ts`: Babel-parsed route names from both source files equal the inventory; 101 release + 1
-  dev-only (`__DEV__` branch); `SETTINGS_SCREENS` and `goatSettingsScreens` spread into the stack; NAV targets exist;
-  `app.config.ts` never sets `CADisableMinimumFrameDurationOnPhone` to `false` and prebuild keeps the default template.
+- The navigation end point is a JS-side estimate (two frames after a passive effect, late by up to a frame); the native
+  transition animation is not measured. Calibrate once against Instruments before gating on absolute numbers.
+- Listeners attached by a fast-refresh re-run after the container mounted are not carried over to an Android root
+  replacement (dev builds only; cold start is unaffected).
+- `__GOAT_PERF__` is reachable from JS (dev tools, a later Settings diagnostics page); a Release device run enables tracing
+  at launch through the record's `trace` switch.
 
-## Gates (exact head)
+## Audits
 
-`pnpm --filter @goat/mobile typecheck`; `pnpm --filter @goat/mobile test -- src/perf/ src/reactCompilerCoverage.test.ts
-src/colorClassCoverage.test.ts src/startupModuleGraph.test.ts`; `pnpm check:ratchets`;
-`node scripts/check-discipline.ts origin/goat2 HEAD`.
-
+- A-gate, Grok 4.7 (thread thr_ec2d59eb5b84661e9978488277bd6387): PASS-WITH-FIXES. P1 nav end point -> two frames,
+  method documented, forward-action allowlist, TTL. P1 crash-loop false reverts -> release-only guard, background
+  launches ignored, background = healthy, one-write revert, `globalThis` launch cache. P2 root replacement -> attach once
+  before mount. P3 template version: re-checked, `sdk-58` = 58.0.39.
+- A advisor, Opus 5.5 via `aside exec`: could not read the worktree; its checklist added two-frame paint, action
+  allowlist, 1 s TTL, background-healthy rule, 2048 rings and `p99Reliable`, CRLF/tag/keycap/whitespace split cases.
+- C-gate, Grok 4.7 (same thread, round 2): PASS. P2 safe launch did not end a streak -> fixed, regression test failed
+  before the fix. P2 devlog described the pre-audit design -> this rewrite. P3 two-frame helper and production guard
+  untested -> `perfClock.test.ts`, `part12Launch.test.ts`. P3 fast refresh after mount -> Known limits.
