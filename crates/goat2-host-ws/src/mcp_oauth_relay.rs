@@ -347,7 +347,10 @@ async fn remote_login(
         .filter(|ms| *ms > 0)
         .map_or(MAX_LISTENER_TTL, Duration::from_millis)
         .min(MAX_LISTENER_TTL);
-    listener.arm(state, ttl, relay);
+    // A newer sign-in or a sign-out of this server while the owner started it: its link is dead.
+    if !listener.arm(state, ttl, relay) {
+        return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidState);
+    }
     finish(&s, &headers, json_response(StatusCode::OK, started))
 }
 

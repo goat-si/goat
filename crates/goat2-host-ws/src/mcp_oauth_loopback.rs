@@ -193,12 +193,7 @@ impl LoopbackListeners {
             task.abort();
             tracing::info!(machine, server, "MCP sign-in callback listener replaced");
         }
-        let bound = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .and_then(|listener| {
-                listener.set_nonblocking(true)?;
-                let listener = TcpListener::from_std(listener)?;
-                Ok((listener.local_addr()?.port(), listener))
-            });
+        let bound = bind_loopback(preferred_port(machine, server)).or_else(|_| bind_loopback(0));
         match bound {
             Ok((port, listener)) => Ok(Reservation {
                 shared: self.shared.clone(),
@@ -272,9 +267,20 @@ impl Reservation {
     }
 
     /// Waits for the answer carrying `state` (the sign-in the owner started) for at most `ttl`.
-    pub(crate) fn arm(mut self, state: String, ttl: Duration, relay: Arc<dyn McpOAuthRelay>) {
+    /// False when a newer sign-in or a sign-out of the server replaced this one meanwhile: the
+    /// listener is closed then, and its link must not be opened.
+    pub(crate) fn arm(
+        mut self,
+        state: String,
+        ttl: Duration,
+        relay: Arc<dyn McpOAuthRelay>,
+    ) -> bool {
         let Some(listener) = self.listener.take() else {
-            return;
+            return false;
+        };
+        let mut registry = self.shared.lock();
+        let Some(slot) = registry.slots.get_mut(&self.id) else {
+            return false;
         };
         let flow = Arc::new(Flow {
             machine: self.machine.clone(),
@@ -288,21 +294,35 @@ impl Reservation {
             listener,
             _live: LiveGuard::new(&self.shared.live),
         };
-        let slot = SlotGuard {
+        let guard = SlotGuard {
             shared: Arc::downgrade(&self.shared),
             id: self.id,
         };
         let live = self.shared.live.clone();
-        let task = tokio::spawn(run(bound, flow, ttl.min(MAX_LISTENER_TTL), slot, live));
-        let mut registry = self.shared.lock();
-        match registry.slots.get_mut(&self.id) {
-            Some(slot) => slot.task = Some(task.abort_handle()),
-            // Replaced or signed out while the owner started it.
-            None => task.abort(),
-        }
+        let task = tokio::spawn(run(bound, flow, ttl.min(MAX_LISTENER_TTL), guard, live));
+        slot.task = Some(task.abort_handle());
         drop(registry);
         tracing::info!(machine = %self.machine, server = %self.server, "MCP sign-in callback listener open");
+        true
     }
+}
+
+/// The port tried first for a sign-in of `server` on `machine`: the same one every time, in the
+/// dynamic range, so the owner can reuse its dynamic client registration (it registers a new client
+/// whenever the redirect changes). When it is taken the system picks one. Knowing the port gains
+/// nothing: an answer still needs the sign-in's `state`.
+fn preferred_port(machine: &str, server: &str) -> u16 {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("{machine}\0{server}").as_bytes());
+    49152 + u16::from_be_bytes([digest[0], digest[1]]) % 16384
+}
+
+/// A listener on `127.0.0.1:<port>` (0: the system picks) and the port it got.
+fn bind_loopback(port: u16) -> std::io::Result<(u16, TcpListener)> {
+    let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    listener.set_nonblocking(true)?;
+    let listener = TcpListener::from_std(listener)?;
+    Ok((listener.local_addr()?.port(), listener))
 }
 
 impl Drop for Reservation {
