@@ -151,7 +151,7 @@ it("stops the send with a reason when a failed upload's body is too large to sen
   expect(node.querySelector("[data-large-paste-sent-inline]")).toBeNull();
   expect(node.querySelector("[data-large-paste-inline-too-large]")).not.toBeNull();
   await typeAndSend(box, "Explain");
-  await vi.waitFor(() => expect(node.textContent).toContain("Retry the upload or remove the pasted text"), WAIT);
+  await vi.waitFor(() => expect(node.textContent).toContain("Pasted text sent inline would pass the 120,000 character limit."), WAIT);
   expect(newInputs()).toEqual([]);
   expect(node.querySelectorAll("[data-large-paste-chip]")).toHaveLength(1);
 });

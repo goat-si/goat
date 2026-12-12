@@ -119,7 +119,7 @@
   "composer.pastedTextHiddenCharsOne": "Removed {count} hidden Unicode character from pasted text",
   "composer.pastedTextHiddenCharsOther": "Removed {count} hidden Unicode characters from pasted text",
   "composer.pastedTextInlineTooLarge": "Too large to send inline",
-  "composer.pastedTextInlineTooLong": "The pasted text sent inline would pass the {max} character limit. Retry the upload or remove the pasted text.",
+  "composer.pastedTextInlineTooLong": "Pasted text sent inline would pass the {max} character limit. Shorten or remove it, or retry a failed upload.",
   "composer.pastedTextMatchCount": "{current} of {total}",
   "composer.pastedTextNextMatch": "Next match",
   "composer.pastedTextNoMatches": "No matches",

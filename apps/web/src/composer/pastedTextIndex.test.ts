@@ -14,6 +14,7 @@ import {
   pastedTextRow,
   pastedTextRowHighlights,
   pastedTextScrollTopForRow,
+  pastedTextSearchLanding,
   pastedTextSearchPattern,
   PastedTextSearchRun,
   pastedTextViewport,
@@ -136,6 +137,23 @@ describe("pasted-text search", () => {
     while (!run.step(Number.POSITIVE_INFINITY, () => 0)) {}
     expect(run.count).toBe(PASTED_TEXT_SEARCH_MAX_MATCHES);
     expect(run.capped).toBe(true);
+  });
+
+  it("lands on the first match at or after the view even while the run is still scanning", () => {
+    const text = Array.from({ length: 1_000 }, (_, i) => (i === 10 || i === 900 ? "hit " + i : "row " + i)).join("\n");
+    const index = indexPastedText(text);
+    const run = new PastedTextSearchRun(index, "hit", 1);
+    let clock = 0;
+    // One match per slice: the match before the view (row 10) is found first and is not where the search lands.
+    run.step(1, () => ++clock);
+    expect(run.count).toBe(1);
+    expect(pastedTextSearchLanding(run, 500)).toBeNull();
+    run.step(clock + 1, () => ++clock);
+    expect(pastedTextSearchLanding(run, 500)).toBe(1);
+    while (!run.step(clock + 50, () => ++clock)) {}
+    // Nothing at or after the view: once the run is done, it wraps to the first match.
+    expect(pastedTextSearchLanding(run, 950)).toBe(0);
+    expect(pastedTextSearchLanding(new PastedTextSearchRun(index, "absent", 2), 0)).toBeNull();
   });
 });
 

@@ -19,6 +19,8 @@ import type { PastedTextViewerRequest, PastedTextViewerResult } from "./pastedTe
 
 const MAX_CACHED_CHUNKS = 64;
 const COPIED_FLASH_MS = 1_500;
+/** How long a closed viewer waits for the answer to an edit it sent just before closing, at most. */
+const CLOSE_DRAIN_MS = 10_000;
 /** The rows' left edge: the line-number gutter (w-14) and the text's left padding (pl-3). */
 const ROW_TEXT_LEFT_PX = 68;
 
@@ -75,6 +77,8 @@ export class PastedTextViewerModel {
   readonly #copies = new Map<number, { resolve: (blob: Blob) => void; reject: (cause: Error) => void }>();
   #edit: { readonly nextDoc: number; readonly resolve: (result: PastedTextEditResult | null) => void } | null = null;
   #copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set while a closed viewer's worker finishes an edit sent before the close (a blur from Close commits the row). */
+  #drainTimer: ReturnType<typeof setTimeout> | null = null;
   /** Whether the running search scrolls to where it lands: a typed query does; one re-run after an edit keeps the view. */
   #revealLanding = true;
 
@@ -86,6 +90,8 @@ export class PastedTextViewerModel {
     const chunks = new Map<number, PastedTextChunk>();
     const leading = leadingPastedTextChunks(text, 2);
     leading.forEach((chunk, at) => chunks.set(at, chunk));
+    // Cut exactly as the worker cuts (pastedTextIndex.test.ts), so they count as answered for the first body.
+    this.#fresh = new Set(leading.map((_, at) => at));
     const leadingRows = leading.reduce((sum, chunk) => sum + chunk.texts.length, 0);
     this.#state = {
       doc: 0,
@@ -115,6 +121,7 @@ export class PastedTextViewerModel {
   /** Ref callback of the scroll element: starts the worker and returns the cleanup that ends it. */
   readonly attachScroller = (node: HTMLElement | null): (() => void) | undefined => {
     if (!node) return undefined;
+    this.#endWorker();
     this.#scroller = node;
     const probe = node.querySelector<HTMLElement>("[data-pasted-text-char-probe]");
     if (probe && probe.getBoundingClientRect().width > 0) this.#charWidth = probe.getBoundingClientRect().width / 10;
@@ -123,7 +130,6 @@ export class PastedTextViewerModel {
     worker.addEventListener("message", this.#onMessage);
     worker.addEventListener("error", this.#onWorkerError);
     this.#post({ type: "load", doc: this.#state.doc, text: this.#text });
-    this.#fresh = new Set();
     this.#pending = new Set();
     this.setViewport(node.scrollTop, node.clientHeight || this.#state.viewportHeight, node.clientWidth || this.#state.viewportWidth);
     if (this.#state.query) this.#startSearch(this.#state.query, false);
@@ -140,19 +146,21 @@ export class PastedTextViewerModel {
     return () => {
       stopResize();
       node.removeEventListener("wheel", onWheel);
-      worker.removeEventListener("message", this.#onMessage);
-      worker.removeEventListener("error", this.#onWorkerError);
-      worker.terminate();
-      if (this.#worker === worker) this.#worker = null;
       if (this.#scroller === node) this.#scroller = null;
       if (this.#copiedTimer !== null) clearTimeout(this.#copiedTimer);
       this.#copiedTimer = null;
       for (const copy of this.#copies.values()) copy.reject(new Error("closed"));
       this.#copies.clear();
-      this.#edit?.resolve(null);
-      this.#edit = null;
       this.#pending.clear();
       if (this.#state.busy || this.#state.copied) this.#set({ busy: false, copied: false });
+      if (this.#worker !== worker) return;
+      if (this.#edit) {
+        // An edit sent just before the close (blur from Close or the backdrop commits the row) still reaches the composer:
+        // the worker lives until it answers, then ends; a worker that never answers ends after CLOSE_DRAIN_MS.
+        this.#drainTimer = setTimeout(() => this.#endWorker(), CLOSE_DRAIN_MS);
+        return;
+      }
+      this.#endWorker();
     };
   };
 
@@ -183,10 +191,13 @@ export class PastedTextViewerModel {
     this.#post({ type: "match", doc: this.#state.doc, generation: search.generation, at });
   }
 
-  /** Opens the editor on a row whose text is on screen (its chunk has arrived). */
+  /** Opens the editor on a row whose text the worker has given for the current body. */
   beginEdit(row: number): void {
     if (this.#state.busy || row < 0 || row >= this.#state.rowCount) return;
-    const text = this.#state.chunks.get(Math.floor(row / PASTED_TEXT_CHUNK_LINES))?.texts[row % PASTED_TEXT_CHUNK_LINES];
+    const chunk = Math.floor(row / PASTED_TEXT_CHUNK_LINES);
+    // A chunk still showing the previous revision's rows (after an edit, undo or redo) is not edited until it is fresh.
+    if (!this.#fresh.has(chunk)) return;
+    const text = this.#state.chunks.get(chunk)?.texts[row % PASTED_TEXT_CHUNK_LINES];
     if (text === undefined) return;
     // The editor sits at the list's left edge, as wide as the list.
     if (this.#scroller) this.#scroller.scrollLeft = 0;
@@ -230,14 +241,15 @@ export class PastedTextViewerModel {
   }
 
   /** Shows another revision's body (undo, redo, a refused edit): a new body for the worker, the view kept in place. */
-  load(text: string, lineCount: number): void {
+  load(text: string): void {
     this.#edit?.resolve(null);
     this.#edit = null;
     this.#text = text;
     const doc = this.#state.doc + 1;
     this.#fresh = new Set();
     this.#pending = new Set();
-    this.#set({ doc, rowCount: Math.max(1, lineCount), editing: null, busy: false });
+    // The row count stays until the worker's meta for this body, so the view does not jump.
+    this.#set({ doc, editing: null, busy: false });
     this.#post({ type: "load", doc, text });
     this.#requestVisible();
     if (this.#state.query) this.#startSearch(this.#state.query, false);
@@ -256,7 +268,7 @@ export class PastedTextViewerModel {
 
   /** Flashes Copied; nothing once the viewer has closed (a clipboard write can finish after that). */
   markCopied(): void {
-    if (!this.#worker) return;
+    if (!this.#scroller) return;
     if (this.#copiedTimer !== null) clearTimeout(this.#copiedTimer);
     this.#set({ copied: true });
     this.#copiedTimer = setTimeout(() => {
@@ -267,7 +279,23 @@ export class PastedTextViewerModel {
 
   /** Workers and timers this viewer holds now (0 and 0 once its scroll element is gone). */
   liveResources(): { readonly workers: number; readonly timers: number } {
-    return { workers: this.#worker ? 1 : 0, timers: this.#copiedTimer === null ? 0 : 1 };
+    return {
+      workers: this.#worker ? 1 : 0,
+      timers: (this.#copiedTimer === null ? 0 : 1) + (this.#drainTimer === null ? 0 : 1),
+    };
+  }
+
+  #endWorker(): void {
+    if (this.#drainTimer !== null) clearTimeout(this.#drainTimer);
+    this.#drainTimer = null;
+    this.#edit?.resolve(null);
+    this.#edit = null;
+    const worker = this.#worker;
+    if (!worker) return;
+    worker.removeEventListener("message", this.#onMessage);
+    worker.removeEventListener("error", this.#onWorkerError);
+    worker.terminate();
+    this.#worker = null;
   }
 
   #set(patch: Partial<PastedTextViewerState>): void {
@@ -329,6 +357,10 @@ export class PastedTextViewerModel {
   readonly #onWorkerError = (): void => {
     this.#edit?.resolve(null);
     this.#edit = null;
+    if (!this.#scroller) {
+      this.#endWorker();
+      return;
+    }
     this.#set({ failed: true, busy: false });
   };
 
@@ -352,6 +384,12 @@ export class PastedTextViewerModel {
       const edit = this.#edit;
       if (!edit || edit.nextDoc !== result.doc) return;
       this.#edit = null;
+      if (!this.#scroller) {
+        // Closed while this edit was on its way: hand it to the composer, then end the worker.
+        this.#endWorker();
+        edit.resolve({ text: result.text, meta: result.meta });
+        return;
+      }
       this.#text = result.text;
       this.#fresh = new Set();
       this.#pending = new Set();

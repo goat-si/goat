@@ -272,8 +272,8 @@ export class PastedTextSearchRun {
     return { row: position.row, column: position.column, length: this.#lengths[at] ?? 0 };
   }
 
-  /** The first match at or after a row (where a search lands from the current view), or 0 when none is. */
-  firstFromRow(row: number): number {
+  /** The first match found so far at or after a row, or -1 when none is (yet). */
+  firstAtOrAfterRow(row: number): number {
     const offset = rowStart(this.#index, Math.max(0, Math.min(row, this.#index.rowCount - 1)));
     let low = 0;
     let high = this.#count;
@@ -282,7 +282,13 @@ export class PastedTextSearchRun {
       if ((this.#offsets[mid] ?? 0) < offset) low = mid + 1;
       else high = mid;
     }
-    return low < this.#count ? low : 0;
+    return low < this.#count ? low : -1;
+  }
+
+  /** The first match at or after a row (where a search lands from the current view), or 0 when none is. */
+  firstFromRow(row: number): number {
+    const at = this.firstAtOrAfterRow(row);
+    return at === -1 ? 0 : at;
   }
 
   #push(offset: number, length: number): void {
@@ -350,4 +356,15 @@ export function pastedTextChunksFor(first: number, last: number, rowCount: numbe
   const out: number[] = [];
   for (let chunk = from; chunk <= to; chunk += 1) out.push(chunk);
   return out;
+}
+
+/**
+ * Which match a search lands on, from the row at the top of the view: the first one found at or after it, even while
+ * the run is still scanning (matches are found in order); the first one in the body once the run is done and none is
+ * at or after it (find wraps around); null while there is nothing to land on yet.
+ */
+export function pastedTextSearchLanding(run: PastedTextSearchRun, fromRow: number): number | null {
+  const at = run.firstAtOrAfterRow(fromRow);
+  if (at !== -1) return at;
+  return run.done && run.count > 0 ? 0 : null;
 }

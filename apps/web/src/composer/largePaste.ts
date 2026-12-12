@@ -11,7 +11,7 @@ import {
   type PastedTextChipMeta,
   type UnwrapPastedTextResult,
 } from "@goat2/client";
-import { webT, type WebLocale } from "../i18n/index.ts";
+import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
 
 // Unified long-paste auto-collapse (>= 5 KiB UTF-8 or >= 25 lines) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
 // Core thresholds, metadata, smart bypasses, and reverse-state unwrap live in @goat2/client so Web and Mobile stay in parity.
@@ -223,7 +223,8 @@ export function pastedTextInlineSendRefusal(
   locale?: WebLocale,
 ): string | null {
   if (!sendsPastedTextInlineOverLimit(payload, largePastes, uploadedPasteChipIds)) return null;
-  return webT("composer.pastedTextInlineTooLong", { max: COMPOSER_PASTE_MAX_INPUT_CHARS.toLocaleString() }, locale);
+  const max = COMPOSER_PASTE_MAX_INPUT_CHARS.toLocaleString(locale ?? getWebLocale());
+  return webT("composer.pastedTextInlineTooLong", { max }, locale);
 }
 
 /** Content-addressed id of a chip revision made by an edit in the pasted-text viewer. */

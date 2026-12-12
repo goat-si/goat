@@ -6,6 +6,7 @@ import { buildPastedTextChipMeta } from "@goat2/client/composer-paste";
 import {
   indexPastedText,
   pastedTextChunk,
+  pastedTextSearchLanding,
   PastedTextSearchRun,
   replacePastedTextRow,
   type PastedTextIndex,
@@ -35,10 +36,9 @@ function runSearch(run: PastedTextSearchRun, fromRow: number, landed: boolean): 
   if (search !== run) return;
   const done = run.step(performance.now() + SEARCH_SLICE_MS, () => performance.now());
   let landing = null;
-  if (!landed && run.count > 0) {
-    // The first match at or after the current view while the run has reached it; else the first one found.
-    const at = run.done ? run.firstFromRow(fromRow) : 0;
-    const match = run.match(at);
+  if (!landed) {
+    const at = pastedTextSearchLanding(run, fromRow);
+    const match = at === null ? null : run.match(at);
     if (match) landing = { at, ...match };
   }
   reply({ type: "search", doc, generation: run.generation, count: run.count, done, capped: run.capped, landing });

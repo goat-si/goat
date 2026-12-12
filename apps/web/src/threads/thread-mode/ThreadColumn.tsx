@@ -394,9 +394,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const sentAttachments = editing !== null ? [] : uploads.attachments;
     const uploadedPasteChipIds = editing !== null ? undefined : uploads.readyPasteChipIdsFor?.(sentAttachments);
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text, uploadedPasteChipIds));
-    // Pasted text going inline (failed or no upload) that would pass the host's message limit: say why, send nothing.
-    const inlineRefusal = editing !== null ? null : pastedTextInlineSendRefusal(expanded, snapshot.largePastes, uploadedPasteChipIds, locale);
-    if (inlineRefusal) { setError(inlineRefusal); return; }
     if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
       setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
@@ -422,6 +419,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
       return;
     }
+    // Pasted text going inline (failed or no upload) must fit the host's message limit with everything appended to it:
+    // otherwise say why and send nothing.
+    const refusesInline = (outgoing: string) => { const reason = pastedTextInlineSendRefusal(outgoing, snapshot.largePastes, uploads.readyPasteChipIdsFor?.(sentAttachments), locale); if (reason) setError(reason); return reason !== null; };
     if (card) {
       // P3-D + S2-15: the thread's line comments and browser annotations ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
@@ -430,6 +430,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         lineComments.messageWith(previewAnnotations.messageWith(text, sentAnnotations), sentComments),
         uploads.items,
       );
+      if (refusesInline(outgoingText)) return;
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
       if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: snapshot.contextRecords } : {}) })) {
         if (!card.machine && displayedSelection) writePersistedLastUsedModel(displayedSelection);
@@ -444,12 +445,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       }
       return;
     }
+    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
+    if (refusesInline(outgoingText)) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
     if (!newTarget.machine) writePersistedLastUsedModel(startable.selection);
-    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);

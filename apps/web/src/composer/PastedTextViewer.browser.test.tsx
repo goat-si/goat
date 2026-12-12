@@ -155,6 +155,26 @@ it("opens a chip, finds in it, edits a line into a revision, undoes and redoes i
   expect(liveWorkers).toBe(0);
 });
 
+it("keeps an edit made right before Close: the revision still reaches the composer and the worker ends", async () => {
+  // End to end in Chromium; the case where the viewer is gone before the worker answers (a slow edit on a big body) is
+  // pastedTextViewerModel.test.ts "hands an edit sent just before the close to the composer".
+  const chip = createLargePasteChip(body(), { id: "paste-close" });
+  const { node, replaced } = mount(chip);
+  await userEvent.click(await find('[data-large-paste-toggle="paste-close"]', node));
+  await userEvent.click(await find('[data-large-paste-open="paste-close"]', node));
+  await vi.waitFor(() => expect(row(5)?.textContent).toBe("6row 0005 filler text"), WAIT);
+  await userEvent.dblClick(row(5)!);
+  const editor = await find<HTMLTextAreaElement>("[data-pasted-text-editor]");
+  await userEvent.clear(editor);
+  await userEvent.type(editor, "row 0005 edited at close");
+  // Close straight from the editor: its blur commits the row while the viewer goes away.
+  await userEvent.click(await find('[aria-label="Close viewer"]'));
+  await vi.waitFor(() => expect(replaced).toHaveLength(1), WAIT);
+  expect(replaced[0]?.to.text).toBe(chip.text.replace("row 0005 filler text", "row 0005 edited at close"));
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
+  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
+});
+
 it("is read-only without onReplace: no line editor and no revision controls", async () => {
   const chip = createLargePasteChip(body(), { id: "paste-readonly" });
   const node = document.createElement("div");

@@ -484,12 +484,12 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     const sentAttachments = uploads.attachments;
     const uploadedPasteChipIds = uploads.readyPasteChipIdsFor?.(sentAttachments);
     const expanded = trimComposerMessage(composer.buildSubmitPayload(snapshot.text, uploadedPasteChipIds));
-    const inlineRefusal = pastedTextInlineSendRefusal(expanded, snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
     if (isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && !hasCompactableConversation(view, bot.card ?? null)) {
       setError(webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale));
       return;
     }
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
+    const inlineRefusal = pastedTextInlineSendRefusal(polish.quoteOutgoing(outgoingText, expanded), snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;

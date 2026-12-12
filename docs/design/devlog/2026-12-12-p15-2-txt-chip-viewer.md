@@ -78,6 +78,28 @@ Send pipeline audit, inferred by reading code at the baseline:
   1 P1 (rows cut at 4,096 chars) and 4 P2 (Send to main limit, content-hash dedup, copy during edit, timer after
   close). All five fixed in `70143c7c12` with tests.
 - B: commits `6c275aa412` .. `70143c7c12` on `feat/p15-2-txt-chip-viewer`.
+- C-gate round 1 on `41e5670357fa..ae5ab791ff` (two independent reviewers, read-only):
+  - Codex `xai/grok-4.7` xhigh: REQUEST_CHANGES. P1: closing the viewer while a row edit was on its way dropped the
+    revision (the close cleanup terminated the worker and resolved the edit to nothing). P2: a search still scanning
+    landed on match 0 instead of the first match at or after the view. P3: px literals in two class names.
+  - Codex `anthropic/claude-opus-5-5` xhigh: PASS (no P0/P1). P2: the same close drop. P3: undo or redo of a wrapped
+    body reset the row count; editing could start on a chunk still showing the previous revision; the inline-limit
+    check ran before comments, annotations and SnapShot context were appended; the limit message assumed a failed
+    upload and formatted the number in the default locale; past-tense "Sent inline" translations; the edit hint was not
+    tied to the list.
+  - Fixed: a closed viewer keeps its worker until an in-flight edit answers (at most 10 s), then the revision is
+    swapped in and the worker ends; landing is `pastedTextSearchLanding` (first match at or after the view, wrapping
+    only once the run is done); `h-[80vh] max-h-190` and `rounded-xs`; `load()` keeps the row count until the worker's
+    meta; edits start only on chunks the worker gave for the current body (the first screen counts); the limit is
+    checked on the final outgoing text (ThreadColumn `submitText`, BotChat after `quoteOutgoing`); new limit copy in 9
+    locales and the number in the app's locale; present-tense badge in de, es, fr, pt-BR and ru; `aria-describedby`.
+  - RED before the fix (`pnpm exec vitest run --project unit src/composer/pastedTextViewerModel.test.ts` with the model
+    and viewer of `ae5ab791ff`): "hands an edit sent just before the close to the composer" and "edits a row only once
+    the worker has given it" failed; both pass after. The Chromium close test passes on both (the dialog's exit outlasts
+    the worker's answer there), so it is an end-to-end check, not the RED proof.
+  - Kept open (P3, recorded below): no automatic retry of a failed paste upload when uploads return; Enter edits the
+    active match's row or the first row on screen; an edit or a chip removal during BotChat's `dock.beforeSend` wait
+    can release an upload that send holds (the removal race predates this slice).
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -85,8 +107,39 @@ Send pipeline audit, inferred by reading code at the baseline:
 | `feat/p15-2-txt-chip-viewer` | P15-2 lane | apps/web composer paste chips, viewer, i18n | base `41e5670357fa`; tip in the PR (2026-12-12) |
 
 ## Verification Proofs
-Pending.
+Observed on a macOS build host (Chromium from the repo's Playwright), base `41e5670357fa`:
+- RED on the base: `cd apps/web && pnpm exec vitest run --project browser src/composer/pastedTextSend.browser.test.tsx`
+  failed 3 of 4 (restored chip never uploaded; failed upload produced no "Sent inline" and blocked the send; no
+  over-limit reason). The uploaded-chip case passed on the base (the omission already worked there).
+- GREEN on `ae5ab791ff`, the same file 4/4. Also on `ae5ab791ff`: `pnpm check:ratchets` (0 regressions),
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings), `pnpm check:frontend --changed origin/goat2` (ok),
+  `pnpm check:i18n` (9 languages, 0 missing, 0 problems), `pnpm check:parity` (ok),
+  `pnpm -r --workspace-concurrency 4 typecheck` (ok), `cd apps/web && pnpm test` (1156 files, 7831 tests passed, 1
+  skipped), `pnpm exec vitest run --project browser src/composer src/composerUploads.browser.test.tsx` (13 files, 46
+  tests passed), `node apps/web/scripts/check-entry-bundle.mjs` (passed).
+- Entry bundle: entry closure 9,514,211 -> 9,519,336 B raw, 2,886,743 -> 2,887,982 B gzip (+5,125 / +1,239). The only
+  viewer module in it is `composer/deferredPastedTextViewer.ts` (319 rendered bytes); `PastedTextViewer.tsx`, the model
+  and the index are the `PastedTextViewer-*.js` chunk and the worker is `pastedText.worker-*.js`. The rest of the delta
+  is the chip strip, composer state and upload wiring and 20 English strings.
+- 5 MB gates (`pnpm exec vitest run --project browser-perf src/composer/PastedTextViewer.performance.browser.test.tsx`,
+  timed with performance.now() inside the animation frame that has the rows): 5 MiB, 65,536 lines: open median 16.6 ms
+  (max 21.2), first match median 13.9 ms (max 16.0) for needles across the body, 120-frame flick at 60.00 fps with 0
+  long frames and at most 31 rows in the DOM, 0 workers after each close. 5 MiB on one line: open 8.1 ms, first match
+  15.3 ms on row 5,242.
+- `node apps/web/scripts/check-web-flat.mjs` exits 1 for four files this slice does not touch
+  (`components/files/NewFolderField.tsx`, `composer/ComposerSuggestionGhost.tsx`, `fleet/FleetMachineSshRecovery.tsx`,
+  `forge/ForgeListViewSwitch.tsx`); none is in the base manifest either (inferred: same files, same manifest entries).
+
+NOT RUN: the Electron desktop app by hand; mobile (no `apps/mobile` change); the full web browser project beyond the
+composer and upload files (CI `lane=web` covers it on the PR head).
 
 ## Open Gaps
-Pending.
+1. Revision undo history lives with the open viewer; closing it ends the history (the chip keeps its latest revision).
+   Next step if wanted: keep the last revisions per chip in memory for the page's lifetime.
+2. Very long single-line bodies wrap at a fixed 1,000 characters, not at the viewer's width.
+3. A search match that crosses a 1,000-character row cut is found and selected, but other (inactive) matches are
+   highlighted only within one row.
+4. A failed paste upload is not retried when uploads come back; the chip says "Sent inline" with Retry.
+5. Keyboard editing reaches the active search match's row or the first row on screen (rows are not focusable one by one).
+6. Editing or removing a chip while BotChat's send waits in `dock.beforeSend` can release the upload that send holds.
 

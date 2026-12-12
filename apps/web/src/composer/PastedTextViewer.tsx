@@ -5,7 +5,7 @@
 // so a 5 MB one-line body is readable to its end. A row edit (double-click, or Enter on the list) makes a new
 // content-addressed revision of the chip in the composer; Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z walk the revisions made
 // while the viewer is open.
-import { useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { estimatePastedTextTokens } from "@goat2/client";
 import {
   ChevronDownIcon,
@@ -80,7 +80,7 @@ export function PastedTextViewer(props: PastedTextViewerProps) {
         data-pasted-text-viewer=""
         showCloseButton={false}
         bottomStickOnMobile={false}
-        className="h-[min(80vh,760px)] max-w-5xl overflow-hidden"
+        className="h-[80vh] max-h-190 max-w-5xl overflow-hidden"
       >
         {chip ? (
           <PastedTextViewerBody chip={chip} editable={props.editable} onClose={onClose} onReplace={props.onReplace} />
@@ -107,6 +107,7 @@ function PastedTextViewerBody(props: {
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   const [history, setHistory] = useState<RevisionHistory>({ past: [], future: [] });
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const hintId = useId();
   const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
   const view = pastedTextViewport(state.rowCount, state.viewportHeight, state.scrollTop);
   const pattern = pastedTextSearchPattern(state.query);
@@ -114,7 +115,7 @@ function PastedTextViewerBody(props: {
 
   const swapTo = (next: LargePasteChip, nextHistory: RevisionHistory): void => {
     if (!onReplace(chip.id, next)) return;
-    model.load(next.text, next.lineCount);
+    model.load(next.text);
     setHistory(nextHistory);
   };
   const undo = () => {
@@ -130,6 +131,7 @@ function PastedTextViewerBody(props: {
   const commitEdit = () => {
     if (!model.getSnapshot().editing) return;
     // The chip of this event: edits run one at a time (busy), so it is still the one on screen when the worker answers.
+    // A viewer closed meanwhile (Close clicked from the editor) still gets the answer and swaps the revision in.
     const previous = chip;
     const pending = model.commitEdit();
     model.focusList();
@@ -140,7 +142,7 @@ function PastedTextViewerBody(props: {
         setHistory((current) => ({ past: boundHistory([...current.past, previous]), future: [] }));
       } else {
         // Refused (the same text is another chip already) or unchanged: the viewer shows the chip's body again.
-        model.load(previous.text, previous.lineCount);
+        model.load(previous.text);
       }
     });
   };
@@ -298,6 +300,7 @@ function PastedTextViewerBody(props: {
         role="region"
         tabIndex={0}
         aria-label={chip.fileName}
+        aria-describedby={editable ? hintId : undefined}
         data-pasted-text-list=""
         className="relative min-h-0 flex-1 overflow-auto font-mono text-xs focus-visible:outline-none"
         onScroll={(event) => model.setViewport(event.currentTarget.scrollTop, event.currentTarget.clientHeight, event.currentTarget.clientWidth)}
@@ -318,7 +321,7 @@ function PastedTextViewerBody(props: {
       </div>
       {editable ? (
         <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">{t("composer.pastedTextEditHint")}</span>
+          <span id={hintId} className="min-w-0 truncate">{t("composer.pastedTextEditHint")}</span>
           {history.past.length > 0 ? (
             <span data-pasted-text-edited="" className="shrink-0 rounded border border-border/80 px-1">
               {t("composer.pastedTextEdited")}
@@ -386,8 +389,8 @@ function PastedTextRow(props: {
         data-pasted-text-match-active={range.active ? "" : undefined}
         className={
           range.active
-            ? "rounded-[2px] bg-foreground text-background"
-            : "rounded-[2px] bg-foreground/15 text-foreground"
+            ? "rounded-xs bg-foreground text-background"
+            : "rounded-xs bg-foreground/15 text-foreground"
         }
       >
         {content.slice(range.start, range.end)}

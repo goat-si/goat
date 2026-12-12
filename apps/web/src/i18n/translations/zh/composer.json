@@ -119,7 +119,7 @@
   "composer.pastedTextHiddenCharsOne": "已从粘贴文本中移除 {count} 个隐藏的 Unicode 字符",
   "composer.pastedTextHiddenCharsOther": "已从粘贴文本中移除 {count} 个隐藏的 Unicode 字符",
   "composer.pastedTextInlineTooLarge": "过大，无法以正文发送",
-  "composer.pastedTextInlineTooLong": "以正文发送的粘贴文本将超出 {max} 字符上限。请重试上传或移除粘贴的文本。",
+  "composer.pastedTextInlineTooLong": "以正文发送的粘贴文本将超出 {max} 字符上限。请缩短或移除它，或重试失败的上传。",
   "composer.pastedTextMatchCount": "{current} / {total}",
   "composer.pastedTextNextMatch": "下一个匹配项",
   "composer.pastedTextNoMatches": "无匹配项",

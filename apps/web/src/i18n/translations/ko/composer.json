@@ -119,7 +119,7 @@
   "composer.pastedTextHiddenCharsOne": "붙여넣은 텍스트에서 숨겨진 유니코드 문자 {count}개를 제거했어요",
   "composer.pastedTextHiddenCharsOther": "붙여넣은 텍스트에서 숨겨진 유니코드 문자 {count}개를 제거했어요",
   "composer.pastedTextInlineTooLarge": "너무 커서 본문으로 보낼 수 없어요",
-  "composer.pastedTextInlineTooLong": "본문으로 보내는 붙여넣은 텍스트가 {max}자 한도를 넘어요. 업로드를 다시 시도하거나 붙여넣은 텍스트를 삭제하세요.",
+  "composer.pastedTextInlineTooLong": "본문으로 보내는 붙여넣은 텍스트가 {max}자 한도를 넘어요. 줄이거나 삭제하거나, 실패한 업로드를 다시 시도하세요.",
   "composer.pastedTextMatchCount": "{current}/{total}",
   "composer.pastedTextNextMatch": "다음 항목",
   "composer.pastedTextNoMatches": "일치 항목 없음",

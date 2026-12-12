@@ -119,7 +119,7 @@
   "composer.pastedTextHiddenCharsOne": "貼り付けたテキストから非表示のUnicode文字を {count} 件削除しました",
   "composer.pastedTextHiddenCharsOther": "貼り付けたテキストから非表示のUnicode文字を {count} 件削除しました",
   "composer.pastedTextInlineTooLarge": "大きすぎて本文で送信できません",
-  "composer.pastedTextInlineTooLong": "本文で送信する貼り付けテキストが {max} 文字の上限を超えます。アップロードを再試行するか、貼り付けたテキストを削除してください。",
+  "composer.pastedTextInlineTooLong": "本文で送信する貼り付けテキストが {max} 文字の上限を超えます。短くするか削除するか、失敗したアップロードを再試行してください。",
   "composer.pastedTextMatchCount": "{current} / {total}",
   "composer.pastedTextNextMatch": "次の一致",
   "composer.pastedTextNoMatches": "一致なし",
