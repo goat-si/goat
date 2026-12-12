@@ -46,9 +46,13 @@ auth.trygoat.ai by the cloud lane, 2026-12-12) makes `GET /v1/oauth/{google,gith
 - Filter `<scheme>://oauth/callback` (and the Expo Go `/--/` form) in `shouldHandleAppLink`, warm and cold start
   (React Navigation applies `filter` to both).
 - Settings > Account and its mesh-join retry start sign-in through `startSignInFromTap`, like the gate.
-- Declare `width=device-width, initial-scale=1, viewport-fit=cover` (the phone views already pad with
-  `env(safe-area-inset-*)`). Its own commit: it turns on the phone layouts (hosted M6 handoff banner, lite workspace) on
-  real phones for the first time. The matrix now checks layout width per cell and drops the 980px-only phone text.
+- Declare GOAT 1's viewport (`width=device-width, initial-scale=1.0, viewport-fit=cover,
+  interactive-widget=resizes-content`, GOAT 1 `apps/web/index.html:6-7`; the phone views already pad with
+  `env(safe-area-inset-*)`, and the gate shell now pads `max(24px, env(safe-area-inset-*))`). Its own commits: it turns
+  on the phone layouts (hosted M6 handoff banner, lite workspace) on real phones for the first time. The matrix now
+  checks layout width per cell and drops the 980px-only phone text.
+- A failed Settings start keeps the local-only preference (a `SignInStartReported` marker); the host's error shows
+  once, on the session.
 - The brief asked to turn the `await import()` calls in `mobileOAuth.ts` and the sign-in card into static imports. Not
   done: PR #5513 (P13-1) moves these exact calls onto typed loaders (`apps/mobile/src/native/lazyNativeModules.ts`)
   and its devlog shows `import()` of these ESM Expo and app packages is safe in Release (the Release hazard is CommonJS
@@ -60,19 +64,25 @@ auth.trygoat.ai by the cloud lane, 2026-12-12) makes `GET /v1/oauth/{google,gith
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/ddb10ce0` | android-google-login lane | mobile deep link, web Settings and viewport | see the PR (2026-12-12) |
+| `goat2_android-google-login` | android-google-login lane | mobile deep link, web Settings and viewport | see the PR (2026-12-12) |
 | goat-cloud PR #2 | cloud lane | app-scheme callbacks with PKCE | merged `f2420253dd` (2026-12-12) |
 
 ## Verification Proofs
 
-On `d3dfe6a2cf` unless noted:
+On `d3dfe6a2cf` unless noted. Review round 1 on `cc8215197d`: Grok 4.7 xhigh, no P0/P1; its P2 (gate safe areas) and
+two P3 (GOAT 1's `interactive-widget`, local-only preference cleared on a failed start) fixed red-to-green in
+`6f6e177155` and `9cb22520f9`. Opus 5.5 (remote, via aside) reported no P0/P1; its full text could not be relayed back,
+so Opus 5.5 reviewed `9cb22520f9` locally.
 
 - `apps/mobile`: `vp test run src/lib/appLinking.test.ts` -> 6 new cases red on `d85132c38a` + test
   ("expected true to be false"), 98/98 green with the fix (with `openExternalUrl.test.ts`).
 - `apps/web`: 4 new Settings > Account cases red before the fix (no tab reserved, opener never called), green after;
   `vitest run --project unit --project unit-compiled src/auth src/settings src/hosted src/app` -> 129 files, 843 tests.
 - `apps/web/e2e/auth-gate-google-tap.spec.ts`: both phone cases red without the viewport (innerWidth 980), 4/4 green
-  with it; `e2e/goat-browser-matrix.spec.ts` 16/16 green.
+  with it, and the gate shell's padding resolves to at least 24px; with `e2e/goat-browser-matrix.spec.ts` 20/20 green
+  on `9cb22520f9`.
+- `AccountSettingsPage.test.tsx` failed-start case red on `cc8215197d` (local-only preference cleared), green on
+  `6f6e177155`.
 - `apps/mobile`: `vp test run src/lib src/features/cloud src/features/connection src/startupModuleGraph.test.ts` ->
   132 files, 1362 tests. `tsc --noEmit` (mobile) and `pnpm --filter @goat2/web typecheck` exit 0.
 - `pnpm check:ratchets`, `pnpm check:frontend --changed origin/goat2`, `node scripts/check-discipline.ts` -> exit 0.
@@ -85,3 +95,6 @@ On `d3dfe6a2cf` unless noted:
 1. goat-cloud error pages link to a bare `/device`, which drops the user code (cloud lane).
 2. Phones start device login as `host` (`deviceKind` never sent): C4 follow-up in `pen/internal/login` and `pen/mobile`.
 3. Real-phone check of the newly active phone web layouts (hosted handoff banner and lite workspace).
+4. Android process death while the Custom Tab is open: the relaunch drops the callback (no NotFound now, but nothing
+   redeems it); the person taps Continue again. Redeeming the initial URL needs the PKCE verifier to survive the process.
+5. The matrix's phone fleet-rows cell asserts no preset text; add one that shows with the sidebar folded.
