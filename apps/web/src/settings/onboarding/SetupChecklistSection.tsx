@@ -1,7 +1,7 @@
 // Compact, dismissible & re-openable Setup Checklist inside Settings > General (zero one-way doors).
 // Reflects live account, provider, pairing/connection, notifications, and Computer Use state and
 // reconciles any interrupted onboarding checkpoint without trapping the user.
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import {
   deriveOnboardingChecklist,
   type OnboardingChecklistItem,
@@ -141,6 +141,78 @@ function useOptionalComputerUseEnabled(client: HostClient | null): boolean {
   );
 }
 
+type ComputerUsePermissionsStore = ReturnType<typeof createComputerUsePermissionsStore>;
+const computerUsePermissionsStores = new WeakMap<HostClient, ComputerUsePermissionsStore>();
+const nullComputerUsePermissionsSnapshot = (): ComputerUsePermissions | null => null;
+
+function createComputerUsePermissionsStore(client: HostClient) {
+  let snapshot: ComputerUsePermissions | null = null;
+  const listeners = new Set<() => void>();
+  let inFlight = false;
+
+  const refresh = () => {
+    if (inFlight || document.visibilityState === "hidden") return;
+    inFlight = true;
+    void readComputerUsePermissions(true, (body) => client.command(body))
+      .then((result) => {
+        if (result !== snapshot) {
+          snapshot = result;
+          for (const listener of listeners) listener();
+        }
+      })
+      .catch(() => {
+        if (snapshot !== null) {
+          snapshot = null;
+          for (const listener of listeners) listener();
+        }
+      })
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        refresh();
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          window.removeEventListener("focus", refresh);
+          document.removeEventListener("visibilitychange", refresh);
+        }
+      };
+    },
+    getSnapshot: () => snapshot,
+  };
+}
+
+function getComputerUsePermissionsStore(client: HostClient): ComputerUsePermissionsStore {
+  let store = computerUsePermissionsStores.get(client);
+  if (!store) {
+    store = createComputerUsePermissionsStore(client);
+    computerUsePermissionsStores.set(client, store);
+  }
+  return store;
+}
+
+function useOptionalComputerUsePermissions(
+  client: HostClient | null,
+  capable: boolean | null,
+  enabled: boolean,
+): ComputerUsePermissions | null {
+  const store = client && capable === true && enabled ? getComputerUsePermissionsStore(client) : null;
+  return useSyncExternalStore(
+    store ? store.subscribe : noopSubscribe,
+    store ? store.getSnapshot : nullComputerUsePermissionsSnapshot,
+    nullComputerUsePermissionsSnapshot,
+  );
+}
+
 export function notificationSetupComplete(
   notifications: Readonly<Pick<NotificationPrefsSnapshot, "mode" | "modeIsExplicit">>,
   notificationPermission: NotificationPermission | null,
@@ -271,7 +343,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
   );
   const computerUseCap = useHostCapability(client, "computerUsePermissions");
   const computerUseEnabled = useOptionalComputerUseEnabled(client);
-  const [computerUsePermissions, setComputerUsePermissions] = useState<ComputerUsePermissions | null>(null);
+  const computerUsePermissions = useOptionalComputerUsePermissions(client, computerUseCap, computerUseEnabled);
   const prefs = useOnboardingChecklistPrefs();
   const checkpoint = useOnboardingCheckpoint();
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -295,35 +367,6 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
     typeof Notification === "undefined" ? null : Notification.permission,
     typeof window !== "undefined" && window.goat2Desktop === undefined,
   );
-
-  // oxlint-disable-next-line goat/react-effect-budget -- Reads host Computer Use permission readiness when General settings is mounted and again when the person returns from System Settings; late replies are discarded after unmount.
-  useEffect(() => {
-    if (!client || computerUseCap !== true || !computerUseEnabled) return;
-    let cancelled = false;
-    let inFlight = false;
-    const refresh = () => {
-      if (cancelled || inFlight || document.visibilityState === "hidden") return;
-      inFlight = true;
-      void readComputerUsePermissions(true, (body) => client.command(body))
-        .then((result) => {
-          if (!cancelled) setComputerUsePermissions(result);
-        })
-        .catch(() => {
-          if (!cancelled) setComputerUsePermissions(null);
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    refresh();
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      cancelled = true;
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [client, computerUseCap, computerUseEnabled]);
 
   const recovery = evaluateWebOnboardingCheckpoint(checkpoint, {
     signedIn: account.data ? signedIn : null,
