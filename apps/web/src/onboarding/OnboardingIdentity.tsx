@@ -24,11 +24,12 @@ import {
 import { derivePenMachineSlug, isValidPenMachineName } from "./machineSlug.ts";
 // Pen's owner-name rule: 1 to 64 characters, not blank, no control or format characters.
 const OWNER_FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/;
+const OWNER_MAX_LENGTH = 64;
 
 export function validOwnerName(name: string): boolean {
   const trimmed = name.trim();
   const length = [...trimmed].length;
-  return length >= 1 && length <= 64 && !OWNER_FORBIDDEN.test(trimmed);
+  return length >= 1 && length <= OWNER_MAX_LENGTH && !OWNER_FORBIDDEN.test(trimmed);
 }
 
 export function validMachineName(name: string): boolean {
@@ -78,6 +79,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
   }, [embedded]);
   const titleId = useId();
   const ownerId = useId();
+  const ownerHintId = useId();
   const machineId = useId();
   const machineHintId = useId();
   const [ownerName, setOwnerName] = useState(identity.ownerName ?? identity.suggestedOwnerName ?? "");
@@ -86,6 +88,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
   const [error, setError] = useState<string | null>(null);
 
   const ownerOk = validOwnerName(ownerName);
+  const ownerTooLong = [...ownerName.trim()].length > OWNER_MAX_LENGTH;
   const machineOk = validMachineName(machineName);
   const suggestedSlug = !machineOk ? derivePenMachineSlug(machineName) : null;
   const keepsSharedName = identity.sharedName != null && machineName === identity.machineName;
@@ -152,9 +155,14 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
             value={ownerName}
             onChange={(e) => setOwnerName(e.currentTarget.value)}
             aria-invalid={!ownerOk || undefined}
+            aria-describedby={ownerHintId}
             style={{ ...textInputStyle, fontFamily: SANS_FONT, fontSize: 13.5 }}
           />
-          <p style={hintStyle}>{webT("onboarding.j0.ownerHint")}</p>
+          <p id={ownerHintId} aria-live="polite" style={ownerTooLong ? errorStyle : hintStyle}>
+            {ownerTooLong
+              ? webT("onboarding.j0.ownerTooLong", { count: OWNER_MAX_LENGTH })
+              : webT("onboarding.j0.ownerHint")}
+          </p>
         </div>
 
         <div style={fieldStyle}>

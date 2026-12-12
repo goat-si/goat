@@ -1,4 +1,5 @@
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
+import { isUncOrNetworkPath } from "@goat2/client/composer-attachment-policy";
 import {
   AuthOrchestrationOperateScope,
   buildRemoteOpenUrl,
@@ -18,6 +19,7 @@ import {
   useRemoteOpenState,
 } from "../../remoteOpen";
 import { useEnvironment } from "../../state/environments";
+import { useWebT } from "../../i18n";
 import {
   ChevronDownIcon,
   FolderClosedIcon,
@@ -37,6 +39,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { toastManager } from "../ui/toast";
 import {
   AntigravityIcon,
   CursorIcon,
@@ -230,6 +233,7 @@ export const OpenInPicker = memo(function OpenInPicker({
   displayMode?: "toolbar" | "panel";
   revealFileManager?: boolean;
 }) {
+  const webT = useWebT();
   const isPanel = displayMode === "panel";
   const ActionGroup = isPanel ? "div" : Group;
   const panelAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -268,6 +272,18 @@ export const OpenInPicker = memo(function OpenInPicker({
       return true;
     }
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
+    if (
+      editor === "file-manager" &&
+      isWindowsPlatform(navigator.platform) &&
+      isUncOrNetworkPath(openInCwd)
+    ) {
+      toastManager.add({
+        type: "info",
+        title: webT("chat.openUncInExplorerTitle"),
+        description: webT("chat.openUncInExplorerDescription"),
+      });
+      return false;
+    }
     const result = openInEditorMutation({
       environmentId,
       input: {
