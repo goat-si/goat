@@ -175,27 +175,46 @@ function Get-Blocker([string]$Dir) {
   return $null
 }
 
-# W4 (strictly bounded): Only after appPid exited and grace expired, terminate known bundled sidecars
-# whose verified executable image path lies inside $Dir. Never kills unrelated system OpenConsole.exe.
+# W4 (strictly bounded): only after appPid exited and the grace expired, end the sidecars this install ships, matched
+# by their whole path in $Dir: a same-named process of a nested install, a data dir inside the folder or the system
+# OpenConsole.exe is never touched and keeps blocking. hc.exe is herdr-core (#4766): its core and holders run that file,
+# and its holders start conpty\x64\OpenConsole.exe. Since #4766 a core runs from the data dir; one started before that,
+# or from the bundled hc when its data-dir copy failed, would block every update. Its terminals end with it.
+# Nothing is ended while any other process runs from $Dir (it blocks the update anyway, and a GOAT started again is one):
+# the answer is $false and the caller looks again on its next turn. $true once the sidecars were ended.
 function Stop-OwnedInstallSidecars([string]$Dir) {
-  $prefix = $Dir.TrimEnd('\') + '\'
-  $allowed = @('goat2-host', 'goat2-pen', 'cua-driver')
+  $root = $Dir.TrimEnd('\')
+  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
+  $prefix = $root + '\'
+  $sidecars = @()
   foreach ($p in (Get-Process)) {
     $path = $null
     try { $path = $p.Path } catch { }
-    if (-not $path -or -not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
-    $pname = $p.ProcessName.ToLowerInvariant()
-    if ($allowed -notcontains $pname) { continue }
+    if (-not $path) { continue }
+    if ($paths -contains $path) { $sidecars += $p; continue }
+    if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      if (-not $script:sidecarsKeptLogged) {
+        Write-Log "keeping the sidecars for now: $($p.ProcessName) (pid $($p.Id)) also runs from the install folder"
+        $script:sidecarsKeptLogged = $true
+      }
+      return $false
+    }
+  }
+  foreach ($p in $sidecars) {
     try {
-      # Re-verify path on open Process object immediately before Kill() to prevent PID-reuse mistakes.
+      # Pin the process first: the handle the Process object opens and keeps stops its pid from being reused while the
+      # path is read again, and Kill() ends the process through that same handle.
+      [void]$p.Handle
       $handlePath = $p.MainModule.FileName
-      if ($handlePath -and $handlePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-        Write-Log "stopping lingering owned sidecar $pname (pid $($p.Id))"
+      if ($handlePath -and $paths -contains $handlePath) {
+        Write-Log "stopping lingering owned sidecar $handlePath (pid $($p.Id))"
         $p.Kill()
         [void]$p.WaitForExit(3000)
       }
-    } catch { }
+    } catch { } finally { $p.Dispose() }
   }
+  return $true
 }
 
 # W3: Non-destructive FileShare.None probe absorbing transient Defender scans, strictly disposed in finally.
@@ -277,12 +296,17 @@ try {
   }
 
   $sidecarGraceDone = $false
+  $sidecarsSwept = $false
+  $sidecarsKeptLogged = $false
   $blocker = Get-Blocker $installDir
   while ($null -ne $blocker -and [DateTime]::UtcNow -lt $deadline) {
-    if (-not $sidecarGraceDone -and -not (Test-Watched $appPid)) {
-      Start-Sleep -Milliseconds 1500
-      Stop-OwnedInstallSidecars $installDir
-      $sidecarGraceDone = $true
+    if (-not $sidecarsSwept -and -not (Test-Watched $appPid)) {
+      if (-not $sidecarGraceDone) {
+        Start-Sleep -Milliseconds 1500
+        $sidecarGraceDone = $true
+      }
+      $sidecarsSwept = Stop-OwnedInstallSidecars $installDir
+      if (-not $sidecarsSwept) { Start-Sleep -Milliseconds 500 }
     } else {
       Start-Sleep -Milliseconds 500
     }

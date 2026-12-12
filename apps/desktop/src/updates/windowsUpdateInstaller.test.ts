@@ -553,6 +553,42 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.match(script, /if \(\$setupStatus -ne 'Valid'\) \{/u);
     assert.doesNotMatch(script, /SignerCertificate/u);
   });
+
+  it("#4766: ends only the sidecars GOAT ships, at their own paths, the terminal daemon included, on a pinned process", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const sweep = script.slice(script.indexOf("function Stop-OwnedInstallSidecars"), script.indexOf("function Wait-FileShareProbe"));
+    const list = /\$owned = @\(([^)]*)\)/u.exec(sweep);
+    assert.ok(list, "the sidecars are named by their path in the install folder");
+    const owned = [...(list[1] ?? "").matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
+    // The layout scripts/release/package-platform-release.ts stages: herdr-core (hc.exe: its core and every holder run
+    // that file) and the console host its holders start, beside the three that ended before.
+    assert.deepEqual(owned, [
+      "resources\\bin\\conpty\\x64\\OpenConsole.exe",
+      "resources\\bin\\cua-driver.exe",
+      "resources\\bin\\goat2-host.exe",
+      "resources\\bin\\goat2-pen.exe",
+      "resources\\bin\\hc.exe",
+    ]);
+    // Whole paths only, on the first look and again on the pinned process: a same-named process of a nested install,
+    // a data dir inside the install folder or the system OpenConsole is no sidecar, and keeps blocking the update.
+    assert.doesNotMatch(sweep, /ProcessName\.ToLowerInvariant|\$allowed/u);
+    assert.match(sweep, /\$paths -contains \$path\)/u);
+    assert.match(sweep, /\$paths -contains \$handlePath\)/u);
+    // Anything else still running from the folder blocks the update anyway: nothing is ended (a core's terminals stay),
+    // and a GOAT started again is such a process, so its new host is never ended.
+    const foreign = sweep.indexOf("also runs from the install folder");
+    const kill = sweep.indexOf("$p.Kill()");
+    assert.ok(foreign > 0 && foreign < kill, "the folder is checked for other processes before anything is ended");
+    assert.match(sweep.slice(foreign, kill), /return \$false/u);
+    // Pinned first: the open handle keeps the pid from being reused while the path is read again, and Kill uses it.
+    const pin = sweep.indexOf("[void]$p.Handle");
+    const reread = sweep.indexOf("$p.MainModule.FileName");
+    assert.ok(pin > 0 && pin < reread && reread < kill, "handle, then the path again, then Kill");
+    // One sweep: after the app quit and its grace, at the first wait turn where only sidecars run from the folder.
+    assert.equal(script.match(/Stop-OwnedInstallSidecars \$installDir/gu)?.length, 1);
+    assert.match(script, /if \(-not \$sidecarsSwept -and -not \(Test-Watched \$appPid\)\) \{/u);
+    assert.match(script, /\$sidecarsSwept = Stop-OwnedInstallSidecars \$installDir/u);
+  });
 });
 
 describe("the Windows helper launcher (#4764)", () => {

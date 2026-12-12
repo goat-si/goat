@@ -149,3 +149,88 @@ goat2-host-terminal`, `-p goat2-host-mesh --lib pen_node`, `-p goat2-host --lib 
 - Pen same-semver rebuilds: `goat2-pen` reports only `main.version` (`scripts/release/build-pen.sh`), no build id.
 - An `hc.exe` already running from `<installDir>` when this ships still blocks that first NSIS update; the installer's
   handling is #4764.
+
+## Close-out (2026-12-13): audit on `origin/goat2` `bd5406ab4264` and the last fixes
+
+Base `bd5406ab4264` (contains #5582). #4791 (`6383937c07`) landed the host side and left the items above open; the
+issue stayed open. Each finding of #4766 against that tip:
+
+| # | Finding | State on `bd5406ab4264` | Evidence |
+|---|---|---|---|
+| 1 | Windows `hc.exe`/`OpenConsole.exe` in the install folder block NSIS | Live for a core that still runs from the install folder | New cores start from `<data>\bin\hc\<id>\` (`terminal/service/hc_process.rs` `stable_program`), but a core started before #4791, or one started from the bundled `hc` when that copy fails (same function, the "starts from the bundled hc" fallback), keeps its holders and `conpty\x64\OpenConsole.exe` in the install folder. The helper's `Stop-OwnedInstallSidecars` ends only `goat2-host`, `goat2-pen`, `cua-driver` (`apps/desktop/src/updates/windowsHelperScript.ts`), so `Get-Blocker` names `hc` for 300 s and the helper exits 2 with the old version started again. |
+| 2 | Linux systemd SIGKILL, Linux Desktop unmount | Fixed by #4791, with two warned exceptions | `hc_process.rs` `core_placement`/`placement_for` (start and restart in a `systemd-run --user --scope`), `TerminalService::new` `stable_hc` on every OS. Exceptions, unchanged and warned in the host log: with no reachable user manager, or when the scoped start fails (`start_core` falls back to a plain child), the core lives in the host's unit and a service stop still ends its terminals; when the data-dir copy fails (`stable_program`), the core starts from the bundled `hc`. |
+| 3 | `adopt_core` deferral, overwrite before restart, same-semver and rollback | Deferral and restore fixed by #4791; same-semver and rollback kept by decision | `terminal/service/connect.rs` `adopt_core`, `adoption_due`, `restart_core`. The deferred move runs at the next caller that may start a core (the next open, at most every 5 s), not at the moment the last terminal closes: the move only matters before a holder starts, and an open is such a caller. See Decisions. |
+| 4a | `Host::shutdown` aborts goat2-pen | Fixed by #4791 | `goat2-host-core` `host_lifecycle.rs` `PEN_STOP_BUDGET`, `host_mesh.rs` stop signal. |
+| 4b | Launchers switched after the restart; macOS stable copy never matches | Fixed by #4791 | `goat2-host-service` `update/run.rs` (switch before `service::update`), `pen_node.rs` `same_bytes`. |
+| 4c | Pen unit pointed at a path that goes away | Live, same class as 2 and 4b | `pen_node.rs` `service_target` falls back to the bundled goat2-pen. A host running from an AppImage mount (`$APPDIR`) or from macOS App Translocation finds its bundled goat2-pen in a temporary folder, and `refresh_service` writes that path into the person's `goat2-pen.service` or plist. After GOAT quits, the unit cannot start Pen; the next host sees the service installed (`pen_supervisor/external.rs` `external_service_installed`) and waits in standby, so Pen stays down until the person runs `goat2-pen up`. The desktop's CLI links already refuse App Translocation for this reason (`apps/desktop/src/cliShim.ts` `syncCliShimsAtStartup`). |
+| 4d | Windows external `goat2-pen.exe` never upgraded | Live; owner decision | `pen_supervisor/external.rs` `catch_up_node` leaves every Windows node alone. See Decisions. |
+| 4e | Pen same-semver rebuilds | Kept by decision | See Decisions. |
+
+### Plan (C4)
+
+- **U1, the Windows update helper ends a terminal core left in the install folder**
+  (`apps/desktop/src/updates/windowsHelperScript.ts`). `Stop-OwnedInstallSidecars` matches its sidecars by their exact
+  shipped paths instead of by process name anywhere under the install folder: `resources\bin\goat2-host.exe`,
+  `resources\bin\goat2-pen.exe` and `resources\bin\cua-driver.exe` (the three it ended before), plus the
+  terminal daemon `resources\bin\hc.exe` (the core and its holders run that one file) and
+  `resources\bin\conpty\x64\OpenConsole.exe` (the console host the holders start); that is the layout
+  `scripts/release/package-platform-release.ts` stages. A same-named process anywhere else (a nested install of another
+  channel, a data dir inside the install folder, a system OpenConsole) is never touched and still blocks. Each match is
+  pinned before it is checked again and ended: `$p.Handle` opens the process and the .NET `Process` keeps that handle, so
+  the pid cannot be reused while `MainModule` is read, and `Kill` uses the same handle. A path written in another form
+  (a reparse point) does not match and fails closed: the update waits and reports the blocker as before. The sweep keeps
+  its timing (once, after the app exited and the 1.5 s grace). Terminals running in such a core end with it: an update
+  cannot replace a folder they run from, and waiting only blocks it (300 s, then the old version again). Cores started
+  from the data dir (every core since #4791 unless its copy failed) are never touched.
+  Tests: `apps/desktop/src/updates/windowsUpdateInstaller.test.ts` (red first): the helper ends exactly those five
+  shipped paths, compares whole paths, and pins the handle before reading the path again and killing. Real Windows
+  (`scripts/release/windows-update-e2e.ts`, a new case): probe copies at `resources\bin\hc.exe` and
+  `resources\bin\conpty\x64\OpenConsole.exe` keep running after the app quits and a probe named `hc.exe`
+  runs from another folder under the install folder: the helper ends the two shipped ones and reports the third as
+  the blocker; with only the shipped ones running, the update installs. Case 3 still shows that an unknown process
+  blocks.
+- **U2, a Pen service never moves onto a temporary folder** (`crates/goat2-host-mesh/src/pen_node.rs`,
+  `crates/goat2-host/src/pen_supervisor/external.rs`). Before `refresh_service` changes or restarts anything it resolves
+  the executable the definition would run after the refresh (the new target, or the current program when it stays),
+  links followed, and refuses when that file lies in a folder that goes away once this GOAT quits: inside `APPDIR` (the
+  AppImage mount, read by `catch_up_node`), inside macOS App Translocation, or on a read-only volume under
+  `/Volumes` (a disk image run in place; the desktop's own update check uses the same three signals,
+  `apps/desktop/src/updates/updateInstallation.ts`). The definition and the running node are left as they are and the
+  catch-up reports why. A `~/.local/bin` link to a lasting file with the bundled bytes is still used.
+  Tests (red first) in `pen_node_tests.rs`, the read-only probe injected: a unit and a plist on an older program are not
+  rewritten to a bundled goat2-pen under `APPDIR`, `AppTranslocation` or a read-only `/Volumes` folder (only the
+  read runs, the file is unchanged); a `~/.local/bin` link that resolves into `APPDIR` is refused the same way; a
+  definition that already names a file under `APPDIR` is reported and not restarted; a link to a lasting same-bytes
+  file is still chosen while the bundled copy is temporary.
+- Gates: `node --test src/updates/windowsUpdateInstaller.test.ts` in `apps/desktop`; desktop typecheck;
+  `cargo test -p goat2-host-mesh --lib pen_node`; `cargo test -p goat2-host --lib pen_supervisor`; `cargo clippy -p
+  goat2-host-mesh -p goat2-host --all-targets -- -D warnings`; `cargo fmt --check`; `pnpm check:ratchets`;
+  `node scripts/check-discipline.ts origin/goat2 HEAD`; `python3 scripts/v1-lift.py --check`. PR labels: `ci:web`
+  (desktop), `ci:rust-test`, `ci:rust-full`.
+
+### Decisions
+
+- **hc rollback and same-semver (4/3):** #4767's rules stay. The core is per user session, not per channel
+  (`terminal/paths.rs` `core_socket`: `herdr-core-<user>-default`, `<runtime>/herdr-core/default.sock`), so a Nightly
+  and a Release host on one machine share it; moving a newer core back would make them take it from each other. A kept
+  core starts holders from its own file, which a host replaces only when it restarts that core (`program_to_start` runs
+  only on start and restart), so a newer or same-version core keeps opening terminals, and a build refusal still
+  restarts it (#4767 `recover_refused_holder`). herdr-core ships one build per pinned version
+  (`scripts/release/release-types.ts`), so a same-version rebuild has no source.
+- **Pen same-semver (4e):** Nightly and release goat2-pen versions differ per build (`0.1.0-nightly.<date>.<n>`) and
+  `goat2_fleet::auto_update::compare_versions` orders the pre-release; an unversioned dev build never replaces anything.
+  No build id is needed.
+- **Windows external Pen (4d), owner decision:** a node someone started with `goat2-pen up` on Windows runs under a
+  logon task whose supervisor restarts the daemon from the task's own binary (`pen/internal/cli/service_task.go`
+  `runSupervised`), usually the standalone install (`pen/install/install.ps1`, `%LOCALAPPDATA%\Programs\goat2-pen`).
+  Bringing it onto the bundled goat2-pen needs a Pen-side task refresh in one task turn (Go) and a product choice
+  between pointing the task at the desktop's install folder (the next NSIS update then ends it until the next sign-in)
+  and updating the standalone install in place, plus a run on a real Windows account. Left as it is: the host reports
+  it and attaches. A Pen task running from a desktop install folder is already ended by the helper (`goat2-pen` is an
+  owned name) and the host then runs its own node from the new bundled goat2-pen.
+- **A respawned or late sidecar (A-Gate round 1, P2):** not swept again. Sweeping on every wait-loop turn (round 2 draft)
+  could end the host of a GOAT the person starts again between the check and the kill (round 2, P1); the single sweep
+  after the app exits stays, and such a process blocks the update as any other would.
+- **#4791 P2s:** unchanged. A failed restart whose core then does not answer drops `.hc.prev`, and #4767's reactive
+  restart covers that core. A quit during `catch_up_node` is aborted at the 8 s budget, after the reload in the normal
+  case.
