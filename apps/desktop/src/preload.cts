@@ -879,9 +879,8 @@ const trustedDesktopApi = Object.freeze({
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
       const { kind, threadId, url, machineId } = payload as Record<string, unknown>;
-      if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string") return;
-      if (machineId !== undefined && typeof machineId !== "string") return;
-      listener({ kind, threadId, url, ...(machineId !== undefined ? { machineId } : {}) });
+      if (kind !== "thread" || typeof threadId !== "string" || typeof url !== "string" || (machineId !== undefined && typeof machineId !== "string")) return;
+      listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}) });
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);
     ipcRenderer.send("goat2:deep-link-ready");
