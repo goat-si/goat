@@ -90,7 +90,10 @@ import {
   currentWorkspaceSelections,
   workspaceSelectionCheck,
 } from "../workspace/workspace-selection-store";
-import { openWorkspaceTabOnRootStack } from "../workspace/workspace-tab-switch";
+import {
+  openWorkspaceTabOnRootStack,
+  unlessTabSelectedSince,
+} from "../workspace/workspace-tab-switch";
 import { workspaceTabOf, type WorkspaceTab } from "../workspace/workspace-tabs-state";
 import { workspaceRoutesOf } from "./workspace-overlay-routes";
 import { useAndroidContentStyles } from "./android-content-styles";
@@ -482,16 +485,21 @@ function AdaptiveWorkspaceLayoutContent(
   const handleOpenSettings = () => openWorkspaceTab("settings");
 
   const deferredThreadSelection = threadSelectionDeferral;
-  /** The one way to show a page in the detail column; see `selectWorkspaceDetail`. */
+  /**
+   * The one way to show a page in the detail column; see `selectWorkspaceDetail`. A page held
+   * while a workspace change runs is dropped when the person picks a tab in the meantime.
+   */
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
-    deferredThreadSelection.run(() => {
-      if (Platform.OS === "android") Keyboard.dismiss();
-      setFileInspectorPreferredVisible(false);
-      if (layout.primarySidebarOverlaysContent) setPrimarySidebarVisible(false);
-      workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
-      startOpeningDetail(detail);
-      navigation.dispatch(selectWorkspaceDetail(detail, sheet));
-    });
+    deferredThreadSelection.run(
+      unlessTabSelectedSince(() => {
+        if (Platform.OS === "android") Keyboard.dismiss();
+        setFileInspectorPreferredVisible(false);
+        if (layout.primarySidebarOverlaysContent) setPrimarySidebarVisible(false);
+        workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
+        startOpeningDetail(detail);
+        navigation.dispatch(selectWorkspaceDetail(detail, sheet));
+      }),
+    );
   }
   const handleSelectThreadRoute = (params: ReactNavigation.RootParamList["Thread"]) =>
     handleSelectDetail({ name: "Thread", params });

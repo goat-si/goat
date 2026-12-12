@@ -121,9 +121,8 @@ describe("switching workspace tabs", () => {
     expect(sameRootStackRoutes(state, { index: 1, routes: [home, { ...thread, key: "other" }] })).toBe(
       false,
     );
-    expect(
-      sameRootStackRoutes(state, { index: 1, routes: [home, { ...thread, state: { index: 0 } }] }),
-    ).toBe(false);
+    const nested = { ...thread, state: { index: 0 } };
+    expect(sameRootStackRoutes(state, { index: 1, routes: [home, nested] })).toBe(false);
     expect(sameRootStackRoutes(state, { index: 0, routes: [home] })).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useState, type ReactNode } from "react";
+import { act, createElement, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -84,5 +84,70 @@ describe("WorkspaceTabPanes", () => {
     expect(container.querySelector('[data-tab="threads"]')).toBeNull();
 
     act(() => root.unmount());
+  });
+
+  it("mounts prewarm tabs hidden once idle, without running their effects until selected", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const idle: (() => void)[] = [];
+    vi.stubGlobal("requestIdleCallback", (callback: () => void) => idle.push(callback));
+    vi.stubGlobal("cancelIdleCallback", () => undefined);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    let nextInstanceId = 1;
+    const effects: string[] = [];
+    function TabBody(props: { readonly tab: Tab }) {
+      const [instanceId] = useState(() => nextInstanceId++);
+      useEffect(() => {
+        effects.push(props.tab);
+      }, [props.tab]);
+      return createElement("div", { "data-tab": props.tab, "data-instance": String(instanceId) });
+    }
+    const renderPanes = async (selected: Tab, resetKey = "light") => {
+      await act(async () => {
+        root.render(
+          createElement(WorkspaceTabPanes<Tab>, {
+            tabs: TABS,
+            selected,
+            resetKey,
+            prewarm: ["threads", "bots"],
+            renderTab: (tab) => createElement(TabBody, { tab }),
+          }),
+        );
+      });
+    };
+    const instance = (tab: Tab) =>
+      container.querySelector(`[data-tab="${tab}"]`)?.getAttribute("data-instance") ?? null;
+
+    // Frame 0 shows only the selected tab; the prewarm waits for idle.
+    await renderPanes("inbox");
+    expect([instance("inbox"), instance("threads"), instance("bots")]).toEqual(["1", null, null]);
+    expect(idle).toHaveLength(1);
+    await act(async () => idle.shift()!());
+    const threads = instance("threads");
+    const bots = instance("bots");
+    expect(threads).not.toBeNull();
+    expect(bots).not.toBeNull();
+    expect(instance("library")).toBeNull();
+    // Hidden panes run no effects, so a prewarmed tab doesn't act as if it was opened.
+    expect(effects).toEqual(["inbox"]);
+
+    // Selecting a prewarmed tab shows the instance it already built.
+    await renderPanes("threads");
+    expect(instance("threads")).toBe(threads);
+    expect(effects).toEqual(["inbox", "threads"]);
+    // Re-rendering with an equal prewarm list schedules nothing new.
+    expect(idle).toHaveLength(0);
+
+    // A theme reset evicts hidden prewarmed panes, then prewarms again when idle.
+    await renderPanes("threads", "dark");
+    expect(instance("bots")).toBeNull();
+    expect(idle).toHaveLength(1);
+    await act(async () => idle.shift()!());
+    expect(instance("bots")).not.toBeNull();
+    expect(instance("bots")).not.toBe(bots);
+
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
   });
 });

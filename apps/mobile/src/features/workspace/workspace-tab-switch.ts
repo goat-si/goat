@@ -37,10 +37,10 @@ export function unlessTabSelectedSince(action: () => void) {
   };
 }
 
-function sameFields(left: object, right: object, nested?: string) {
+function sameFields(left: object, right: object, nested?: string): boolean {
   const leftKeys = Object.keys(left);
   if (leftKeys.length !== Object.keys(right).length) return false;
-  return leftKeys.every((field) => {
+  return leftKeys.every((field): boolean => {
     if (!Object.hasOwn(right, field)) return false;
     const a = (left as Record<string, unknown>)[field];
     const b = (right as Record<string, unknown>)[field];
@@ -76,7 +76,10 @@ export function sameRootStackRoutes(
 
 /**
  * Opens a workspace tab on the root stack: the tab's list and, with columns, the page it last
- * showed, with open sheets kept on top. Returns the key of the page it opened under the sheets.
+ * showed, with open sheets kept on top. Returns the key of the page it opened under the sheets
+ * and whether the stack changed. A switch between tabs that show the same routes (every phone
+ * and Android tab is a pane of Home) skips the reset, which would rebuild the same stack and
+ * re-render every navigator under the root.
  */
 export function openWorkspaceTabOnRootStack(
   navigation: RootStackNavigation,
@@ -95,6 +98,7 @@ export function openWorkspaceTabOnRootStack(
     ...options,
     overlays,
   });
-  dispatchRootStackReset(navigation, state, next);
-  return { opened: next.routes.at(-1 - overlays.length)?.key ?? null, reset: true };
+  const reset = !sameRootStackRoutes(state, next);
+  if (reset) dispatchRootStackReset(navigation, state, next);
+  return { opened: next.routes.at(-1 - overlays.length)?.key ?? null, reset };
 }
