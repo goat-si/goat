@@ -3,9 +3,23 @@ import { type ReactNode } from "react";
 import { type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
 import { DEFAULT_HOSTED_AUTH_ORIGIN, signOutHostedAuth, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
-import { AllHostsOfflineScreen, HostedSessionRevokedDialog, HostedTierGatedScreen } from "../hosted/AllHostsOfflineScreen.tsx";
-import { MobileHandoffBanner } from "../hosted/MobileHandoffBanner.tsx";
-import { MobileLiteWorkspace } from "../hosted/MobileLiteWorkspace.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+
+// P14-4a: the hosted full-screen views are their own chunks; only a hosted browser origin (or a hosted ?fake= scene)
+// shows them, so a desktop or ?host= page never downloads them. main.tsx preloads them on that origin: they show only
+// after the hosted sign-in and session answered over the network, by when their chunks are there.
+const hostedScreens = () => import("../hosted/AllHostsOfflineScreen.tsx");
+const AllHostsOfflineScreen = deferredSurface(() => hostedScreens().then((m) => m.AllHostsOfflineScreen));
+const HostedSessionRevokedDialog = deferredSurface(() => hostedScreens().then((m) => m.HostedSessionRevokedDialog));
+const HostedTierGatedScreen = deferredSurface(() => hostedScreens().then((m) => m.HostedTierGatedScreen));
+const MobileHandoffBanner = deferredSurface(() => import("../hosted/MobileHandoffBanner.tsx").then((m) => m.MobileHandoffBanner));
+const MobileLiteWorkspace = deferredSurface(() => import("../hosted/MobileLiteWorkspace.tsx").then((m) => m.MobileLiteWorkspace));
+const HOSTED_VIEWS = [AllHostsOfflineScreen, HostedSessionRevokedDialog, HostedTierGatedScreen, MobileHandoffBanner, MobileLiteWorkspace];
+
+/** Fetches every hosted full-screen view; resolves once each renders without waiting. */
+export async function preloadHostedViews(): Promise<void> {
+  await Promise.all(HOSTED_VIEWS.map((view) => view.preload()));
+}
 
 /** The cloud sign-in gate a hosted browser origin shows while its hosted session is loading or signed out (null otherwise). */
 export function hostedAuthGateSnapshot(isHostedLive: boolean, hostedAuthSnap: ReturnType<typeof useHostedAuthStore>): CloudAccountStoreSnapshot | null {

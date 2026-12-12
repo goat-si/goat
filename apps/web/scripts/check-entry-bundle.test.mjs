@@ -1,0 +1,92 @@
+// Each rule of check-entry-bundle.mjs on a hand-made bundle: no build, Node built-ins only.
+import assert from "node:assert/strict";
+import { gzipSync } from "node:zlib";
+import test from "node:test";
+import {
+  budgetProblems,
+  findInitialLeaks,
+  firstFrameChunkNames,
+  importChain,
+  initialChunkNames,
+  initialComposition,
+  measureChunks,
+  measureInitial,
+  moduleGroup,
+} from "./check-entry-bundle.mjs";
+
+const chunk = (fileName, extra = {}) => ({ type: "chunk", fileName, code: "", modules: {}, imports: [], dynamicImports: [], facadeModuleId: null, ...extra });
+const ROOT = "/repo/";
+const BUNDLE = {
+  "assets/index.js": chunk("assets/index.js", {
+    isEntry: true,
+    facadeModuleId: ROOT + "apps/web/index.html",
+    imports: ["assets/runtime.js"],
+    dynamicImports: ["assets/BotChat.js"],
+    code: "console.log('entry');",
+    modules: { [ROOT + "apps/web/src/main.tsx"]: { renderedLength: 30 }, [ROOT + "apps/web/src/surfaces.ts"]: { renderedLength: 70 } },
+  }),
+  "assets/runtime.js": chunk("assets/runtime.js", { code: "var r;", modules: { "\0rolldown/runtime.js": { renderedLength: 6 } } }),
+  "assets/BotChat.js": chunk("assets/BotChat.js", {
+    facadeModuleId: ROOT + "apps/web/src/app/BotChat.tsx",
+    imports: ["assets/shared.js"],
+    code: "export const BotChat = 1;",
+    modules: {
+      [ROOT + "apps/web/src/app/BotChat.tsx"]: { renderedLength: 500 },
+      [ROOT + "node_modules/.pnpm/dompurify@3.4.17/node_modules/dompurify/dist/purify.es.mjs"]: { renderedLength: 400 },
+    },
+  }),
+  "assets/shared.js": chunk("assets/shared.js", { code: "export const s = 2;" }),
+  "assets/style.css": { type: "asset", fileName: "assets/style.css" },
+};
+const FORBIDDEN = [/[\\/]src[\\/]app[\\/]BotChat\.tsx$/, /[\\/]node_modules[\\/]dompurify[\\/]/];
+
+test("the entry closure is the entry and its static imports, never a dynamic import", () => {
+  assert.deepEqual(initialChunkNames(BUNDLE), ["assets/index.js", "assets/runtime.js"]);
+});
+
+test("a forbidden module in a dynamic chunk passes", () => {
+  assert.deepEqual(findInitialLeaks(BUNDLE, FORBIDDEN), []);
+});
+
+test("a forbidden module in the entry chunk, or in a chunk it imports statically, fails", () => {
+  const entry = BUNDLE["assets/index.js"];
+  const leaked = { ...BUNDLE, "assets/index.js": { ...entry, modules: { ...entry.modules, [ROOT + "apps/web/src/app/BotChat.tsx"]: { renderedLength: 500 } } } };
+  assert.deepEqual(findInitialLeaks(leaked, FORBIDDEN), ["assets/index.js: " + ROOT + "apps/web/src/app/BotChat.tsx"]);
+  const viaStatic = { ...BUNDLE, "assets/index.js": { ...entry, imports: ["assets/runtime.js", "assets/BotChat.js"] } };
+  assert.equal(findInitialLeaks(viaStatic, FORBIDDEN).length, 2);
+});
+
+test("measures raw and gzip bytes of the entry closure only", () => {
+  const raw = Buffer.byteLength("console.log('entry');") + Buffer.byteLength("var r;");
+  const gzip = gzipSync("console.log('entry');").byteLength + gzipSync("var r;").byteLength;
+  assert.deepEqual(measureInitial(BUNDLE), { raw, gzip });
+});
+
+test("the first frame adds each awaited route chunk, found by its facade, with its static imports", () => {
+  const names = firstFrameChunkNames(BUNDLE, ["apps/web/src/app/BotChat.tsx"]);
+  assert.deepEqual(names, ["assets/index.js", "assets/runtime.js", "assets/BotChat.js", "assets/shared.js"]);
+  assert.equal(measureChunks(BUNDLE, names).raw, measureInitial(BUNDLE).raw + Buffer.byteLength("export const BotChat = 1;") + Buffer.byteLength("export const s = 2;"));
+  assert.equal(firstFrameChunkNames(BUNDLE, ["apps/web/src/app/BotChat.tsx", "apps/web/src/threads/ThreadMode.tsx"]), null);
+});
+
+test("over budget names the measure that is over", () => {
+  assert.deepEqual(budgetProblems("entry JS", { raw: 10, gzip: 5 }, { raw: 10, gzip: 5 }), []);
+  assert.deepEqual(budgetProblems("entry JS", { raw: 11, gzip: 5 }, { raw: 10, gzip: 5 }), ["entry JS is 11 B raw, over the 10 B budget"]);
+  assert.deepEqual(budgetProblems("entry JS", { raw: 10, gzip: 6 }, { raw: 10, gzip: 5 }), ["entry JS is 6 B gzip, over the 5 B budget"]);
+});
+
+test("groups modules by npm package, workspace package or apps/web/src folder", () => {
+  assert.equal(moduleGroup(ROOT + "node_modules/.pnpm/@pierre+diffs@1.7.0/node_modules/@pierre/diffs/dist/index.js"), "@pierre/diffs");
+  assert.equal(moduleGroup(ROOT + "node_modules/.pnpm/dompurify@3.4.17/node_modules/dompurify/dist/purify.es.mjs"), "dompurify");
+  assert.equal(moduleGroup(ROOT + "packages/contracts/src/rpc.ts"), "packages/contracts");
+  assert.equal(moduleGroup(ROOT + "apps/web/src/app/BotChat.tsx"), "src/app/");
+  assert.equal(moduleGroup("C:\\repo\\apps\\web\\src\\main.tsx"), "src/main.tsx");
+  assert.deepEqual(initialComposition(BUNDLE).map((part) => part.group), ["src/surfaces.ts", "src/main.tsx", "rolldown/runtime.js"]);
+});
+
+test("names the shortest static import chain to a module", () => {
+  const graph = { "index.html": ["main.tsx"], "main.tsx": ["surfaces.ts", "App.tsx"], "App.tsx": ["BotChat.tsx"], "surfaces.ts": ["App.tsx"] };
+  assert.deepEqual(importChain(graph, "index.html", (id) => id === "BotChat.tsx"), ["index.html", "main.tsx", "App.tsx", "BotChat.tsx"]);
+  assert.equal(importChain(graph, "index.html", (id) => id === "missing.tsx"), null);
+});
+

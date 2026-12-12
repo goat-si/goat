@@ -8,7 +8,7 @@ import { page, userEvent } from "vitest/browser";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { item as makeItem } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
