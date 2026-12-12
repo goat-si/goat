@@ -247,9 +247,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   func scrollToBottom(animated: Bool) {
-    _ = anchor.insetChanged(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
     collectionView.layoutIfNeeded()
-    scrollTo(anchorOffset: max(0, Double(collectionView.contentSize.height) - viewportHeight), animated: animated)
+    // Re-arms the pin even after the user scrolled away, so the next streamed rows are followed.
+    let result = anchor.repin(contentHeight: Double(collectionView.contentSize.height), viewport: viewportHeight)
+    if let target = result.target { scrollTo(anchorOffset: target, animated: animated) }
+    if let event = result.emit { emitScroll(event) }
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {

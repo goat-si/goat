@@ -174,6 +174,13 @@ class PinnedTailAnchor(private val threshold: Double = 24.0) {
     return Inset(maxOf(0.0, contentHeight - viewport), emit())
   }
 
+  /** A send (or another explicit "go to the end"): pin again and scroll to the tail. */
+  fun repin(contentHeight: Double, viewport: Double): Inset {
+    pinned = true
+    nearBottom = true
+    return Inset(maxOf(0.0, contentHeight - viewport), emit())
+  }
+
   private fun emit(): ScrollPositionEvent? {
     val current = ScrollPositionEvent(pinned, nearBottom)
     if (current == emitted) return null

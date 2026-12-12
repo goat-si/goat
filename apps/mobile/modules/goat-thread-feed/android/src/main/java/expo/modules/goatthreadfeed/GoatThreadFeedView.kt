@@ -222,8 +222,10 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun scrollToBottom() {
-    anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
+    // Re-arms the pin even after the user scrolled away, so the next streamed rows are followed.
+    val result = anchor.repin(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
     scrollToEnd()
+    result.emit?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
   }
 
   private fun hideKeyboard() {

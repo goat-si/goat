@@ -152,6 +152,13 @@ export class PinnedTailAnchor {
     return { target: Math.max(0, contentHeight - viewport), emit: this.#emit() };
   }
 
+  /** A send (or another explicit "go to the end"): pin again and scroll to the tail. */
+  repin(contentHeight: number, viewport: number): { readonly target: number; readonly emit: ScrollPositionEvent | null } {
+    this.pinned = true;
+    this.nearBottom = true;
+    return { target: Math.max(0, contentHeight - viewport), emit: this.#emit() };
+  }
+
   #emit(): ScrollPositionEvent | null {
     if (this.#emitted.pinned === this.pinned && this.#emitted.nearBottom === this.nearBottom) return null;
     this.#emitted = { pinned: this.pinned, nearBottom: this.nearBottom };
