@@ -4,17 +4,17 @@ import {
   CodexSettings,
   ProviderDriverKind,
 } from "@goat2/contracts";
-import { acpRegistryClient } from "~/runtime-overrides/provider-acp-registry/client.ts";
-import { makeProviderClientRegistry } from "~/runtime-overrides/provider-core/client.ts";
-import { cursorClient, cursorCloudClient } from "~/runtime-overrides/provider-cursor/client.ts";
-import { devinCloudClient } from "~/runtime-overrides/provider-devin-cloud/client.ts";
-import { claudeCloudClient } from "~/runtime-overrides/provider-claude-cloud/client.ts";
-import { fxClient } from "~/runtime-overrides/provider-fx/client.ts";
-import { grokClient } from "~/runtime-overrides/provider-grok/client.ts";
-import { museClient } from "~/runtime-overrides/provider-muse/client.ts";
-import { openCodeClient } from "~/runtime-overrides/provider-opencode/client.ts";
-import { piClient } from "~/runtime-overrides/provider-pi/client.ts";
-import { omoClient } from "~/runtime-overrides/provider-pi/omoClient.ts";
+import { acpRegistryClient } from "~/lib/providers/acp-registry/client.ts";
+import { makeProviderClientRegistry } from "~/lib/providers/core/client.ts";
+import { cursorClient, cursorCloudClient } from "~/lib/providers/cursor/client.ts";
+import { devinCloudClient } from "~/lib/providers/devin-cloud/client.ts";
+import { claudeCloudClient } from "~/lib/providers/claude-cloud/client.ts";
+import { fxClient } from "~/lib/providers/fx/client.ts";
+import { grokClient } from "~/lib/providers/grok/client.ts";
+import { museClient } from "~/lib/providers/muse/client.ts";
+import { openCodeClient } from "~/lib/providers/opencode/client.ts";
+import { piClient } from "~/lib/providers/pi/client.ts";
+import { omoClient } from "~/lib/providers/pi/omoClient.ts";
 
 export const providerClients = makeProviderClientRegistry([
   {

@@ -2867,20 +2867,20 @@ Source: `goat-si/goat@916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`.
 | `apps/mobile/src/widgets/` | `apps/mobile/src/widgets/` | verbatim |
 | `packages/client-runtime/` | `packages/client-runtime/` | adapted: package toolchain manifest |
 | `packages/contracts/` | `packages/contracts/` | adapted: package toolchain manifest |
-| `packages/v1/effect-acp/` | `packages/effect-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
+| `packages/v1/effect-acp/` | `packages/effect-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
 | `packages/pen-protocol/` | `packages/pen-protocol/` | adapted: package toolchain manifest |
-| `packages/v1/provider-acp/` | `packages/provider-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-acp-registry/` | `packages/provider-acp-registry/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-claude-cloud/` | `packages/provider-claude-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-core/` | `packages/provider-core/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-cursor/` | `packages/provider-cursor/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-devin-cloud/` | `packages/provider-devin-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-fx/` | `packages/provider-fx/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-grok/` | `packages/provider-grok/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-muse/` | `packages/provider-muse/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-opencode/` | `packages/provider-opencode/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-pi/` | `packages/provider-pi/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
-| `packages/v1/provider-testing/` | `packages/provider-testing/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/runtime-overrides/` |
+| `packages/v1/provider-acp/` | `packages/provider-acp/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-acp-registry/` | `packages/provider-acp-registry/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-claude-cloud/` | `packages/provider-claude-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-core/` | `packages/provider-core/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-cursor/` | `packages/provider-cursor/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-devin-cloud/` | `packages/provider-devin-cloud/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-fx/` | `packages/provider-fx/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-grok/` | `packages/provider-grok/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-muse/` | `packages/provider-muse/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-opencode/` | `packages/provider-opencode/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-pi/` | `packages/provider-pi/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
+| `packages/v1/provider-testing/` | `packages/provider-testing/` | deleted; metadata in `packages/goat2-client/src/provider-meta/` and web schemas in `apps/web/src/lib/providers/` |
 | `packages/shared/` | `packages/shared/` | adapted: package toolchain manifest |
 | `packages/v1/source-control-azure-devops/` | `packages/source-control-azure-devops/` | adapted: package toolchain manifest |
 | `packages/v1/source-control-bitbucket/` | `packages/source-control-bitbucket/` | adapted: package toolchain manifest |
