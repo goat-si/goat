@@ -4267,6 +4267,7 @@ async fn a_relayed_cold_peer_is_read_within_the_per_peer_and_fleet_budgets() {
     impl PeerTransport for SlowRelayPeer {
         fn open(&self, _: ServiceTarget) -> TransportFuture {
             Box::pin(async move {
+                // discipline-allow: test-fixed-sleep paused clock: simulated relay dial latency, no real wait
                 tokio::time::sleep(RELAY_DIAL).await;
                 let (client_io, server_io) = tokio::io::duplex(64 * 1024);
                 tokio::spawn(async move {
@@ -4282,6 +4283,7 @@ async fn a_relayed_cold_peer_is_read_within_the_per_peer_and_fleet_budgets() {
                     let _ = ws
                         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
                         .await;
+                    // discipline-allow: test-fixed-sleep paused clock: simulated cold first scan, no real wait
                     tokio::time::sleep(COLD_SCAN).await;
                     let _ = ws
                         .send(Message::Text(usage_payload("device-a").into()))

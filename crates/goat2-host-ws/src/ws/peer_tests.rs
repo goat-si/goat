@@ -1917,6 +1917,7 @@ async fn cold_peer_usage_answers_after_a_first_scan_slower_than_four_seconds() {
             Some(self.has_scanned.load(Ordering::SeqCst))
         }
         async fn query_usage(&self, _: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+            // discipline-allow: test-fixed-sleep the slow first scan under test; the reader's 15 s bound leaves 9 s slack
             tokio::time::sleep(FIRST_SCAN).await;
             let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
             snap.all.totals.event_count = 42;

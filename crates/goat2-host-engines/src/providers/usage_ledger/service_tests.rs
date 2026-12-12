@@ -471,6 +471,7 @@ async fn cold_warmup_is_off_unless_enabled() {
     let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
     let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
     svc.start_background();
+    // discipline-allow: test-fixed-sleep negative check: nothing may scan, so no event can end the wait
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!svc.has_scanned());
     assert!(!svc.ledger_resident(), "no ledger opened");
@@ -497,6 +498,7 @@ async fn cold_warmup_skips_a_host_that_hydrated_a_persisted_snapshot() {
     svc.set_cold_warmup(Some(Duration::from_millis(10)));
     svc.start_background();
     assert!(eventually(|| svc.has_persisted_snapshot()).await);
+    // discipline-allow: test-fixed-sleep negative check: waits 30x the 10 ms warm-up delay; a skipped scan has no event
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!svc.has_scanned(), "a warm host does not rescan at boot");
     assert!(!svc.ledger_resident(), "no ledger opened");
