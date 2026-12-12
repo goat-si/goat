@@ -177,3 +177,19 @@ NOT RUN: ci:* opt-in jobs, per the coordinator's 2026-12-13 instruction (fast CI
 - A first login-shell answer that arrives after a cached host start gives no restart hint.
 - The focus guard treats a background dialog, menu or listbox that mounts after the welcome dialog as a layer above it.
 - The host's own 429 message is English only.
+
+## Merge with goat2 65621485a3 and post-merge check
+
+- Merged origin/goat2 65621485a3. Conflicts in WelcomeShell.test.tsx, AccountProfileCard.tsx and AccountSignInSheet.tsx
+  were additive (upstream's IME Escape tests and onOpenSignInPage next to this branch's focus tests and onRestart);
+  both sides kept.
+- The #5612 page-level tests moved to apps/web/src/settings/AccountSettingsPage.expired.test.tsx, so
+  AccountSettingsPage.test.tsx stays under the 1000-line ratchet (it is now identical to goat2's).
+- Post-merge, fresh: cargo test goat2-fleet 101 passed, goat2-host-ws --lib 416 passed, goat2-host-mesh --lib 287 passed
+  (pen_dial hang skipped); clippy -D warnings and fmt --check clean; go test pen login and cli ok; pnpm -r typecheck,
+  lint:oxlint, check:i18n (0 problems), check:frontend --changed, check-discipline (0), check:parity (0) all exit 0;
+  apps/desktop 1796 tests, 1790 pass, 0 fail, 6 skipped (compileCache passes after the merge); apps/web vitest
+  settings/auth/hosted/onboarding: the only failures are timeouts in untouched files that pass alone (23/23);
+  Playwright welcome-popup.spec.ts 10 passed.
+- pnpm check:ratchets: the only regression is host-core-src-lines 119811 / 119810, which fails on origin/goat2 itself
+  (goat2-host-core is untouched here; the same base failure is recorded on open PRs #5698 and #5714).
