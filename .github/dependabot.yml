@@ -28,15 +28,110 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
-      # uniffi's proc-macro, runtime and bindgen crates must move together (vendor/cua-driver-contract pins =0.31.0).
-      uniffi:
-        patterns: ["uniffi", "uniffi_*", "uniffi-*"]
-      cargo-minor-patch:
-        update-types: [minor, patch]
+      # Patch and minor in separate PRs so a red minor PR never holds back green patch releases.
+      cargo-patch:
+        update-types: [patch]
+      cargo-minor:
+        update-types: [minor]
     ignore:
       # Major bumps are deliberate, owner-led migrations.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # uniffi (proc-macro, runtime and bindgen crates) is pinned =0.31.0 only by the vendored
+      # vendor/cua-driver-contract, which moves only with a cua::pin refresh (its README).
+      - dependency-name: "uniffi"
+      - dependency-name: "uniffi_*"
+      # Direct dependencies required at 0.x: Dependabot calls 0.12 -> 0.13 a minor update, Cargo calls it breaking.
+      # Their patch releases still come in cargo-patch. Regenerate with:
+      #   cargo metadata --format-version 1 --no-deps | <names of non-path deps whose req starts with 0.>
+      - dependency-name: "async-trait"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "axum"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "base64"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "bzip2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "chrono"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "futures"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "futures-util"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "hmac"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ignore"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "image"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "json5"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "jsonschema"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "libc"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "libloading"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ml-dsa"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "openraft"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "quinn"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rand"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "reqwest"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "ring"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rquickjs"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rusqlite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "rustls"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "schemars"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "serde_ignored"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "serde_yaml"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sha1"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "socket2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tar"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "time"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokenizers"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokio-tungstenite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tokio-util"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tower-layer"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tower-service"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tracing"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tracing-subscriber"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "tungstenite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "turmoil"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "unicode-normalization"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "windows"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "windows-sys"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "zstd"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: npm
     directory: "/"
@@ -77,6 +172,12 @@ updates:
       - dependency-name: "@react-native/*"
       - dependency-name: "react-native-*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Worklets moves with the patched react-native-reanimated 4.7.1.
+      - dependency-name: "react-native-worklets"
       # Local tarballs (apps/mobile/deps/*.tgz, file: specifiers).
       - dependency-name: "react-native-screens"
       - dependency-name: "react-native-enriched-markdown"
@@ -91,11 +192,13 @@ updates:
       - dependency-name: "react-native-image-viewing"
       - dependency-name: "@react-native-ai/apple"
       - dependency-name: "@react-native-menu/menu"
-      - dependency-name: "@react-navigation/core"
-      - dependency-name: "@react-navigation/native-stack"
-      - dependency-name: "@react-navigation/routers"
-      - dependency-name: "@effect/platform-node-shared"
-      - dependency-name: "@effect/vitest"
+      # Families whose members require each other at exact or tight versions, with one member pinned above.
+      - dependency-name: "@react-navigation/*"
+      # effect follows goat-si/goat's catalog (pnpm-workspace.yaml) and @effect/* packages require matching versions.
+      - dependency-name: "effect"
+      - dependency-name: "@effect/*"
+      # Pinned by packageExtensions for @effect/vitest.
+      - dependency-name: "vite-plus"
       - dependency-name: "@legendapp/list"
       - dependency-name: "@pierre/diffs"
       - dependency-name: "mdast-util-from-markdown"
@@ -120,9 +223,17 @@ updates:
       default-days: 7
     commit-message:
       prefix: "chore(deps)"
+    # Indirect requirements too: goat-pen/go lists Pen's x/crypto, x/net, x/sys and flynn/noise as indirect, and they
+    # must keep up with /pen or a read-only go build of the mobile bridge fails.
+    allow:
+      - dependency-type: all
     groups:
       go-minor-patch:
         update-types: [minor, patch]
+    ignore:
+      # A Go major is a new module path; move it by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directories:
@@ -141,6 +252,6 @@ updates:
       prefix: "ci(deps)"
     groups:
       # Every uses: stays a 40-char SHA with a "# vX.Y.Z" comment (scripts/check-workflow-pins.py); Dependabot
-      # updates both.
+      # updates both. Action majors are allowed and come in this same weekly PR.
       github-actions-weekly:
         patterns: ["*"]

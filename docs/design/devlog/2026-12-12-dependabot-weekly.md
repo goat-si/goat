@@ -23,8 +23,17 @@ instantly without a commit.
   checkout, `pull-requests: write` on the one job); default labels; pause by `DEPENDABOT_PAUSED`, hard stop by
   `open-pull-requests-limit: 0`; ignore every Expo, React, React Native core update, `react-native-*` minor/major, the
   `file:` tarballs, and every package pnpm forces (`overrides`) or patches (`patchedDependencies`).
-- Lane choice: semver-major updates are ignored for cargo and npm (owner-led migrations), so every PR is grouped and
-  the open-PR limits are never used up by single major bumps. GitHub Actions majors stay in the one weekly group.
+- Lane choice: semver-major updates are ignored for cargo, npm and Go (owner-led migrations), so every PR is grouped
+  and the open-PR limits are never used up by single major bumps. GitHub Actions majors stay in the one weekly group.
+- Review round 1 (Opus 5.5, P1): Dependabot reads 0.x versions as major.minor.patch, so 0.12 -> 0.13 is a "minor"
+  update that Cargo treats as breaking. Fixed: cargo-patch and cargo-minor are separate groups, minor bumps are ignored
+  for the 44 direct dependencies required at 0.x (generated from `cargo metadata --no-deps`), and `uniffi` is ignored
+  (it moves only with a vendor/cua-driver-contract refresh) instead of grouped.
+- Review round 1 P2s taken (Opus 5.5, Terra): ignore `effect`, `@effect/*`, `@react-navigation/*`, `vite-plus`,
+  `react-native-worklets` and `@types/react*` minor/major; gomod `allow: dependency-type: all` so the goat-pen bridge's
+  indirect requirements keep up with /pen; Go majors ignored; Dependabot PRs never use the self-hosted lidge runners
+  (the fork rule in `runs-on` now also excludes `dependabot[bot]`); the docs no longer promise that closed grouped PRs
+  always come back and give the fallback.
 - The pause condition is on every PR job a Dependabot PR can start: `ci.yml` (`hygiene`, `changes` and therefore
   every fast job, `ci-pr-gate`), `pr-evidence.yml`, `client-packages.yml`, `workflow-lint.yml`.
 
@@ -43,6 +52,8 @@ instantly without a commit.
 
 ## Open Gaps
 1. After merge, check Insights -> Dependency graph -> Dependabot for parse errors and the first Monday run.
-2. Known upstream risk: dependabot-core#16311 (pnpm catalog lockfile can fail `--frozen-lockfile`); a red npm PR from
-   that is closed, not fixed by hand.
+2. Known upstream risk: dependabot-core#16311 (pnpm catalog lockfile can fail `--frozen-lockfile`); drop the
+   offending update with `@dependabot ignore <package>` (closing the grouped PR alone brings it back next week).
+4. After the first run, confirm a group spanning several directories (Go, Actions) opens one PR, and that closed
+   grouped updates come back after a pause is lifted (docs/operations/dependabot.md gives the fallback).
 3. Dependabot PRs that touch `apps/mobile/package.json` still need the simulator screenshot PR Evidence asks for.

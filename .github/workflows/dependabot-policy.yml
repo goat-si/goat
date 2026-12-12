@@ -28,4 +28,4 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          gh pr close "$PR_NUMBER" --comment "Dependabot is paused (repository variable DEPENDABOT_PAUSED=true), so this PR was closed without running CI. Resume with \`gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat\`; the next weekly run opens fresh grouped PRs (docs/operations/dependabot.md)."
+          gh pr close "$PR_NUMBER" --comment "Dependabot is paused (repository variable DEPENDABOT_PAUSED=true), so this PR was closed without running CI. Resume with \`gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat\`; docs/operations/dependabot.md says what comes back."
