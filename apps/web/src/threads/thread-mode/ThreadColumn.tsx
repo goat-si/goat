@@ -627,6 +627,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     card,
     followUpBehavior,
     macPlatform,
+    locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   // The host's next-prompt suggestion, offered by the empty composer of a thread whose last run finished.

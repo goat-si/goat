@@ -11,6 +11,7 @@ describe("followUpSendButtonLabels", () => {
         card: { followUpMode: "steer" },
         followUpBehavior: "steer",
         macPlatform: true,
+        locale: "en",
       }),
     ).toEqual({ ariaLabel: "Save queued message" });
 
@@ -21,6 +22,7 @@ describe("followUpSendButtonLabels", () => {
         card: { followUpMode: "collect" },
         followUpBehavior: "steer",
         macPlatform: true,
+        locale: "en",
       }),
     ).toEqual({ ariaLabel: "Send" });
 
@@ -31,6 +33,7 @@ describe("followUpSendButtonLabels", () => {
         card: { followUpMode: "followup" },
         followUpBehavior: "queue",
         macPlatform: true,
+        locale: "en",
       }),
     ).toEqual({
       ariaLabel: "Send (queues behind the running turn)",
@@ -44,6 +47,7 @@ describe("followUpSendButtonLabels", () => {
         card: { followUpMode: "followup" },
         followUpBehavior: "steer",
         macPlatform: false,
+        locale: "en",
       }),
     ).toEqual({
       ariaLabel: "Send (steers the running turn)",

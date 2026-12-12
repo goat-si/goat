@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
+import { displayBotPurpose } from "../bot-home/botPurpose.ts";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -298,7 +299,7 @@ function BotsChannelsInner({
                   />
                 }
                 title={bot.name}
-                subtitle={bot.purpose || (bot.role === "main" ? tr("settings.lead.goatBotTitle") : undefined)}
+                subtitle={displayBotPurpose(bot, tr) || (bot.role === "main" ? tr("settings.lead.goatBotTitle") : undefined)}
                 trailing={
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     {unsavedIds.has(bot.botId) ? <StatusPill label="*" tone="warn" /> : null}

@@ -7,6 +7,7 @@ import type {
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { displayBotPurpose } from "../../bot-home/botPurpose.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { MemoryStorageMeter } from "./MemoryStorageMeter.tsx";
 import { MemorySyncPanel } from "./MemorySyncPanel.tsx";
@@ -31,6 +32,7 @@ export interface MemoryConfigureBotItem {
   readonly botId: string;
   readonly name: string;
   readonly purpose?: string | undefined;
+  readonly role?: string | undefined;
   readonly excludeSharedMemory: boolean;
 }
 
@@ -521,7 +523,7 @@ export function MemoryConfigureTab({
                 <div key={bot.botId} data-memory-bot-row={bot.botId} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap", borderTop: `1px solid ${LINE}`, paddingBlock: 12 }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: "1 1 200px" }}>
                     <span style={text(13, INK, 500)}>{bot.name}</span>
-                    {bot.purpose ? <span style={{ ...text(12, MUTED), maxWidth: "65ch" }}>{bot.purpose}</span> : null}
+                    {bot.purpose ? <span style={{ ...text(12, MUTED), maxWidth: "65ch" }}>{displayBotPurpose({ purpose: bot.purpose, role: bot.role }, webT)}</span> : null}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap", flexShrink: 0 }}>
                     <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
