@@ -15,9 +15,12 @@
 //   refused a write, every draft stays inline.
 // - Loading reads the inline drafts synchronously and the spilled ones afterwards, checked against the index again (a
 //   blob another tab replaced meanwhile is not put back), and never over text typed meanwhile.
-// - Another tab's index write (its storage event, or an index in storage other than the one this page last wrote or
-//   read, checked before every write) makes this page stop naming every blob it holds, its own included: that tab may
-//   have read one back and will delete it once it stops naming it. References not read back yet follow the new index.
+// - P15: windows on this storage (a desktop thread popout and the main window, two tabs) share one map of drafts. A
+//   page owns only the drafts it changed since storage last held its version of them. Another window's index write
+//   (its storage event, or an index in storage other than the one this page last wrote or read, checked before every
+//   write) hands this page every other draft as that window left it (options.adopt): taken inline, its blob read back,
+//   or dropped once sent. A write carries those records forward as they are and writes only the drafts this page owns.
+//   It also stops naming the blobs this page held for them (the other window may delete one once it stops naming it).
 // - A blob is deleted only after this page has seen it unnamed (by itself and by the index in storage) for a grace
 //   period counted from the first time it saw it so: OWN_BLOB_SWEEP_GRACE_MS for a blob it wrote,
 //   FOREIGN_BLOB_SWEEP_GRACE_MS for another page's. An index write naming it again in between keeps it. Sweeps run
@@ -51,8 +54,13 @@ export interface DraftPersistenceOptions {
   /** The drafts to write now, pruned to the store's bounds. */
   readonly snapshot: () => Drafts;
   readonly sanitize: (raw: unknown) => ComposerDraftEntry | null;
-  /** A spilled draft read back; false when the store already holds the person's newer text for that key. */
-  readonly hydrate: (key: string, entry: ComposerDraftEntry) => boolean;
+  /** A spilled draft read back, for a key this page did not change since storage last held its version. */
+  readonly hydrate: (key: string, entry: ComposerDraftEntry) => void;
+  /**
+   * Another window wrote the index: the drafts are now `stored` (what it holds, read back so far), except the keys in
+   * `keep`, which stay as this page has them (its own changes not written yet, and drafts whose new blob is loading).
+   */
+  readonly adopt: (stored: ReadonlyMap<string, ComposerDraftEntry>, keep: ReadonlySet<string>) => void;
 }
 
 export interface DraftPersistence {
@@ -64,7 +72,10 @@ export interface DraftPersistence {
   expedite(): void;
   /** Writes a pending change now (lifecycle events, tests). */
   flush(): boolean;
-  /** A change to this key: a spilled draft not read back yet is replaced. True when there was one. */
+  /**
+   * A change to this key in this page: it is this page's own until a write holds it, and a spilled draft not read back
+   * yet is replaced. True when there was one.
+   */
   supersede(key: string): boolean;
   /** Forgets every pending write and what storage holds (tests: a new page). */
   reset(): void;
@@ -148,6 +159,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let blobs: Promise<DraftBlobStore | null> | null = null;
   /** Spilled references in storage whose draft was not read back yet. */
   const pending = new Map<string, SpillRef>();
+  /** Drafts this page changed since storage last held its version of them (P15: its own, never taken from others). */
+  const unsaved = new Set<string>();
   /** Per key, the newest entry a committed blob holds exactly, and that blob. */
   const committed = new Map<string, { readonly entry: ComposerDraftEntry; readonly ref: SpillRef }>();
   /** Committed blobs idle writes no longer name: another tab wrote the index after this page took them. */
@@ -201,29 +214,45 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
 
   const readStoredIndex = (): Map<string, unknown> | null => parseIndex(readStoredRaw());
 
-  /** Another tab wrote this index: stop naming the blobs held so far, and point unread references where it points. */
+  /**
+   * Another window wrote this index: take every draft this page does not own as that window left it, point unread
+   * references where it points, and stop naming the blobs held so far.
+   */
   function adopt(raw: string | null | undefined): void {
     lastPayload = raw;
     for (const kept of committed.values()) untrusted.add(kept.ref.id);
     written = new Map();
     const index = parseIndex(raw);
     if (index === null) return;
+    const local = options.snapshot();
+    const stored = new Map<string, ComposerDraftEntry>();
     let reread = false;
-    for (const [key, ref] of [...pending]) {
-      const current = index.get(key);
-      const currentRef = spillRefOf(current);
-      if (current === undefined) {
-        // That tab dropped the draft (sent or cleared).
-        pending.delete(key);
-      } else if (currentRef === null) {
-        // That tab wrote it inline: that is the draft now.
-        pending.delete(key);
-        applyRead(key, JSON.stringify(current), null);
-      } else if (currentRef.id !== ref.id) {
-        pending.set(key, currentRef);
-        reread = true;
+    for (const [key, value] of index) {
+      if (!key || unsaved.has(key)) continue;
+      const ref = spillRefOf(value);
+      if (ref !== null) {
+        written.set(key, refWritten(ref));
+        const kept = committed.get(key);
+        if (kept?.ref.id === ref.id) {
+          pending.delete(key);
+          stored.set(key, kept.entry);
+        } else if (pending.get(key)?.id !== ref.id) {
+          pending.set(key, ref);
+          reread = true;
+        }
+        continue;
       }
+      pending.delete(key);
+      const json = JSON.stringify(value);
+      const same = local[key];
+      const entry = same !== undefined && metaOf(same).json === json ? same : options.sanitize(value);
+      if (entry === null) continue;
+      stored.set(key, entry);
+      written.set(key, { fragment: json, updatedAt: entry.updatedAt, ref: null });
     }
+    // A draft the other window dropped (sent or cleared) is not read back.
+    for (const key of [...pending.keys()]) if (!index.has(key)) pending.delete(key);
+    options.adopt(stored, new Set([...unsaved, ...pending.keys()]));
     if (reread) requestHydrate();
   }
 
@@ -239,17 +268,29 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     reconcile();
     const drafts = options.snapshot();
     const next = new Map<string, Written>();
+    /** Drafts this page owns whose current version this write holds. */
+    const savedNow = new Set<string>();
     // A big draft whose newest version no reference names yet: another idle write puts it.
     let spillLater = false;
     for (const [key, entry] of Object.entries(drafts)) {
       const big = metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
       const kept = trustedCommitted(key);
       const previous = written.get(key);
+      if (!unsaved.has(key) && previous !== undefined) {
+        // Storage holds this version already (another window's, or this page's written before): carried as it is,
+        // or, inline and big, under the blob that now holds it.
+        const respilled = mode === "idle" && blobsUsable && previous.ref === null && kept?.entry === entry;
+        next.set(key, respilled && kept !== undefined ? refWritten(kept.ref) : previous);
+        spillLater ||= big && blobsUsable && previous.ref === null && !respilled;
+        continue;
+      }
       if (!big || mode === "sync" || !blobsUsable) {
         next.set(key, inlineWritten(entry));
+        savedNow.add(key);
         spillLater ||= big && blobsUsable;
       } else if (kept?.entry === entry) {
         next.set(key, refWritten(kept.ref));
+        savedNow.add(key);
       } else {
         spillLater = true;
         // The newest version storage can name: what it holds when that is at least as new as the committed blob, else
@@ -260,9 +301,12 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       }
     }
     for (const [key, ref] of pending) if (!next.has(key)) next.set(key, refWritten(ref));
+    // A draft this page deleted (sent, cleared) is saved once the index no longer has it.
+    for (const key of unsaved) if (drafts[key] === undefined && !next.has(key)) savedNow.add(key);
     // A draft that is gone (sent, cleared, pruned) no longer keeps its blob.
     for (const key of committed.keys()) if (!next.has(key)) committed.delete(key);
     let ok = true;
+    let full = false;
     try {
       if (next.size === 0) {
         storage.removeItem(options.storageKey);
@@ -273,15 +317,15 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
         lastPayload = payload;
       }
       written = next;
+      full = true;
     } catch {
       ok = writeQuotaFallback(storage, next, drafts);
     }
-    if (ok && spillLater) {
-      schedule(false);
-      // A lifecycle write left every draft complete in storage: a second lifecycle event (pagehide after
-      // visibilitychange) need not write the big ones again.
-      storedComplete = mode === "sync";
-    }
+    if (full) for (const key of savedNow) unsaved.delete(key);
+    if (ok && spillLater) schedule(false);
+    // A lifecycle write left every draft complete in storage: a second lifecycle event with no change since (pagehide
+    // after visibilitychange) need not write the big ones again.
+    storedComplete = full && mode === "sync";
     return ok;
   }
 
@@ -317,10 +361,23 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       storage.setItem(options.storageKey, payload);
       lastPayload = payload;
       written = fallback;
+      // Only drafts written whole are saved; the rest stay this page's own until a full write.
+      for (const key of [...unsaved]) {
+        const entry = drafts[key];
+        const value = fallback.get(key);
+        if (value === undefined ? entry === undefined : entry !== undefined && holds(key, value, entry)) unsaved.delete(key);
+      }
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** Whether a written record holds this version of the draft whole. */
+  function holds(key: string, value: Written, entry: ComposerDraftEntry): boolean {
+    if (value.ref === null) return value.fragment === metaOf(entry).json;
+    const kept = committed.get(key);
+    return kept !== undefined && kept.entry === entry && kept.ref.id === value.ref.id;
   }
 
   async function sweep(): Promise<void> {
@@ -376,6 +433,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       for (const [key, entry] of Object.entries(options.snapshot())) {
         const meta = metaOf(entry);
         if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES || trustedCommitted(key)?.entry === entry) continue;
+        // A draft this page does not own whose stored record names a blob already stays as it is.
+        const record = written.get(key);
+        if (!unsaved.has(key) && record !== undefined && record.ref !== null) continue;
         blobSeq += 1;
         const id = key + "\u0000" + Date.now().toString(36) + "." + page + "." + blobSeq;
         toPut.push({ key, entry, ref: { id, bytes: meta.bytes, updatedAt: entry.updatedAt } });
@@ -460,7 +520,9 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     if (pageEventsBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
     pageEventsBound = true;
     window.addEventListener("storage", (event) => {
-      if (event.key === options.storageKey || event.key === null) adopt(readStoredRaw());
+      if (event.key !== options.storageKey && event.key !== null) return;
+      if (event.storageArea !== null && event.storageArea !== options.storage()) return;
+      adopt(readStoredRaw());
     });
     // A blob past its grace also goes in an idle reclaim pass, so the last draft sent still loses its blob.
     registerIdleReclaimer(() => {
@@ -469,8 +531,10 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   };
 
   function flush(): boolean {
+    // Nothing changed since a lifecycle write left every draft in storage: a later idle write still moves big ones.
+    if (storedComplete) return true;
     cancelScheduled();
-    if ((!dirty || storedComplete) && idleWritesInFlight === 0) return true;
+    if (!dirty && idleWritesInFlight === 0) return true;
     dirty = false;
     return writeIndex("sync");
   }
@@ -492,7 +556,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     quietTimer = setTimeout(onQuiet, options.debounceMs);
   }
 
-  /** Puts a read-back draft into the store unless the person typed into it; true when it was put back. */
+  /** Puts a read-back draft into the store unless this page changed it since; true when it was put back. */
   function applyRead(key: string, json: string | undefined, ref: SpillRef | null): boolean {
     let entry: ComposerDraftEntry | null = null;
     try {
@@ -500,7 +564,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     } catch {
       entry = null;
     }
-    if (entry === null || !options.hydrate(key, entry)) return false;
+    if (entry === null || unsaved.has(key)) return false;
+    options.hydrate(key, entry);
     if (ref !== null) committed.set(key, { entry, ref });
     return true;
   }
@@ -614,7 +679,10 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (dirty) schedule(true);
     },
     flush,
-    supersede: (key) => pending.delete(key),
+    supersede(key) {
+      unsaved.add(key);
+      return pending.delete(key);
+    },
     reset() {
       cancelScheduled();
       generation += 1;
@@ -624,6 +692,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       hydrating = false;
       hydrateAgain = false;
       pending.clear();
+      unsaved.clear();
       committed.clear();
       mine.clear();
       known.clear();

@@ -59,11 +59,11 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   while IndexedDB may hold blobs, so a later page sweeps orphans. Every idle write of a changed big draft is a new
   blob (never overwritten), so deleting an old version can never remove a newer one. An older client reads a
   reference as an empty draft and drops it on its next save (a downgrade loses spilled drafts; no crash).
-- **No dangling references.** A reference is written only by an idle write, after its blob committed. A synchronous
-  lifecycle write keeps every draft it holds inline, as the store did before P14-6 (it cannot check a blob), and a
-  later idle write moves the big ones back. On a quota error the fallback keeps a reference to every draft a committed
-  blob holds (an older but complete version rather than none), the unread references, and the newest draft's text
-  without pastes when no blob holds it.
+- **No dangling references.** A new reference is written only by an idle write, after its blob committed. A
+  synchronous lifecycle write keeps every draft this window changed inline (it cannot wait for a blob), and a later
+  idle write moves the big ones back; drafts it did not change keep the record storage holds. On a quota error the
+  fallback keeps a reference to every draft a committed blob holds (an older but complete version rather than none),
+  the unread references, and the newest draft's text without pastes when no blob holds it.
 - **Sweep by grace, counted by the deleting page.** A page deletes a blob it knows of only after it has seen it
   unnamed (by itself and by the index in storage) for a grace period counted from the first sweep that saw it so:
   10 s for a blob it wrote, 2 minutes for another page's. An index write naming it again in between resets the count.
@@ -71,12 +71,16 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   blob of the last draft sent goes at the next pass after its grace. Counting by the blob's write time (the earlier
   rule) let a page that opened late delete at once a blob the page that wrote it still trusted (C-gate round 2, two
   real pages, fixed with a test that failed before).
-- **Another tab's index write distrusts every held blob.** On a storage event, and before every write when the index
-  in storage is not the one this page last wrote or read, a page stops naming every blob it held, its own included
-  (the other tab may have read it back and will delete it once it stops naming it); its idle writes put those drafts
-  under new blobs. References not read back yet follow the new index (re-pointed and read again, taken inline, or
-  dropped with the draft), so a page whose read failed never names a blob the other tab replaced (C-gate round 2,
-  fixed with a test that failed before). Blobs put during that write were never named, so they stay trusted.
+- **Windows share one map of drafts (P15 merge).** `origin/goat2` gained thread popout windows (#5512), whose store
+  takes the other window's drafts on its storage event and before each write, keeping only the drafts it changed
+  since its last write. P14-6 keeps that rule inside the persistence: a page owns the drafts it changed until a write
+  holds their current version. On a storage event, and before every write when the index in storage is not the one
+  this page last wrote or read, it takes every other draft as the other window left it (inline, read back from its
+  blob, or dropped once sent). Its writes carry those records forward as they are, and write only its own drafts. A
+  read-back blob replaces an older copy of a draft this page did not change. References not read back yet follow the
+  new index, so a page whose read failed never names a blob the other page replaced (C-gate round 2, fixed with a
+  test that failed before). Blobs this page held for its own drafts are no longer named after such a write (its idle
+  writes put them under new blobs); blobs put during that write were never named, so they stay trusted.
 - **One blob database per draft index** (`blobDatabase`): a sweep only looks at the blobs of its own index.
 - **Read-back checks the index again.** Hydration re-reads the index after the blob read: a reference another tab
   replaced meanwhile is followed (read again), an inline record is taken as it is, a dropped key stays dropped.
@@ -102,8 +106,8 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   inline when storage's copy is unknown (another tab rewrote the index); another idle write then spills it. A test
   that records every index write failed before (a reference to the older blob after the newer text was written).
 - **A reset (tests) bumps a generation**, so an idle write from before it changes nothing after it.
-- **Two tabs stay last-writer-wins**, as before P14-6: each tab writes the whole index from its own drafts. P14-6 only
-  ensures no tab names a blob that may be gone (the trust and grace rules above).
+- **Both windows changed one draft:** the last write wins for that draft, as with #5512's store; the grace rule keeps
+  every blob a window may still name.
 - **IndexedDB code is lazy** (`composerDraftBlobs.ts`, `import()` on the first spill or a stored reference).
 - **Terminal suspend = dispose the surface, keep the watch.** The viewport disposes its Ghostty surface (WASM
   terminal, canvas, render rows) and keeps `useAtomMount` on its session, so showing it again replays the bounded
@@ -160,8 +164,10 @@ RED on the baseline code, GREEN on the branch (each test run with the changed so
   blob), branch 16/16 passed; the simulated storage-event test failed before the storage-event fix and passes after.
 - `vitest --project browser src/composer/composerDraftTwoPages.browser.test.ts` (two pages in same-origin iframes,
   each with its own module copy, sharing the origin's real localStorage, IndexedDB and storage events): with the
-  previous persistence (C-gate round 1 head) 2 failed (the late page deleted the blob the first page still trusted;
-  a page whose read failed named the blob the other page replaced), branch 2/2.
+  persistence at `4bf8a99a845` 3 failed (the late page deleted the blob the first page still trusted; a page did not
+  take the other page's draft; a page whose read failed named the blob the other page replaced), branch 3/3.
+- `vitest --project unit src/composer/composerDraftStore.crossWindow.test.ts` (#5512's popout drafts) passes on the
+  merged persistence; its clear step now flushes, since a clear is written in the next idle period.
 - `vitest --project browser src/lib/idleMemoryReclaim.browser.test.tsx`: with the previous highlighter and diff
   pool code, a pass right after the last view left released both (2 failed); branch 4/4.
 - `vitest --project unit src/composer/composerImeComposition.test.tsx`: baseline 6 whole-document `textContent`

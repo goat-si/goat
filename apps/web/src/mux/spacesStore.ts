@@ -33,7 +33,9 @@ import {
   type SplitDropRequest,
 } from "./spaces.ts";
 
-export const SPACES_STORAGE_KEY = "goat:spaces:v1";
+import { SPACES_STORAGE_KEY } from "./spacesStorageKey.ts";
+
+export { SPACES_STORAGE_KEY };
 export const SPACES_SCHEMA = "goat.spaces";
 export const SPACES_VERSION = 1;
 const MAX_STORED_LENGTH = 512 * 1024;

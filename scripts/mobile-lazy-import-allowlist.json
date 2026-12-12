@@ -1,41 +1,4 @@
 {
-  "//": "Reviewed lazy import() of native mobile modules (scripts/lib/ratchet-perf-safety.ts, mobile-unsafe-dynamic-imports). Each entry names the file, the module and how many such imports it may keep, with the reason the code gives. The list only shrinks (scripts/check-frontend-layers.py --changed); every other native import() counts against the ratchet.",
-  "entries": [
-    {
-      "file": "apps/mobile/src/widgets/publishSubscriptionUsage.android.ts",
-      "specifier": "expo-widgets",
-      "count": 1,
-      "reason": "optional native module: loaded only after requireOptionalNativeModule(\"ExpoWidgets\") finds it"
-    },
-    {
-      "file": "apps/mobile/src/features/artifacts/ArtifactsBrowser.tsx",
-      "specifier": "expo-sharing",
-      "count": 1,
-      "reason": "kept out of app start (startupModuleGraph.test.ts)"
-    },
-    {
-      "file": "apps/mobile/src/state/use-environment-pull-refresh.ts",
-      "specifier": "expo-haptics",
-      "count": 1,
-      "reason": "lazy so jsdom tests and devices without haptics never throw"
-    },
-    {
-      "file": "apps/mobile/src/features/goat-bot/goatBotHaptics.ts",
-      "specifier": "expo-haptics",
-      "count": 1,
-      "reason": "lazy so jsdom tests and devices without haptics never throw"
-    },
-    {
-      "file": "apps/mobile/src/components/ui/ProtectedSecretValue.tsx",
-      "specifier": "expo-clipboard",
-      "count": 1,
-      "reason": "module-level loader so the React Compiler can lower the component (it cannot lower import())"
-    },
-    {
-      "file": "apps/mobile/src/components/ui/ProtectedSecretValue.tsx",
-      "specifier": "expo-haptics",
-      "count": 1,
-      "reason": "module-level loader so the React Compiler can lower the component (it cannot lower import())"
-    }
-  ]
+  "//": "Reviewed lazy import() of native mobile modules (scripts/lib/ratchet-perf-safety.ts, mobile-unsafe-dynamic-imports). Each entry names the file, the module and how many such imports it may keep, with the reason the code gives. The list only shrinks (scripts/check-frontend-layers.py --changed); every other native import() counts against the ratchet. Empty since P13-1: lazy native loads go through apps/mobile/src/native/lazyNativeModules.ts.",
+  "entries": []
 }

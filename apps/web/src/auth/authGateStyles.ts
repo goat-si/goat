@@ -1,8 +1,8 @@
 // Shared Recessed Precision / Layered Neutral styles for CloudAuthGate and AccountMeshJoinPanel.
 import type { CSSProperties } from "react";
 
-export const FONT = '"SF Pro", system-ui, sans-serif';
-export const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+export const FONT = 'var(--font-sans, "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)';
+export const MONO = "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)";
 export const INK = "var(--onb-fg-primary)";
 export const MUTED = "var(--onb-fg-muted)";
 export const BORDER = "var(--onb-border-subtle)";
@@ -45,7 +45,7 @@ export const CARD_STYLE: CSSProperties = {
 
 export const PRIMARY_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "flex-start",
+  alignItems: "center",
   justifyContent: "center",
   gap: 8,
   width: "100%",
@@ -61,7 +61,7 @@ export const PRIMARY_BTN: CSSProperties = {
 
 export const SECONDARY_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "flex-start",
+  alignItems: "center",
   justifyContent: "center",
   gap: 8,
   width: "100%",
@@ -78,14 +78,14 @@ export const SECONDARY_BTN: CSSProperties = {
 export const COMPACT_BTN: CSSProperties = {
   ...SECONDARY_BTN,
   width: "auto",
-  minHeight: 34,
+  minHeight: 36,
   padding: "6px 12px",
   fontSize: 12,
 };
 
 export const QUIET_BTN: CSSProperties = {
   display: "inline-flex",
-  alignItems: "flex-start",
+  alignItems: "center",
   justifyContent: "center",
   padding: "6px 12px",
   minHeight: 36,

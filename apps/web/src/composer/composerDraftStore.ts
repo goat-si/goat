@@ -206,12 +206,25 @@ const persistence = createDraftPersistence({
   storage: getLocalStorageSafe,
   snapshot: () => pruneDrafts(useComposerDraftStoreInternal.getState().byKey),
   sanitize: sanitizeDraftEntry,
-  // A spilled draft read back from IndexedDB never replaces text typed into that draft meanwhile.
+  // A spilled draft read back from IndexedDB (never one this window changed since its last write).
   hydrate: (key, entry) => {
     const { byKey } = useComposerDraftStoreInternal.getState();
-    if (byKey[key] !== undefined) return false;
-    useComposerDraftStoreInternal.setState({ byKey: { ...byKey, [key]: entry } });
-    return true;
+    if (byKey[key] !== entry) useComposerDraftStoreInternal.setState({ byKey: { ...byKey, [key]: entry } });
+  },
+  // P15: a desktop thread popout is a second window on this storage, and the drafts are one stored map. When the other
+  // window writes it (its storage event, or found right before this window writes), this window takes every draft
+  // except the ones it changed itself since its last write. So docking a popout back shows the draft typed there, and
+  // neither window's write drops a draft the other typed or puts back one the other sent.
+  adopt: (stored, keep) => {
+    const { byKey } = useComposerDraftStoreInternal.getState();
+    const merged: Record<string, ComposerDraftEntry> = Object.fromEntries(stored);
+    for (const key of keep) {
+      const own = byKey[key];
+      if (own !== undefined) merged[key] = own;
+    }
+    const keys = Object.keys(merged);
+    const same = keys.length === Object.keys(byKey).length && keys.every((key) => byKey[key] === merged[key]);
+    if (!same) useComposerDraftStoreInternal.setState({ byKey: merged });
   },
 });
 

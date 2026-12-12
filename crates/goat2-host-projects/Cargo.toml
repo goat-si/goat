@@ -22,6 +22,8 @@ test-support = []
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
+# Project secrets: references read on this machine when a script starts (P15-PR5).
+goat2-host-secrets.workspace = true
 # config::home_dir for the sandbox's macOS toolchain read paths (sandbox.rs).
 goat2-host-service.workspace = true
 goat2-host-worktree.workspace = true
@@ -45,5 +47,6 @@ uuid.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 goat2-host-testkit.workspace = true
 tempfile.workspace = true

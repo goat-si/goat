@@ -64,7 +64,7 @@ interface DraftPage {
   readonly type: (key: string, text: string) => void;
 }
 
-/** A page's drafts: what the composer store keeps, reduced to text. */
+/** A page's drafts: what the composer store keeps (composerDraftStore.ts), reduced to text. */
 function openPage({ module, window: pageWindow }: PageWindow): DraftPage {
   let drafts: Record<string, ComposerDraftEntry> = {};
   const persistence = module.createDraftPersistence({
@@ -79,9 +79,15 @@ function openPage({ module, window: pageWindow }: PageWindow): DraftPage {
       return { text, largePastes: [], updatedAt: typeof updatedAt === "number" ? updatedAt : 0 };
     },
     hydrate: (key, entry) => {
-      if (drafts[key] !== undefined) return false;
       drafts = { ...drafts, [key]: entry };
-      return true;
+    },
+    adopt: (stored, keep) => {
+      const merged: Record<string, ComposerDraftEntry> = Object.fromEntries(stored);
+      for (const key of keep) {
+        const own = drafts[key];
+        if (own !== undefined) merged[key] = own;
+      }
+      drafts = merged;
     },
   });
   drafts = persistence.load();
@@ -122,7 +128,7 @@ async function blobIds(): Promise<string[]> {
 
 const big = (label: string) => (label + " ").repeat(Math.ceil((COMPOSER_DRAFT_SPILL_MIN_BYTES * 2) / (label.length + 1)));
 
-it("a page stops naming its own blob once another page took the draft over, and that page keeps it meanwhile", async () => {
+it("a page takes the draft another page edited and names that page's blob, which the other page keeps meanwhile", async () => {
   const draft = "thread-1";
   const pageB = openPage(await openWindow());
   pageB.type(draft, big("written in B"));
@@ -142,18 +148,33 @@ it("a page stops naming its own blob once another page took the draft over, and 
   // B may name its blob in a write A has not seen yet: A keeps it for now.
   expect(await blobIds()).toContain(blobB);
 
-  // B, told by the storage event, writes the index for another draft and names a blob that exists: its own version
-  // under a new blob (the last writer wins, as before P14-6).
+  // B, told by the storage event, takes A's version (it did not change the draft since its last write) and its next
+  // write names A's blob, never its own old one.
+  await expect.poll(() => pageB.text(draft), { timeout: 5_000 }).toBe(big("edited in A"));
   pageB.type(draft + "-other", "small");
   await expect.poll(() => stored(draft + "-other")?.text, { timeout: 5_000 }).toBe("small");
-  await expect
-    .poll(async () => {
-      const id = stored(draft)?.spill?.id;
-      return id !== undefined && id !== blobA && id !== blobB && (await blobIds()).includes(id);
-    }, { timeout: 5_000 })
-    .toBe(true);
+  expect(stored(draft)?.spill?.id).toBe(blobA);
+  expect(await blobIds()).toContain(blobA);
   const reloaded = openPage(await openWindow());
-  await expect.poll(() => reloaded.text(draft), { timeout: 5_000 }).toBe(big("written in B"));
+  await expect.poll(() => reloaded.text(draft), { timeout: 5_000 }).toBe(big("edited in A"));
+});
+
+it("when both pages change a draft, the last write wins and names a blob that exists", async () => {
+  const draft = "thread-3";
+  const pageA = openPage(await openWindow());
+  const pageB = openPage(await openWindow());
+  pageA.type(draft, big("typed in A"));
+  await expect.poll(() => stored(draft)?.spill?.id, { timeout: 5_000 }).toBeDefined();
+  const blobA = stored(draft)?.spill?.id ?? "";
+  await expect.poll(() => pageB.text(draft), { timeout: 5_000 }).toBe(big("typed in A"));
+
+  pageB.type(draft, big("typed in B"));
+  await expect.poll(() => stored(draft)?.spill?.id ?? blobA, { timeout: 5_000 }).not.toBe(blobA);
+  const blobB = stored(draft)?.spill?.id ?? "";
+  expect(await blobIds()).toEqual(expect.arrayContaining([blobA, blobB]));
+  await expect.poll(() => pageA.text(draft), { timeout: 5_000 }).toBe(big("typed in B"));
+  const reloaded = openPage(await openWindow());
+  await expect.poll(() => reloaded.text(draft), { timeout: 5_000 }).toBe(big("typed in B"));
 });
 
 it("a page whose read-back failed follows the index another page rewrote, never the blob that page replaced", async () => {

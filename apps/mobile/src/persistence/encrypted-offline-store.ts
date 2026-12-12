@@ -14,6 +14,8 @@
  * that clears it); its time stays as the floor below which a stale approval never comes back.
  */
 
+import { loadCrypto, loadFileSystem } from "../native/lazyNativeModules";
+
 export type OfflineTombstoneReason =
   | "ws-4401"
   | "room-revoked"
@@ -296,19 +298,19 @@ export function makeEncryptedOfflineStore(deps: {
 export const encryptedOfflineStore: EncryptedOfflineStore = makeEncryptedOfflineStore({
   files: {
     read: async (name) => {
-      const { File, Paths } = await import("expo-file-system");
+      const { File, Paths } = await loadFileSystem();
       const file = new File(Paths.document, name);
       return file.exists ? await file.text() : null;
     },
     write: async (name, contents) => {
       const [{ File, Paths }, { writeFileAtomically }] = await Promise.all([
-        import("expo-file-system"),
+        loadFileSystem(),
         import("../lib/atomic-file"),
       ]);
       await writeFileAtomically(new File(Paths.document, name), contents);
     },
     remove: async (name) => {
-      const { File, Paths } = await import("expo-file-system");
+      const { File, Paths } = await loadFileSystem();
       const file = new File(Paths.document, name);
       if (file.exists) file.delete();
     },
@@ -320,5 +322,5 @@ export const encryptedOfflineStore: EncryptedOfflineStore = makeEncryptedOffline
     removeItem: async (key) =>
       (await import("./namespaced-secure-store")).secureStore.removeItem(key),
   },
-  randomBytes: async (count) => (await import("expo-crypto")).getRandomBytes(count),
+  randomBytes: async (count) => (await loadCrypto()).getRandomBytes(count),
 });

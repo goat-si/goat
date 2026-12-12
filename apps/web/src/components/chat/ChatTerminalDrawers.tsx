@@ -16,10 +16,8 @@ import {
   MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   reconcileMountedTerminalThreadIds,
 } from "../ChatView.logic";
-import {
-  PersistentThreadTerminalDrawer,
-  type PersistentTerminalLaunchContext,
-} from "../PersistentThreadTerminals";
+import type { PersistentTerminalLaunchContext } from "../PersistentThreadTerminals";
+import { DeferredPersistentThreadTerminalDrawer as PersistentThreadTerminalDrawer } from "../../terminal/deferredThreadTerminals";
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;

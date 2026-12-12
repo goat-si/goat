@@ -181,31 +181,31 @@ it("writes an uncommitted big draft inline on pagehide, then moves it to Indexed
   await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
   __resetComposerDraftStoreForTests();
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
-  // Even with its blob committed, a lifecycle write keeps the draft inline: it never depends on a blob it cannot check.
+  // Read back and unchanged, the draft keeps the reference storage holds: a lifecycle write carries it as it is.
   setComposerDraftText(key + "-tail", "small change");
   window.dispatchEvent(new Event("pagehide"));
-  expect(stored().byKey[key]?.text).toBe(big);
-  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  expect(stored().byKey[key + "-tail"]?.text).toBe("small change");
+  expect(stored().byKey[key]?.spill).toBeDefined();
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
   clearComposerDraft(key + "-tail");
 });
 
-it("after another tab rewrote the index, names only blobs it wrote itself: a read-back draft gets its own blob", async () => {
-  const big = bigText("two tabs");
+it("after another window rewrote the index, keeps the reference storage holds for a draft this window did not change", async () => {
+  const big = bigText("two windows");
   setComposerDraftText(key, big);
   await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
   // A new page reads the draft back from the blob the last one wrote.
   __resetComposerDraftStoreForTests();
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
   const readBack = stored().byKey[key]?.spill?.id;
-  // Another tab wrote the index (it may sweep what it read); then a change to another draft writes the index again.
+  // Another window wrote the index; then a change to another draft writes the index again.
   window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY }));
   setComposerDraftText(key + "-other", "other draft");
   await expect.poll(() => stored().byKey[key + "-other"]?.text, { timeout: 5_000 }).toBe("other draft");
-  await expect.poll(() => stored().byKey[key]?.spill?.id ?? readBack, { timeout: 5_000 }).not.toBe(readBack);
-  const own = stored().byKey[key]?.spill?.id ?? "";
-  expect(await blobsOf(key)).toContain(own);
-  // The blob the other page wrote stays until it is old enough that no page can still name it.
-  expect(await blobsOf(key)).toContain(readBack);
+  // No copy under a blob of this window's own: the record is carried as it is.
+  expect(stored().byKey[key]?.spill?.id).toBe(readBack);
+  expect(await blobsOf(key)).toEqual([readBack]);
   __resetComposerDraftStoreForTests();
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
   clearComposerDraft(key + "-other");

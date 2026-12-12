@@ -283,4 +283,38 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
     expect(latestChallenge).toBe(challenge2);
     expect(latestVerifyCode).toBe("719 204");
   });
+
+  it("shows 3-step ConnectProgressRail, copies displayed shortCode, offers non-blocking local start while waiting, and shows Ready confirmation when join completes", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+    // Step 2: pending_approval -> rail at step 2, footer says "Use this computer while waiting", copy copies shortCode.
+    const pendingSnap = buildFakeAccountSnapshot("auth-gate-mesh-pending");
+    const { container, rerender } = mountGate({ snapshotOverride: pendingSnap });
+    expect(container.querySelector('[data-connect-progress-rail="2"]')).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-skip-local]")?.textContent).toBe("Use this computer while waiting");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-mesh-join-copy]")?.click();
+    });
+    expect(writeText).toHaveBeenCalledWith("8D65 E213");
+
+    // Step 2: waiting_for_online_member -> non-blocking "Start on this computer" primary button.
+    const waitingSnap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
+    rerender({ snapshotOverride: waitingSnap });
+    expect(container.querySelector("[data-mesh-join-use-local]")?.textContent).toBe("Start on this computer");
+
+    // Step 3: meshJoinCompleted -> keeps gate visible with Ready confirmation instead of vanishing silently (P1-1).
+    const readySnap = {
+      ...pendingSnap,
+      data: pendingSnap.data
+        ? { ...pendingSnap.data, authenticated: true, status: "signed_in" as const, authGateRequired: false, meshJoin: null }
+        : null,
+      meshJoinCompleted: true,
+    };
+    expect(shouldShowCloudAuthGate(readySnap, false)).toBe(true);
+    rerender({ snapshotOverride: readySnap });
+    expect(container.querySelector('[data-connect-progress-rail="3"]')).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-mesh-ready]")).not.toBeNull();
+    expect(container.querySelector("[data-auth-gate-continue]")?.textContent).toBe("Start first thread");
+  });
 });

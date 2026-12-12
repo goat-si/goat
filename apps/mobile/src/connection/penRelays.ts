@@ -5,6 +5,7 @@ import {
   normalizeRelayOrigin,
   PAIR_LINK_SCHEMES,
 } from "../../../../packages/pen-protocol/src/client/pairing";
+import { loadPenNative } from "../native/lazyNativeModules";
 
 export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
   ...PAIR_LINK_SCHEMES,
@@ -22,7 +23,7 @@ export function isPenPairingQrPayload(input: string): boolean {
 export const COMPILED_PEN_RELAYS: readonly string[] = Object.freeze([]);
 let compiledPromise: Promise<readonly string[]> | undefined;
 export function loadPenRelays(): Promise<readonly string[]> {
-  return compiledPromise ??= import("@goat/mobile-pen-native").then((native) => native.allowedRelays());
+  return compiledPromise ??= loadPenNative().then((native) => native.allowedRelays());
 }
 
 /**

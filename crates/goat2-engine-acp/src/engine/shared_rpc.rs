@@ -405,6 +405,9 @@ impl Shared {
                     .filter(|child_session| !child_session.eq_ignore_ascii_case(own))
             });
         // v1 adapter.ts:3880-3899: the wake belongs to a new provider turn.
+        if child.is_none() && session.as_deref() == self.session_id.get().map(String::as_str) {
+            self.forget_reported_outliving(update);
+        }
         let (continuation, held, idle, quarantined, finish) = {
             let state = self.state.lock().expect("state");
             let finish = match state.turn.as_ref() {
@@ -525,6 +528,7 @@ impl Shared {
         let subagent_event = (negotiated_v2 || flavor.reports_subagent_sessions())
             .then(|| flavor.extract_subagent_session_event(params))
             .flatten();
+        let subagent_frame = subagent_event.is_some();
         let mut counts_as_activity = true;
         let mut out = Vec::new();
         let mut updated_config_options: Option<Vec<Value>> = None;
@@ -554,6 +558,11 @@ impl Shared {
                 Option<u64>,
                 Option<goat2_contracts::TokenUsageCost>,
             )> = None;
+            // The agent's own update of the root session (not a subagent's or a child session's).
+            let root_update = subagent_event.is_none() && child.is_none();
+            if root_update && let Some(turn) = state.turn.as_mut() {
+                turn.before_root_update(kind, update, &mut out);
+            }
             {
                 let mut turn = state.turn.as_mut().map(|t| TurnRef {
                     turn_id: &t.turn_id,
@@ -694,7 +703,35 @@ impl Shared {
                     }
                 }
             }
+            let no_pending_request = state.pending.is_empty();
             if let Some(active) = state.turn.as_mut() {
+                // The agent's step message on this turn's root output: a fork from this turn
+                // forks at it (src/engine/fork.rs).
+                if !subagent_frame
+                    && child.is_none()
+                    && matches!(
+                        kind,
+                        "agent_message_chunk"
+                            | "agent_message"
+                            | "agent_thought_chunk"
+                            | "agent_thought"
+                    )
+                    && let Some(message_id) = update
+                        .get("messageId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.trim().is_empty())
+                    && active.last_message_id.as_deref() != Some(message_id)
+                {
+                    active.last_message_id = Some(message_id.to_owned());
+                    if self
+                        .init
+                        .get()
+                        .is_some_and(|init| flavor.forks_at_message(init))
+                    {
+                        self.fork_points
+                            .record(&self.session_id(), &active.turn_id, message_id);
+                    }
+                }
                 if let Some((used, size, cost)) = pending_usage_update
                     && !active.token_usage_emitted
                 {
@@ -730,6 +767,9 @@ impl Shared {
                     }
                     active.pending_token_usage = Some(snapshot);
                 }
+                if root_update && kind == "usage_update" {
+                    active.end_model_step(&mut out);
+                }
                 if substantive_turn_output {
                     if !active.has_earlier_in_flight_prompt() {
                         active.transcript_settle_armed = true;
@@ -740,9 +780,12 @@ impl Shared {
                 }
                 // NEW-P1-STEER: assistant reply text arriving after every prior prompt RPC
                 // finished proves the agent read and answered the steer (without violating
-                // STEER-01 when a tool_call/echo precedes a silent permission refusal).
+                // STEER-01 when a tool_call/echo precedes a silent permission refusal). Reasoning
+                // and tool calls never do. Nothing settles while a permission or question waits
+                // for the person: a decline must still be able to cancel the steer.
                 if assistant_message_output
                     && !active.interrupted
+                    && no_pending_request
                     && active.permission_decline_without_reply().is_none()
                 {
                     let completed_steers = active.take_steers_consumed_by_reply();
@@ -802,6 +845,7 @@ impl Shared {
                 }
                 for (task_id, status) in ended {
                     active.background_command_tasks.remove(&task_id);
+                    state.outliving_commands.forget(&task_id);
                     active
                         .projector
                         .background_task(&task_id, status, None, &mut out);

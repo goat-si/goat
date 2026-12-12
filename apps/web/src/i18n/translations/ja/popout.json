@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "ウィンドウを閉じる",
+  "popout.dock": "メインウィンドウに戻す",
+  "popout.failed.description": "このスレッドのウィンドウを開けませんでした。スレッドメニューからもう一度お試しください。",
+  "popout.failed.title": "スレッドを別ウィンドウで開けませんでした",
+  "popout.limit.description": "別ウィンドウで開けるスレッドは同時に {limit} 件までです。1 つ閉じてから開いてください。",
+  "popout.limit.title": "別ウィンドウのスレッドが多すぎます",
+  "popout.loading": "スレッドを開いています…",
+  "popout.menu.popOut": "スレッドを別ウィンドウで開く",
+  "popout.refused": "GOAT がこのデバイスを受け入れなかったため、このスレッドは表示できません。",
+  "popout.status.failed": "失敗",
+  "popout.status.idle": "待機中",
+  "popout.status.needsYou": "対応が必要",
+  "popout.status.queued": "キュー待ち",
+  "popout.status.running": "実行中",
+  "popout.unavailable": "このスレッドは利用できません。アーカイブまたは削除された可能性があります。",
+  "popout.windowTitle": "スレッド"
+}

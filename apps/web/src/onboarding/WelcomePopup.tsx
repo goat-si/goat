@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
+import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { setWelcomeOpen } from "./identityEditorStore.ts";
 import { OnboardingIdentity, type OnboardingIdentitySaveResult } from "./OnboardingIdentity.tsx";
 import { WelcomeMachines } from "./WelcomeMachines.tsx";
@@ -58,6 +59,8 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   const starting = useRef(false);
   const startedAt = useRef<string | null>(null);
   const identityConfirmed = identity !== null && !identity.needsConfirmation;
+  const cloudAccount = useCloudAccountStore(false);
+  const signedInAccount = identity?.account === "account" || cloudAccount.data?.authenticated === true;
   const dismiss = () => {
     dismissed.current = true;
     writeWelcomeInProgress(false);
@@ -138,9 +141,18 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
   return <WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={effectiveStep === "loading" || effectiveStep === "error" || effectiveStep === "greeting" ? 0 : effectiveStep === "identity" ? 1 : effectiveStep === "machines" ? 2 : effectiveStep === "ready" ? 4 : 3}>
     {effectiveStep === "loading" ? <p role="status">{t("welcome.flow.saving")}</p> : null}
     {effectiveStep === "error" ? <div role="alert"><p>{t("welcome.flow.saveError")}</p><button type="button" onClick={() => { setStepRaw("loading"); setRetry((n) => n + 1); }}>{t("welcome.flow.retry")}</button></div> : null}
-    {effectiveStep === "greeting" ? <div data-welcome-step="greeting"><p className="welcome-bubble">{t("welcome.flow.greeting")}</p><p>{t("welcome.flow.signInLater")}</p>{error ? <p role="alert">{t("welcome.flow.saveError")}</p> : null}<button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void start()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.anonymous")}</button></div> : null}
+    {effectiveStep === "greeting" ? (
+      <div data-welcome-step="greeting">
+        <p className="welcome-bubble">{t("welcome.flow.greeting")}</p>
+        <p>{t(signedInAccount ? "welcome.flow.signedInReady" : "welcome.flow.signInLater")}</p>
+        {error ? <p role="alert">{t("welcome.flow.saveError")}</p> : null}
+        <button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void start()}>
+          {t(saving ? "welcome.flow.saving" : signedInAccount ? "onboarding.action.continue" : "welcome.flow.anonymous")}
+        </button>
+      </div>
+    ) : null}
     {effectiveStep === "identity" && identity ? <OnboardingIdentity identity={identity} mode="first_run" embedded onSave={async (input) => { const result = await save(input); if (result.ok && !dismissed.current) setStep("machines"); return result; }} /> : null}
-    {effectiveStep === "machines" && identity ? <WelcomeMachines tailscale={identity.tailscale} onContinue={() => setStep("providers")} onBack={!identityConfirmed ? () => setStep("identity") : undefined} /> : null}
+    {effectiveStep === "machines" && identity ? <WelcomeMachines tailscale={identity.tailscale} machines={identity.machines} onContinue={() => setStep("providers")} onBack={!identityConfirmed ? () => setStep("identity") : undefined} /> : null}
     {effectiveStep === "providers" ? <WelcomeProviders onContinue={() => setStep("preferences")} onBack={!replay && identity ? () => setStep("machines") : undefined} /> : null}
     {effectiveStep === "preferences" ? <WelcomePreferences onContinue={() => replay ? onClose() : setStep("ready")} onBack={() => setStep("providers")} /> : null}
     {effectiveStep === "ready" ? <div data-welcome-step="ready"><p className="welcome-bubble">{t("welcome.flow.ready")}</p>{error ? <p role="alert">{t("welcome.flow.saveError")}</p> : null}<div className="welcome-actions"><button type="button" style={secondaryButtonStyle} disabled={saving} onClick={() => setStep("preferences")}>{t("onboarding.action.back")}</button><button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void finish()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.start")}</button></div></div> : null}

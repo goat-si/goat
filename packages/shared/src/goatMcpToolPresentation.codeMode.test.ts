@@ -43,7 +43,7 @@ describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
       displayName: "Run code mode",
       labels: ["Run", "Running", "Ran", "code mode"],
       icon: "t3-code",
-      summaryAction: "environment-update",
+      summaryAction: "code-run",
     });
     expect(resolveGoatMcpToolPresentation(rawName)).toEqual({
       displayName: "Run code mode",
