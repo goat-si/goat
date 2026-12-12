@@ -9,6 +9,13 @@ import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
 import { releaseDraftAttachment } from "./lib/attachmentUploadQueue";
+import {
+  clearDraftPersistence,
+  flushDraftPersistence,
+  hydrateDraft as hydratePersistedDraft,
+  resetDraftPersistenceForTests,
+  writeDraftPersistence,
+} from "./composerDraftIdb.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
@@ -52,9 +59,6 @@ export function composerAttachmentDraftKey(draftKey: string | null, threadId: st
   return JSON.stringify([draftKey, threadId, machineNodeId]);
 }
 
-let persistencePromise: Promise<typeof import("./composerDraftIdb.ts")> | undefined;
-const persistence = () => persistencePromise ??= import("./composerDraftIdb.ts");
-
 const persistenceHost = {
   drafts: draftsByClient,
   clients: knownClients,
@@ -63,12 +67,8 @@ const persistenceHost = {
   remove: removePersistedDraft,
 };
 
-function withPersistence(run: (module: Awaited<ReturnType<typeof persistence>>) => void): void {
-  void persistence().then(run).catch(() => {});
-}
-
 function persistDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
-  withPersistence((module) => module.writeDraftPersistence(persistenceHost, client, key, entries));
+  writeDraftPersistence(persistenceHost, client, key, entries);
 }
 
 function ensureHeld(client: HostClient): { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void } {
@@ -104,7 +104,7 @@ function removePersistedDraft(client: HostClient, key: string): boolean {
 function hydrate(client: HostClient, key: string): void {
   // An attachment added before the restart read returns could not have been a deliberate removal of the restored
   // files: the persistence side merges it with them. An empty write is a clear/send and still wins outright.
-  withPersistence((module) => module.hydrateDraft(persistenceHost, client, key));
+  void hydratePersistedDraft(persistenceHost, client, key);
 }
 
 export function readComposerAttachmentDraft(client: HostClient, key: string): ReadonlyArray<ComposerAttachmentDraftEntry> {
@@ -165,8 +165,7 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   readonly releaseUploads?: boolean;
   readonly clearPersistence?: boolean;
 }): Promise<void> {
-  const persistenceModule = await persistence();
-  await persistenceModule.flushDraftPersistence();
+  await flushDraftPersistence();
   if (options?.releaseUploads !== false) {
     for (const { drafts, uninstallHost } of draftsByClient.values()) {
       uninstallHost();
@@ -182,7 +181,7 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   draftsByClient.clear();
   sendingByClient.clear();
   knownClients.clear();
-  persistenceModule.resetDraftPersistenceForTests();
-  if (options?.clearPersistence !== false) await persistenceModule.clearDraftPersistence();
+  resetDraftPersistenceForTests();
+  if (options?.clearPersistence !== false) await clearDraftPersistence();
   notify();
 }
