@@ -39,6 +39,14 @@ Inferred from code (paths at the baseline):
   `delete_bot` also deletes every chat tab. A losing desktop whose main bot talked only in a
   chat tab lost that conversation. Fixed: every chat of the bot (session thread and chat tabs,
   open or closed) and a scheduled task on any of them make it not empty, so it is archived.
+- Review R2 (2026-12-12) found that every keeper tick spawned and tracked a replica-sync task
+  (`pool_sync::kick` + `Host::track`, whose handles are kept until shutdown): about 17,000
+  kept handles a day on every machine with a control record once the switch is on. Fixed: one
+  tracked worker per host that `kick` wakes.
+- Review R2 also measured that with `GOAT2_POOL_ROLE=worker` in the env (a headless lane host)
+  88 of the goat2-host-bot unit tests failed once the switch is on by default, because host start
+  now remembers the role. Fixed: `BotState::pool_role` pins the role before start, and this
+  crate's unit-test runtime pins none.
 - Upgrade audit of `bot/pool.rs` (join), `pool_brain.rs`, `pool_sync.rs`, `pool_view.rs`:
   - A losing desktop's main bot with any conversation, notes, instructions or scheduled task is
     demoted and archived as `<name> archive (<machine>)` with its thread whole and one notice
@@ -73,6 +81,10 @@ Inferred from code (paths at the baseline):
 - A recorded "not gated" decision holds only while the join journal still says the machine never
   enrolled, and the checkpoint decides whether to replicate right after its gate and before it
   writes the claim (review R1 P2s).
+- Replica sync runs in one tracked worker per host; a kick while a step runs is kept (one more
+  step follows) instead of being dropped.
+- The checkpoint replicates exactly when its own gate recorded a brain permit
+  (`pool_brain::gated`); with no main-bot thread it asks `in_pool_now`.
 - With no control record the Pool keeps no timer: the join task (`pool::join_loop`) and the
   brain keeper (`pool_brain::keep_loop`) end once the installed control plane is `Disabled`
   (the slot is set once at server start and a disabled handle never becomes active), after the
@@ -106,6 +118,10 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
     `Discarded { bot_id: BotId("goat") }` (the bot and its tab deleted) instead of `Archived`.
   - a recorded not-gated decision kept after enrollment:
     `a_not_gated_decision_from_before_the_join_enrolled_does_not_outlive_it` FAILED.
+  - a task per kick: `keeper_ticks_reuse_one_replication_task` FAILED ("twenty kicks track one
+    replication task").
+  - no role pin, with `GOAT2_POOL_ROLE=worker`: `cargo test -p goat2-host-bot --lib` 115
+    passed, 88 failed; with the pin 203 passed, 0 failed.
   - old checkpoint condition: the same test FAILED with
     `PoolNotPrimary("pool_not_joined: missing local machine or main bot")` instead of `Claimed`.
 - `cargo test -p goat2-control -p goat2-host-bot`: goat2-control 107 lib + 23 failover + 3 hardening
@@ -127,11 +143,13 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
 
 ## Open Gaps
 
-1. Mixed-build window on fleets with a control record: until every voter runs this build, the
-   upgraded desktops' main bot refuses non-read tools. Workaround: update every voter together, or
-   run upgraded machines with `GOAT2_POOL=0` until the rest update. Next step: let the gate treat a
-   record that cannot write Pool entries yet (a voter below format 3, confirmed by a linearizable
-   read) and holds no Pool state as outside a Pool.
+1. Mixed builds and the kill switch on fleets with a control record: Pool entries need every
+   voter to have recorded entry format 3, and only a Pool-on join records it. So until every
+   voter runs this build, and for as long as any voter runs with `GOAT2_POOL=0`, the other
+   machines' main bots refuse non-read tools. Turn the switch off on every machine of a record or
+   on none, and update a record's voters together. Next step: let the gate treat a record that
+   cannot write Pool entries yet (a voter below format 3, confirmed by a linearizable read) and
+   holds no Pool state as outside a Pool.
 2. Headless hosts can win the main claim on a record with no founder. Workaround: start headless
    hosts with `GOAT2_POOL_ROLE=worker` before their first start with this build (remembered in
    `pool/join.json`; a machine that already holds the main keeps it). Next step: a host signal
@@ -141,4 +159,9 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
    (fail closed), so its main bot refuses non-read tools until the record runs again.
 4. Default on alone does not give multi-machine bot history: each machine still needs a running
    control record (`GOAT2_CONTROL_PLANE` or an existing `control/cluster.json`).
-5. NOT RUN: a live two-desktop upgrade on real machines.
+5. Fix-forward notes from the reviews: `standalone` reads the control-plane state before
+   the journal (re-read it after); the host and the control node each snapshot `GOAT2_POOL` at
+   their own start; about 15 doc comments outside goat2-host-bot still say `GOAT2_POOL=1`; a
+   replica push that reaches a desktop before host start sets `pool_on` is refused `pool_off`;
+   `GOAT2_POOL`, `GOAT2_POOL_ROLE` and `GOAT2_CONTROL_PLANE*` are not in the agent env scrub list.
+6. NOT RUN: a live two-desktop upgrade on real machines.
