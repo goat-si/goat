@@ -381,6 +381,7 @@ mod cli {
             {
                 return text.trim().to_owned();
             }
+            // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the fake CLI did not start within 10 s");
@@ -424,6 +425,7 @@ mod cli {
         );
         let gone = Instant::now();
         while alive(&pid) && gone.elapsed() < Duration::from_secs(10) {
+            // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!alive(&pid), "the fake CLI {pid} was ended");

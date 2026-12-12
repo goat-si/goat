@@ -58,6 +58,7 @@ impl ReferenceReader for MapReader {
         assert_eq!(reference.provider, PROJECT_SECRET_PROVIDER);
         self.seen.lock().unwrap().push(options.clone());
         if let Some(delay) = self.delay {
+            // discipline-allow: test-fixed-sleep the fake reader is slow on the paused tokio clock; the budget under test cuts it
             tokio::time::sleep(delay).await;
         }
         match self.answers.get(&reference.reference) {

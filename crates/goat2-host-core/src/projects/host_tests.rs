@@ -1513,6 +1513,7 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
     while std::time::Instant::now() < deadline
         && !std::fs::read_to_string(&seen).is_ok_and(|s| s.ends_with('\n'))
     {
+        // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
         tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     }
     assert_eq!(
@@ -1580,6 +1581,7 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
             .running_scripts()
             .is_empty()
     {
+        // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
         tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     }
     assert!(
@@ -1594,6 +1596,7 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
     let logged = || crate::secrets::redact::redact_text(&format!("log {VALUE}"));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline && logged() != format!("log {VALUE}") {
+        // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
         tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     }
     assert_eq!(
