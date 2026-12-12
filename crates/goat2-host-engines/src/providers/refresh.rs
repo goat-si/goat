@@ -18,6 +18,29 @@ impl Providers {
         Ok(())
     }
 
+    /// The initial probe (a host's first providers subscription), answered as
+    /// [Self::refresh_for_command] answers: the first list is published within `answer_within` even
+    /// when one provider's check never ends (#5517: a headless macOS host's `goat2 provider list`
+    /// waited on every check), the check still running shows "The status check timed out." and its
+    /// own result replaces that row when it ends. `busy_within` bounds waiting for a settings save.
+    pub async fn initial_refresh(
+        &self,
+        host: &dyn ProvidersHost,
+        answer_within: Duration,
+        busy_within: Duration,
+    ) {
+        let arrived = tokio::time::Instant::now();
+        let _ = self
+            .refresh_for_command(
+                host,
+                None,
+                ProbeOptions::default(),
+                arrived + answer_within,
+                arrived + busy_within,
+            )
+            .await;
+    }
+
     /// Refresh one cwd without holding the command lock across the driver probe.
     pub async fn refresh_workspace_for_command(
         &self,

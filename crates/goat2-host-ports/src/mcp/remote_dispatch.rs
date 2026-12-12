@@ -17,6 +17,23 @@ use crate::api::{
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
 pub const MAX_ORIGIN_REPORT_SUMMARY_UTF16: usize = 4_000;
 
+/// A read that reached the machine (its stream opened and answered the handshake) but got no answer
+/// before its deadline: that machine is not offline (#5517: provider.list on a headless Mac read
+/// "offline or unreachable" while its link was connected and other reads answered). A timeout
+/// naming it, so the person waits or retries instead of checking the network.
+pub fn unanswered_read(label: &str, waited: std::time::Duration) -> goat2_contracts::CommandError {
+    goat2_contracts::CommandError {
+        code: ErrorCode::Timeout,
+        reason: "timeout".into(),
+        message: format!(
+            "{label} is reachable but did not answer within {}s; it may still be working on it, so try again in a moment",
+            waited.as_secs()
+        ),
+        retryable: true,
+        details: None,
+    }
+}
+
 // ------------------------------------------------------------------ Validation helpers
 
 pub fn valid_id_token(s: &str) -> bool {

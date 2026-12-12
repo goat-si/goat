@@ -885,20 +885,3 @@ pub(super) async fn ui_remote_machine_rpc(
         })?;
     inner.map(|value| (value, actual_machine))
 }
-
-/// A read that reached the machine (its stream opened and answered the handshake) but got no answer
-/// before its deadline: that machine is not offline (#5517: provider.list on a headless Mac read
-/// "offline or unreachable" while its link was connected and other reads answered). A timeout
-/// naming it, so the person waits or retries instead of checking the network.
-fn unanswered_read(label: &str, waited: Duration) -> goat2_contracts::CommandError {
-    goat2_contracts::CommandError {
-        code: ErrorCode::Timeout,
-        reason: "timeout".into(),
-        message: format!(
-            "{label} is reachable but did not answer within {}s; it may still be working on it, so try again in a moment",
-            waited.as_secs()
-        ),
-        retryable: true,
-        details: None,
-    }
-}
