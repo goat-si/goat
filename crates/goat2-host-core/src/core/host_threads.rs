@@ -412,14 +412,18 @@ impl Host {
     }
 
     /// The providers list for a caller that needs it now (agent paths, CLI control): starts the
-    /// initial probes when nothing subscribed yet (a headless host has no UI that would) and
-    /// waits up to `within` for the first list. `None` while the first probes are still running.
+    /// initial probes when nothing subscribed yet (a headless host has no UI that would) and waits
+    /// up to `within` for a list whose every check is in (#5517: the first list can be out with a slow
+    /// check's placeholder), then answers what it has. `None` while no list was published yet.
     pub async fn providers_ready(
         &self,
         within: std::time::Duration,
     ) -> crate::providers::ProviderList {
         let mut rx = self.providers_subscribe();
-        match tokio::time::timeout(within, rx.wait_for(Option::is_some)).await {
+        let settled = |list: &crate::providers::ProviderList| {
+            list.as_deref().is_some_and(crate::providers::list_settled)
+        };
+        match tokio::time::timeout(within, rx.wait_for(settled)).await {
             Ok(Ok(list)) => list.clone(),
             _ => self.inner.providers.current(),
         }

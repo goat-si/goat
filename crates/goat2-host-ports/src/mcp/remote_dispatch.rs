@@ -22,12 +22,16 @@ pub const MAX_ORIGIN_REPORT_SUMMARY_UTF16: usize = 4_000;
 /// "offline or unreachable" while its link was connected and other reads answered). A timeout
 /// naming it, so the person waits or retries instead of checking the network.
 pub fn unanswered_read(label: &str, waited: std::time::Duration) -> goat2_contracts::CommandError {
+    let waited = if waited >= std::time::Duration::from_secs(1) {
+        format!("{}s", waited.as_secs())
+    } else {
+        format!("{}ms", waited.as_millis())
+    };
     goat2_contracts::CommandError {
         code: ErrorCode::Timeout,
         reason: "timeout".into(),
         message: format!(
-            "{label} is reachable but did not answer within {}s; it may still be working on it, so try again in a moment",
-            waited.as_secs()
+            "{label} is reachable but did not answer within {waited}; it may still be working on it, so try again in a moment"
         ),
         retryable: true,
         details: None,

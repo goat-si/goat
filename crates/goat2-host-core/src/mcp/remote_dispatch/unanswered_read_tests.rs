@@ -10,8 +10,9 @@ use crate::store::LaneAStore;
 
 const REMOTE: &str = "macmini-device";
 
-/// A peer that opens, answers the handshake, takes the request and then stays silent (its handler still running).
-struct SilentPeer;
+/// A peer that opens, answers the handshake, takes the request (counted) and then stays silent, its handler still
+/// running.
+struct SilentPeer(Arc<std::sync::atomic::AtomicUsize>);
 
 #[async_trait]
 impl PeerDialer for SilentPeer {
@@ -23,6 +24,7 @@ impl PeerDialer for SilentPeer {
     }
     async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let (client, server) = tokio::io::duplex(1 << 16);
+        let requests = self.0.clone();
         tokio::spawn(async move {
             let Ok(mut ws) = tokio_tungstenite::accept_async(server).await else {
                 return;
@@ -45,7 +47,9 @@ impl PeerDialer for SilentPeer {
             let _ = ws
                 .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
                 .await;
-            let _request = ws.next().await;
+            if let Some(Ok(Message::Text(_))) = ws.next().await {
+                requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             // Silent from here on, the stream held open until the test ends.
             std::future::pending::<()>().await;
         });
@@ -79,11 +83,13 @@ async fn a_connected_machine_that_does_not_answer_a_read_in_time_is_not_called_o
         name: "Primary".into(),
     });
     host.start(&[]).await.unwrap();
-    host.set_peer_dialer(Arc::new(SilentPeer));
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    host.set_peer_dialer(Arc::new(SilentPeer(requests.clone())));
+    // Long enough for the in-memory handshake on a loaded machine; the request must reach the peer.
     host.inner
         .mesh
         .remote_dispatch()
-        .set_rpc_timeout(Duration::from_millis(400));
+        .set_rpc_timeout(Duration::from_secs(2));
     let machine = MachineRef {
         node_id: REMOTE.into(),
         name: "macmini".into(),
@@ -95,12 +101,17 @@ async fn a_connected_machine_that_does_not_answer_a_read_in_time_is_not_called_o
     let Err(SurfaceResult::Error { error }) = read else {
         panic!("expected an error, got {read:?}");
     };
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the request reached the machine before its deadline ran out"
+    );
     assert_eq!(error.reason, "timeout", "{error:?}");
     assert_eq!(error.code, ErrorCode::Timeout, "{error:?}");
     assert!(
         error
             .message
-            .contains("macmini is reachable but did not answer"),
+            .contains("macmini is reachable but did not answer within 2s"),
         "{error:?}"
     );
     assert!(!error.message.contains("offline"), "{error:?}");

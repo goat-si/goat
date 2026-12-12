@@ -552,3 +552,72 @@ fn a_current_link_outside_the_versions_is_followed() {
     );
     assert_eq!(read(elsewhere.join(LABEL).join(HOST)), "host one");
 }
+
+/// A stable copy an older install made through a `current -> versions/<v>` link (the plist then names
+/// `<prefix>/current/<label>/goat2-host`) moves into the real folder with its journal, so that path keeps
+/// resolving; the version folder keeps only its published files.
+#[test]
+fn a_stable_copy_behind_a_current_link_moves_into_the_real_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let v1 = publish(prefix, "1.0.0", "one");
+    let v2 = publish(prefix, "2.0.0", "two");
+    // Made through the link: versions/1.0.0/<LABEL> holds a stable copy of 1.0.0, and a swap journal.
+    let through = v1.join(LABEL);
+    fs::create_dir_all(&through).unwrap();
+    fs::write(through.join(HOST), "host one").unwrap();
+    fs::write(through.join(VERSION_MARKER), "1.0.0\n").unwrap();
+    fs::write(v1.join(format!(".{LABEL}.swap")), "deadbeef\n").unwrap();
+    symlink(&v1, prefix.join(CURRENT_DIR)).unwrap();
+    let layout = layout(prefix);
+    assert_eq!(layout.version().unwrap().as_deref(), Some("1.0.0"));
+
+    let staged = layout.prepare(&v2, "2.0.0").unwrap();
+    let activation = staged.activate().unwrap();
+    assert_eq!(
+        read(activation.aside().join(HOST)),
+        "host one",
+        "the old copy was swapped out whole"
+    );
+    activation.commit().unwrap();
+
+    let current = fs::canonicalize(prefix).unwrap().join(CURRENT_DIR);
+    assert!(
+        !fs::symlink_metadata(&current)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(read(layout.exe()), "host two");
+    assert_eq!(read(layout.previous().join(HOST)), "host one");
+    assert!(!v1.join(LABEL).exists());
+    assert!(!v1.join(format!(".{LABEL}.swap")).exists());
+    assert_eq!(
+        read(v1.join(HOST)),
+        "host one",
+        "the published version is untouched"
+    );
+}
+
+/// A `current` link that does not resolve (a disk not mounted) is left alone and the install is refused with why.
+#[test]
+fn a_current_link_that_does_not_resolve_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prefix = tmp.path();
+    let v1 = publish(prefix, "1.0.0", "one");
+    symlink(
+        tmp.path().join("Volumes/gone/current"),
+        prefix.join(CURRENT_DIR),
+    )
+    .unwrap();
+
+    let err = layout(prefix).prepare(&v1, "1.0.0").unwrap_err();
+
+    assert!(err.contains("is a link GOAT cannot follow"), "{err}");
+    assert!(
+        fs::symlink_metadata(prefix.join(CURRENT_DIR))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}

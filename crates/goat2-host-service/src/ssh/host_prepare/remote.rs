@@ -340,12 +340,11 @@ pub(super) fn build_install_command(
 /// Exit code of an install whose installer exited 0 but left no goat2-host that runs.
 pub(super) const NOT_INSTALLED_EXIT: i32 = 70;
 
-/// The launcher the installer links (~/.local/bin/goat2-host, else goat2-host on PATH) must answer
-/// `version`; else the install exits [NOT_INSTALLED_EXIT] naming what is missing (the caller closes
-/// the `if` after that exit).
+/// The launcher the installer links, ~/.local/bin/goat2-host (never another goat2-host on PATH, which
+/// an installer that failed would leave as it was), must answer `version`; else the install exits
+/// [NOT_INSTALLED_EXIT] naming what is missing (the caller closes the `if` after that exit).
 const INSTALLED_HOST_CHECK: &str = "BIN=\"$HOME/.local/bin/goat2-host\"; \
-[ -x \"$BIN\" ] || BIN=$(command -v goat2-host 2>/dev/null) || BIN=\"\"; \
-if [ -z \"$BIN\" ] || ! \"$BIN\" version >/dev/null 2>&1; then \
+if [ ! -x \"$BIN\" ] || ! \"$BIN\" version >/dev/null 2>&1; then \
 printf 'goat2 install: the installer exited 0 but no goat2-host that runs is installed (~/.local/bin/goat2-host is missing or does not start)\\n' >&2;";
 
 pub(super) fn build_service_command(subcommand: &str, data_dir: &str) -> String {

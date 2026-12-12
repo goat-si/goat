@@ -2005,16 +2005,14 @@ mod probe_full_usage_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
 
-        let started = std::time::Instant::now();
-        let list = host
-            .providers_ready(Duration::from_secs(5))
+        // The feed `goat2 provider list` reads: a first list within the answer bound, the hanging check saying so.
+        let mut rx = host.providers_subscribe();
+        let list = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(Option::is_some))
             .await
-            .expect("a first list although one check never ends");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            started.elapsed()
-        );
+            .expect("a first list although one check never ends")
+            .unwrap()
+            .clone()
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .expect("the check is running");
@@ -2024,22 +2022,35 @@ mod probe_full_usage_tests {
             .unwrap_or_else(|| panic!("the hanging check's row says so: {list:?}"))
             .instance_id
             .clone();
-
-        release.notify_one();
-        let mut rx = host.providers_subscribe();
-        let settled = tokio::time::timeout(
-            Duration::from_secs(5),
-            rx.wait_for(|list| {
-                list.as_ref().is_some_and(|l| {
-                    l.iter().any(|e| {
-                        e.instance_id == held
-                            && e.probe.status == goat2_contracts::ServerProviderState::Ready
-                    })
-                })
-            }),
+        // A caller that may wait for the whole list keeps waiting for the check while it runs, up to its own
+        // bound, and then answers what there is.
+        let still_waiting = tokio::time::timeout(
+            Duration::from_millis(300),
+            host.providers_ready(Duration::from_secs(30)),
         )
         .await;
-        assert!(settled.is_ok(), "the late check replaced its row");
+        assert!(
+            still_waiting.is_err(),
+            "answered with the placeholder: {still_waiting:?}"
+        );
+        let bounded = host
+            .providers_ready(Duration::from_millis(200))
+            .await
+            .expect("the list");
+        assert!(bounded.iter().any(|e| e.instance_id == held
+            && e.probe.message.as_deref() == Some(crate::providers::CHECK_TIMED_OUT)));
+
+        release.notify_one();
+        let settled = host
+            .providers_ready(Duration::from_secs(10))
+            .await
+            .expect("the list");
+        let row = settled.iter().find(|e| e.instance_id == held).unwrap();
+        assert_eq!(
+            row.probe.status,
+            goat2_contracts::ServerProviderState::Ready,
+            "the late check replaced its row: {row:?}"
+        );
     }
 
     /// Lane goat2_p6_fleet_usage review r2 P1: a probe naming another email (a CLI sign-in outside

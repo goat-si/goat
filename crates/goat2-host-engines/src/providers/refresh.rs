@@ -30,7 +30,7 @@ impl Providers {
         busy_within: Duration,
     ) {
         let arrived = tokio::time::Instant::now();
-        let _ = self
+        let answered = self
             .refresh_for_command(
                 host,
                 None,
@@ -39,6 +39,11 @@ impl Providers {
                 arrived + busy_within,
             )
             .await;
+        if answered.is_err() {
+            // The state stayed busy past `busy_within` (a stalled settings save) and nothing was
+            // probed: probe without the bound rather than leave the claimed first probe undone.
+            let _ = self.refresh(host, None).await;
+        }
     }
 
     /// Refresh one cwd without holding the command lock across the driver probe.
@@ -707,6 +712,12 @@ pub(super) fn holds_no_result(probe: &ProviderProbeResult) -> bool {
         || (probe.status == ServerProviderState::Warning
             && probe.message.as_deref() == Some(CHECKING)
             && probe.models.is_empty())
+}
+
+/// Whether every row of a published list holds its check's own result (none is a timed-out marker or
+/// a "Checking status…" row): what a caller that may wait for the whole list waits for.
+pub fn list_settled(list: &[ServerProviderEntry]) -> bool {
+    !list.iter().any(|entry| holds_no_result(&entry.probe))
 }
 
 pub(super) async fn probe(
