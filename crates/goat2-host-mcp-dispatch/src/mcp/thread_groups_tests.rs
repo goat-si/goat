@@ -76,6 +76,7 @@ fn thread_count(fx: &Fixture) -> usize {
 async fn eventually(what: &str, done: impl Fn() -> bool) {
     tokio::time::timeout(HANG_GUARD, async {
         while !done() {
+            // discipline-allow: test-fixed-sleep poll step of a bounded wait (HANG_GUARD, paused clock) for a state the actor or the audit reports, never a fixed-sleep read
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
