@@ -37,6 +37,7 @@ describe("latency ring", () => {
     const ring = createLatencyRing(4);
     for (const value of [4, 8, 9, 30]) ring.push(value);
     expect(ring.summary()).toMatchObject({ budgetMs: FRAME_BUDGET_120HZ_MS, overBudget: 2 });
+    expect(ring.summary(null)).toMatchObject({ budgetMs: null, overBudget: null, p99: 30 });
   });
 
   it("nearest rank never interpolates", () => {

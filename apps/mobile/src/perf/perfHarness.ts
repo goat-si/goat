@@ -43,14 +43,24 @@ export interface MobilePerfHarness {
 
 const HARNESS_GLOBAL = "__GOAT_PERF__";
 const DETACH_GLOBAL = "__GOAT_PERF_DETACH__";
+/** Frames sampled when tracing turns on, so every report says whether the display ran at 120 Hz or was capped. */
+const CADENCE_FRAMES = 120;
 
-function reportContext(launch: Part12Launch, flags: Part12Flags): Record<string, unknown> {
+function reportContext(
+  launch: Part12Launch,
+  flags: Part12Flags,
+  cadence: LatencySummary | null,
+): Record<string, unknown> {
   return {
     platform: Platform.OS,
     osVersion: String(Platform.Version),
     dev: typeof __DEV__ !== "undefined" && __DEV__,
     hermes: typeof (globalThis as { HermesInternal?: unknown }).HermesInternal !== "undefined",
     navigationPaintMethod: NAVIGATION_PAINT_METHOD,
+    frameCadence:
+      cadence === null || cadence.p50 === null
+        ? null
+        : { frames: cadence.count, p50Ms: cadence.p50, p95Ms: cadence.p95, refreshHz: Math.round(1000 / cadence.p50) },
     part12: { source: launch.source, flags },
   };
 }
@@ -82,12 +92,24 @@ export function installMobilePerfHarness(): MobilePerfHarness {
   const holder = globalThis as { [HARNESS_GLOBAL]?: MobilePerfHarness; [DETACH_GLOBAL]?: () => void };
   holder[DETACH_GLOBAL]?.();
   const launch = part12Launch();
-  if (launch.trace) setPerfTracingEnabled(true);
   holder[DETACH_GLOBAL] = attachNavigationPerfTrace();
+  let cadence: LatencySummary | null = null;
+  const startTracing = () => {
+    if (isPerfTracingEnabled()) return;
+    setPerfTracingEnabled(true);
+    void measureFrameCadence(CADENCE_FRAMES).then((summary) => {
+      cadence = summary;
+    });
+  };
+  if (launch.trace) startTracing();
+  const context = (extra: Readonly<Record<string, unknown>>) => ({
+    ...reportContext(launch, part12Flags(), cadence),
+    ...extra,
+  });
 
   const harness: MobilePerfHarness = {
     enable: (options) => {
-      setPerfTracingEnabled(true);
+      startTracing();
       if (options?.persist === true) setPart12TraceAtLaunch(true);
     },
     disable: (options) => {
@@ -96,9 +118,8 @@ export function installMobilePerfHarness(): MobilePerfHarness {
     },
     isEnabled: isPerfTracingEnabled,
     reset: resetPerfTrace,
-    report: (context = {}) => exportPerfReport({ ...reportContext(launch, part12Flags()), ...context }),
-    reportJson: (context = {}) =>
-      JSON.stringify(exportPerfReport({ ...reportContext(launch, part12Flags()), ...context })),
+    report: (extra = {}) => exportPerfReport(context(extra)),
+    reportJson: (extra = {}) => JSON.stringify(exportPerfReport(context(extra))),
     flags: () => ({ launch, nextLaunch: readPart12Record() }),
     setFlag: (name, value) => setPart12FlagOverride(name, value),
     killFlags: () => killPart12Flags(),

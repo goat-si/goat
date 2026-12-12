@@ -1,4 +1,4 @@
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 
 import { defaultHotShellKvStore } from "../persistence/hot-shell-store";
 
@@ -56,8 +56,11 @@ export interface Part12LaunchGuard {
 
 export interface Part12Launch {
   readonly flags: Part12Flags;
-  /** defaults: no overrides; overrides: at least one flag off its safe value; killed / crash-loop: forced safe. */
-  readonly source: "defaults" | "overrides" | Part12Kill;
+  /**
+   * defaults: no overrides; overrides: at least one flag off its safe value; manual / crash-loop: killed;
+   * storage-error: the record could not be read, or this launch could not be counted, so every flag runs safe.
+   */
+  readonly source: "defaults" | "overrides" | Part12Kill | "storage-error";
   readonly trace: boolean;
 }
 
@@ -120,10 +123,16 @@ export function readPart12Record(kv: Part12Kv = defaultHotShellKvStore): Part12R
  * (clearing the streak in the same write) and runs every flag on its safe value.
  */
 export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null): Part12Launch {
-  const record = readPart12Record(kv);
+  let record: Part12Record;
+  try {
+    record = readPart12Record(kv);
+  } catch {
+    return { flags: safeFlags(), source: "storage-error", trace: false };
+  }
   if (record.killed !== null) return { flags: safeFlags(), source: record.killed, trace: record.trace };
   if (guard !== null && record.pendingLaunches >= CRASH_LOOP_LIMIT) {
-    writeRecord(kv, { ...record, killed: "crash-loop", pendingLaunches: 0 });
+    // Safe values either way; when the write fails the next launch takes this path again.
+    tryWriteRecord(kv, { ...record, killed: "crash-loop", pendingLaunches: 0 });
     return { flags: safeFlags(), source: "crash-loop", trace: record.trace };
   }
   const flags: Record<string, string> = { ...safeFlags() };
@@ -136,25 +145,49 @@ export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null):
   const experimental = flagNames().some((name) => resolved[name] !== safe[name]);
   if (guard !== null && guard.foreground && !experimental && record.pendingLaunches > 0) {
     // A foreground launch on safe values ends any streak: an old crash must not pair with a later one.
-    writeRecord(kv, { ...record, pendingLaunches: 0 });
+    tryWriteRecord(kv, { ...record, pendingLaunches: 0 });
   }
   if (experimental && guard !== null && guard.foreground) {
-    writeRecord(kv, { ...record, pendingLaunches: record.pendingLaunches + 1 });
+    // An uncounted launch would be invisible to the crash-loop guard, so it runs safe values instead.
+    if (!tryWriteRecord(kv, { ...record, pendingLaunches: record.pendingLaunches + 1 })) {
+      return { flags: safeFlags(), source: "storage-error", trace: record.trace };
+    }
     guard.whenHealthy(() => {
-      // Re-read: a flag change made during this launch must survive the acknowledgement.
-      writeRecord(kv, { ...readPart12Record(kv), pendingLaunches: 0 });
+      // Runs from a timer or an AppState event, where a throw would be fatal. If the write fails the next launch
+      // sees this one as pending; at worst a later launch reverts to safe values.
+      try {
+        // Re-read: a flag change made during this launch must survive the acknowledgement.
+        writeRecord(kv, { ...readPart12Record(kv), pendingLaunches: 0 });
+      } catch {
+        return;
+      }
     });
   }
   return { flags: resolved, source: experimental ? "overrides" : "defaults", trace: record.trace };
 }
 
-/** Release builds: healthy after HEALTHY_AFTER_MS of running, or as soon as the app reaches the background normally. */
+function tryWriteRecord(kv: Part12Kv, record: Part12Record): boolean {
+  try {
+    writeRecord(kv, record);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Release builds. A launch counts unless it is a real iOS background launch (Android reports "background" until
+ * the activity resumes, so every Android launch counts). It is healthy after HEALTHY_AFTER_MS, or once the app has
+ * been active and then leaves that state (app switcher, background, a system alert): a crash produces no AppState
+ * event, so any such transition proves the launch ran.
+ */
 function appLaunchGuard(): Part12LaunchGuard | null {
   if (typeof __DEV__ !== "undefined" && __DEV__) return null;
   return {
-    foreground: AppState.currentState !== "background",
+    foreground: Platform.OS !== "ios" || AppState.currentState !== "background",
     whenHealthy: (callback) => {
       let done = false;
+      let wasActive = AppState.currentState === "active";
       const finish = () => {
         if (done) return;
         done = true;
@@ -163,7 +196,8 @@ function appLaunchGuard(): Part12LaunchGuard | null {
         callback();
       };
       const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "background") finish();
+        if (state === "active") wasActive = true;
+        else if (wasActive || state === "background") finish();
       });
       const timer = setTimeout(finish, HEALTHY_AFTER_MS);
     },

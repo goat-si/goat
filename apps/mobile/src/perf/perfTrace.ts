@@ -10,6 +10,12 @@ export type NavMarkId = "NAV-01" | "NAV-02" | "NAV-03" | "NAV-04";
 const NAV_MARK_IDS: ReadonlyArray<NavMarkId> = ["NAV-01", "NAV-02", "NAV-03", "NAV-04"];
 /** Streamed chunk arrival -> the frame that painted it (the earliest chunk of each frame batch). */
 export const STREAM_BATCH_METRIC = "STREAM-BATCH";
+/**
+ * STREAM-BATCH budget: two 120 Hz frames. The paint end point (two animation frames after the update) lands at
+ * least one frame after the chunk, so a batch painted in the next frame measures up to two frames. Navigation and
+ * route metrics have no frame budget here: their targets belong to the Part 12 lanes that change those paths.
+ */
+const STREAM_BATCH_BUDGET_MS = 2 * FRAME_BUDGET_120HZ_MS;
 /** A navigation mark still open after this long was abandoned (no paint, or the app went to the background). */
 const NAV_MARK_TIMEOUT_MS = 10_000;
 /** 2048 samples per metric (16 KB): enough for a p99 that rests on about 20 samples above it. */
@@ -81,7 +87,10 @@ export function recordPerfLatency(metric: string, ms: number): void {
   ringFor(state, metric).push(ms);
 }
 
-/** The tap: opens a mark. A mark of the same id still open was abandoned. */
+/**
+ * The tap: opens a mark. A mark of the same id still open was abandoned. NAV-02..04 come from the root-stack
+ * tracer (navigationTrace.ts); other call sites mark NAV-01 (workspace tab switch).
+ */
 export function beginNavMark(id: NavMarkId, atMs?: number): void {
   const state = trace;
   if (state === null) return;
@@ -134,12 +143,15 @@ export interface PerfReport {
   readonly capturedAt: string;
   /** Monotonic milliseconds since tracing was turned on or reset. */
   readonly windowMs: number;
+  /** One 120 Hz frame; STREAM-BATCH's budget is two of them (see each metric's budgetMs). */
   readonly frameBudgetMs: number;
   /** Nearest rank (the smallest held sample with at least p% of samples at or below it): always a measured value. */
   readonly percentileMethod: "nearest-rank";
   readonly ringCapacity: number;
   /** NAV-01..04 and STREAM-BATCH are always present (count 0 when nothing was measured). */
   readonly metrics: Readonly<Record<string, PerfMetricReport>>;
+  /** Marks begun and not yet painted at capture time. */
+  readonly openNavMarks: ReadonlyArray<NavMarkId>;
   readonly stream: {
     readonly chunks: number;
     readonly batches: number;
@@ -154,7 +166,8 @@ export function exportPerfReport(context: Readonly<Record<string, unknown>> = {}
   const metrics: Record<string, PerfMetricReport> = {};
   const names = new Set<string>([...NAV_MARK_IDS, STREAM_BATCH_METRIC, ...(state?.rings.keys() ?? [])]);
   for (const name of [...names].sort()) {
-    const summary = (state?.rings.get(name) ?? createLatencyRing(1)).summary(FRAME_BUDGET_120HZ_MS);
+    const budgetMs = name === STREAM_BATCH_METRIC ? STREAM_BATCH_BUDGET_MS : null;
+    const summary = (state?.rings.get(name) ?? createLatencyRing(1)).summary(budgetMs);
     metrics[name] = {
       ...summary,
       abandoned: state?.abandoned.get(name) ?? 0,
@@ -170,6 +183,7 @@ export function exportPerfReport(context: Readonly<Record<string, unknown>> = {}
     percentileMethod: "nearest-rank",
     ringCapacity: RING_CAPACITY,
     metrics,
+    openNavMarks: state === null ? [] : [...state.openNav.keys()].sort(),
     stream: {
       chunks: state?.streamChunks ?? 0,
       batches: state?.streamBatches ?? 0,

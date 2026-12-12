@@ -131,4 +131,35 @@ describe("Part 12 flags", () => {
     setPart12TraceAtLaunch(false, kv);
     expect(loadPart12Launch(kv, null).trace).toBe(false);
   });
+
+  it("runs safe values instead of failing the launch when storage fails", () => {
+    const unreadable = { getStringSync: () => { throw new Error("SQLITE_IOERR"); }, setStringSync: () => {} };
+    expect(loadPart12Launch(unreadable, guard().value)).toEqual({ flags: SAFE, source: "storage-error", trace: false });
+
+    // Readable but not writable: an experimental launch that cannot be counted runs safe values.
+    const kv = createMemoryKvBackend();
+    setPart12FlagOverride("mobile.clientCore", "rust", kv);
+    const readOnly = { getStringSync: kv.getStringSync, setStringSync: () => { throw new Error("SQLITE_FULL"); } };
+    expect(loadPart12Launch(readOnly, guard().value)).toEqual({ flags: SAFE, source: "storage-error", trace: false });
+    // Without a guard nothing is written, so the override applies.
+    expect(loadPart12Launch(readOnly, null).flags["mobile.clientCore"]).toBe("rust");
+  });
+
+  it("a failed healthy acknowledgement does not throw and leaves the launch pending", () => {
+    const kv = createMemoryKvBackend();
+    setPart12FlagOverride("mobile.feedThread", "native", kv);
+    let failWrites = false;
+    const flaky = {
+      getStringSync: kv.getStringSync,
+      setStringSync: (key: string, value: string) => {
+        if (failWrites) throw new Error("SQLITE_BUSY");
+        kv.setStringSync(key, value);
+      },
+    };
+    const launch = guard();
+    loadPart12Launch(flaky, launch.value);
+    failWrites = true;
+    expect(() => launch.heal()).not.toThrow();
+    expect(readPart12Record(kv).pendingLaunches).toBe(1);
+  });
 });

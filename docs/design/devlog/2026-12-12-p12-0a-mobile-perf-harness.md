@@ -29,14 +29,14 @@ state, read by later Part 12 lanes). Owned paths: `apps/mobile/src/perf/**`, plu
 | file | role |
 |---|---|
 | `perfClock.ts` | `perfNow()` (monotonic `performance.now()`); `afterNextPaint()` = two animation frames |
-| `latencyRing.ts` | fixed `Float64Array` ring, O(1) allocation-free push, nearest-rank p50/p95/p99, min/max/mean, overwritten and rejected counts, samples over the 8.33 ms budget |
-| `perfTrace.ts` | off = `null` state: every mark returns after one comparison, no clock read, no ring. NAV-01..04 begin/painted (a replaced open mark or one open over 10 s is counted as abandoned), named latency metrics, stream chunk -> frame-batch latency (`STREAM-BATCH`), `exportPerfReport()` (schema `goat.mobile.perf.v1`, 2048-sample rings, `percentileMethod`, per-metric `p99Reliable` at >= 1000 samples) |
+| `latencyRing.ts` | fixed `Float64Array` ring, O(1) allocation-free push, nearest-rank p50/p95/p99, min/max/mean, overwritten and rejected counts, samples over a per-metric budget (null when the metric has none) |
+| `perfTrace.ts` | off = `null` state: every mark returns after one comparison, no clock read, no ring. NAV-01..04 begin/painted (a replaced open mark or one open over 10 s is counted as abandoned), named latency metrics, stream chunk -> frame-batch latency (`STREAM-BATCH`), `exportPerfReport()` (schema `goat.mobile.perf.v1`, 2048-sample rings, `percentileMethod`, per-metric `p99Reliable` at >= 1000 samples, `openNavMarks`). Budgets: STREAM-BATCH two 120 Hz frames (the two-frame end point sits at least one frame after the chunk); navigation and route metrics none (their targets belong to the lanes that change those paths). NAV-02..04 belong to the root-stack tracer; other call sites mark NAV-01 |
 | `routeInventory.ts` | route -> group for all 102 routes (`dev` = `__DEV__`-only); `navMarkForTransition`: any -> `GoatBot` NAV-02, `GoatBot` -> `Thread` NAV-03, `Home` -> `Thread` NAV-04 |
 | `navigationTrace.ts` | attached once at install, before the container mounts (the ref proxy keeps those listeners and re-adds them to every new root); each listener returns after one boolean check while tracing is off. A forward action (`NAVIGATE`, `PUSH`, `REPLACE`, `JUMP_TO`, `SELECT_WORKSPACE_DETAIL`) starts the clock; the container `state` event (a passive effect after the route commit) plus two frames ends it. No-op actions, back pops, `SET_PARAMS`, same-route and mount commits are ignored; the first action of a tap is kept; a pending action older than 1 s is dropped. Records `route:<group>` for every route change and NAV-02/03/04. Method string in every report: tap-to-first-frame, native transition not included |
-| `part12Flags.ts` | 8 flags with value sets (safe value first). One record `goat.mobile.part12.v1` in `defaultHotShellKvStore` (synchronous SQLite), read once per process (cached on `globalThis` so a module re-run neither re-reads nor re-counts); changes apply at the next launch. Corrupt JSON, unknown flags and values decode to safe values. Kill switch (`manual`) and restore. Crash-loop guard, release builds only: a foreground launch running a non-safe flag counts as pending until 10 s pass or the app reaches the background; two pending launches in a row write `killed: crash-loop` and `pendingLaunches: 0` in one record; background launches never count; a foreground launch on safe values ends a streak |
+| `part12Flags.ts` | 8 flags with value sets (safe value first). One record `goat.mobile.part12.v1` in `defaultHotShellKvStore` (synchronous SQLite), read once per process (cached on `globalThis` so a module re-run neither re-reads nor re-counts); changes apply at the next launch. Corrupt JSON, unknown flags and values decode to safe values. Kill switch (`manual`) and restore. Crash-loop guard, release builds only: a launch running a non-safe flag counts as pending (every Android launch, since Android reports `background` until the activity resumes; every iOS launch except a real background launch) until 10 s pass or the app, having been active, leaves that state (a crash emits no AppState event); two pending launches in a row write `killed: crash-loop` and `pendingLaunches: 0` in one record; a foreground launch on safe values ends a streak. Storage: an unreadable record, or an experimental launch that cannot be counted, runs safe values with source `storage-error`; a failed acknowledgement never throws from its timer |
 | `stressWorkload.ts` | seeded mulberry32: 28,000-line transcript, 47 children (20 active), 15 tool ops (start, 2 progress, finish), 100 stream chunks whose boundaries split surrogate pairs, ZWJ, regional-indicator, skin-tone, variation-selector, decomposed Hangul, combining-mark, CRLF, tag-sequence and keycap sequences plus one whitespace-only chunk, GOAT Bot followed-thread updates for 6 threads; ordered events with logical `atMs`; FNV-1a fingerprint `004178b7` pinned |
 | `stressReplay.ts` | plays a workload into a sink on an injectable scheduler, noting chunks and frame paints for `STREAM-BATCH` |
-| `perfHarness.ts` | `installMobilePerfHarness()` (App.tsx module scope): resolves the launch flags, turns tracing on if the record asks, attaches the tracer, publishes `globalThis.__GOAT_PERF__` (enable/disable with optional persist, report, reportJson, reset, flags, setFlag, killFlags, restoreFlags, measureFrameCadence, replayStress). The generator and replay load on first `replayStress` call |
+| `perfHarness.ts` | `installMobilePerfHarness()` (App.tsx module scope): resolves the launch flags, turns tracing on if the record asks, attaches the tracer, samples 120 frames of cadence when tracing turns on (report context `frameCadence`: p50, p95, refresh rate), publishes `globalThis.__GOAT_PERF__` (enable/disable with optional persist, report, reportJson, reset, flags, setFlag, killFlags, restoreFlags, measureFrameCadence, replayStress). The generator and replay load on first `replayStress` call |
 
 Flags (safe value first): `mobile.fastWorkspaceNavigation` off|on, `mobile.conversationPreparation` off|on,
 `mobile.botStructuralTimeline` legacy|structural, `mobile.incrementalChildIndex` legacy|incremental,
@@ -62,8 +62,11 @@ check per dispatched action, nothing per frame.
   transition animation is not measured. Calibrate once against Instruments before gating on absolute numbers.
 - Listeners attached by a fast-refresh re-run after the container mounted are not carried over to an Android root
   replacement (dev builds only; cold start is unaffected).
-- `__GOAT_PERF__` is reachable from JS (dev tools, a later Settings diagnostics page); a Release device run enables tracing
-  at launch through the record's `trace` switch.
+- Release-device qualification is not reachable yet: the `trace` switch and the reports are only reachable through
+  `globalThis.__GOAT_PERF__`, and a Release Hermes build has no JS console. It needs a diagnostics entry point (for
+  example a Settings diagnostics row) from a later lane.
+- The crash-loop guard's AppState reading at bundle load is taken from React Native 0.88 sources
+  (`RCTAppState.mm`, `AppStateModule.kt`) and has not been observed on a device.
 
 ## Audits
 
@@ -76,3 +79,11 @@ check per dispatched action, nothing per frame.
 - C-gate, Grok 4.7 (same thread, round 2): PASS. P2 safe launch did not end a streak -> fixed, regression test failed
   before the fix. P2 devlog described the pre-audit design -> this rewrite. P3 two-frame helper and production guard
   untested -> `perfClock.test.ts`, `part12Launch.test.ts`. P3 fast refresh after mount -> Known limits.
+- C advisor, Opus 5.5 via `aside exec` with absolute worktree paths and `--permission full-access` (read-only prompt;
+  the default permission blocked every worktree read): PASS-WITH-FIXES. P1 an SQLite error in the module-scope install
+  could crash every launch -> `storage-error` path, guarded acknowledgement. P1 every nav and stream sample counted over
+  the one-frame budget -> navigation and route metrics carry no budget, STREAM-BATCH two frames, frame cadence in every
+  report. P2 Android cold launches read `background` (confirmed in `AppStateModule.kt`) -> every Android launch counts.
+  P2 app-switcher kills counted as crashes -> leaving the active state proves the launch. P2 Release qualification and
+  NAV-02..04 ownership -> Known limits and the `beginNavMark` comment. Rebutted: fast-refresh double counting (the ref
+  proxy's unsubscribe also calls `current?.removeListener`, `createNavigationContainerRef.tsx`).

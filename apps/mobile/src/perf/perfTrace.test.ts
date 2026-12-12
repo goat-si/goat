@@ -53,7 +53,7 @@ describe("perf trace while on", () => {
     markNavPainted("NAV-04", 2_007.5);
     const report = exportPerfReport();
     expect(report.metrics["NAV-03"]).toMatchObject({ count: 1, p50: 42, abandoned: 0 });
-    expect(report.metrics["NAV-04"]).toMatchObject({ count: 1, p99: 7.5, overBudget: 0 });
+    expect(report.metrics["NAV-04"]).toMatchObject({ count: 1, p99: 7.5, budgetMs: null, overBudget: null });
   });
 
   it("abandons a mark replaced before paint and one open past the timeout", () => {
@@ -68,6 +68,14 @@ describe("perf trace while on", () => {
     expect(report.metrics["NAV-01"]).toMatchObject({ count: 0, abandoned: 1 });
   });
 
+  it("lists marks still open at capture", () => {
+    beginNavMark("NAV-04", 0);
+    beginNavMark("NAV-01", 0);
+    expect(exportPerfReport().openNavMarks).toEqual(["NAV-01", "NAV-04"]);
+    markNavPainted("NAV-04", 20);
+    expect(exportPerfReport().openNavMarks).toEqual(["NAV-01"]);
+  });
+
   it("measures each frame batch from its earliest chunk", () => {
     noteStreamChunk(0);
     noteStreamChunk(3);
@@ -76,9 +84,13 @@ describe("perf trace while on", () => {
     noteStreamFramePainted(20);
     noteStreamChunk(30);
     noteStreamFramePainted(34);
+    noteStreamChunk(40);
+    noteStreamFramePainted(57);
     const report = exportPerfReport();
-    expect(report.metrics[STREAM_BATCH_METRIC]).toMatchObject({ count: 2, min: 4, max: 9, overBudget: 1 });
-    expect(report.stream).toEqual({ chunks: 4, batches: 2, maxChunksPerBatch: 3 });
+    // Budget: two 120 Hz frames (16.67 ms), since the paint end point sits at least one frame after the chunk.
+    expect(report.metrics[STREAM_BATCH_METRIC]).toMatchObject({ count: 3, min: 4, max: 17, overBudget: 1 });
+    expect(report.metrics[STREAM_BATCH_METRIC]?.budgetMs).toBeCloseTo(16.667, 2);
+    expect(report.stream).toEqual({ chunks: 5, batches: 3, maxChunksPerBatch: 3 });
   });
 
   it("exports JSON-ready reports with extra metrics, context and the percentile method", () => {

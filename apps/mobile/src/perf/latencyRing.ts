@@ -17,15 +17,16 @@ export interface LatencySummary {
   readonly p50: number | null;
   readonly p95: number | null;
   readonly p99: number | null;
-  readonly budgetMs: number;
-  /** Held samples above budgetMs. */
-  readonly overBudget: number;
+  /** Null for a metric with no budget of its own. */
+  readonly budgetMs: number | null;
+  /** Held samples above budgetMs (null without a budget). */
+  readonly overBudget: number | null;
 }
 
 export interface LatencyRing {
   readonly capacity: number;
   readonly push: (ms: number) => void;
-  readonly summary: (budgetMs?: number) => LatencySummary;
+  readonly summary: (budgetMs?: number | null) => LatencySummary;
   readonly clear: () => void;
 }
 
@@ -59,13 +60,13 @@ export function createLatencyRing(capacity: number = DEFAULT_RING_CAPACITY): Lat
     recorded += 1;
   };
 
-  const summary = (budgetMs: number = FRAME_BUDGET_120HZ_MS): LatencySummary => {
+  const summary = (budgetMs: number | null = FRAME_BUDGET_120HZ_MS): LatencySummary => {
     const sorted = samples.slice(0, held).sort();
     let total = 0;
     let overBudget = 0;
     for (const value of sorted) {
       total += value;
-      if (value > budgetMs) overBudget += 1;
+      if (budgetMs !== null && value > budgetMs) overBudget += 1;
     }
     return {
       count: held,
@@ -79,7 +80,7 @@ export function createLatencyRing(capacity: number = DEFAULT_RING_CAPACITY): Lat
       p95: nearestRankPercentile(sorted, 95),
       p99: nearestRankPercentile(sorted, 99),
       budgetMs,
-      overBudget,
+      overBudget: budgetMs === null ? null : overBudget,
     };
   };
 
