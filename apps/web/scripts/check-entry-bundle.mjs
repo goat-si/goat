@@ -25,8 +25,8 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-4a's AFTER measurement (entry 9,505,349 / 2,884,947 B; largest first frame, threads, 9,914,100 /
- * 3,027,190 B) plus about 1% headroom. Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from P14-4a's AFTER measurement (entry 9,505,863 / 2,885,028 B; largest first frame, threads, 9,914,614 /
+ * 3,027,252 B) plus about 1% headroom. Lower them as later slices cut more; raise them only with a reason in the devlog.
  */
 export const ENTRY_BUDGET = Object.freeze({ raw: 9_600_000, gzip: 2_915_000 });
 export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 10_015_000, gzip: 3_058_000 });

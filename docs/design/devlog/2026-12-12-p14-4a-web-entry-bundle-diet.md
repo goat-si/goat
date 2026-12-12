@@ -72,16 +72,16 @@ chunks, and a build-output guard keeps them out of the entry and records the ent
 | `perf/p14-4a-web-entry-bundle-diet` | P14-4a lane | web entry diet PR 1, TS-only | from `9091d282f2` (2026-12-12) |
 
 ## Verification Proofs
-Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine):
+Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine; after = branch head `1a827b51c3`):
 
 | Metric | Before (`9091d282f2`) | After | Change |
 |---|---|---|---|
-| Entry JS raw | 10,286,065 B | 9,505,353 B | -780,712 B (-7.6%) |
-| Entry JS gzip | 3,134,112 B | 2,884,953 B | -249,159 B (-7.9%) |
-| First-frame JS, bots start | 10,286,065 / 3,134,112 B | 9,783,095 / 2,980,755 B | -4.9% / -4.9% |
-| First-frame JS, bots with a split thread | same | 9,854,890 / 3,007,925 B | -4.2% / -4.0% |
-| First-frame JS, bots with a worker panel | same | 9,808,942 / 2,989,615 B | -4.6% / -4.6% |
-| First-frame JS, threads start | same | 9,914,104 / 3,027,199 B | -3.6% / -3.4% |
+| Entry JS raw | 10,286,065 B | 9,505,863 B | -780,202 B (-7.6%) |
+| Entry JS gzip | 3,134,112 B | 2,885,028 B | -249,084 B (-7.9%) |
+| First-frame JS, bots start | 10,286,065 / 3,134,112 B | 9,783,605 / 2,980,808 B | -4.9% / -4.9% |
+| First-frame JS, bots with a split thread | same | 9,855,400 / 3,007,972 B | -4.2% / -4.0% |
+| First-frame JS, bots with a worker panel | same | 9,809,452 / 2,989,667 B | -4.6% / -4.6% |
+| First-frame JS, threads start | same | 9,914,614 / 3,027,252 B | -3.6% / -3.4% |
 | Chunks in total | 585 | 617 | +32 |
 
 - Guard RED on the base sources with this branch's guard and list (`git checkout origin/goat2 -- apps/web/src`, run the
@@ -92,22 +92,23 @@ Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine):
 
   | Metric | Before 1x | After 1x | Before 4x CPU | After 4x CPU |
   |---|---|---|---|---|
-  | UI ready, bots start | 397 ms | 383 ms | 1,298 ms | 1,261 ms |
-  | UI ready, threads start | 430 ms | 414 ms | 1,421 ms | 1,382 ms |
-  | FCP, bots / threads | 440 / 500 ms | 424 / 484 ms | 1,424 / 1,692 ms | 1,392 / 1,652 ms |
-  | DOMContentLoaded, bots / threads | 309 / 312 ms | 294 / 295 ms | 927 / 915 ms | 887 / 873 ms |
+  | UI ready, bots start | 409 ms | 392 ms | 1,245 ms | 1,209 ms |
+  | UI ready, threads start | 417 ms | 403 ms | 1,381 ms | 1,331 ms |
+  | FCP, bots / threads | 452 / 488 ms | 436 / 472 ms | 1,368 / 1,644 ms | 1,332 / 1,596 ms |
+  | DOMContentLoaded, bots / threads | 320 / 304 ms | 303 / 286 ms | 892 / 900 ms | 853 / 847 ms |
 
   The first `[data-frame]` commit holds the same route elements before and after (bots: the bot chat column and
   composer; threads: the thread sidebar list, chat column and composer, no route "Loading" placeholder); no page errors.
   Light and Dark screenshots of both start modes match. In the built app: a Mermaid diagram renders in
   `?fake=v1-rich-blocks` and `?fake=v1-rich-blocks-bot`, a switch from bots to threads right after load shows the thread
-  list, Cmd+Shift+/ opens Keyboard Shortcuts and Cmd+K the palette.
+  list, Cmd+Shift+/ opens Keyboard Shortcuts with its enter transition (`data-starting-style` on open, as on the base) and
+  Cmd+K the palette.
 - `pnpm -r typecheck`, `pnpm --filter @goat2/web build`, `pnpm check:ratchets`, `node scripts/check-discipline.ts
   origin/goat2 HEAD` (0 findings), `node --test apps/web/scripts/check-entry-bundle.test.mjs` (8/8): PASS.
-- Web unit suite (`unit` + `unit-compiled`): 1,149 files, 7,797 passed / 1 skipped after the image-viewer preload in
-  `timeline/screenCellThumbnails.test.ts`. Browser project: the 47 files around the touched surfaces and the 14 files that
-  render `<App>` pass (`timeline/RemoteReplayPaint` failed once under load and passes alone); `browser-perf` files that
-  render `<App>`: 5 passed, 1 skipped (as on base).
+- Web unit suite (`unit` + `unit-compiled`) on `1a827b51c3`: 1,150 files, 7,800 passed / 1 skipped. Browser project: the 55
+  files around the touched surfaces and every file that renders `<App>`: 321 tests pass (`timeline/RemoteReplayPaint`
+  failed once earlier under load and passes alone); `browser-perf` files that render `<App>`: 5 passed, 1 skipped (as on
+  the base).
 - `perf/threadsScreenRenders.browser.test.tsx` counted one extra empty commit (no component rendered) when the threads
   route mounted after its chunk; it now loads the route before mounting, as `main.tsx` does, and passes unchanged.
 - `node apps/web/scripts/check-web-flat.mjs`: exit 1 with the same 3 Tailwind findings as `origin/goat2`
@@ -116,7 +117,8 @@ Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine):
   NEAR-PASS (P2s folded: the guard fails on a stale start route, `missingStartRoutes`; the bot home harness loads its route
   first), Opus NEAR-PASS with one P1 (side panes without a failed view) folded with its cheap P2s (dialog enter animation and
   refetch, hosted failed views, the 3 s first-frame cap, background-tab preload, seven `<App>` tests load their route
-  first as `main.tsx` does). `src/deferredDialog.test.tsx` proves the dialog rules.
+  first as `main.tsx` does). `src/deferredDialog.test.tsx` proves the dialog rules. Code review round 2 (Opus, on the fold):
+  PASS, the P1 closed, no new P0/P1.
 - NOT RUN: Rust suites (no Rust files changed); a packaged desktop app cold start; a hosted-origin cold load (the hosted
   views and route load behind the sign-in gate there); Windows and Linux runs of the web suites; Playwright e2e specs.
 
