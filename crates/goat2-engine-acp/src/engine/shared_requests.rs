@@ -358,8 +358,10 @@ impl Shared {
             .session_id
             .get()
             .is_some_and(|own| *own == call_session);
-        let resolution = {
-            let state = self.state.lock().expect("state");
+        // Which tool this approval is for, and the strict MCP sandbox's answer, decided under one
+        // lock: a refusal is recorded in the critical section that decided it (STEER-01).
+        let (step, recorded) = {
+            let mut state = self.state.lock().expect("state");
             let call_id = text_field(&tool_call, "toolCallId");
             let permission = approval_identity::claim_of_payload(&tool_call, |tool| {
                 self.flavor.normalize_tool_call(tool)
@@ -379,44 +381,45 @@ impl Shared {
                 record.as_ref(),
                 tracked.as_ref(),
             );
-            (resolution, record.is_some())
+            let recorded = record.is_some();
+            let step = match resolution {
+                Resolution::Refused(reason) => {
+                    IdentityStep::Refused(record_refusal_locked(&mut state, reason))
+                }
+                Resolution::Identified(identity) => {
+                    self.strict_mcp_step(&mut state, Some(identity), &options)
+                }
+                Resolution::Ordinary => self.strict_mcp_step(&mut state, None, &options),
+            };
+            (step, recorded)
         };
-        let (resolution, recorded) = resolution;
-        let identity = match resolution {
-            Resolution::Refused(reason) => {
-                self.refuse_permission(reason, &options, responder);
+        let identity = match step {
+            IdentityStep::Refused(events) => {
+                self.finish_refusal(events, &options, responder);
                 return;
             }
-            Resolution::Identified(identity) => Some(identity),
-            Resolution::Ordinary => None,
-        };
-        if let Some(allowed_tools) = &self.strict_mcp_only_tools {
-            let is_allowed = identity.as_ref().is_some_and(|id| {
-                id.server == crate::mcp::SERVER_NAME
-                    && allowed_tools
-                        .iter()
-                        .any(|tool| !tool.is_empty() && tool == &id.tool)
-            });
-            if is_allowed
-                && let Some(option_id) = self
-                    .flavor
-                    .permission_option_id(&options, PermissionChoice::Accept)
-            {
+            IdentityStep::Accept(option_id) => {
                 let _ = responder.respond(selected(&option_id));
                 return;
             }
-            self.refuse_permission(
-                "only sandboxed memory MCP tools are permitted",
-                &options,
-                responder,
-            );
-            return;
-        }
+            IdentityStep::Continue(identity) => identity,
+        };
+        let has_plan_bypass_option = options.iter().any(|opt| {
+            opt.get("optionId")
+                .and_then(Value::as_str)
+                .is_some_and(mode_key_is_plan)
+        });
+        let is_unknown_mode = matches!(
+            policy.runtime_mode,
+            goat2_contracts::RuntimeMode::Unknown(_)
+        );
         // v1 adapter.ts:5148-5175 with autoAcceptPolicyRequest (autoAcceptEdits.ts:148-160): policy
         // reads every path this call's updates named, not only the request's (final review
-        // finding 2). Tracked calls are the root session's.
-        let (policy_request, session_in_plan_mode) = {
-            let state = self.state.lock().expect("state");
+        // finding 2). Tracked calls are the root session's. The disposition is decided under the
+        // lock that records a denial (STEER-01): no reply or prompt settle sees the request
+        // handled before its decline is recorded.
+        let disposition = {
+            let mut state = self.state.lock().expect("state");
             let session = text_field(&params, "sessionId");
             let own = session
                 .as_deref()
@@ -433,47 +436,44 @@ impl Shared {
             });
             let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options)
                 || state.interaction_mode == Some(goat2_contracts::ProviderInteractionMode::Plan);
-            (
-                auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread),
-                plan,
-            )
-        };
-        let has_plan_bypass_option = options.iter().any(|opt| {
-            opt.get("optionId")
-                .and_then(Value::as_str)
-                .is_some_and(mode_key_is_plan)
-        });
-        let is_unknown_mode = matches!(
-            policy.runtime_mode,
-            goat2_contracts::RuntimeMode::Unknown(_)
-        );
-        let in_plan_mode = session_in_plan_mode
-            || has_plan_bypass_option
-            || matches!(
-                &policy.runtime_mode,
-                goat2_contracts::RuntimeMode::Unknown(mode) if mode_key_is_plan(mode)
-            );
-        // Always evaluate flavor/policy disposition first so explicit `Deny` rules are never
-        // bypassed. In non-plan known runtime modes, verified `goat_run` (sandboxed Code Mode
-        // outer runner — individual gated calls inside the script enforce policy on the host) and
-        // `goat_describe` (strictly read-only catalog lookup) are auto-allowed when policy does
-        // not deny them. In plan mode, only read-only `goat_describe` may be auto-allowed;
-        // `goat_run` must not bypass plan-mode restrictions.
-        let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
-        let disposition = if policy_disposition == Disposition::Deny {
-            Disposition::Deny
-        } else if let Some(id) = identity.as_ref() {
-            let allow_describe = id.is_describe() && !is_unknown_mode;
-            let allow_code_run = id.is_code_run() && !in_plan_mode && !is_unknown_mode;
-            if allow_describe || allow_code_run {
-                Disposition::Allow
-            } else if id.is_code_run() && in_plan_mode {
-                Disposition::Ask
+            let policy_request =
+                auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread);
+            let in_plan_mode = plan
+                || has_plan_bypass_option
+                || matches!(
+                    &policy.runtime_mode,
+                    goat2_contracts::RuntimeMode::Unknown(mode) if mode_key_is_plan(mode)
+                );
+            // Always evaluate flavor/policy disposition first so explicit `Deny` rules are never
+            // bypassed. In non-plan known runtime modes, verified `goat_run` (sandboxed Code Mode
+            // outer runner — individual gated calls inside the script enforce policy on the host)
+            // and `goat_describe` (strictly read-only catalog lookup) are auto-allowed when policy
+            // does not deny them. In plan mode, only read-only `goat_describe` may be
+            // auto-allowed; `goat_run` must not bypass plan-mode restrictions.
+            let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
+            let disposition = if policy_disposition == Disposition::Deny {
+                Disposition::Deny
+            } else if let Some(id) = identity.as_ref() {
+                let allow_describe = id.is_describe() && !is_unknown_mode;
+                let allow_code_run = id.is_code_run() && !in_plan_mode && !is_unknown_mode;
+                if allow_describe || allow_code_run {
+                    Disposition::Allow
+                } else if id.is_code_run() && in_plan_mode {
+                    Disposition::Ask
+                } else {
+                    policy_disposition
+                }
             } else {
                 policy_disposition
+            };
+            if disposition == Disposition::Deny
+                && let Some(turn) = state.turn.as_mut()
+            {
+                turn.record_permission_decline(Some(
+                    "policy denied the tool permission".to_owned(),
+                ));
             }
-        } else {
-            policy_disposition
+            disposition
         };
         match disposition {
             Disposition::Allow => {
@@ -502,17 +502,8 @@ impl Shared {
                 }
             }
             Disposition::Deny => {
-                if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
-                    turn.record_permission_decline(Some(
-                        "policy denied the tool permission".to_owned(),
-                    ));
-                }
-                let _ = responder.respond(
-                    self.flavor
-                        .permission_option_id(&options, PermissionChoice::Decline)
-                        .map(|id| selected(&id))
-                        .unwrap_or_else(cancelled),
-                );
+                // The decline was recorded with the decision.
+                let _ = responder.respond(self.decline_response(&options));
                 return;
             }
             Disposition::Ask => {}
@@ -556,12 +547,11 @@ impl Shared {
             let screen = identity.as_ref().is_some_and(|i| i.is_screen());
             let code_run = identity.as_ref().is_some_and(|i| i.is_code_run());
             if signal && !(screen || code_run) {
+                // Recorded under the lock that decided the refusal (STEER-01).
+                let events =
+                    record_refusal_on(turn, "a screen call without a complete tool identity");
                 drop(state);
-                self.refuse_permission(
-                    "a screen call without a complete tool identity",
-                    &options,
-                    responder,
-                );
+                self.finish_refusal(events, &options, responder);
                 return;
             }
             let mut projected_call = tool_call.clone();
@@ -696,42 +686,186 @@ impl Shared {
         }
     }
 
-    /// Refuse an approval whose tool cannot be established (P2-B): the agent gets its decline
-    /// option (cancelled when it lists none) and the turn shows why.
-    pub(super) fn refuse_permission(
+    /// The strict MCP sandbox's answer to a permission for `identity`, decided under the state
+    /// lock: accept a sandboxed memory MCP tool the agent offers allow-once for, and refuse every
+    /// other tool, recording that refusal in the same critical section (STEER-01). Outside the
+    /// sandbox the request goes on to the runtime policy.
+    fn strict_mcp_step(
         &self,
-        reason: &str,
+        state: &mut State,
+        identity: Option<approval_identity::ToolIdentity>,
+        options: &[Value],
+    ) -> IdentityStep {
+        let Some(allowed_tools) = &self.strict_mcp_only_tools else {
+            return IdentityStep::Continue(identity);
+        };
+        let is_allowed = identity.as_ref().is_some_and(|id| {
+            id.server == crate::mcp::SERVER_NAME
+                && allowed_tools
+                    .iter()
+                    .any(|tool| !tool.is_empty() && tool == &id.tool)
+        });
+        if is_allowed
+            && let Some(option_id) = self
+                .flavor
+                .permission_option_id(options, PermissionChoice::Accept)
+        {
+            return IdentityStep::Accept(option_id);
+        }
+        IdentityStep::Refused(record_refusal_locked(
+            state,
+            "only sandboxed memory MCP tools are permitted",
+        ))
+    }
+
+    /// After GOAT refused an approval whose tool it cannot establish or permit (P2-B), recorded
+    /// with the decision ([record_refusal_locked], [record_refusal_on]) and with the lock dropped:
+    /// show the notice, then give the agent its decline option (cancelled when it lists none),
+    /// which may end the turn.
+    fn finish_refusal(
+        &self,
+        events: Vec<EngineEvent>,
         options: &[Value],
         responder: ValueResponder,
     ) {
-        // Shown and recorded before the agent hears the refusal, which may end the turn.
-        self.identity_notice(reason);
-        if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
-            turn.record_permission_decline(Some(reason.to_owned()));
-        }
-        let response = self
-            .flavor
-            .permission_option_id(options, PermissionChoice::Decline)
-            .map(|id| selected(&id))
-            .unwrap_or_else(cancelled);
-        let _ = responder.respond(response);
-    }
-
-    pub(super) fn identity_notice(&self, reason: &str) {
-        let mut out = Vec::new();
-        if let Some(turn) = self.state.lock().expect("state").turn.as_mut() {
-            turn.projector.notice(
-                format!(
-                    "GOAT refused a tool approval because it could not confirm which tool it was for: {reason}."
-                ),
-                true,
-                &mut out,
-            );
-        }
-        for event in out {
+        for event in events {
             emit(self, event);
         }
+        let _ = responder.respond(self.decline_response(options));
     }
+
+    /// The agent's answer to a refused or declined permission: its decline option, else
+    /// `cancelled`.
+    pub(super) fn decline_response(&self, options: &[Value]) -> Value {
+        self.flavor
+            .permission_option_id(options, PermissionChoice::Decline)
+            .map(|id| selected(&id))
+            .unwrap_or_else(cancelled)
+    }
+
+    /// What the person's answer to an open permission does, decided and applied to the turn in
+    /// `state`, the same critical section that took the request out of `pending`: a decline,
+    /// cancel or refusal taints the turn's steers there (STEER-01), so no root update or prompt
+    /// settle can see the request gone before the decline is recorded. An accept clears the
+    /// turn's decline. A refusal (the tool changed after it was shown, or no allow-once option
+    /// for a tool that cannot be allowed for the session) also shows its notice.
+    pub(super) fn resolve_permission_answer(
+        &self,
+        state: &mut State,
+        outcome: &RequestOutcome,
+        options: &[Value],
+        identity: Option<&PermissionIdentity>,
+        suppress_session: bool,
+        out: &mut Vec<EngineEvent>,
+    ) -> PermissionAnswer {
+        let choice = match outcome {
+            RequestOutcome::Accept => Some(PermissionChoice::Accept),
+            RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
+                if suppress_session {
+                    Some(PermissionChoice::Accept)
+                } else {
+                    Some(PermissionChoice::AcceptForSession)
+                }
+            }
+            RequestOutcome::Decline => Some(PermissionChoice::Decline),
+            _ => None,
+        };
+        // P2-B: updates that arrived while the approval waited may name another tool; the
+        // person approved the tool shown, so an accept then becomes a refusal.
+        // A record that existed when the approval was raised and is gone now cannot be
+        // checked, so it counts as changed (review P3).
+        let changed = identity.is_some_and(|shown| {
+            match state
+                .call_records
+                .view(&shown.session, &shown.identity.call_id)
+            {
+                Some(record) => record.contradicts(&shown.identity),
+                None => shown.recorded,
+            }
+        });
+        let option = choice.and_then(|c| self.flavor.permission_option_id(options, c));
+        let refusal = if changed
+            && matches!(
+                choice,
+                Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
+            ) {
+            Some("the tool call changed after the approval was shown")
+        } else if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none() {
+            Some(
+                "this tool cannot be allowed for the session and the agent offered no allow-once option",
+            )
+        } else {
+            None
+        };
+        if let Some(turn) = state.turn.as_mut() {
+            if let Some(reason) = refusal {
+                out.extend(record_refusal_on(turn, reason));
+            } else if matches!(outcome, RequestOutcome::Decline | RequestOutcome::Cancel) {
+                turn.record_permission_decline(None);
+            } else if matches!(
+                outcome,
+                RequestOutcome::Accept
+                    | RequestOutcome::AcceptForSession
+                    | RequestOutcome::AcceptAlways
+            ) {
+                turn.permission_decline = None;
+            }
+        }
+        PermissionAnswer {
+            choice,
+            option,
+            refusal,
+        }
+    }
+}
+
+/// [Shared::resolve_permission_answer]: the choice the person made, the agent's option for it,
+/// and the reason GOAT refused it instead (the agent then gets a decline).
+#[derive(Default)]
+pub(super) struct PermissionAnswer {
+    pub(super) choice: Option<PermissionChoice>,
+    pub(super) option: Option<String>,
+    pub(super) refusal: Option<&'static str>,
+}
+
+/// [Shared::on_permission]'s first decision, made under the state lock with the tool's identity.
+enum IdentityStep {
+    /// GOAT refused the approval; the refusal is recorded and these events show it.
+    Refused(Vec<EngineEvent>),
+    /// The strict MCP sandbox permits the tool: answer with this option.
+    Accept(String),
+    /// Ask the runtime policy, with the tool's identity when one is established.
+    Continue(Option<approval_identity::ToolIdentity>),
+}
+
+/// Records GOAT's refusal of a permission on the turn in `state`, inside the critical section
+/// that decided it: the notice, and the decline that taints the turn's steers (STEER-01), so no
+/// reply or prompt settle can see the request handled before the refusal is recorded. Returns
+/// the events to emit once the lock drops.
+fn record_refusal_locked(state: &mut State, reason: &str) -> Vec<EngineEvent> {
+    state
+        .turn
+        .as_mut()
+        .map(|turn| record_refusal_on(turn, reason))
+        .unwrap_or_default()
+}
+
+/// [record_refusal_locked] for a turn already borrowed from the locked state.
+fn record_refusal_on(turn: &mut ActiveTurn, reason: &str) -> Vec<EngineEvent> {
+    let mut out = Vec::new();
+    push_identity_notice(turn, reason, &mut out);
+    turn.record_permission_decline(Some(reason.to_owned()));
+    out
+}
+
+fn push_identity_notice(turn: &mut ActiveTurn, reason: &str, out: &mut Vec<EngineEvent>) {
+    turn.projector.notice(
+        format!(
+            "GOAT refused a tool approval because it could not confirm which tool it was for: {reason}."
+        ),
+        true,
+        out,
+    );
 }
 
 /// Reply sent to agent-to-client interactive requests during tool-free `text_generation` turns.

@@ -59,6 +59,7 @@ export type GoatMcpToolSummaryAction =
   | "worktree-diff-file"
   | "environment-read"
   | "environment-update"
+  | "code-run"
   | "host-status"
   | "provider-diagnose"
   | "ssh-host-list"
@@ -514,6 +515,9 @@ export function summarizeGoatToolCalls(
       break;
     case "environment-update":
       label = phrase("Updated", "update", `environment preferences ${times}`);
+      break;
+    case "code-run":
+      label = phrase("Ran", "run", `code mode ${times}`);
       break;
     case "host-status":
       label = phrase("Read", "read", `host status ${times}`);

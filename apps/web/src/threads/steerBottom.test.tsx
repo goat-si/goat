@@ -177,7 +177,7 @@ const completed = (transport: TestTransport, item: ReturnType<typeof turnItem>, 
   emitLine(transport, { type: "item.completed", runId: "r-1", item } as ThreadEvent, at);
 
 /** Markers in the rows' text, in the order the rows show (rows without a marker are left out). */
-const MARKERS = ["Start the work", "Early thought", "Answer before", "STEER", "Late thought", "Answer after", "earlyprobe", "lateprobe"] as const;
+const MARKERS = ["Start the work", "Early thought", "Answer before", "Report before", "STEER", "Late thought", "Answer after", "earlyprobe", "lateprobe"] as const;
 function order(el: HTMLElement): string[] {
   const rows = [...el.querySelectorAll<HTMLElement>("[data-timeline-row-kind]")];
   const out: string[] = [];
@@ -384,6 +384,25 @@ describe("a steer lands at the bottom and the work after it shows below it (owne
     expect(visibleTexts.some((t) => t.includes("Deploy complete."))).toBe(true);
     expect(visibleTexts.some((t) => t.includes("Checking deploy status..."))).toBe(false);
     expect(el.querySelectorAll('[data-timeline-row-kind="turn-fold"]').length).toBe(1);
+  });
+
+  it("keeps an unphased substantive reply from before the steer visible once the run folds", () => {
+    const { transport, client, el } = setup();
+    startRunningThread(transport);
+    completed(transport, turnItem("rs-1", "reasoning", { text: "Early thought", streaming: false }));
+    const report = "Report before the steer:\n- the cache is stale\n- the lock is never released";
+    completed(transport, turnItem("m-1", "assistant_message", { messageId: "m-1", text: report, streaming: false }));
+    completed(transport, turnItem("c-1", "command_execution", { input: "ls", exitCode: 0, output: "ok" }));
+    let crid = "";
+    act(() => { crid = client.sendMessage({ threadId: THREAD }, "STEER: check the lock too", "steer").clientRequestId; });
+    emitLine(transport, { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: check the lock too", clientRequestId: crid } as ThreadEvent);
+    emitLine(transport, { type: "input.steering", inputId: "i-s", runId: "r-1" } as ThreadEvent);
+    emitLine(transport, { type: "input.delivered", inputId: "i-s", runId: "r-1", as: "steer", outcome: "accepted" } as ThreadEvent);
+    completed(transport, turnItem("rs-2", "reasoning", { text: "Late thought", streaming: false }));
+    completed(transport, turnItem("m-2", "assistant_message", { messageId: "m-2", text: "Answer after the steer", streaming: false, phase: "final_answer" }));
+    emitLine(transport, { type: "run.finished", runId: "r-1", outcome: "completed" } as ThreadEvent);
+    // The thoughts fold; the report stays above the steer it was written before.
+    expect(order(el)).toEqual(["Start the work", "Report before", "STEER", "Answer after"]);
   });
 });
 

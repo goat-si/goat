@@ -143,5 +143,53 @@ pub(super) fn active_turn(protocol_version: u64, prompt: &str) -> ActiveTurn {
         prompt_rpc_ids: HashMap::new(),
         steered_inputs: Vec::new(),
         permission_decline: None,
+        steps: SteerSteps::default(),
     }
+}
+
+/// A real responder for one incoming `method` request, for tests that need an open [Pending]
+/// entry: a client connection over in-memory lines receives the request and hands its responder
+/// over. The line the responder answers with comes back on the returned receiver.
+pub(super) async fn test_responder(
+    method: &str,
+    params: Value,
+) -> (
+    ValueResponder,
+    futures::channel::mpsc::UnboundedReceiver<String>,
+) {
+    use futures::SinkExt;
+    let (incoming_tx, incoming_rx) = futures::channel::mpsc::unbounded::<std::io::Result<String>>();
+    let (outgoing_tx, outgoing_rx) = futures::channel::mpsc::unbounded::<String>();
+    let transport = Lines::new(outgoing_tx.sink_map_err(std::io::Error::other), incoming_rx);
+    let (responder_tx, responder_rx) = oneshot::channel::<ValueResponder>();
+    let responder_tx = Arc::new(Mutex::new(Some(responder_tx)));
+    let builder = agent_client_protocol::Builder::new(Client)
+        .name("goat-test")
+        .on_receive_request(
+            async move |_message: UntypedMessage, responder: ValueResponder, _cx| {
+                if let Some(tx) = responder_tx.lock().expect("responder").take() {
+                    let _ = tx.send(responder);
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        );
+    tokio::spawn(async move {
+        let _ = builder
+            .connect_with(transport, async move |_cx: Conn| {
+                std::future::pending::<()>().await;
+                Ok(())
+            })
+            .await;
+    });
+    incoming_tx
+        .unbounded_send(Ok(
+            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string(),
+        ))
+        .expect("request line");
+    let responder = tokio::time::timeout(Duration::from_secs(10), responder_rx)
+        .await
+        .expect("the request reaches its handler")
+        .expect("responder");
+    (responder, outgoing_rx)
 }

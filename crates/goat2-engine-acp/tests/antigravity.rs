@@ -4340,3 +4340,163 @@ async fn an_idle_native_subagent_completes_while_its_parent_turn_keeps_working()
         .collect();
     assert_eq!(busy, vec![TurnItemStatus::Interrupted], "{events:?}");
 }
+
+/// STEER-01 with step boundaries: after the step the steer was written in ends (`usage_update`),
+/// a permission request and a tool call while that request waits never settle the steer as read;
+/// declining the permission with no reply cancels it.
+#[tokio::test]
+async fn a_pending_permission_after_a_step_end_never_completes_a_steer_its_decline_cancels() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = dir.path().join("permission-seen");
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working on it."}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let steer_script = dir.path().join("steer-script.jsonl");
+    std::fs::write(
+        &steer_script,
+        [
+            json!({"update": {"sessionUpdate": "usage_update", "used": 1200, "size": 1_000_000}}),
+            json!({"requestAsync": "session/request_permission", "silent": true, "params": {
+                "sessionId": "$SESSION",
+                "toolCall": {"toolCallId": "perm-after-steer", "title": "Run shell", "kind": "execute"},
+                "options": [
+                    {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Reject", "kind": "reject_once"}
+                ]
+            }}),
+            json!({"waitFor": seen.to_str().unwrap()}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "while-pending", "title": "Read file", "kind": "read", "status": "in_progress", "rawInput": {"path": "src/lib.rs"}}}),
+            json!({"join": true}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n"),
+    )
+    .unwrap();
+    let mut run = start(
+        &[
+            ("GOAT_ACP_AGENT_VERSION", "1.5.25"),
+            ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ("GOAT_ACP_STEER_SCRIPT", steer_script.to_str().unwrap()),
+        ],
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("start"),
+            &TurnSettings::new(low(), RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    let TurnStartResult::Accepted { turn_id } = started else {
+        panic!("expected Accepted, got {started:?}");
+    };
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            let working = matches!(&event, EngineEvent::TextDelta { text, .. } if text.contains("Working on it."));
+            events.push(event);
+            if working {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the first step writes text");
+    // The steer is written mid-step.
+    let steered = run
+        .handle
+        .session
+        .steer(&turn_id, input("also check the lock"))
+        .await;
+    assert_eq!(steered, goat2_engine_api::SteerResult::Accepted);
+    let request_key = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            let key = match &event {
+                EngineEvent::RequestOpened { key, .. } => Some(key.clone()),
+                _ => None,
+            };
+            events.push(event);
+            if let Some(key) = key {
+                break key;
+            }
+        }
+    })
+    .await
+    .expect("the permission request opens");
+    std::fs::write(&seen, "").unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            let tool = matches!(&event, EngineEvent::ItemStarted { item, .. } if item.id.as_str().ends_with(":tool:while-pending"));
+            events.push(event);
+            if tool {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("a tool call arrives while the permission waits");
+    let steer_updates = |events: &[EngineEvent]| -> Vec<goat2_engine_api::SteerStatus> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::SteerUpdated { status, .. } => Some(status.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(
+        steer_updates(&events).is_empty(),
+        "no steer settles while its permission waits: {events:?}"
+    );
+    run.handle
+        .session
+        .answer_request(
+            &request_key,
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("decline the permission");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                break outcome.clone();
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .expect("the turn ends");
+    let updates = steer_updates(&events);
+    assert!(
+        !updates
+            .iter()
+            .any(|status| matches!(status, goat2_engine_api::SteerStatus::Completed)),
+        "a declined, unanswered steer is never Completed: {updates:?} ({outcome:?})"
+    );
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [goat2_engine_api::SteerStatus::Cancelled { .. }]
+        ),
+        "the decline cancels the steer: {updates:?} ({outcome:?})"
+    );
+    run.handle.session.shutdown().await;
+}

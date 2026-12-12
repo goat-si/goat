@@ -92,6 +92,69 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("tool-call visibility", () => {
+
+  it("keeps an unphased substantive reply of a folded run, and in zen, while thin narration folds", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const say = (name: string, second: number, text: string, phase?: "final_answer" | "commentary") => ({
+      ...assistantMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      text,
+      ...(phase === undefined ? {} : { phase }),
+    });
+    const ran = (name: string, second: number) => ({ ...command(at(second)), id: TurnItemId.make(name) });
+    const user = userMessage(at(1));
+    const steer = {
+      ...userMessage(at(4)),
+      id: TurnItemId.make("steer"),
+      messageId: MessageId.make("steer"),
+      text: "steer",
+      inputIntent: "steer" as const,
+    };
+    const report = say("report", 2, "Findings so far:\n- the cache is stale\n- the lock is held");
+    const feed = buildThreadFeed(
+      [
+        user,
+        report,
+        ran("ls", 3),
+        steer,
+        say("narration", 5, "Checking files."),
+        ran("cat", 6),
+        say("final", 7, "## Result\nThe lock is released on every path.", "final_answer"),
+      ].map((item, index) => projected(item, index)),
+    );
+    const shown = (display?: { toolCallVisibility: "zen"; revealedMessageId: null }) =>
+      deriveThreadFeedPresentation(feed, null, new Set(), new Set(), null, false, undefined, display).flatMap((row) =>
+        row.type === "message" ? [String(row.message.id)] : [],
+      );
+    expect(shown()).toEqual(["message-user", "report", "steer", "final"]);
+    expect(shown({ toolCallVisibility: "zen", revealedMessageId: null })).toEqual(["message-user", "report", "steer", "final"]);
+  });
+
+  it("keeps a substantive unphased report above a short final tail, as the web does, and folds commentary", () => {
+    const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
+    const say = (name: string, second: number, text: string, phase?: "final_answer" | "commentary") => ({
+      ...assistantMessage(at(second)),
+      id: TurnItemId.make(name),
+      messageId: MessageId.make(name),
+      text,
+      ...(phase === undefined ? {} : { phase }),
+    });
+    const feed = buildThreadFeed(
+      [
+        userMessage(at(1)),
+        { ...command(at(2)), id: TurnItemId.make("deploy") },
+        say("commentary", 3, "Checking deploy status...", "commentary"),
+        say("main", 4, "## Deploy report\n- web: healthy\n- api: healthy"),
+        say("tail", 5, "Deploy complete.", "final_answer"),
+      ].map((item, index) => projected(item, index)),
+    );
+    const rows = deriveThreadFeedPresentation(feed, null, new Set()).map((row) =>
+      row.type === "message" ? String(row.message.id) : row.type,
+    );
+    expect(rows).toEqual(["message-user", "run-fold", "main", "tail"]);
+  });
+
   it("hides tool calls or everything but the final answer", () => {
     const at = (second: number) => `2026-06-20T00:00:${String(second).padStart(2, "0")}.000Z`;
     const say = (name: string, second: number, user = false, steer = false) => ({

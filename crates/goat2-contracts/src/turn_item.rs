@@ -18,10 +18,12 @@ use crate::ids::{
 };
 use crate::vcs::{CheckpointFileSummary, CheckpointFileTotals};
 
+mod assistant_reply;
 mod body;
 mod routing;
 mod sanitize;
 mod types;
+pub use assistant_reply::*;
 pub use body::*;
 pub use routing::*;
 pub use sanitize::*;
