@@ -168,10 +168,6 @@ const RULE_SETTINGS_PATHS: &str = "`environment.settings_read`/`environment.sett
 /// every prompt.
 const RULE_VISUALS: &str = "- Visuals: lightest first: table -> `mermaid` -> `chart-json` -> fenced `live-html` fragment (or `html.render` for local workspace images); one pass, never external visualizer skills, HTML files or URLs. First read `goat_describe {path:\"html.render\"}` (`chart-json` shape, tokens, kit, CSP).";
 
-/// Appended to [RULE_VISUALS] when `html.preview` is listed (explicitly opt-in only).
-const RULE_VISUALS_PREVIEW: &str =
-    " NEVER call `html.preview` by default (opt-in verify/debug only).";
-
 /// Most bytes of the resident `<artifacts>` section (PRD P1-B: under 900 B); the full guide is the
 /// lazy `artifacts/SKILL.md`.
 pub const ARTIFACTS_SECTION_MAX_BYTES: usize = 900;
@@ -381,9 +377,6 @@ pub fn orchestration_for_session(
 
     if listed("html.render") {
         push_rule(&mut out, RULE_VISUALS);
-        if listed("html.preview") {
-            out.push_str(RULE_VISUALS_PREVIEW);
-        }
     }
 
     out

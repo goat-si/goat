@@ -348,7 +348,7 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
     assert!(all.contains("`decision.request`"));
     assert!(all.contains("`docs.search`"));
     assert!(all.contains("`environment.settings_read`"));
-    assert!(all.contains("`html.preview`"));
+    assert!(!all.contains("`html.preview`"));
 
     let none = orchestration(|_| false);
     assert!(none.contains("Discover via `goat_describe`"));
@@ -394,7 +394,6 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
         "request.ask",
         "environment.settings_read",
         "environment.settings_update",
-        "html.preview",
         "html.render",
         "decision.request",
         "docs.search",
@@ -409,6 +408,10 @@ fn a_rule_appears_only_when_the_surface_lists_its_paths() {
     assert!(
         !real.contains("memory.recall"),
         "real surface must not include unlisted `memory.recall`: {real}"
+    );
+    assert!(
+        !real.contains("html.preview"),
+        "html.preview is documented by the html.render guide, not the resident prompt: {real}"
     );
 }
 
@@ -576,13 +579,20 @@ fn optional_v1_rule_gating_toggles_cleanly() {
     });
     assert!(about_docs.contains("`docs.search`->`docs.read`"));
 
-    // Visuals: single-pass zero-preview default; `html.preview` only mentioned as explicitly opt-in when listed.
+    // Visuals: single-pass zero-preview default; the resident rule never names `html.preview`.
     let visuals_render = orchestration(|p| p == "html.render");
     assert!(visuals_render.contains("- Visuals:"));
     assert!(visuals_render.contains("fenced `live-html`"));
     assert!(!visuals_render.contains("html.preview"));
     let visuals_preview = orchestration(|p| matches!(p, "html.preview" | "html.render"));
-    assert!(visuals_preview.contains("NEVER call `html.preview` by default"));
+    // html.preview's opt-in rule lives in the html.render guide and description (served on
+    // demand), so a listed html.preview adds nothing to the resident prompt.
+    assert_eq!(
+        visuals_preview,
+        orchestration(|p| p == "html.render"),
+        "a listed html.preview must not change the resident visuals rule"
+    );
+    assert!(!visuals_preview.contains("html.preview"));
     assert!(
         !visuals_preview.contains("check an HTML page (or path) with `html.preview`, then publish"),
         "legacy mandatory preview rule must be removed"
@@ -592,28 +602,22 @@ fn optional_v1_rule_gating_toggles_cleanly() {
 #[test]
 fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
     // R1-L2: one resident rule; the 2.3 KB spec moved to html.render's guide (goat_describe).
-    let with_preview = format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}");
-    for (rule, preview) in [(with_preview.as_str(), true), (RULE_VISUALS, false)] {
-        assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
-        for needle in [
-            "table -> `mermaid` -> `chart-json`",
-            "(`chart-json` shape, tokens, kit, CSP)",
-            "fenced `live-html` fragment",
-            "`html.render` for local workspace images",
-            "one pass, never external visualizer skills, HTML files or URLs",
-            "goat_describe {path:\"html.render\"}",
-        ] {
-            assert!(
-                rule.contains(needle),
-                "visuals rule lost `{needle}`: {rule}"
-            );
-        }
-        assert_eq!(
-            rule.contains("NEVER call `html.preview` by default"),
-            preview
+    let rule = RULE_VISUALS;
+    assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
+    for needle in [
+        "table -> `mermaid` -> `chart-json`",
+        "(`chart-json` shape, tokens, kit, CSP)",
+        "fenced `live-html` fragment",
+        "`html.render` for local workspace images",
+        "one pass, never external visualizer skills, HTML files or URLs",
+        "goat_describe {path:\"html.render\"}",
+    ] {
+        assert!(
+            rule.contains(needle),
+            "visuals rule lost `{needle}`: {rule}"
         );
-        assert_eq!(rule.contains("html.preview"), preview);
     }
+    assert!(!rule.contains("html.preview"));
     let guide = goat2_host_mcp_catalog::entry("html.render").expect("html.render")["guide"]
         .as_str()
         .expect("html.render guide")
@@ -657,7 +661,8 @@ fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
         crate::mcp::listed,
     );
     assert!(!composed.contains("## Inline Live Visuals"));
-    assert!(composed.contains(&format!("{RULE_VISUALS}{RULE_VISUALS_PREVIEW}")));
+    assert!(composed.contains(RULE_VISUALS));
+    assert!(!composed.contains("NEVER call `html.preview` by default"));
     assert!(!orchestration(|_| false).contains("- Visuals:"));
 }
 
@@ -739,7 +744,8 @@ fn compose_session_instructions_gates_capabilities_accurately() {
     assert!(minimal.contains("pull_request.activity"));
     // Never claims unlisted tools, session-disabled cell tools or unimplemented worktree isolation options.
     assert!(!minimal.contains("memory.recall"));
-    assert!(minimal.contains("html.preview"));
+    // html.preview is opt-in and documented by the html.render guide, never in the resident prompt.
+    assert!(!minimal.contains("html.preview"));
     assert!(!minimal.contains("`screen.run`"));
     assert!(!minimal.contains("`code.run`"));
     // MCP-3b serves decision.request, so its lane rule is listed.
@@ -1341,9 +1347,9 @@ fn tier1_prompt_budget_ratchets_and_bot_fingerprint_stability() {
             text.len()
         );
         assert!(
-            text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len()) <= 2_000,
+            text.len() - RULE_VISUALS.len() <= 2_000,
             "orchestration_with_options({label}) without its Visuals rule exceeded 2,000 B: {} bytes",
-            text.len() - (RULE_VISUALS.len() + RULE_VISUALS_PREVIEW.len())
+            text.len() - RULE_VISUALS.len()
         );
     }
     // Pin Bot SESSION_RULES SHA-256 fingerprint: a change rotates every live bot session once

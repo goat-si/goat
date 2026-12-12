@@ -1,0 +1,300 @@
+//! Spawning the actor task and partitioning its messages.
+
+use super::*;
+
+/// Partition index for [`Actor::handle`] so each `Msg` variant is handled inside a compact,
+/// `#[inline(never)]` boxed future rather than one monolithic `async fn` match. Exhaustive
+/// (no wildcard) so any new `Msg` variant must be placed in a partition at compile time.
+pub(super) fn msg_part(msg: &Msg) -> u8 {
+    match msg {
+        Msg::Fenced(..)
+        | Msg::Ceiling(..)
+        | Msg::Delete(..)
+        | Msg::Forget
+        | Msg::AcquireForkHead { .. }
+        | Msg::ReleaseForkHead { .. }
+        | Msg::Interrupt { .. }
+        | Msg::StopStalled { .. }
+        | Msg::InterruptWithCeiling { .. }
+        | Msg::Stop { .. }
+        | Msg::StopCascade { .. }
+        | Msg::CancelTask { .. }
+        | Msg::StopIdleForWorkspace(..)
+        | Msg::StopForProviderLogout(..)
+        | Msg::StopForProviderAuthChange { .. }
+        | Msg::StopForCapabilityChange(..)
+        | Msg::RestartIfStale(..)
+        | Msg::MemoryLimit { .. }
+        | Msg::WithdrawMemory
+        | Msg::ForceWithdrawMemory { .. }
+        | Msg::ClearSession { .. }
+        | Msg::MemoryWithdrawalFailed { .. } => 0,
+        Msg::Input(..)
+        | Msg::TracedInput(..)
+        | Msg::InputWithCeiling(..)
+        | Msg::ApprovedInput(..)
+        | Msg::Wake(..)
+        | Msg::CancelWatchWakes(..)
+        | Msg::TuiReleased
+        | Msg::OpenTui(..)
+        | Msg::ResumeQueue(..)
+        | Msg::StartQueued(..)
+        | Msg::Queue(..)
+        | Msg::Promote(..)
+        | Msg::ChildResult { .. } => 1,
+        Msg::SwitchProvider { .. }
+        | Msg::ReconcileBotProvider { .. }
+        | Msg::ChangeThread(..)
+        | Msg::GoalControl { .. }
+        | Msg::Resolve(..)
+        | Msg::ResolveEscalation(..)
+        | Msg::ResolveWithCeiling(..)
+        | Msg::Organize(..)
+        | Msg::OrganizeWithCeiling(..)
+        | Msg::ArmSettleAfter { .. }
+        | Msg::Settled => 2,
+        Msg::Permit(..)
+        | Msg::DiskPermit { .. }
+        | Msg::DiskStartSlot { .. }
+        | Msg::OverflowDuringStart { .. }
+        | Msg::PlanPermit { .. } => 3,
+        Msg::Started { .. }
+        | Msg::Engine { .. }
+        | Msg::Tick
+        | Msg::WorkspaceRecreated(..)
+        | Msg::Prepared(..)
+        | Msg::PreparationCreated(..)
+        | Msg::RetryPreparation(..)
+        | Msg::ApproveWorktreeScript(..)
+        | Msg::ProviderWaitCheck
+        | Msg::AutoResumeUsageLimited { .. }
+        | Msg::IdleCheck(..) => 4,
+        #[cfg(test)]
+        Msg::InspectPreparation(..) => 4,
+    }
+}
+
+pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
+    host.runtime_update(&card.id, |rt| {
+        rt.kind = Some(card.kind.clone());
+        rt.parent = parent.clone();
+    });
+    let tracker = host.clone();
+    // Only keep a persisted Stop hold when the thread actually has queued inputs waiting across
+    // the restart; a Stop pressed on an empty queue leaves no held queue behind.
+    let held = if host.is_queue_held(&card.id) {
+        let has_queued = host
+            .inner
+            .store
+            .fold(&card.id)
+            .is_some_and(|f| !pending_in(&f).is_empty());
+        if !has_queued {
+            host.set_queue_held(&card.id, false);
+        }
+        has_queued
+    } else {
+        false
+    };
+    let deferred_bot_switch = crate::bot::registry::persisted_pending_deferred_switch(&host, &card);
+    // An actor evicted while idle (P4-D) left its process generation in the runtime row: the
+    // next session's generation continues from it.
+    let pgen = host
+        .runtime_of(&card.id)
+        .map_or(0, |rt| rt.process_generation);
+    let mut actor = Actor {
+        host,
+        id: card.id.clone(),
+        parent,
+        preparing: false,
+        preparation_gen: 0,
+        preparation_cancel: None,
+        phase: Phase::Idle,
+        session: None,
+        permit_wait: None,
+        plan_probe_wait: None,
+        permit_generation: 0,
+        pgen,
+        held,
+        auth_held: false,
+        fork_holds: std::collections::HashSet::new(),
+        stopped_wait_children: std::collections::HashMap::new(),
+        workspace_hold: None,
+        portable_delivered: false,
+        start_only: None,
+        start_reply: None,
+        pending_goal_control: None,
+        starts_admitted: false,
+        start_admitted: false,
+        pending_starts: 0,
+        tui_check_needed: true,
+        tui_wait_armed: false,
+        abandoned_checkpoint: None,
+        not_before: None,
+        disk_retry_until: None,
+        disk_retry_wait: None,
+        workspace_restoring: false,
+        restore_failure: None,
+        idle_gen: 0,
+        idle_since: Instant::now(),
+        wait_timer_at: None,
+        usage_limit_snooze: None,
+        usage_limit_snooze_attempted_until: None,
+        usage_limit_recheck_streak: 0,
+        auth_reprobed_at: None,
+        session_signins: Vec::new(),
+        preserved_signins: Vec::new(),
+        signin_keys: Vec::new(),
+        undeclined_signin_keys: Vec::new(),
+        settled_signin_keys: std::collections::HashSet::new(),
+        memory_reset_pending: false,
+        fenced: std::sync::atomic::AtomicBool::new(false),
+        turn_runs: std::collections::VecDeque::new(),
+        cut_items: std::collections::HashMap::new(),
+        live_subagents: std::collections::HashMap::new(),
+        session_requests: Vec::new(),
+        settled_session_keys: std::collections::HashSet::new(),
+        settle_after: None,
+        last_run_end: None,
+        deleted: false,
+        forgotten: false,
+        continuations: Vec::new(),
+        progress_wake_inputs: std::collections::HashSet::new(),
+        carried_cua_answers: Vec::new(),
+        watch_updates_held: false,
+        steering_watch_wake: false,
+        tx: tx.clone(),
+        brief_due: None,
+        deferred_bot_switch,
+        deferred_switch_refusal: None,
+    };
+    let task = tokio::spawn(async move {
+        actor.settle_interrupted_preparation();
+        actor.close_stale_session_signins();
+        actor.close_stale_session_work().await;
+        if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
+            actor.apply_deferred_bot_switch().await;
+        }
+        // P4-D: an actor that never starts an engine still leaves after its retention.
+        if let Some(after) = actor.host.inner.opts.actor_idle_retention {
+            actor.arm_idle_in(after);
+        }
+        while let Some(msg) = rx.recv().await {
+            let started = Instant::now();
+            // The Pool's main bot (GOAT2_POOL=1): a message taken after its brain deadline is
+            // dropped unanswered (the asker refuses it as fenced); else it runs inside the
+            // deadline, whose effects check it right before they commit. Unwrapped here so the
+            // large handle future is never nested.
+            let (deadline, msg) = match msg {
+                Msg::Fenced(deadline, inner) => (Some(deadline), *inner),
+                msg => (None, msg),
+            };
+            if deadline.is_some_and(|d| d.passed()) {
+                continue;
+            }
+            // Another machine's write (owner directive 2026-12-09): refused here, in the same step
+            // as its effect, when this thread's live runtime mode is above the caller's.
+            let msg = match msg {
+                Msg::Ceiling(ceiling, inner) => match actor.ceiling_refusal(&ceiling) {
+                    Some(refusal) => {
+                        refuse(*inner, &|| refusal.clone());
+                        continue;
+                    }
+                    None => *inner,
+                },
+                msg => msg,
+            };
+            let label = format!("{msg:?}");
+            // P4-D: an idle timer of the current generation with no engine may end this actor.
+            let idle_check = matches!(&msg, Msg::IdleCheck(g) if *g == actor.idle_gen)
+                && actor.session.is_none();
+            let trace = match &msg {
+                Msg::TracedInput(_, _, trace) => Some(trace.clone()),
+                _ => None,
+            };
+            if let Some(trace) = &trace {
+                trace.mark("mailbox_dequeue");
+            }
+            // `Actor::handle` is a `#[inline(never)]` dispatcher returning a boxed per-partition
+            // future, so neither this loop task nor `tokio::spawn`'s caller stack ever holds the
+            // combined debug state machine of every `Msg` arm.
+            let handled = actor.handle(msg);
+            let brain = &goat2_host_ports::brain_deadline::CALL_BRAIN_DEADLINE;
+            match (trace, deadline) {
+                (Some(trace), Some(d)) => {
+                    brain
+                        .scope(d, crate::send_trace::ACTIVE.scope(trace, handled))
+                        .await
+                }
+                (Some(trace), None) => crate::send_trace::ACTIVE.scope(trace, handled).await,
+                (None, Some(d)) => brain.scope(d, handled).await,
+                (None, None) => handled.await,
+            }
+            // A start that did not become a run (an engine start error, an unstarted run) lets its
+            // workspace hold go here, whatever path set the phase back (lane E P3).
+            if matches!(actor.phase, Phase::Idle | Phase::WaitingPermit) {
+                actor.workspace_hold = None;
+            }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.plan_probe_wait.take()
+            {
+                wait.abort();
+            }
+            if !matches!(actor.phase, Phase::WaitingPermit)
+                && let Some(wait) = actor.permit_wait.take()
+            {
+                wait.abort();
+            }
+            if (actor.deleted || actor.is_fenced() || (actor.held && actor.start_only.is_none()))
+                && let Some(wait) = actor.disk_retry_wait.take()
+            {
+                wait.abort();
+                actor.disk_retry_until = None;
+            }
+            // A deleted thread's actor stays (refusing everything) until the host has deleted the
+            // store thread and forgotten it, so no command can find a closed mailbox while the card
+            // still exists and spawn a replacement; then it ends once no engine start is still to
+            // be answered.
+            if actor.deleted {
+                if actor.forgotten && actor.pending_starts == 0 {
+                    break;
+                }
+                continue;
+            }
+            actor.withdraw_stale_starts();
+            // Watch updates held during a turn go now, together, once nothing runs.
+            if actor.watch_updates_held && matches!(actor.phase, Phase::Idle) {
+                actor.watch_updates_held = false;
+                crate::core::pr_watch::flush_soon(&actor.host, &actor.id);
+            }
+            if actor.deferred_bot_switch.is_some()
+                && matches!(actor.phase, Phase::Idle)
+                && actor.apply_deferred_bot_switch().await
+            {
+                actor.maybe_start();
+            }
+            if actor.is_fenced() {
+                actor.settle_fenced().await;
+                if let Some(wait) = actor.permit_wait.take() {
+                    wait.abort();
+                }
+            }
+            actor.answer_queued_start();
+            actor.sync_runtime();
+            let took = started.elapsed();
+            if took >= crate::stall::STALL_THRESHOLD {
+                actor.host.inner.stall.record(
+                    "actor",
+                    took.as_millis() as u64,
+                    serde_json::json!({ "thread": actor.id, "msg": label }),
+                );
+            }
+            if idle_check && actor.evict(&mut rx) {
+                break;
+            }
+        }
+    });
+    tracker.track(&task);
+    tx
+}

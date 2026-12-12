@@ -1,0 +1,959 @@
+//! The [WsHost] implementation the WebSocket router and MCP host call.
+
+use super::*;
+
+impl Host {
+    pub(super) fn project_card_mode(&self, card: ThreadCard) -> ThreadCard {
+        let mut card = self.with_fence(card);
+        if card.machine.is_none() {
+            card.interaction_mode = Some(if self.supplied_card_in_plan_mode(&card) {
+                goat2_contracts::ProviderInteractionMode::Plan
+            } else {
+                goat2_contracts::ProviderInteractionMode::Default
+            });
+        }
+        card
+    }
+}
+
+#[async_trait]
+impl WsHost for Host {
+    fn relay_telemetry(&self) -> Option<goat2_fleet::RelayTrafficCounters> {
+        self.inner
+            .mesh
+            .with_pen_links(|links| links.map(|links| links.aggregate_relay_counters()))
+    }
+    fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+    fn asset_service(&self) -> Option<Arc<crate::assets::AssetService>> {
+        Some(self.inner.files.assets().clone())
+    }
+    async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
+        let card = self.inner.store.card(id)?;
+        let ws = crate::worktree::wiring::resolve_thread_cwd(&card)
+            .await
+            .ok();
+        Some(crate::api::MediaCallerContext {
+            workspace_root: ws.map(std::path::PathBuf::from),
+            is_plan_mode: self.supplied_card_in_plan_mode(&card),
+            runtime_mode: card.engine.runtime_mode,
+        })
+    }
+    fn auto_update_state(&self) -> Option<goat2_contracts::FleetAutoUpdateState> {
+        self.inner
+            .auto_update
+            .get()
+            .and_then(|runner| runner.state())
+    }
+    fn reconcile_remote_card_holds(&self, links: &Arc<crate::pen_links::PenLinks>) {
+        self.inner
+            .mesh
+            .remote_dispatch()
+            .reconcile_card_holds(links);
+    }
+    async fn remote_list_refs(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        request: crate::vcs_refs::ListRefsRequest,
+    ) -> Result<goat2_contracts::VcsListRefsResult, CommandError> {
+        crate::mcp::remote_dispatch::ui_list_refs(self, machine, request).await
+    }
+    async fn remote_mcp_status(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.mcp.remote_mcp().status().await
+    }
+    fn mcp_oauth_api(&self) -> Option<Arc<dyn goat2_host_ports::mcp_oauth::McpOAuthApi>> {
+        Some(self.inner.mcp.oauth()?.clone())
+    }
+    fn channel_oauth_callback_api(
+        &self,
+    ) -> Option<Arc<dyn goat2_host_ports::api::ChannelOAuthCallbackApi>> {
+        Some(Arc::new(self.clone()))
+    }
+    async fn remote_mcp_update_settings(
+        &self,
+        body: Value,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        let tools = self.mcp_tools_http()?;
+        self.inner
+            .mcp
+            .remote_mcp()
+            .update_settings(tools, body)
+            .await
+    }
+    async fn remote_mcp_create_grant(
+        &self,
+        body: Value,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.mcp.remote_mcp().create_grant(body).await
+    }
+    async fn remote_mcp_revoke_grant(
+        &self,
+        grant_id: &str,
+    ) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.mcp.remote_mcp().revoke_grant(grant_id).await
+    }
+    async fn remote_mcp_revoke_all(&self) -> Result<Value, crate::api::RemoteMcpHttpError> {
+        self.inner.mcp.remote_mcp().revoke_all().await
+    }
+    fn ui_token(&self) -> String {
+        self.inner.opts.ui_token.clone()
+    }
+    fn serves_computer_use_permissions(&self) -> bool {
+        crate::cua::status::serves()
+    }
+    fn serves_computer_use_apps(&self) -> bool {
+        self.cua_desk().is_some()
+    }
+    fn serves_desktop_apps(&self) -> bool {
+        Host::serves_desktop_apps(self)
+    }
+    fn soft_delete_receipts(&self) -> Option<bool> {
+        Some(Host::soft_delete_receipts_enabled(self))
+    }
+    fn bot_model_policy(&self) -> bool {
+        crate::bot::model_policy::enabled(self)
+    }
+    fn overlaid_threads(&self) -> Vec<ThreadId> {
+        self.overlaid_threads()
+    }
+    fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
+        Host::read_refreshed_since(self, card_seq)
+    }
+    fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
+        Host::search_index(self).cloned()
+    }
+    fn forge(&self) -> Option<Arc<crate::forge::host::ForgeHost>> {
+        Some(self.inner.forge.host().clone())
+    }
+    fn serves_forge(&self) -> bool {
+        self.inner.forge.host().serves_forge()
+    }
+    fn serves_secrets(&self) -> bool {
+        Host::serves_secrets(self)
+    }
+    fn serves_slack_channel(&self) -> bool {
+        crate::channels::slack_runtime::runtime(self).is_some_and(|rt| rt.serves())
+    }
+    fn serves_bot_channels(&self) -> bool {
+        self.bot_channels_enabled()
+    }
+    fn serves_remote_thread_context(&self) -> bool {
+        true
+    }
+    fn serves_bot_stall_alerts(&self) -> bool {
+        self.options().bot_watchdog
+    }
+    fn serves_bot_stall_stop(&self) -> bool {
+        self.options().bot_watchdog
+    }
+    fn serves_bot_work_ledger(&self) -> bool {
+        crate::bot::watchdog::serves_rows(self)
+    }
+    fn bot_work_rows(&self, bot_id: &goat2_contracts::BotId) -> Vec<goat2_contracts::BotWorkRow> {
+        if !crate::bot::watchdog::serves_rows(self) {
+            return Vec::new();
+        }
+        crate::bot::watchdog::work_rows(self, bot_id)
+    }
+    fn serves_ssh_connect(&self) -> bool {
+        true
+    }
+    fn serves_bot_proposals(&self) -> bool {
+        self.options().bot_proposals_enabled
+    }
+    fn serves_bot_tools(&self) -> bool {
+        self.inner.opts.bot_tools_enabled
+    }
+    fn serves_machine_identity(&self) -> bool {
+        true
+    }
+    fn serves_tailnet_peers(&self) -> bool {
+        true
+    }
+    fn serves_code_join(&self) -> bool {
+        true
+    }
+    fn serves_machine_invite(&self) -> bool {
+        true
+    }
+    fn code_joins(&self) -> Vec<goat2_contracts::CodeJoinRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
+    }
+    fn account_join_approvals(&self) -> Vec<goat2_contracts::AccountJoinApprovalRequest> {
+        let sched = self.inner.sched.clone();
+        self.code_join_state()
+            .account_joins()
+            .waiting(&self.inner.opts.data_dir, Arc::new(move || sched.touch()))
+    }
+    fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
+        Some(self.inner.secrets.memory().clone())
+    }
+    fn watch_memory_status(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::MemoryStatusSnapshot>> {
+        Some(self.inner.secrets.memory().watch_status())
+    }
+    fn peer_device_id(&self, pen_node_id: &str) -> Option<String> {
+        let links = self.inner.mesh.pen_links()?;
+        links
+            .bound_members()
+            .into_iter()
+            .find(|(nid, _, _)| nid == pen_node_id)
+            .map(|(_, dev, _)| dev)
+    }
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
+        self.inner.mesh.remote_dispatch().current_dialer()
+    }
+    async fn remote_panel_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_thread_panel(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_settings_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<(serde_json::Value, goat2_contracts::MachineRef), CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_settings(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_projects_rpc(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> Result<serde_json::Value, CommandError> {
+        Box::pin(crate::mcp::remote_dispatch::ui_remote_projects(
+            self, machine, frame,
+        ))
+        .await
+    }
+    async fn remote_asset_url(
+        &self,
+        machine: &goat2_contracts::MachineRef,
+        frame: goat2_contracts::ClientFrame,
+    ) -> CommandReply {
+        if crate::mcp::remote_dispatch::resolve_target_machine(self, machine).is_none() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "this machine's own files are not opened through another machine",
+            ));
+        }
+        Box::pin(crate::mcp::remote_dispatch::ui_asset_url(
+            self, machine, frame,
+        ))
+        .await
+    }
+    fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+    /// Lane P3-F reads (`workspace_read_file`, `workspace_asset_url`): the key is reserved with a
+    /// keyed digest of the arguments, as `handoff_take_over` reserves its key, and an identical
+    /// repeat runs again; nothing of the answer is cached. Admitted under the command lock (and the
+    /// refresh admission lock), as every command is: a command holding the lock has either cached
+    /// its key or registered it in flight before a read can look, so the two never both run on one
+    /// key (lane C review on be147f7).
+    #[allow(clippy::result_large_err)] // reason: large error type kept as is
+    async fn reserve_read(
+        &self,
+        client_request_id: &str,
+        args: Value,
+    ) -> Result<(), crate::api::CommandError> {
+        self.reserve_read_now(client_request_id, args).await
+    }
+
+    fn store(&self) -> Arc<dyn ThreadStore> {
+        self.inner.store.clone()
+    }
+
+    fn bots(&self) -> Vec<BotProfile> {
+        self.inner.bot.lock_bots().expect("bots").clone()
+    }
+
+    fn serve_card(&self, card: ThreadCard) -> ThreadCard {
+        let card = self.project_card_mode(card);
+        crate::bot::attention::serve(self, card)
+    }
+
+    fn serve_snapshot_card(&self, card: ThreadCard) -> (ThreadCard, bool) {
+        let card = self.project_card_mode(card);
+        crate::bot::attention::serve_snapshot(self, card)
+    }
+
+    fn refresh_snapshot_cards(&self, threads: Vec<ThreadId>) {
+        crate::bot::attention::refresh_snapshots(self, threads);
+    }
+
+    fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+        self.inner.cards_tx.subscribe()
+    }
+
+    fn watch_thread(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+        self.watch(thread_id)
+    }
+    fn open_thread_view(&self, thread_id: &ThreadId) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(
+            self.inner
+                .mesh
+                .remote_dispatch()
+                .view_thread(self, thread_id),
+        ))
+    }
+    fn open_remote_thread_view(&self) -> Option<Box<dyn crate::api::RemoteThreadView>> {
+        Some(Box::new(
+            self.inner.mesh.remote_dispatch().open_remote_view(self),
+        ))
+    }
+    fn thread_child_machines(
+        &self,
+        thread_id: &ThreadId,
+        devices: &[String],
+    ) -> Vec<serde_json::Value> {
+        self.inner
+            .mesh
+            .remote_dispatch()
+            .thread_child_machines(self, thread_id, devices)
+    }
+    fn mesh_bound_devices(&self) -> Vec<String> {
+        self.inner
+            .mesh
+            .with_pen_links(|links| links.map(|links| links.bound_devices(64)))
+            .unwrap_or_default()
+    }
+
+    fn live_streams(
+        &self,
+        thread_id: &ThreadId,
+        streams: &[u64],
+    ) -> std::collections::HashSet<u64> {
+        Host::live_streams(self, thread_id, streams)
+    }
+
+    fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+        let order = self.publish_order(thread_id);
+        let _ordered = order.lock().expect("publish order");
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(thread_id)
+            .map(|live| live.running_items.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool {
+        // No publish-order lock: appends hold it across the store write, and this runs per live
+        // frame per subscriber. A completion appended but not yet published can let one start
+        // through; its item.completed line follows in the same queue and the web drops the row.
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(thread_id)
+            .and_then(|live| live.running_items.get(&item.id))
+            .is_some_and(|current| Arc::ptr_eq(current, item))
+    }
+
+    async fn command(&self, command: Command) -> CommandReply {
+        handle(self, command).await
+    }
+
+    async fn command_from_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        let trace = crate::send_trace::current();
+        let result = handle_for_connection(self, conn_id, Some(conn_alive), command, false).await;
+        if let Some(trace) = trace {
+            if result.is_err() {
+                trace.mark("command_rejected");
+            }
+            trace.finish(self.inner.diagnostics.as_ref());
+        }
+        result
+    }
+
+    async fn command_from_phone_connection(
+        &self,
+        conn_id: u64,
+        conn_alive: Arc<std::sync::atomic::AtomicBool>,
+        command: Command,
+    ) -> CommandReply {
+        let trace = crate::send_trace::current();
+        let authorization = if is_remote_control(self, &command) {
+            Ok(())
+        } else {
+            authorize_phone_workspace_change(self, &command).await
+        };
+        let result = match authorization {
+            Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
+            Err(error) => Err(error),
+        };
+        if let Some(trace) = trace {
+            if result.is_err() {
+                trace.mark("command_rejected");
+            }
+            trace.finish(self.inner.diagnostics.as_ref());
+        }
+        result
+    }
+
+    fn disconnect_ui(&self, conn_id: u64) {
+        self.artifact_render_disconnect(conn_id);
+        if self.inner.bot.presence().disconnect(conn_id)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
+        }
+        if let Some(links) = self.inner.mesh.pen_links_expect() {
+            links.disconnect_ui(conn_id);
+        }
+    }
+
+    fn update_presence(
+        &self,
+        conn_id: u64,
+        is_phone: bool,
+        update: goat2_host_kit::presence_registry::PresenceUpdate,
+    ) {
+        if self.inner.bot.presence().update(conn_id, is_phone, update)
+            && let Some(doorbell) = self.inner.doorbell.get()
+        {
+            doorbell.flush_held_on_away();
+        }
+    }
+
+    fn notification_dismissals(&self) -> Option<crate::api::DismissReceiver> {
+        Some(self.inner.bot.presence().dismissals().subscribe())
+    }
+
+    fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+        self.providers_subscribe()
+    }
+
+    fn provider_handoff(&self) -> bool {
+        self.inner.opts.provider_handoff
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        match self.inner.forge.projects() {
+            Ok(projects) => Ok(projects.subscribe()),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
+        Some(Host::watch_project_clones(self))
+    }
+    fn start_project_clone(
+        &self,
+        req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        Host::start_project_clone(self, req)
+    }
+    async fn cancel_project_clone(
+        &self,
+        id: &str,
+    ) -> Option<goat2_contracts::ProjectCloneActionResult> {
+        Some(Host::cancel_project_clone(self, id).await)
+    }
+
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        Some(self.inner.settings.watch())
+    }
+
+    fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
+        Some(self.inner.settings.live_access())
+    }
+
+    fn watch_appearance(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ClientAppearanceSettings>> {
+        Some(self.inner.appearance.watch_client())
+    }
+
+    fn update_appearance(
+        &self,
+        patch: goat2_contracts::ClientAppearancePatch,
+    ) -> Result<goat2_contracts::ClientAppearanceSettings, Box<crate::api::CommandError>> {
+        use crate::appearance::AppearanceUpdateError;
+        self.inner
+            .appearance
+            .update_person_appearance(patch)
+            .map_err(|error| match error {
+                AppearanceUpdateError::Invalid(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::InvalidParams,
+                    why,
+                )),
+                AppearanceUpdateError::NotSaved(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    why,
+                )),
+            })
+    }
+
+    fn watch_computer_use_state(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::ComputerUseControlState>> {
+        Some(self.inner.screen.computer_use_state().subscribe())
+    }
+
+    fn read_client_preferences(
+        &self,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.inner.appearance.read_preferences().map_err(|e| {
+            Box::new(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                e,
+            ))
+        })
+    }
+    fn update_client_preferences(
+        &self,
+        patch: goat2_contracts::ClientPreferencesPatch,
+    ) -> Result<goat2_contracts::ClientPreferences, Box<crate::api::CommandError>> {
+        self.checked_client_preferences_update(patch)
+    }
+    async fn wait_operational(&self) -> Result<(), String> {
+        self.inner.sched.startup.wait_operational().await
+    }
+    fn main_bot_model_chosen_by_person(&self) -> Option<bool> {
+        let bot = self
+            .inner
+            .bot
+            .lock_bots()
+            .ok()?
+            .iter()
+            .find(|bot| bot.role == goat2_contracts::BotRole::Main)?
+            .clone();
+        Some(!crate::bot::registry::default_model_chosen_by_host(
+            self, &bot,
+        ))
+    }
+
+    fn watch_keybindings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::KeybindingEntry>>> {
+        Some(self.inner.appearance.watch_keybindings())
+    }
+
+    fn keybindings_config_path(&self) -> Option<String> {
+        Some(
+            self.inner
+                .appearance
+                .keybindings_path()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
+    fn save_keybindings(
+        &self,
+        rules: Vec<goat2_contracts::KeybindingEntry>,
+        if_absent: bool,
+    ) -> Result<Vec<goat2_contracts::KeybindingEntry>, Box<crate::api::CommandError>> {
+        use crate::appearance::KeybindingsSaveError;
+        self.inner
+            .appearance
+            .save_keybindings(rules, if_absent)
+            .map_err(|error| match error {
+                KeybindingsSaveError::Invalid(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::InvalidParams,
+                    why,
+                )),
+                KeybindingsSaveError::NotSaved(why) => Box::new(crate::api::command_error(
+                    crate::api::Reason::NotAvailable,
+                    why,
+                )),
+            })
+    }
+
+    fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {
+        self.inner.opts.preview_frames.clone()
+    }
+
+    fn browser_preview_frames(
+        &self,
+    ) -> Option<Arc<crate::screen::live_frames::BrowserLiveFramesHub>> {
+        Some(self.inner.screen.browser_preview_frames().clone())
+    }
+
+    fn watch_inbox(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::core::inbox_feed::InboxState>> {
+        self.inner.bot.inbox_feed().watch()
+    }
+
+    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(crate::bot::alerts::watch(self))
+    }
+
+    fn attention_after(
+        &self,
+        sequence: u64,
+    ) -> Result<crate::api::AttentionPage, crate::bot::alerts::AlertsError> {
+        // P2-E's store decides the page and its gap in one step under its lock, from its
+        // recorded lost ranges (C5-22, C5-29).
+        let page = crate::bot::alerts::page_after(self, sequence)?;
+        Ok(crate::api::AttentionPage {
+            gap: page
+                .gap
+                .map(|(from, to)| goat2_contracts::AttentionGap { from, to }),
+            events: page.events,
+        })
+    }
+
+    fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let (pressure, disk) = self.pressure().to_contract();
+        let admission = self.admission();
+        Some(crate::api::HostStatusValue {
+            pressure,
+            disk,
+            admission: goat2_contracts::HostAdmission {
+                running: u32::try_from(admission.running).unwrap_or(u32::MAX),
+                waiting: u32::try_from(admission.waiting).unwrap_or(u32::MAX),
+                // The contract lists at most 1000; waiting stays the true count.
+                waiting_thread_ids: admission.held_by_pressure.into_iter().take(1000).collect(),
+                max_runs: admission
+                    .max_runs
+                    .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
+            },
+            screen_relay_ready: self.inner.screen.screen_relay().serves()
+                && self.inner.screen.screen_relay().is_attached(),
+            provider_routes: self.inner.providers.routes(),
+            git_text_generation: crate::git_text::ready(self),
+            folders_not_responding: crate::core::folders_not_responding(),
+            pool_main: crate::bot::pool_view::for_clients(self),
+            pool_brain: crate::bot::pool_view::brain_for_clients(self),
+        })
+    }
+
+    fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
+        Host::dev_import_status(self)
+    }
+
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_admission())
+    }
+
+    fn has_fleet_observers(&self) -> bool {
+        self.inner
+            .mesh
+            .fleet_observers()
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    }
+
+    fn register_fleet_observer(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.fleet_observer_guard()
+    }
+
+    fn watch_storage_cleanup(
+        &self,
+    ) -> Option<
+        tokio::sync::watch::Receiver<
+            Option<Arc<goat2_contracts::storage_cleanup::StorageCleanupReport>>,
+        >,
+    > {
+        Some(Host::watch_storage_cleanup(self))
+    }
+
+    fn watch_storage_cleanup_run(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::worktree::storage::RunFeed>> {
+        Some(self.inner.forge.storage_cleanup().watch_run())
+    }
+
+    fn watch_artifacts(
+        &self,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::api::ArtifactUpdate>> {
+        self.artifact_store()
+            .map(|_| self.inner.files.artifact_updates().subscribe())
+    }
+
+    fn this_machine(&self) -> Option<goat2_contracts::MachineRef> {
+        self.inner.mesh.machine().get()?.as_ref().ok().cloned()
+    }
+
+    fn live_heads_poke(&self) -> Option<goat2_mesh::live_heads::LiveHeadPoke> {
+        Host::live_heads_poke(self)
+    }
+
+    fn live_heads_digest(&self) -> Option<goat2_mesh::live_heads::LiveHeadDigest> {
+        Host::live_heads_digest(self)
+    }
+
+    async fn handle_peer_rpc(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        crate::mcp::remote_dispatch::handle_peer_rpc(self, peer, request).await
+    }
+
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+        access: &Arc<crate::ws::peer::PeerAccess>,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
+            .await
+    }
+
+    fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
+        self.inner
+            .mesh
+            .remote_links()
+            .get()
+            .map(|links| links.hub())
+    }
+
+    fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
+        self.inner.mesh.overflow_trigger().get().cloned()
+    }
+
+    fn phones(&self) -> Option<Arc<crate::phones::Phones>> {
+        self.inner.mesh.phones().get().cloned()
+    }
+
+    fn screen_relay(&self) -> Option<Arc<crate::screen::relay::TabRelay>> {
+        Some(self.inner.screen.screen_relay().clone())
+    }
+    fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
+        Some(self.inner.screen.supervisor().clone())
+    }
+
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        self.fleet_snapshot()
+    }
+
+    fn fleet_usage(&self) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
+        self.fleet_usage_rows()
+    }
+
+    fn serves_fleet_usage(&self) -> bool {
+        true
+    }
+
+    fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
+        // Shown once the host drives Pen's switch (the split-feature switch, with the web half).
+        if !goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH {
+            return None;
+        }
+        let setting = self.inner.settings.get().direct_mode_setting();
+        Some(
+            self.inner
+                .mesh
+                .lan()
+                .status(setting, std::time::Instant::now()),
+        )
+    }
+
+    fn watch_lan_connections(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        goat2_host_kit::lan_switch::HOST_DRIVES_SWITCH.then(|| self.inner.mesh.lan().subscribe())
+    }
+
+    fn current_providers(&self) -> crate::providers::ProviderList {
+        self.inner.providers.current()
+    }
+
+    fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
+        self.inner.stall.stalled_ms_since(since)
+    }
+
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        Some(self.inner.files.terminals().clone())
+    }
+
+    fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        Some(self.inner.forge.checkpoints().clone())
+    }
+
+    fn watch_usage(&self) -> Option<crate::api::UsageWatch> {
+        Some(self.inner.usage_ledger.subscribe())
+    }
+
+    fn usage_has_scanned(&self) -> Option<bool> {
+        Some(self.inner.usage_ledger.has_snapshot())
+    }
+
+    async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+        Some(self.inner.usage_ledger.query(refresh).await)
+    }
+
+    fn pen_links(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
+        self.inner.mesh.pen_links_expect()
+    }
+
+    async fn diagnostics_snapshot(
+        &self,
+        opts: crate::diagnostics::HostDiagnosticsOptions,
+    ) -> Option<crate::diagnostics::HostDiagnosticsSnapshot> {
+        let diag = self.inner.diagnostics.as_ref()?;
+        let status = crate::api::WsHost::host_status(self);
+        let (pressure, disk, admission, folders_not_responding) = match status {
+            Some(s) => (
+                Some(s.pressure),
+                Some(s.disk),
+                Some(s.admission),
+                s.folders_not_responding,
+            ),
+            None => (None, None, None, Vec::new()),
+        };
+        let mut snapshot = diag
+            .collect_snapshot(opts, pressure, disk, admission, Some(&self.inner.stall))
+            .await;
+        snapshot.folders_not_responding = folders_not_responding;
+        snapshot.memory_withdrawals = Some(self.memory_withdrawals());
+        snapshot.mcp_servers = Some(self.mcp_telemetry_snapshot().await);
+        snapshot.forge_quota = crate::diagnostics::forge_quota_diagnostics(
+            &self.inner.forge.host().forge_quota_with_spend().await,
+        );
+        Some(snapshot)
+    }
+
+    async fn build_problem_report(
+        &self,
+        request: crate::diagnostics::ProblemReportRequest,
+    ) -> Option<crate::diagnostics::ProblemReportBundle> {
+        let mut literals = crate::diagnostics::PrivateLiterals::default();
+        literals
+            .paths
+            .push(self.options().data_dir.to_string_lossy().into_owned());
+        for key in ["HOME", "USERPROFILE"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.paths.push(val);
+            }
+        }
+        for key in ["USER", "USERNAME", "HOSTNAME"] {
+            if let Ok(val) = std::env::var(key) {
+                literals.identifiers.push(val);
+            }
+        }
+        let diagnostics_val = if request.include_diagnostics {
+            let snap = crate::api::WsHost::diagnostics_snapshot(
+                self,
+                crate::diagnostics::HostDiagnosticsOptions {
+                    include_logs: true,
+                    log_limit: 80,
+                    min_log_level: None,
+                    log_category: None,
+                    rescan_strays: false,
+                    rescan_storage: false,
+                },
+            )
+            .await;
+            if let Some(ref s) = snap {
+                for fq in &s.forge_quota {
+                    if let Some(ref acct) = fq.account {
+                        literals.identifiers.push(acct.clone());
+                    }
+                }
+            }
+            snap.and_then(|s| serde_json::to_value(s).ok())
+        } else {
+            None
+        };
+        let (thread_outline, transcript_turns) = if let Some(ref raw_tid) = request.thread_id
+            && (request.include_thread_outline || request.include_redacted_transcript)
+        {
+            let tid = ThreadId::new(raw_tid.trim());
+            literals.identifiers.push(tid.as_str().to_owned());
+            if let Some(card) = self.store().card(&tid) {
+                if let Some(ref ws) = card.workspace {
+                    if !ws.root.is_empty() {
+                        literals.paths.push(ws.root.clone());
+                    }
+                    if let Some(ref wt) = ws.worktree_path {
+                        literals.paths.push(wt.clone());
+                    }
+                }
+                let last = self.store().last_seq(&tid).unwrap_or(0);
+                // Strictly ONE bounded tail page (never read_after(thread, 0)).
+                let lines = self
+                    .store()
+                    .read_page(&tid, last.saturating_add(1), 200)
+                    .map(|(l, _)| l)
+                    .unwrap_or_default();
+                let (outline, turns) =
+                    crate::diagnostics::extract_thread_report_data(card.kind.as_str(), &lines);
+                (
+                    request.include_thread_outline.then_some(outline),
+                    if request.include_redacted_transcript {
+                        turns
+                    } else {
+                        Vec::new()
+                    },
+                )
+            } else {
+                (None, Vec::new())
+            }
+        } else {
+            (None, Vec::new())
+        };
+        Some(crate::diagnostics::build_problem_report(
+            crate::diagnostics::ProblemReportInput {
+                request,
+                diagnostics: diagnostics_val,
+                thread_outline,
+                transcript_turns,
+                private_literals: literals,
+            },
+        ))
+    }
+
+    fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
+        Some(self.inner.files.assets().clone())
+    }
+
+    fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        Some(self.inner.files.uploads().clone())
+    }
+
+    fn artifact_render(
+        &self,
+    ) -> Option<Arc<goat2_host_assets::artifact_render::ArtifactRenderService>> {
+        self.inner.files.artifact_render().clone()
+    }
+
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        self.inner.screen.cursor().subscribe(thread_id)
+    }
+}
