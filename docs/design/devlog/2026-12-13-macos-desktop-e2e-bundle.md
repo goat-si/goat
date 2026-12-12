@@ -111,9 +111,27 @@ once the send settles`, which released three uploads at once before). GOAT 1 als
 (`DesktopWindow.ts`); GOAT 2's main window never did, so it stays out of this parity fix.
 
 C-gate round 2 on `e4dd5169c2`: Opus PASS. Terra FAIL with one remaining #5628 P1: BotChat let a second Enter start a
-second dock wait whose `finally` ended the first send's hold. BotChat now admits one send at a time
-(`composer/sendInFlight.ts`), and a second Enter while one waits neither waits nor ends the hold. Both C-gate P2s on
-the settings link were folded as described above.
+second dock wait whose `finally` ended the first send's hold. BotChat then admitted one send at a time with a
+component hook. Both C-gate P2s on the settings link were folded as described above.
+
+`origin/goat2` moved to `65621485a3` and was merged into the branch (`edd269859f`); the conflicts were imports only
+(upstream's `createInitialWindowReveal` and protocol registration in `mainReady.ts` against this branch's `zoomAppWindow`).
+That base is at 119811 production lines in `crates/goat2-host-core/src`, one over the `host-core-src-lines` ceiling;
+this branch's three function-local `task_folder` imports in `projects/scripts.rs` became one module import (two
+lines fewer), so `pnpm check:ratchets` passes without touching the ceiling.
+
+C-gate round 3 on `edd269859f`: Opus PASS (merge resolution, settings queue order and the BotChat guard confirmed).
+Terra FAIL with one #5628 P1: the hold was component state while a waiting send outlives its composer, so opening another
+chat and coming back mounted a composer that saw no hold, released the upload the waiting send names when its chip was
+removed, and could start a second send. ThreadColumn had the same shape. The hold now lives per host client and draft
+beside the staged uploads (`composerAttachmentDrafts.ts` `beginComposerAttachmentSend`, exposed as `uploads.beginSend`
+and `uploads.sendInFlight`): it covers the whole send through `sendMessage` and `clearSent`, a second send from the
+draft is refused while it holds, and Send is disabled meanwhile (GOAT 1 disables the primary action while a send is busy,
+`origin/dev` `apps/web/src/components/chat/ChatComposer.tsx`). A waiting send always settles: the host answers or the
+client answers every pending command when the connection drops (`packages/goat2-client/src/connectionLifecycle.ts`
+`failPendingCommands`). On a refused send a thread puts its draft back with the chip, so the upload stays with it; the bot chat
+keeps the draft as edited and lets the upload go. Opus P3 kept as is: on a cold start the main process flushes queued
+links before queued files, so a file opened before a settings link can end on the file view.
 
 ## Active Branches/SHAs
 
