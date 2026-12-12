@@ -56,7 +56,9 @@ import {
   readState,
   remoteEnsureCommand,
   remoteEntryDir,
+  reverseAddCommand,
   reverseListed,
+  reverseOutcome,
   reverseState,
   routeLink,
   scrubEnv,
@@ -367,11 +369,16 @@ test("one mutating run at a time; a lock is taken over only from an owner that i
   // A second run that also saw pid 11 dead reads the owner again under the takeover mutex and finds 13 alive.
   assert.throws(() => acquireLock(lock, { pid: 14, lstart: "z" }, (pid) => (pid === 11 ? dead : alive)), /holds the lock \(pid 13\)/);
   assert.equal(owner(), 13);
-  // While another run holds the takeover mutex, nobody removes the lock; a mutex left by a run that died is cleared.
+  // While another run holds the takeover mutex, nobody removes the lock. A mutex left by a run that died is never removed
+  // automatically (two runs clearing it at once could both take over); the error names it for a person to remove.
   fs.mkdirSync(lock + ".takeover");
   assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead), /taking the lock/);
   assert.equal(owner(), 13);
-  const release = acquireLock(lock, { pid: 15, lstart: "w" }, () => dead, () => Date.now() + 120_000);
+  assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead, () => Date.now() + 120_000), /died while taking the lock; .*remove .*\.lock\.takeover/);
+  assert.equal(owner(), 13);
+  assert.equal(fs.existsSync(lock + ".takeover"), true);
+  fs.rmdirSync(lock + ".takeover");
+  const release = acquireLock(lock, { pid: 15, lstart: "w" }, () => dead);
   assert.equal(owner(), 15);
   assert.equal(fs.existsSync(lock + ".takeover"), false);
   release();
@@ -445,6 +452,13 @@ test("device output parsing picks the shared device and reads the installed app 
   assert.equal(reverseState("UsbFfs tcp:18081 tcp:8081\n", 8081), "absent"); // another device port to our host port
   assert.equal(reverseState("UsbFfs tcp:8081 tcp:9090\n", 8081), "conflict"); // our device port taken by another session
   assert.equal(reverseState("", 8081), "absent");
+  // Adding never replaces a mapping: adb --no-rebind refuses, and the list read afterwards says why.
+  assert.deepEqual(reverseAddCommand("emulator-5554", 8081), ["adb", "-s", "emulator-5554", "reverse", "--no-rebind", "tcp:8081", "tcp:8081"]);
+  assert.equal(reverseOutcome(0, "", 8081), "added");
+  assert.equal(reverseOutcome(1, "UsbFfs tcp:8081 tcp:8081\n", 8081), "present");
+  assert.equal(reverseOutcome(1, "UsbFfs tcp:8081 tcp:9090\n", 8081), "conflict");
+  assert.equal(reverseOutcome(1, "", 8081), "failed");
+  assert.equal(reverseOutcome(null, "", 8081), "failed");
 });
 
 const ready: Probe = {

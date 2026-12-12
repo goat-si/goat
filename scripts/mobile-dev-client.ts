@@ -91,6 +91,8 @@ import {
   pickAdbSerial,
   parsePmPath,
   reverseListed,
+  reverseAddCommand,
+  reverseOutcome,
   type ReverseState,
   reverseState,
   type Installed,
@@ -458,9 +460,14 @@ async function ensure(ctx: Context): Promise<Record<string, unknown>> {
         const current = reverseState(exec(["adb", "-s", snap.device.id, "reverse", "--list"]).stdout, opts.port);
         if (current === "conflict") return fail("device port " + opts.port + " already forwards to another host port; pass --port");
         if (current === "absent") {
-          run(["adb", "-s", snap.device.id, "reverse", "tcp:" + opts.port, "tcp:" + opts.port]);
-          const state = readState(snap.paths.state);
-          writeJsonAtomic(snap.paths.state, { ...state, reverses: [...state.reverses, { serial: snap.device.id, port: opts.port }] });
+          const add = exec(reverseAddCommand(snap.device.id, opts.port));
+          const outcome = reverseOutcome(add.status, exec(["adb", "-s", snap.device.id, "reverse", "--list"]).stdout, opts.port);
+          if (outcome === "conflict") return fail("device port " + opts.port + " was just taken by another adb client; pass --port");
+          if (outcome === "failed") return fail("adb reverse failed: " + lastLines(add.stderr, 2));
+          if (outcome === "added") {
+            const state = readState(snap.paths.state);
+            writeJsonAtomic(snap.paths.state, { ...state, reverses: [...state.reverses, { serial: snap.device.id, port: opts.port }] });
+          }
         }
         break;
       }

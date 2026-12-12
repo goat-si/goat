@@ -451,10 +451,10 @@ export function acquireLock(lockDir: string, self: Owner, info: (pid: number) =>
     fs.mkdirSync(takeover);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    // A takeover lasts milliseconds; one older than a minute was left by a run that died inside it.
+    // A takeover lasts milliseconds; one older than a minute was left by a run that died inside it. It is never removed
+    // automatically: two runs removing the same stale mutex could each end up holding one.
     if (now() - fs.statSync(takeover).mtimeMs < 60_000) throw new Error("another mobile-dev-client run is taking the lock; try again");
-    fs.rmSync(takeover, { recursive: true, force: true });
-    fs.mkdirSync(takeover);
+    throw new Error("a mobile-dev-client run died while taking the lock; with no mobile-dev-client running, remove " + takeover);
   }
   try {
     const owner = readJson(ownerFile) as Owner | undefined;
@@ -541,6 +541,20 @@ export function parsePmPath(output: string): string | null {
 export const reverseListed = (listOutput: string, port: number) => reverseState(listOutput, port) === "present";
 
 export type ReverseState = "present" | "absent" | "conflict";
+
+/** --no-rebind: adb refuses instead of replacing a mapping another client made after we listed (no check-then-write race). */
+export const reverseAddCommand = (serial: string, port: number) =>
+  ["adb", "-s", serial, "reverse", "--no-rebind", "tcp:" + port, "tcp:" + port];
+
+/**
+ * After the no-rebind add: added (ours, recorded for --stop), present (another client made the same mapping first: used,
+ * never removed by us), conflict (the device port forwards elsewhere) or failed.
+ */
+export function reverseOutcome(addStatus: number | null, listAfter: string, port: number): "added" | "present" | "conflict" | "failed" {
+  if (addStatus === 0) return "added";
+  const state = reverseState(listAfter, port);
+  return state === "absent" ? "failed" : state;
+}
 
 /** adb reverse --list lines are "<transport> tcp:<device port> tcp:<host port>"; the device port taken elsewhere is a conflict. */
 export function reverseState(listOutput: string, port: number): ReverseState {

@@ -62,8 +62,10 @@ Audit A (Codex `gpt-6.1-terra`, xhigh), two rounds, both NO-GO; the second round
   as `pairedHarness` with `--route` and `--keep-device`. It is not spawned, so that harness's own URL opening and
   `adb reverse` teardown stay its own (audit round 2). `adb reverse` is added only when the device port is free. If
   that port already forwards to another host port, the tool reports `port-busy` instead of overwriting it. `--stop`
-  removes a reverse only when this tool added it. Mutating modes take one lock per machine. A stale lock is taken over
-  only under a short takeover mutex, after the owner is read again, and only from an owner that is provably gone.
+  removes a reverse only when this tool added it. The add uses `adb reverse --no-rebind`, so a mapping another adb
+  client creates after the list is refused, not replaced. Mutating modes take one lock per machine. A stale lock is
+  taken over only under a short takeover mutex, after the owner is read again, and only from an owner that is provably
+  gone. A takeover mutex left by a run that died is never removed automatically; the error names it for a person.
 - **Disk**: every build (Pen bind, prebuild, `xcodebuild`, `android-build.sh` with its `pnpm install`) runs after
   `scripts/disk-preflight.sh` passes (AGENTS.md section 4).
 - **Size**: the pure parts live in `scripts/lib/mobile-dev-client.ts` so each file stays under the 1000-line ratchet;
@@ -94,6 +96,9 @@ Audit A (Codex `gpt-6.1-terra`, xhigh), two rounds, both NO-GO; the second round
 - Post-build C gate (Codex `gpt-6.1-terra`, xhigh) round 1 on `04fcc5301e`: REQUEST_CHANGES with four P1s: no Android
   path to a Mac device, a stale-lock takeover race, `adb reverse` overwrite, and no disk preflight. The P2 was one
   Metro record per worktree. All are fixed above and covered by tests.
+- C gate round 2 on `7477db11ba`: REQUEST_CHANGES with two P1s. Recovering a stale takeover mutex could race, and
+  `adb reverse` had a check-then-write race with other adb clients. Both are fixed in the next commit and covered by
+  tests (25 pass). AGENTS.md allows two review rounds, so this fix-forward was not reviewed again.
 
 NOT RUN: Pen bind, `expo prebuild`, `xcodebuild`, `simctl` boot and install, and Fast Refresh on a device, on a
 machine with Xcode. NOT RUN: the Android build on lidge, the `--build-host` ssh/scp fetch (lidge was offline from this machine), and
@@ -106,3 +111,5 @@ on the machine that built this.
    `simctl install` rewrites the bundle, every run reinstalls: still correct, but slower.
 2. Confirm on lidge that the Android fingerprint matches the one a Mac computes for the same commit.
 3. Run `--build-host` once against lidge to confirm the ssh run and scp fetch end to end.
+4. P2: the printed paired harness removes its `adb reverse` for 8081 on teardown, including one this tool added, so
+   Android iteration after a harness run needs another `--ensure`.
