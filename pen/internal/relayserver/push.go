@@ -1171,7 +1171,9 @@ func (p *PushService) maybeCompactStoreIOLocked() {
 		return
 	}
 	if err := p.compactStoreIOLocked(); err != nil {
-		// The journal still holds every change; compaction is retried at the next entry.
+		// Before the journal is emptied, it still holds every change and compaction is retried at the next entry.
+		// A flush that fails after the truncate has marked the journal broken instead: changes are refused until a
+		// restart (compactStoreIOLocked).
 		p.saveFailures.Add(1)
 	}
 }

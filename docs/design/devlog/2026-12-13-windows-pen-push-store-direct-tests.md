@@ -164,13 +164,14 @@ Verification (native Windows, Go 1.26.0, scratch caches, host variables scrubbed
   The other four daemon failures are not direct-network and stay open (Open Gaps).
 - Fix the `.seen` rename in the same change: same store, same platform rule, and #5557's expected behavior is that
   the store "initializes and compacts" on Windows.
-- #5579 branches on Windows semantics; no test is skipped.
+- #5579 branches on Windows semantics where Windows has a behavior to assert; only the three tests that need a real
+  wildcard listener skip on Windows (scope amendment below).
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| this lane's GOAT worktree branch | Windows Go Pen E2E fix lane | #5557, #5579 | base 4433615fea (2026-12-13) |
+| `goat/b5b8a500` | Windows Go Pen E2E fix lane | #5557, #5579 | base 4433615fea; f747d66fb1 tests + seam, 3eccecabcf store fix, 9a54d25701 daemon tests (2026-12-13) |
 
 ## Verification Proofs
 
@@ -193,8 +194,27 @@ All on native Windows 11 Pro x64, Go 1.26.0, `pen/`, host variables scrubbed, sc
   failures, the other `directPort` caller and the `TestWindows*` rule tests as controls -> 25 PASS, 3 SKIP (the real
   wildcard binds), `ok`.
 - `gofmt -l` clean and `go vet` clean for `internal/relayserver` and `internal/daemon`.
+- Full `go test ./... -count=1` on 9a54d25701 -> 17 packages `ok` (16 on the baseline); failing: `internal/cli` 8
+  (the baseline 9 minus TestPushFromEnv), `internal/daemon` 3 (both account-room-key tests and
+  TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure, all failing on the baseline too), `mobile` 1 (same test as
+  the baseline). No test fails that passed before. The daemon package now takes 151 s instead of 437 s.
+- `GOOS=linux` and `GOOS=darwin` `go vet ./internal/relayserver ./internal/daemon ./internal/cli` -> exit 0.
+- Linux: `GOOS=linux CGO_ENABLED=0 go test -c` for `internal/relayserver`, `internal/daemon` and `internal/cli` on
+  9a54d25701, each binary run from its package folder under WSL2 (Linux 6.6, x86_64) with `-test.count=1` -> `PASS`
+  for all three.
 
-NOT RUN: full-suite comparison after the fix, Linux runs, `PR Pen (Go)` CI (pending).
+NOT RUN: macOS test runs (vet only); `PR Pen (Go)` CI (pending, PR not open yet).
+
+C-gate (2026-12-13, on 3ded3a2b83): xai/grok-4.7 xhigh PASS and anthropic/claude-opus-5-5 xhigh PASS, no P0/P1.
+Grok ran `go test ./internal/relayserver -run TestPush` and the focused daemon set; Opus ran the same plus a
+mutation check with `go test -overlay` (reverting the compaction-flush fix fails
+TestPushCompactionFlushFailureRefusesChangesUntilRestart; reverting close-before-replace fails
+TestPushSeenCompactionReplacesTheOpenDedupeFile). Fixed forward: the `maybeCompactStoreIOLocked` comment (no retry
+after a post-truncate flush failure), the crash-test comment, this entry. Not taken: clearing `journalBroken` after a
+later good compaction (nothing compacts while the journal refuses changes, until `Close`); running the three
+wildcard tests on Windows with a faked listener (they cover LAN advertisement Windows never runs; #5579 allows the
+skip). Accepted: a dedupe compaction whose write fails now reopens the file lazily, so a second failure in a row
+answers that notify 503 where the old handle would have appended.
 
 ## Open Gaps
 

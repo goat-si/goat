@@ -761,7 +761,8 @@ func TestPushStoreDurableBeforeAck(t *testing.T) {
 	if code, _ := e.del(phone, acct, "dev-2", ts+1, ent); code != 204 {
 		t.Fatal("unregister dev-2")
 	}
-	// "Crash": a new service reads the files while the old one never saved or closed.
+	// "Crash": a new service reads the files the old one never saved or compacted; its open files are closed, as the
+	// operating system closes a dead process's.
 	relayserver.CrashPushService(crashed)
 	p2, err := relayserver.NewPushService(relayserver.PushConfig{StorePath: path,
 		Providers: map[string]relayserver.PushProvider{relayserver.PushPlatformIOS: e.ios}})
