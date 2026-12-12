@@ -1,11 +1,14 @@
 // Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
 // a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
+// Copy pairing link puts that text on the clipboard without showing it (#5622); a QR whose invite the host ended
+// (replaced by goat2 connect invite, cancelled elsewhere) or that was made before a reconnect leaves the screen (#5642).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { directModeOf } from "@goat2/client";
 import { confirmDialog, V1QRCodeSvg } from "../surfaces.ts";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { PAIRING_OUTCOME as OUTCOME, phoneCommandMessage as message, type PhonePairing, type PhonesFeed } from "../host/phones.ts";
 import type { CommandResult } from "../host/wire.ts";
@@ -29,7 +32,7 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: 8, boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
 
 interface PhonesClient {
   watchPhones(cb: (feed: PhonesFeed) => void): () => void;
@@ -157,6 +160,13 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // The wait for Pen's listener after "Turn on and pair": Cancel and leaving the page abort it, so no invite follows.
   const offerWait = useRef<AbortController | null>(null);
   const [invite, setInvite] = useState<PhoneInvite | null>(null);
+  // The connection the shown QR was made under: after a reconnect its invite may have ended unseen.
+  const [inviteConnection, setInviteConnection] = useState(0);
+  const connectionRef = useLatestRef(feed.connection);
+  // Why the last QR left the screen without a phone scanning it (replaced, ended, connection dropped).
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+  // Copy pairing link's outcome, for the QR it was made for only.
+  const [copied, setCopied] = useState<{ readonly inviteId: string; readonly ok: boolean } | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [note, setNote] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -169,9 +179,19 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   // The phone that scanned this QR is waiting (or done): the QR has served its purpose.
   const scanned = invite !== null && (feed.pairings.some((p) => p.inviteId === invite.inviteId) || feed.ended.some((e) => e.inviteId === invite.inviteId));
   const left = invite === null ? null : remaining(invite.expiresAt, now);
-  if (invite !== null && (scanned || left === null)) setInvite(null);
+  // The host said this QR's invite stopped pairing, or the QR was made before the connection the feed is on now.
+  const inviteEnd = invite === null ? undefined : feed.endedInvites.find((e) => e.inviteId === invite.inviteId);
+  const staleConnection = invite !== null && inviteConnection !== feed.connection;
+  if (invite !== null && (scanned || left === null || inviteEnd !== undefined || staleConnection)) {
+    setInvite(null);
+    const action = webT("settings.devices.pairDevice");
+    if (scanned || left === null || inviteEnd?.reason === "expired") setInviteNotice(null);
+    else if (staleConnection) setInviteNotice(webT("settings.devices.inviteConnectionLost", { action }));
+    else if (inviteEnd?.reason === "replaced") setInviteNotice(webT("settings.devices.inviteReplaced", { action }));
+    else setInviteNotice(webT("settings.devices.inviteEnded", { action }));
+  }
   // A QR still on screen and not yet scanned is cancelled on the host when the person presses Cancel or leaves the page.
-  const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null ? invite.inviteId : null);
+  const openInviteRef = useLatestRef<string | null>(invite !== null && !scanned && left !== null && inviteEnd === undefined && !staleConnection ? invite.inviteId : null);
   // Kept by hand: the unmount effect below depends on it, and a new identity would cancel the shown QR on a re-render
   // wherever React Compiler does not run (the plain unit test project).
   const cancelInvite = useCallback(() => {
@@ -218,9 +238,24 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
     }
     if (made) {
       setNow(Date.now());
+      setInviteConnection(connectionRef.current);
+      setInviteNotice(null);
+      setCopied(null);
       setInvite(made);
     }
     return result;
+  };
+  // The link goes to the clipboard only; it is never rendered, logged or put in diagnostics (it is the invite secret).
+  const copyLink = (shown: PhoneInvite) => {
+    const settle = (ok: boolean) => setCopied({ inviteId: shown.inviteId, ok });
+    let write: Promise<void>;
+    try {
+      write = writeClipboardText(shown.qr);
+    } catch {
+      settle(false);
+      return;
+    }
+    write.then(() => settle(true), () => settle(false));
   };
   // Each pairing attempt owns offerWait's controller; Cancel, a new attempt and leaving the page abort it.
   const startAttempt = () => {
@@ -243,6 +278,7 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
   const pair = () => void (async () => {
     if (pairing) return;
     setNote(null);
+    setInviteNotice(null);
     const attempt = startAttempt();
     // This connection's status, never the feed's null between a reconnect and the host's first status.
     setBusyKey("status", true);
@@ -349,8 +385,27 @@ export function DevicesSection({ unavailable }: { readonly unavailable: ReactNod
                 </div>
               ) : null}
               <div role="timer" style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.expiresIn", { time: left })}</div>
+              <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 }}>
+                <button type="button" data-phone-invite-copy="" onClick={() => copyLink(invite)} style={{ ...FRAMED, ...t(12, 16, INK, 500), gap: 5, height: 26, paddingInline: 10 }}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+                    <rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.75" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                  </svg>
+                  {webT("settings.devices.copyLink")}
+                </button>
+                {copied !== null && copied.inviteId === invite.inviteId ? (
+                  <span role="status" data-phone-invite-copy-status={copied.ok ? "copied" : "failed"} style={t(12, 16, MUTED)}>
+                    {webT(copied.ok ? "settings.devices.linkCopied" : "settings.devices.copyLinkFailed")}
+                  </span>
+                ) : null}
+              </div>
             </div>
             <button type="button" onClick={() => { cancelInvite(); setInvite(null); }} style={{ ...BUTTON, ...t(13, 16, MUTED) }}>{webT("settings.devices.cancel")}</button>
+          </div>
+        ) : null}
+        {invite === null && inviteNotice !== null ? (
+          <div role="status" data-phone-invite-notice="" style={{ ...t(12, 16, MUTED), borderBottom: "1px solid var(--goat2-line, #F0F0F0)", paddingBlock: 12, paddingInline: 14 }}>
+            {inviteNotice}
           </div>
         ) : null}
         {feed.pairings.map((pairing) => (

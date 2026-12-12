@@ -118,6 +118,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
+  phone_invite_ended: true,
   phones: true,
   ping: true,
   preview_frame: true,

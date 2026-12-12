@@ -16501,6 +16501,23 @@
       ],
       "type": "object"
     },
+    "PhoneInviteEndReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "replaced",
+            "expired",
+            "cancelled",
+            "used",
+            "ended"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "PhonePairingOutcome": {
       "anyOf": [
         {
@@ -35481,6 +35498,33 @@
         "subId",
         "pairingId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "This machine's live phone invite stopped pairing (#5642): a QR that shows `inviteId` can no longer pair a\nphone, so the pairing panel drops it (and says so when it was `replaced`). Sent after the\nphone_pairing_ended of every pairing still waiting on it. A feed that fell behind sends again the ends the host\nstill keeps (the last 64, none older than an invite's lifetime), so a client ignores an inviteId it already has.\nNever carries the QR text. Local UI only; older clients drop the unknown frame type. Closed: an unknown\nmember is refused.",
+      "properties": {
+        "inviteId": {
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/PhoneInviteEndReason"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phone_invite_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "inviteId",
+        "reason"
       ],
       "type": "object"
     },

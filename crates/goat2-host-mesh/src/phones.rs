@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 use std::collections::BTreeMap;
 
 use goat2_contracts::{
-    AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneInvite, PhonePairingOutcome,
-    PhoneRow, PhoneTrustLevel, valid_scope,
+    AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneInvite, PhoneInviteEndReason,
+    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, valid_scope,
 };
 use goat2_mesh::pen::{
     InviteSecret, OpError, PenChannel, Registration, invite_id, invite_psk, pair_link, pair_qr,
@@ -225,6 +225,16 @@ pub enum PairingEvent {
         pairing_id: String,
         outcome: PhonePairingOutcome,
     },
+    /// This machine's live invite stopped pairing (phone_invite_ended, #5642). Sent once per invite, after the Ended
+    /// events of the pairings that were waiting on it.
+    InviteEnded(InviteEnd),
+}
+
+/// How one of this machine's invites stopped pairing; the QR text never leaves [Phones::create_invite].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteEnd {
+    pub invite_id: String,
+    pub reason: PhoneInviteEndReason,
 }
 
 /// The answer a pairing's GET /api/pen/pair/result gives (v1 pairingFlow.ts:63-73 PairResponse).
@@ -292,6 +302,36 @@ struct PairingState {
     pending: BTreeMap<String, Pending>,
     /// The last pairings that ended (bounded): a second answer for one gets already_answered, not not_found.
     ended: std::collections::VecDeque<String>,
+    /// How recent invites ended, with the time they ended (at most [INVITE_ENDS_KEPT], none older than an invite's
+    /// lifetime): a phone feed that fell behind sends them again, so no QR stays on screen for a dead invite.
+    invite_ends: std::collections::VecDeque<(u64, InviteEnd)>,
+}
+
+impl PairingState {
+    /// Takes the live invite out when it is `invite` and records why it ended. None when `invite` is not live (it
+    /// already ended), so every invite ends once.
+    fn take_live_invite(
+        &mut self,
+        invite: &str,
+        reason: PhoneInviteEndReason,
+        now_ms: u64,
+    ) -> Option<InviteEnd> {
+        if !self.invite.as_ref().is_some_and(|i| i.id == invite) {
+            return None;
+        }
+        self.invite = None;
+        let end = InviteEnd {
+            invite_id: invite.to_owned(),
+            reason,
+        };
+        self.invite_ends
+            .retain(|(at, _)| now_ms.saturating_sub(*at) <= INVITE_LIFETIME_MS);
+        while self.invite_ends.len() >= INVITE_ENDS_KEPT {
+            self.invite_ends.pop_front();
+        }
+        self.invite_ends.push_back((now_ms, end.clone()));
+        Some(end)
+    }
 }
 
 /// Why start_pairing refused a pairing request.
@@ -318,6 +358,9 @@ pub const PAIRING_REPLACE_COOLDOWN_MS: u64 = 2_000;
 
 /// How many ended pairing ids are remembered for already_answered.
 const ENDED_KEPT: usize = 64;
+
+/// How many invite ends a lagged phone feed can send again (phone_invite_ended).
+const INVITE_ENDS_KEPT: usize = 64;
 
 /// An invite lives 2 minutes (tight short-lived pairing window, well below Pen's 10-minute cap).
 const INVITE_LIFETIME_MS: u64 = 2 * 60_000;
@@ -803,10 +846,13 @@ impl Phones {
     pub fn detach(&self) {
         *self.registration.lock().unwrap_or_else(|p| p.into_inner()) = None;
         *self.node.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let ended: Vec<String> = {
+        let (ended, invite_end): (Vec<String>, Option<InviteEnd>) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-            state.invite = None;
-            state.pending.keys().cloned().collect()
+            let live = state.invite.as_ref().map(|i| i.id.clone());
+            let invite_end = live.and_then(|live| {
+                state.take_live_invite(&live, PhoneInviteEndReason::Ended, now_ms())
+            });
+            (state.pending.keys().cloned().collect(), invite_end)
         };
         for id in ended {
             self.end(
@@ -814,6 +860,9 @@ impl Phones {
                 Decision::Refused("expired"),
                 PhonePairingOutcome::Expired,
             );
+        }
+        if let Some(end) = invite_end {
+            self.announce_invite_end(end);
         }
     }
 
@@ -1228,7 +1277,7 @@ impl Phones {
                         .as_ref()
                         .map(|i| i.id.clone());
                     if let Some(live) = live {
-                        self.expire_invite(&live);
+                        self.expire_invite(&live, PhoneInviteEndReason::Replaced);
                     }
                     if let Err(err) = registration.cancel_invite(&id).await {
                         tracing::warn!(
@@ -1257,19 +1306,28 @@ impl Phones {
             qr
         };
         // the replaced invite cannot pair any more: its waiting pairings end
-        let replaced: Vec<String> = {
+        let (replaced, replaced_invite): (Vec<String>, Option<InviteEnd>) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+            let replaced_invite = state
+                .invite
+                .as_ref()
+                .map(|i| i.id.clone())
+                .filter(|live| *live != id)
+                .and_then(|live| {
+                    state.take_live_invite(&live, PhoneInviteEndReason::Replaced, now_ms())
+                });
             state.invite = Some(LiveInvite {
                 id: id.clone(),
                 expires_at_ms,
                 starts: 0,
             });
-            state
+            let replaced = state
                 .pending
                 .iter()
                 .filter(|(_, p)| p.view.invite_id != id)
                 .map(|(k, _)| k.clone())
-                .collect()
+                .collect();
+            (replaced, replaced_invite)
         };
         for pairing in replaced {
             self.end(
@@ -1278,6 +1336,9 @@ impl Phones {
                 PhonePairingOutcome::Expired,
             );
         }
+        if let Some(end) = replaced_invite {
+            self.announce_invite_end(end);
+        }
         // the invite ends at its expiry with every pairing still waiting on it
         let deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(expires_at_ms.saturating_sub(now_ms()));
@@ -1285,7 +1346,7 @@ impl Phones {
         let invite = id.clone();
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
-            phones.expire_invite(&invite);
+            phones.expire_invite(&invite, PhoneInviteEndReason::Expired);
         });
         Ok(PhoneInvite {
             invite_id: id,
@@ -1312,7 +1373,7 @@ impl Phones {
         if !live {
             return Ok(());
         }
-        self.expire_invite(invite);
+        self.expire_invite(invite, PhoneInviteEndReason::Cancelled);
         let registration = self
             .registration
             .lock()
@@ -1326,8 +1387,30 @@ impl Phones {
         Ok(())
     }
 
-    fn expire_invite(&self, invite: &str) {
-        self.expire_invite_inner(invite)
+    /// `invite` stops pairing: its waiting pairings end, then (when it was the live invite) phone_invite_ended says why.
+    fn expire_invite(&self, invite: &str, reason: PhoneInviteEndReason) {
+        if let Some(end) = self.expire_invite_inner(invite, reason) {
+            self.announce_invite_end(end);
+        }
+    }
+
+    /// The local UI hears that an invite ended (sent after the pairing lock is released).
+    fn announce_invite_end(&self, end: InviteEnd) {
+        let _ = self.events.send(PairingEvent::InviteEnded(end));
+    }
+
+    /// The invite ends the host still keeps (the last [INVITE_ENDS_KEPT], none older than an invite's lifetime), oldest
+    /// first: a phone feed that fell behind sends them again (phone_invite_ended).
+    pub fn recent_invite_ends(&self) -> Vec<InviteEnd> {
+        let now = now_ms();
+        self.pairing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .invite_ends
+            .iter()
+            .filter(|(at, _)| now.saturating_sub(*at) <= INVITE_LIFETIME_MS)
+            .map(|(_, end)| end.clone())
+            .collect()
     }
 
     /// service.invite on the node, failing closed when its outcome is unknown. The node replaces its live invite when
@@ -1362,7 +1445,8 @@ impl Phones {
             .as_ref()
             .map(|i| i.id.clone());
         if let Some(live) = live {
-            self.expire_invite_inner(&live);
+            // Ended, not replaced: the host does not know whether the node took the newer invite.
+            self.expire_invite(&live, PhoneInviteEndReason::Ended);
         }
         tracing::warn!(
             "a phone invite op on the Pen node ended without an answer; its live invite ended here and the registration starts again"
@@ -1370,18 +1454,19 @@ impl Phones {
         self.rejoin.notify_one();
     }
 
-    fn expire_invite_inner(&self, invite: &str) {
-        let ended: Vec<String> = {
+    /// Ends `invite`'s waiting pairings and takes it out when it is live; returns its end for the caller to announce
+    /// after any further pairing end (burn-on-accept announces after the accepted pairing's own end).
+    fn expire_invite_inner(&self, invite: &str, reason: PhoneInviteEndReason) -> Option<InviteEnd> {
+        let (ended, invite_end): (Vec<String>, Option<InviteEnd>) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-            if state.invite.as_ref().is_some_and(|i| i.id == invite) {
-                state.invite = None;
-            }
-            state
+            let invite_end = state.take_live_invite(invite, reason, now_ms());
+            let ended = state
                 .pending
                 .iter()
                 .filter(|(_, p)| p.view.invite_id == invite)
                 .map(|(k, _)| k.clone())
-                .collect()
+                .collect();
+            (ended, invite_end)
         };
         for id in ended {
             self.end(
@@ -1390,6 +1475,7 @@ impl Phones {
                 PhonePairingOutcome::Expired,
             );
         }
+        invite_end
     }
 
     /// A phone's POST /api/pen/pair on the current invite: a pairing waits for the person (phone_pairing).
@@ -1670,7 +1756,7 @@ impl Phones {
                 .as_ref()
                 .is_some_and(|i| i.id == view.invite_id)
         };
-        self.expire_invite(&view.invite_id);
+        let used = self.expire_invite_inner(&view.invite_id, PhoneInviteEndReason::Used);
         self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
         if !self.send().await {
@@ -1682,6 +1768,9 @@ impl Phones {
             Decision::Accepted { device_id: id },
             PhonePairingOutcome::Accepted,
         );
+        if let Some(end) = used {
+            self.announce_invite_end(end);
+        }
         if was_live {
             let registration = self
                 .registration

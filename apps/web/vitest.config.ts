@@ -30,6 +30,7 @@ const COMPILED_UNIT_TESTS = [
   "src/settings/ActiveWebSessionsCard.test.tsx",
   "src/settings/ComputerUseCursorSettingsCard.locale.test.tsx",
   "src/settings/StorageSettingsPage.test.tsx",
+  "src/settings/pairPhoneInviteLink.test.tsx",
   "src/settings/pairPhoneOutcome.test.tsx",
   "src/threads/useSidebarCards.test.tsx",
   "src/ui-state/shellPolish.test.tsx",

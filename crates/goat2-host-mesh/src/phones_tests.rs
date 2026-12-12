@@ -1862,3 +1862,175 @@ async fn approval_sign_key_bind_requires_owner_confirmation_is_immutable_and_pus
         Err(SignKeyBindError::AlreadyBound)
     );
 }
+
+/// Every events receiver still holds: the next ones, without waiting.
+fn drain(events: &mut broadcast::Receiver<PairingEvent>) -> Vec<PairingEvent> {
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(event);
+    }
+    seen
+}
+
+fn invite_end(invite_id: &str, reason: PhoneInviteEndReason) -> PairingEvent {
+    PairingEvent::InviteEnded(InviteEnd {
+        invite_id: invite_id.to_owned(),
+        reason,
+    })
+}
+
+/// #5642: a newer invite (another window, goat2 connect invite), a cancel, an accepted pairing and the end of the Pen
+/// registration each end the live invite once, after the pairings that waited on it, and say why; the host keeps those
+/// ends for a feed that falls behind.
+#[tokio::test]
+async fn the_live_invite_ending_is_announced_once_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let mut events = phones.pairing_events();
+
+    // replaced: the desktop shows A, the CLI makes B
+    let a = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    let (waiting_on_a, _) = phones
+        .start_pairing(&a.invite_id, KEY_A, "111111".into(), "a".into(), "ios".into(), None)
+        .unwrap();
+    drain(&mut events);
+    let b = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    assert_eq!(
+        drain(&mut events),
+        vec![
+            PairingEvent::Ended {
+                pairing_id: waiting_on_a,
+                outcome: PhonePairingOutcome::Expired,
+            },
+            invite_end(&a.invite_id, PhoneInviteEndReason::Replaced),
+        ],
+        "the pairing that waited on A ends first, then A"
+    );
+
+    // cancelled; a second cancel and a cancel of an id that is not live say nothing more
+    phones.cancel_invite(&b.invite_id).await.unwrap();
+    phones.cancel_invite(&b.invite_id).await.unwrap();
+    phones.cancel_invite(&a.invite_id).await.unwrap();
+    assert_eq!(
+        drain(&mut events),
+        vec![invite_end(&b.invite_id, PhoneInviteEndReason::Cancelled)]
+    );
+    while lines.try_recv().is_ok() {}
+
+    // used: an accepted pairing burns its invite, announced after the accepted pairing's own end
+    let c = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    let (accepted, _) = phones
+        .start_pairing(&c.invite_id, KEY_A, "222222".into(), "a".into(), "ios".into(), None)
+        .unwrap();
+    drain(&mut events);
+    phones.answer(&accepted, true).await.unwrap();
+    let after_accept = drain(&mut events);
+    assert_eq!(
+        after_accept.last(),
+        Some(&invite_end(&c.invite_id, PhoneInviteEndReason::Used)),
+        "{after_accept:?}"
+    );
+    assert!(matches!(
+        after_accept.first(),
+        Some(PairingEvent::Ended { outcome: PhonePairingOutcome::Accepted, .. })
+    ));
+    while lines.try_recv().is_ok() {}
+
+    // ended: the Pen registration goes away with a live invite
+    let d = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    drain(&mut events);
+    phones.detach();
+    assert_eq!(
+        drain(&mut events),
+        vec![invite_end(&d.invite_id, PhoneInviteEndReason::Ended)]
+    );
+
+    let kept: Vec<(String, PhoneInviteEndReason)> = phones
+        .recent_invite_ends()
+        .into_iter()
+        .map(|end| (end.invite_id, end.reason))
+        .collect();
+    assert_eq!(
+        kept,
+        vec![
+            (a.invite_id, PhoneInviteEndReason::Replaced),
+            (b.invite_id, PhoneInviteEndReason::Cancelled),
+            (c.invite_id, PhoneInviteEndReason::Used),
+            (d.invite_id, PhoneInviteEndReason::Ended),
+        ]
+    );
+}
+
+/// #5642: the expiry timer ends the live invite as expired (after its waiting pairings), and an invite that was
+/// already replaced is not announced a second time when its own timer fires.
+#[tokio::test(start_paused = true)]
+async fn the_expiry_timer_announces_only_a_live_invite() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+    phones.set_node(Some(node_info(&[RELAY])));
+    let mut events = phones.pairing_events();
+
+    let replaced = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    tokio::time::advance(std::time::Duration::from_millis(1_000)).await;
+    let live = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    assert_eq!(
+        drain(&mut events),
+        vec![invite_end(&replaced.invite_id, PhoneInviteEndReason::Replaced)]
+    );
+
+    tokio::time::advance(std::time::Duration::from_millis(INVITE_LIFETIME_MS + 1)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        drain(&mut events),
+        vec![invite_end(&live.invite_id, PhoneInviteEndReason::Expired)],
+        "the replaced invite's timer says nothing"
+    );
+}
+
+/// The invite ends a lagged feed sends again are bounded by count.
+#[test]
+fn the_kept_invite_ends_are_bounded() {
+    let mut state = PairingState::default();
+    for n in 0..(INVITE_ENDS_KEPT + 10) {
+        let id = format!("{n:0>16}");
+        state.invite = Some(LiveInvite {
+            id: id.clone(),
+            expires_at_ms: 0,
+            starts: 0,
+        });
+        assert!(state
+            .take_live_invite(&id, PhoneInviteEndReason::Replaced, 1_000)
+            .is_some());
+        assert!(
+            state
+                .take_live_invite(&id, PhoneInviteEndReason::Replaced, 1_000)
+                .is_none(),
+            "an invite ends once"
+        );
+    }
+    assert_eq!(state.invite_ends.len(), INVITE_ENDS_KEPT);
+    assert_eq!(state.invite_ends.front().unwrap().1.invite_id, format!("{:0>16}", 10));
+    // ends older than an invite's lifetime are dropped when the next one is recorded
+    state.invite = Some(LiveInvite {
+        id: "late".into(),
+        expires_at_ms: 0,
+        starts: 0,
+    });
+    state.take_live_invite("late", PhoneInviteEndReason::Expired, 1_000 + INVITE_LIFETIME_MS + 1);
+    assert_eq!(state.invite_ends.len(), 1);
+}

@@ -201,7 +201,8 @@ pub use panel::*;
 pub use peer::*;
 pub use phone::{
     AUTH_STANDARD_CLIENT_SCOPES, MAX_PHONE_SCOPES, MAX_PHONES, PhoneCapacity, PhoneInvite,
-    PhonePairingOutcome, PhoneRow, PhoneTrustLevel, TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
+    PhoneInviteEndReason, PhonePairingOutcome, PhoneRow, PhoneTrustLevel,
+    TEMPORARY_WEB_SESSION_SCOPES, valid_scope,
 };
 pub use pool_brain::{PoolBrainStatus, PoolFailoverNotice, PoolPrimaryResult};
 pub use preview_frames::*;

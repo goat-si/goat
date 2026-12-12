@@ -7774,6 +7774,13 @@ export const host_frame__phone_hello_with_grant = {
   "type": "phone_hello"
 } satisfies HostFrame;
 
+export const host_frame__phone_invite_ended = {
+  "inviteId": "AAAAAAAAAAAAAAAA",
+  "reason": "replaced",
+  "subId": "phones",
+  "type": "phone_invite_ended"
+} satisfies HostFrame;
+
 export const host_frame__phone_pairing = {
   "code": "042917",
   "expiresAt": "2026-11-30T09:10:00Z",
