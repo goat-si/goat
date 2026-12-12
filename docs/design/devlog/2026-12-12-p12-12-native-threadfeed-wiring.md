@@ -94,3 +94,23 @@ message rows carry `meta` and footer `actions` (`onRowAction`).
 
 Known gaps behind the flag: long-message collapse in user bubbles, copied-state feedback, and pull-to-refresh are not
 drawn natively; history loading needs prepend anchoring before the native feed can own long threads.
+
+## C-gate round 2: FAIL, fixed (no third round)
+
+1. Child-thread (subagent) groups and 2. proposed plans mapped as generic tool rows: these groups, prominent items and
+   answered questions now keep the RN list (red first). P2 carried forward: opening rich tool detail switches to the RN
+   list without carrying the tapped expansion over.
+
+## Verification at the final head
+
+- `pnpm --filter @goat/mobile typecheck`: exit 0. `pnpm --filter @goat/mobile test`: 9522 passed, 1 skipped.
+- `apps/mobile/modules/goat-thread-feed/tests/run-ios.sh`: simulator SDK compile; Catalyst harness 341/341 (streaming
+  append on a 22,100-unit message p50 1.05 ms). `tests/run-kotlin.sh`: 336/336. `tests/compile-android.sh`: 11 files.
+- The Release Dev app (Hermes) built in Xcode with the module linked (the Expo module definitions compile; one Swift 6
+  isolation warning on the `scrollToRow` view function), installed on GOAT Dev iPhone and reached the live UI with
+  `mobile.feedThread` set to `native`.
+- `pnpm check:ratchets`: exit 0. `pnpm check:i18n`: 0 new. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0.
+
+NOT RUN: Android build and runtime (no Android SDK on this Mac); adapter-level rendered integration tests (the adapter
+pieces are covered as pure functions); the paired simulator run stopped at the system "Open in" prompt (agent device
+access is off for this lane); Aside advisor (signed out).
