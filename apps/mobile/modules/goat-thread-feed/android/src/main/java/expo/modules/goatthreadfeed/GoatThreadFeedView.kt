@@ -41,6 +41,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val onScrollPositionChange by EventDispatcher()
   private val onVisibleRangeChange by EventDispatcher()
   private val onBackgroundTap by EventDispatcher()
+  private val onRowAction by EventDispatcher()
 
   private val model = FeedModel()
   private val decoder = Executors.newSingleThreadExecutor()
@@ -319,6 +320,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       "onCopyCode" -> onCopyCode(body)
       "onToggleRow" -> onToggleRow(body)
       "onWebViewMessage" -> onWebViewMessage(body)
+      "onRowAction" -> onRowAction(body)
     }
   }
 

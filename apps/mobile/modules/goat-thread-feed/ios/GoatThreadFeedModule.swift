@@ -48,7 +48,8 @@ public class GoatThreadFeedModule: Module {
         "onWebViewMessage",
         "onScrollPositionChange",
         "onVisibleRangeChange",
-        "onBackgroundTap"
+        "onBackgroundTap",
+        "onRowAction"
       )
 
       // Batches are JSON strings through an async call: a Fabric prop would be compared on the main

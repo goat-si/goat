@@ -20,6 +20,7 @@ private val THREAD_FEED_EVENTS = arrayOf(
   "onScrollPositionChange",
   "onVisibleRangeChange",
   "onBackgroundTap",
+  "onRowAction",
 )
 
 class GoatThreadFeedModule : Module() {
