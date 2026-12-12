@@ -554,7 +554,7 @@ pub use windows::DEFAULT_WINDOWS_INSTALL_SCRIPT;
 use windows::Platform;
 pub(crate) use windows::pen_identity_command as windows_pen_identity_command;
 
-#[cfg(test)]
-mod tests;
 #[cfg(all(test, unix))]
 mod install_check_tests;
+#[cfg(test)]
+mod tests;

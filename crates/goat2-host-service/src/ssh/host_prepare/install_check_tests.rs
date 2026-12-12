@@ -165,7 +165,10 @@ async fn an_installer_that_exits_0_without_installing_fails_at_install() {
         error.contains("no goat2-host that runs is installed"),
         "{error}"
     );
-    assert!(error.contains("downloading"), "the installer's own output stays: {error}");
+    assert!(
+        error.contains("downloading"),
+        "the installer's own output stays: {error}"
+    );
     // Probe, staging folder, install, cleanup: no service start and no health wait.
     assert_eq!(remote.calls().len(), 4, "{:#?}", remote.calls());
     assert!(
@@ -233,10 +236,17 @@ async fn the_health_wait_stops_at_once_when_no_goat2_host_is_installed() {
 
     assert_eq!(res.stage, SshHostPrepareStage::HealthWait, "{res:?}");
     let error = res.error.as_deref().unwrap_or_default();
-    assert!(error.contains("goat2-host is not installed on the host"), "{error}");
+    assert!(
+        error.contains("goat2-host is not installed on the host"),
+        "{error}"
+    );
     let health_checks = remote.calls().len() - 4;
     assert_eq!(health_checks, 1, "stopped at the first check");
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// A transport where an SSH command needs at least a second to connect: a shorter budget times out.

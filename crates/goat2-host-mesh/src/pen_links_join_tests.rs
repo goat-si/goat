@@ -27,6 +27,25 @@ fn scripted(device: &str) -> Arc<ScriptedStatusTransport> {
     })
 }
 
+/// Waits (bounded) for `done`, re-checking at every fleet state change.
+async fn changes_until(pen: &PenLinks, what: &str, done: impl Fn() -> bool) {
+    let mut changes = pen.state_tx.subscribe();
+    let waited = tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            changes.changed().await.expect("links alive");
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "{what}");
+}
+
+/// Lets every task that is ready run, with no timer: in-memory dials, hellos and status reads finish within it.
+async fn settle() {
+    for _ in 0..2_000 {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// A machine Pen sees online whose host answered its status a moment ago is live without a card link: the row is
 /// not a last-known record. Without that status it stays as it was, and once it is old it is last known again.
 #[tokio::test]
@@ -97,20 +116,22 @@ async fn a_newly_joined_machine_is_read_at_once_while_someone_looks() {
         .unwrap()
         .legacy_no_mux
         .insert(A.to_owned());
-    // Let the observer's first sweep (no members yet) pass.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The observer's first sweep (no members yet) passes before the member exists.
+    settle().await;
+    assert_eq!(pen.probe_sweeps.load(Ordering::Relaxed), 1);
 
     pen.sync(&[member(A)]);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while pen.cached_status(A).is_none() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the new member's status was not read (bound: {:?})",
-            bindings.device_of(A)
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    changes_until(&pen, "the new member's status was read", || {
+        pen.cached_status(A).is_some()
+    })
+    .await;
+    assert_eq!(bindings.device_of(A).as_deref(), Some("device-a"));
+    assert_eq!(
+        pen.probe_sweeps.load(Ordering::Relaxed),
+        1,
+        "read by the new member's probe, not a periodic sweep"
+    );
     let a = row(&pen, "device-a");
     assert_eq!(a.status.state, MachineState::Online);
     assert_eq!(a.cached, None, "{a:?}");
@@ -133,12 +154,9 @@ async fn a_newly_joined_machine_is_not_read_when_nobody_looks() {
     );
     pen.set_unlinked_probe_interval(Duration::from_secs(3600));
     pen.sync(&[member(A)]);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while bindings.device_of(A).is_none() {
-        assert!(tokio::time::Instant::now() < deadline, "never bound");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    changes_until(&pen, "bound", || bindings.device_of(A).is_some()).await;
+    settle().await;
     assert!(pen.cached_status(A).is_none());
+    assert!(pen.pending_rechecks.lock().unwrap().is_empty());
     pen.stop();
 }

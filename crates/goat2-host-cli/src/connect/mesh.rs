@@ -294,7 +294,6 @@ pub(super) async fn execute_leave(
     serialize_outcome(&result)
 }
 
-
 /// Most bytes of a Pen 2 node name (pen/internal/ident ValidName).
 const PEN_NAME_MAX: usize = 32;
 

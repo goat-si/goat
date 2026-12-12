@@ -2010,7 +2010,11 @@ mod probe_full_usage_tests {
             .providers_ready(Duration::from_secs(5))
             .await
             .expect("a first list although one check never ends");
-        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .expect("the check is running");
@@ -2037,7 +2041,6 @@ mod probe_full_usage_tests {
         .await;
         assert!(settled.is_ok(), "the late check replaced its row");
     }
-
 
     /// Lane goat2_p6_fleet_usage review r2 P1: a probe naming another email (a CLI sign-in outside
     /// GOAT) drops the previous account's limits; the probe's own reading lands keyed with the new

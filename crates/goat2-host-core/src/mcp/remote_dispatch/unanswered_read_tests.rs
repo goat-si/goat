@@ -46,7 +46,8 @@ impl PeerDialer for SilentPeer {
                 .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
                 .await;
             let _request = ws.next().await;
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            // Silent from here on, the stream held open until the test ends.
+            std::future::pending::<()>().await;
         });
         Ok(OpenedPeerStream {
             stream: crate::ws::peer::peer_io(Vec::new(), client),
@@ -88,8 +89,8 @@ async fn a_connected_machine_that_does_not_answer_a_read_in_time_is_not_called_o
         name: "macmini".into(),
     };
 
-    let read = crate::control::remote_settings::fetch_remote_providers_with_drivers(&host, &machine)
-        .await;
+    let read =
+        crate::control::remote_settings::fetch_remote_providers_with_drivers(&host, &machine).await;
 
     let Err(SurfaceResult::Error { error }) = read else {
         panic!("expected an error, got {read:?}");
@@ -97,7 +98,9 @@ async fn a_connected_machine_that_does_not_answer_a_read_in_time_is_not_called_o
     assert_eq!(error.reason, "timeout", "{error:?}");
     assert_eq!(error.code, ErrorCode::Timeout, "{error:?}");
     assert!(
-        error.message.contains("macmini is reachable but did not answer"),
+        error
+            .message
+            .contains("macmini is reachable but did not answer"),
         "{error:?}"
     );
     assert!(!error.message.contains("offline"), "{error:?}");

@@ -510,7 +510,12 @@ fn a_current_link_into_the_version_folder_is_replaced_never_copied_into() {
     staged.activate().unwrap().commit().unwrap();
 
     let current = fs::canonicalize(prefix).unwrap().join(CURRENT_DIR);
-    assert!(!fs::symlink_metadata(&current).unwrap().file_type().is_symlink());
+    assert!(
+        !fs::symlink_metadata(&current)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(read(layout.exe()), "host one");
     assert_eq!(layout.version().unwrap().as_deref(), Some("1.0.0"));
     let mut published: Vec<String> = fs::read_dir(&v1)
