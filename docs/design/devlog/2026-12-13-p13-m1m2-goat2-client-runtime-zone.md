@@ -50,8 +50,8 @@ Part 13 slices M1 and M2, plus the Fast CI wiring that P13-PR3 left open:
   lacks), `TextEncoder`, `TextDecoder`, `atob`, `btoa`, and `AbortSignal` and `File` as types only. The web and
   phone programs never include it (their tsconfigs do not reach `packages/goat2-client`), so it cannot clash with
   `lib.dom`.
-- `package.json`: `"./runtime/*": { "types": "./runtime/*.ts", "import": "./runtime/*.ts" }` (the subpath is the file
-  path, so a resolver without exports support still finds the file); dependency `@goat2/contracts: workspace:*`;
+- `package.json`: `"./runtime/*": { "types": "./runtime/*.ts", "import": "./runtime/*.ts" }` (callers write the
+  subpath without an extension, `@goat2/client/runtime/goatBot/home`); dependency `@goat2/contracts: workspace:*`;
   `typecheck` runs both tsconfigs. `effect` is allowed by the ratchet but not added until a file needs it.
 
 ### Ratchets (`scripts/lib/ratchet-client-core.ts`)
@@ -68,32 +68,32 @@ Part 13 slices M1 and M2, plus the Fast CI wiring that P13-PR3 left open:
 - Node tests (`scripts/lib/ratchet-client-core.test.ts`): one fixture per finding kind, RED against the current
   scanner, and the real tree at 0.
 
-### Batch (57 files)
+### Batch (49 files)
 
 Rule: a file moves when it is not a shim or partial forwarder (no `export *`), imports in code and in its sibling test
 no `effect`, `@effect/*` beyond plain `describe`/`it`/`expect`, `@goat2/shared` or a `client-runtime` file
 outside the batch, has no non-null assertion, `any` cast or suppression (the budget ratchets apply once it leaves the
-frozen lifted list), uses no DOM-only global, and no tool reads it by path. Its sibling test moves with it
+frozen lifted list), uses no DOM-only global, has no export that only tests read (the unwired-seams orphan audit scans
+budgeted files, and its baseline only goes down), and no tool reads it by path. Its sibling test moves with it
 (`vite-plus/test` and `@effect/vitest` imports become `vitest`).
 
-- Zone A, 17 files into `src/shared/`, explicit subpaths: `device/homeButton` (`device-home-button`),
-  `errors/network` (`network-error-hints`), `errors/transport` (`transport-errors`), `errors/safeLog`
-  (`safe-error-log`), `githubEmojiAliases` and its three data parts (`github-emoji-aliases`; the parts have no other
-  importer, so they move without forwarders), `goatBot/quote` (`goat-bot-quote`), `modelShortName`
-  (`model-short-name`), `notes/embeds` (`note-embeds`), `notes/markdown` (`note-markdown`),
-  `state/composerDispatch`, `state/environmentHue`, `state/projectPaths`, `state/threadUndo`,
-  `state/unsentQuestionAnswers` (kebab-case of their names). `@goat2/client/path` becomes `./path.ts`; files that
-  read `URL` declare the part they read, as `safeHttpUrl.ts` does.
-- Zone B, 40 files into `runtime/` at their `client-runtime/src` path (subpath `@goat2/client/runtime/<path>`):
-  `computerUse/readinessSteps`, `computerUseGrant`, `computerUseHistory`, `computerUseLinuxSetup`,
-  `connection/hostFreeze`, `connection/viewedEnvironment`, `environment/knownEnvironment`, `environment/scoped`,
-  `goat2/folderPlacement`, `goat2/phonePolicy`, `goatBot/{botColor, botNameRowDismissal, botNotes, eventSubject, home,
-  homeSync, requiredResults, retry, slackBindings, taskReadAcknowledgement, templateDraft, templateSetup}`,
-  `memoryDeviceFlow`, `operations/startThreadBootstrap`, `providerUpdateRequiredModels`,
-  `providerWorkspaceRefreshKey`, `pullRequestProjectFilter`, `relay/errorPresentation`,
+- Zone A, 14 files into `src/shared/`, explicit subpaths: `device/homeButton` (`device-home-button`),
+  `errors/network` (`network-error-hints`), `errors/safeLog` (`safe-error-log`), `githubEmojiAliases` and its
+  three data parts (`github-emoji-aliases`; the parts have no other importer, so they move without forwarders),
+  `modelShortName` (`model-short-name`), `notes/markdown` (`note-markdown`), `state/composerDispatch`,
+  `state/environmentHue`, `state/projectPaths`, `state/threadUndo`, `state/unsentQuestionAnswers` (kebab-case of
+  their names). `@goat2/client/path` becomes `./path.ts`; `safeErrorLog.ts` declares the part of `URL` it reads,
+  as `safeHttpUrl.ts` does.
+- Zone B, 35 files into `runtime/` at their `client-runtime/src` path (subpath `@goat2/client/runtime/<path>`):
+  `computerUseGrant`, `computerUseHistory`, `computerUseLinuxSetup`, `connection/hostFreeze`,
+  `connection/viewedEnvironment`, `environment/knownEnvironment`, `environment/scoped`, `goat2/folderPlacement`,
+  `goatBot/{botNameRowDismissal, botNotes, eventSubject, home, homeSync, requiredResults, retry, slackBindings,
+  templateDraft, templateSetup}`, `memoryDeviceFlow`, `operations/startThreadBootstrap`,
+  `providerUpdateRequiredModels`, `providerWorkspaceRefreshKey`, `pullRequestProjectFilter`,
   `scheduledTasks/checkInPreset`, `state/{checkpointDiff, composerPathSearch, fleetCloudAgents, remoteLaunches,
   serverResourceHistory, turnMemoryProjection, vcsRef}`, `storageMigration`, `voice-input/routing`,
-  `voice-input/transcription`, `work-log/providerError`.
+  `voice-input/transcription`, `work-log/providerError`. `storageMigration.test.ts` declares the `DOMException` it
+  constructs (the tests run in Node, which has it).
 - Left for later batches, with the reason: DOM code (`device/frame`, `textPaste`); partial forwarders whose leftover
   helpers stay with v1 on purpose (`state/threadSort`, `state/hubLinkTraffic`, `goatBot/faceMotion`, `filePreview`,
   `goatBot/pullRequestChips`, `hubNodes`, `pullRequestQuery`); non-null assertions (`notes/line-diff`,
@@ -102,8 +102,14 @@ frozen lifted list), uses no DOM-only global, and no tool reads it by path. Its 
   `taskSnooze`, `goatBot/taskVisibility`, `memoryPresentation`, `builtInSkillSettings`); a test that mixes in
   `threadPullRequests` (`sourceControlClients` and its dependents `changeRequestLinks`,
   `goatBot/changeRequestLinks`, `state/gitActions`); read by path (`device/hubAccess`); an unwired-seams baseline
-  item (`goat2/promptSuggestions`).
-- `scripts/lifted-v1-package-files.json`: moved tests and the three emoji parts leave the list (forwarders stay listed).
+  item (`goat2/promptSuggestions`); exports only tests read, 11 orphans the audit would add (`errors/transport`
+  `sanitizeThreadErrorMessage`, `goatBot/quote` `buildGoatBotQuote`, `notes/embeds` `classifyNoteEmbed` and
+  `noteFileRef`, `computerUse/readinessSteps` `COMPUTER_USE_PLATFORM_PARITY`, `goat2/phonePolicy` three PR scope
+  exports, `goatBot/botColor` `GOAT_BOT_COLORS`, `goatBot/taskReadAcknowledgement`
+  `resetTaskReadAcknowledgementsForTests`, `relay/errorPresentation` `relayOfflineReasonMessage`): their batch
+  removes or wires those exports first.
+- `scripts/lifted-v1-package-files.json`: the 16 moved tests and the three emoji parts leave the list (forwarders stay
+  listed).
 - `client-runtime-nonshim-prod-files` lowered to the measured count; every other ratchet the same or lower.
 
 ### Fast CI
