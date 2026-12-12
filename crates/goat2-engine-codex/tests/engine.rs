@@ -947,18 +947,23 @@ async fn command_approval_round_trip() {
             .all(|o| o.decision != ApprovalDecision::AcceptForSession),
         "{options:?}"
     );
+    let refused = h
+        .session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::AcceptForSession,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap_err();
     assert!(
-        h.session
-            .answer_request(
-                &key,
-                RequestAnswer {
-                    outcome: RequestOutcome::AcceptForSession,
-                    text: None,
-                    answers: None,
-                },
-            )
-            .await
-            .is_err()
+        refused
+            .to_string()
+            .contains("acceptForSession is not allowed for this command approval"),
+        "{refused}"
     );
     h.session
         .answer_request(

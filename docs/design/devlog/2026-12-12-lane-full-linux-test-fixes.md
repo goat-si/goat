@@ -62,10 +62,19 @@ and 48956945933 (runner image `ubuntu-26.04` 20261129.15.1) and the `ci:full` ru
   `code() == None` to `signal() == Some(SIGPIPE)`.
 - screen-cell: the early thread proves it started (bounded 10 s wait) before `apply()`; the filter,
   TSYNC and the `EPERM` assertion are unchanged.
-- host-kit: the test moves unchanged to its own binary, `crates/goat2-host-kit/tests/port_rebind.rs`,
-  which starts no child and runs no other test, so every candidate above is gone and it sees what a
-  restarted host process sees; the landmine audit row (`docs/design/windows-landmine-audit.md`)
-  points to the new place and to the current `bind_exclusive` lines.
+- host-kit: the test stays a library test, and its unchanged body runs in a fresh process of the test
+  binary (`--exact net::tests::the_port_binds_again_probe_child`, host env scrubbed, spawned under the
+  spawn lock) that starts no child and runs no other test, so every candidate above is gone and it
+  sees what a restarted host process sees. A separate integration-test binary (the PR's first
+  version) was dropped: the macOS job runs only `cargo test --lib` for `goat2-host-kit`
+  (`.github/workflows/ci.yml:356-427`), so it would have lost the test there (Opus C-gate P1). The
+  landmine audit row (`docs/design/windows-landmine-audit.md`) keeps the test name and now points
+  to the current `bind_exclusive` lines.
+- CI coverage of the changed tests: the `lane=full` Linux shards run every target of every crate;
+  the macOS job runs `--lib` for its crate list (`goat2-host-kit` and `goat2-screen-cell` among
+  them) and the Windows job runs `--lib` for the engine crates (`goat2-engine-api`,
+  `goat2-engine-codex` among them). So the host-kit test runs on Linux and macOS; the changed codex,
+  spawn_guard and screen-cell tests are integration tests, run on Linux only, as before this change.
 - Not in scope: the same hosted slice fails `goat2-parity` (`tests/goat2_runner.rs:27`,
   `tests/provider_matrix.rs:123`) because `cargo test -p goat2-parity` runs without
   `cargo build -p goat2-host --bins` first; that is #5497's shard wiring.
@@ -85,13 +94,18 @@ Observed on a Linux x86_64 lane machine (Ubuntu 24.04, glibc 2.39, GNU coreutils
   `Some(0)` vs `None` (passes with GNU `head`); host-kit fork-before-exec probe -> the CI error.
 - GREEN on the fix: `cargo test -p goat2-engine-codex --test engine` -> 149 passed;
   `cargo test -p goat2-engine-api --test spawn_guard_tokio` -> 3 passed (also with uutils `head` on
-  `PATH`); `cargo test -p goat2-screen-cell` -> all suites ok; `cargo test -p goat2-host-kit` -> 241
-  library tests and `port_rebind` ok.
+  `PATH`); `cargo test -p goat2-screen-cell` -> all suites ok; `cargo test -p goat2-host-kit` -> 243
+  library tests ok (the port test and its probe child included).
 - Pinned probe (`taskset` one CPU shared with a busy loop): original 40/40 SIGSEGV, fixed 0/40.
 - Load (busy loop on all 16 cores): isolation binary 0/50 failures, `spawn_guard_tokio` 0/50 (GNU
-  `head`) and 0/50 (uutils `head`), the four touched codex tests 0/10 (`RUST_TEST_THREADS=4`);
-  `port_rebind` 0/100 and the host-kit library suite 0/30 (`RUST_TEST_THREADS=8`).
-- `strace -f` of `port_rebind`: one `execve` (itself), no `fork`/`vfork`, no non-thread `clone`.
+  `head`) and 0/50 (uutils `head`), the four touched codex tests 0/50 (`RUST_TEST_THREADS=4`);
+  the host-kit library suite 0/100 (`RUST_TEST_THREADS=8`).
+- host-kit against the failure class: a temporary library test kept children of the test process
+  between fork and exec (`pre_exec` sleep) beside the port test. With 16 such threads (10 ms holds),
+  a temporary copy of the old in-process body had 4/20 rebinds refused, and the new port test failed
+  0/20 runs; with 4 threads (100 ms holds) under 16-core load and `RUST_TEST_THREADS=8`, it failed
+  0/20. Both temporary tests were removed again.
+  `strace -f` of the probe child: one `execve` (itself), no `fork`/`vfork`, no non-thread `clone`.
 - `cargo test -p goat2-engine-claude` -> every suite ok (`skill_discovery` 11 passed).
 - The new writer still discriminates: with the read end held it keeps running (blocked), and after
   the reader closes it dies of SIGPIPE, under `dash` and `bash`.
@@ -100,9 +114,19 @@ Observed on a Linux x86_64 lane machine (Ubuntu 24.04, glibc 2.39, GNU coreutils
   host-kit move: PASS, one P2 (the guarded `posix_spawn` children do not keep the listener after
   `spawn()` returns, so the probe proves the error class, not the CI holder; reworded above) and one
   P3 (stale line references in the audit row; fixed).
+- Independent C-gate review (Opus 5.5 through `aside exec`, high) on the PR head 7f508dc4: FAIL on
+  one P1, the integration-test binary leaving macOS CI; fixed as above. P2: this entry overstated the
+  macOS and Windows coverage (fixed: see the CI coverage decision) and the Codex approval card lacks
+  session and execpolicy-amendment choices (a product gap, see Open Gaps). P3: the refusal assertion
+  now checks the refusal text; the codex load proof now has 50 runs; spawn details are in the host-kit
+  audit item above; a Lane trailer is not a convention of this repository's commits.
 
-NOT RUN: macOS and Windows runs of these suites (the `lane=full` jobs run them).
+NOT RUN: macOS and Windows runs of these suites here (CI runs them as listed under Decisions).
 
 ## Open Gaps
 - #5497: build `goat2-host --bins` before `goat2-parity` in its shard, or the parity tests fail by
   design.
+- Codex approval choices (reported by the Opus C-gate review, inferred from `approvals::command_options`):
+  for a Codex 0.167.0 command approval the card offers Allow and Cancel only. Codex offers no
+  `acceptForSession` there, and the offered `acceptWithExecpolicyAmendment` ("do not ask again for
+  this command") is dropped, so a person cannot reach either. Product follow-up, outside this PR.
