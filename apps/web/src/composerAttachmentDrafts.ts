@@ -331,10 +331,6 @@ function ensureHeld(client: HostClient): { readonly drafts: Map<string, Readonly
   return held;
 }
 
-function notify(): void {
-  for (const listener of listeners) listener();
-}
-
 function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThreadTarget } {
   try {
     const parsed: unknown = JSON.parse(key);
