@@ -2,7 +2,7 @@
 
 ## Goal
 
-The Linux Rust jobs of `ci:full` run 48977416452 (the first full run with all 61 crates, #5497) go green: the four
+The Linux Rust jobs of `ci:full` run 48977416452 (the first full run with all 61 crates, #5497) go green: the five
 tests that failed there pass on `goat2`, with no check weakened.
 
 ## Baseline & Audit Evidence
@@ -20,6 +20,9 @@ Baseline: `origin/goat2` 7df4a53066987be17f386dc6913fe5c206ba3dd4 (2026-12-12).
 - Reported (coordinator, 2026-12-12, same run): `Rust tests (host-crates)` failed
   `goat2-host-cli cli::tests::config_keys_lists_all_31_settings_offline` at `crates/goat2-host-cli/src/cli/tests.rs:2438`
   (53 keys, expected 50).
+- Observed (CI job log of `Rust tests (host-it-1-of-3)`, same run, 705 s): `goat2-parity --test provider_matrix` failed
+  at `provider_matrix.rs:166`, "6 of 28 cells failed", all six the `claude` cells (GOAT's `initialize` carried
+  `"promptSuggestions":true`, the recording did not; each cell then timed out at running).
 - Inferred from code at 7df4a53:
   1. `crates/goat2-host-ws/src/ws/phone.rs:1048` appends `CLIENT_WS_ZSTD_CAP` and `CLIENT_WS_ZSTD_DICT_CAP` to every
      phone hello while `WsOptions.client_ws_zstd` is on (`GOAT2_CLIENT_WS_ZSTD`, on unless `0`/`false`/`off`, #5500
@@ -36,6 +39,10 @@ Baseline: `origin/goat2` 7df4a53066987be17f386dc6913fe5c206ba3dd4 (2026-12-12).
   4. The settings registry gained `promptSuggestions` (#5496, agent writable), `memoryDreamAuthorizedProviders`
      (#5494, person only) and `memoryDreamModel` (#5506, person only): 53 keys, 21 agent writable, 32 person only, the
      counts #5523 already pinned in `crates/goat2-host/tests/mcp_control_extended.rs`. The CLI test still said 50/20/30.
+  5. Since #5496 the Claude driver adds `promptSuggestions: true` to `initialize` when the session asks for prompt
+     suggestions (`crates/goat2-engine-claude/src/engine/inner_process.rs:423`), and the host asks for them from its
+     `prompt_suggestions` setting, on by default (`crates/goat2-host-core/src/core/actor/permit.rs:398`). The six
+     Claude recordings, written by `crates/goat2-parity/scripts/provider_transcripts.py`, still expected the old shape.
 
 ## Decisions
 
@@ -46,6 +53,12 @@ Baseline: `origin/goat2` 7df4a53066987be17f386dc6913fe5c206ba3dd4 (2026-12-12).
   `=== undefined` in the TS.
 - `goat2-host-cli` keeps literal counts (53 / 21 / 32) with the key named per addition, like
   `mcp_control_extended.rs`, so a dropped key still fails it. No other hard-coded settings count in the crate.
+- The parity recordings are regenerated, not hand-edited: `provider_transcripts.py` now writes
+  `"promptSuggestions": true` into Claude's `initialize` (an exact value, the matcher stays exact) and cites the
+  driver line, then `providers_json.py` rewrites the pinned sha256. Only the six Claude transcripts and their
+  `providers.json` entries changed; every other provider's recording came out byte for byte the same.
+- Red proof for the parity cells is the CI job itself (coordinator's call): the local red rerun was stopped after
+  about six minutes because each failing cell waits for its timeout.
 - `sandbox_exec.rs`: the HOME-unset cases (direct and symlink) target the passwd home read with `getpwuid_r` in the
   test, and a new case 5 rejects the passwd home while `HOME` names another folder, so every machine exercises the CI
   runner's condition.
@@ -56,7 +69,7 @@ Baseline: `origin/goat2` 7df4a53066987be17f386dc6913fe5c206ba3dd4 (2026-12-12).
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_ci_full_linux_unblock` | ci-unblock thread | the four test fixes | PR head (2026-12-12), base 7df4a53 |
+| `goat2_ci_full_linux_unblock` | ci-unblock thread | the five test fixes (#5529) | PR head (2026-12-12), base 7df4a53 |
 
 ## Verification Proofs
 
@@ -76,6 +89,9 @@ On this branch (observed):
 - `cargo test --locked -p goat2-client-core --test projection_contract` -> 5 passed.
 - `cargo test --locked -p goat2-host --test phone_ws` -> 22 passed.
 - `cargo test --locked -p goat2-host-cli --lib` -> 88 passed.
+- `cargo build --locked -p goat2-host --bins && cargo test --locked -p goat2-parity --test provider_matrix` -> 2 passed
+  (`every_provider_produces_the_scenario_trace`: 0 of the 28 run cells failed; `every_cell_has_a_valid_provider_recording`
+  checks the new sha256), 173 s.
 - Mutation: with the passwd lookup dropped from `candidate_home_dirs`, the sandbox test fails at case 2 ("must reject
   user home even with HOME unset", `stdout="ok"`); restored, it passes.
 - `cargo clippy --locked -p goat2-host -p goat2-client-core -p goat2-sandbox --all-targets -- -D warnings` and
