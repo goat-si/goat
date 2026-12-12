@@ -190,6 +190,22 @@ describe("resolveSearchUrlTemplate", () => {
 });
 
 describe("normalizePreviewUrl", () => {
+  it("discards URL userinfo before a browser address is submitted", () => {
+    const destination = "http://127.0.0.1:4317/path?q=1#part";
+    const input = new URL(destination);
+    input.username = "fixture-user";
+    input.password = "fixture-password";
+    expect(resolveAddressBarInput(input.href) === destination).toBe(true);
+  });
+
+  it("strips fixed userinfo from a custom search destination", () => {
+    const template = new URL("https://search.example/");
+    template.username = "fixture-user";
+    template.password = "fixture-password";
+    expect(resolveAddressBarInput("two words", `${template.href}?q=%s`) ===
+      "https://search.example/?q=two%20words").toBe(true);
+  });
+
   it.each([
     ["127.0.0.2:3000/path", "http://127.0.0.2:3000/path"],
     ["127.255.255.254:443/path", "http://127.255.255.254:443/path"],
@@ -224,10 +240,7 @@ describe("normalizePreviewUrl", () => {
         protocol: "https:",
       });
       expect(error).not.toHaveProperty("rawUrl");
-      expect((error as PreviewUrlNormalizationError).cause).toBeInstanceOf(Error);
-      expect((error as PreviewUrlNormalizationError).message).not.toContain(
-        ((error as PreviewUrlNormalizationError).cause as Error).message,
-      );
+      expect(error).not.toHaveProperty("cause");
       expect((error as PreviewUrlNormalizationError).message).not.toMatch(
         /user|password|access_token|secret|fragment/,
       );
