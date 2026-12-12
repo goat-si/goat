@@ -56,14 +56,5 @@ export function reopenSignInPageFromTap(url: string, onOpenExternalUrl?: (url: s
     return Promise.resolve(true);
   }
   if (hasDesktopOpener()) return openInDesktopBrowser(safeUrl);
-  const tab = reserveSignInTab();
-  if (tab === null || tab.closed) return Promise.resolve(false);
-  try {
-    tab.opener = null;
-    tab.location.replace(safeUrl);
-    return Promise.resolve(true);
-  } catch {
-    closeReservedTab(tab);
-    return Promise.resolve(false);
-  }
+  return Promise.resolve(pointReservedTab(reserveBrowserTab(), safeUrl));
 }
