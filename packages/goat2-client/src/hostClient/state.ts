@@ -52,6 +52,7 @@ export abstract class HostClientState {
   /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame, an error naming it, or timeout. */
   protected vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: HostTimer }>();
   protected agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: HostTimer }>();
+  protected threadFinds = new Map<string, { resolve: (frame: FrameOf<HostFrame, "thread_find_matches">) => void; reject: (error: Error & { code?: string }) => void; timer: HostTimer }>();
   protected subCounter = 0;
   /** Thread subscriptions sent with a cursor whose thread_caught_up has not come yet (G28: their kept lines are checked
    * against the host's replay rule there). */

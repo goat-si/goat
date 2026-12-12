@@ -60,6 +60,20 @@ export abstract class HostClientFrames extends HostClientConnection {
         return;
       }
     }
+    if ((frame.type === "thread_find_matches" || frame.type === "error") && frame.reqId !== undefined) {
+      const waiter = this.threadFinds.get(frame.reqId);
+      if (waiter) {
+        this.threadFinds.delete(frame.reqId);
+        this.platform.timers.clearTimeout(waiter.timer);
+        if (frame.type === "thread_find_matches") waiter.resolve(frame);
+        else {
+          const err = new Error(frame.message || frame.code) as Error & { code?: string };
+          err.code = frame.code;
+          waiter.reject(err);
+        }
+        return;
+      }
+    }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
       // A no-cursor catch-up (fullSync) takes every card whatever its cardSeq; a fenced card is stored as stopped.
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync.cards : null;

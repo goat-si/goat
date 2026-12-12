@@ -440,6 +440,8 @@ pub(super) async fn host_status(
                         pool_brain: value.pool_brain.clone(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
+                        // Host-side single-thread Cmd+F scan (find_in_thread -> thread_find_matches).
+                        thread_find: true,
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                         pull_request_methods: if host.serves_forge() {

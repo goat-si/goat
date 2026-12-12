@@ -1258,6 +1258,7 @@ export type * from "./ThreadDeleteReceipt.ts";
 export type * from "./ThreadEnvMode.ts";
 export type * from "./ThreadEnvModeKnown.ts";
 export type * from "./ThreadFence.ts";
+export type * from "./ThreadFindMatchCoord.ts";
 export type * from "./ThreadId.ts";
 export type * from "./ThreadKind.ts";
 export type * from "./ThreadKindKnown.ts";

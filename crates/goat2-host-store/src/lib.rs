@@ -12,4 +12,5 @@
 pub mod artifacts;
 mod store;
 
+pub use goat2_thread_store::ThreadFindScan;
 pub use store::*;

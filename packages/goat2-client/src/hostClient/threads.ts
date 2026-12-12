@@ -2,8 +2,8 @@
 // The thread operations themselves live in @goat2/client threadCommands; this layer hands them its state and socket.
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
 import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
-import type { CommandBody } from "../wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { CommandBody, FrameOf } from "../wire.ts";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
 import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
 import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
@@ -88,6 +88,74 @@ export abstract class HostClientThreads extends HostClientCommands {
       timers: this.timers, cancelGraceMs: this.commandTimeoutMs, newId, machineOf: (key) => this.snapshot.state.cards[key]?.machine,
     }, threadId, before, limit);
   }
+
+  /** Host-side single-thread find (`Cmd+F`): returns compact match coordinates without paging JSONL. */
+  findInThread(
+    threadKey: string,
+    query: string,
+    options?: {
+      readonly includeInherited?: boolean;
+      readonly signal?: {
+        readonly aborted: boolean;
+        addEventListener(type: "abort", listener: () => void, opts?: { readonly once?: boolean }): void;
+        removeEventListener(type: "abort", listener: () => void): void;
+      };
+    },
+  ): Promise<FrameOf<HostFrame, "thread_find_matches">> {
+    if (this.snapshot.connection !== "open") {
+      return Promise.reject(Object.assign(new Error("Host connection is not open"), { code: "disconnected" }));
+    }
+    if (this.hostFlags.threadFindSupported === false) {
+      return Promise.reject(Object.assign(new Error("This host does not support server-side thread find"), { code: "unsupported" }));
+    }
+    const target = this.resolveThreadTarget(threadKey, this.snapshot.state.cards[threadKey]?.machine);
+    const reqId = newId();
+    return new Promise((resolve, reject) => {
+      const cleanupAbort = () => {
+        if (options?.signal) options.signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        const entry = this.threadFinds.get(reqId);
+        if (!entry) return;
+        this.threadFinds.delete(reqId);
+        this.timers.clearTimeout(entry.timer);
+        reject(Object.assign(new Error("Thread find aborted"), { code: "aborted" }));
+      };
+      if (options?.signal?.aborted) {
+        reject(Object.assign(new Error("Thread find aborted"), { code: "aborted" }));
+        return;
+      }
+      const timer = this.timers.setTimeout(() => {
+        if (!this.threadFinds.delete(reqId)) return;
+        cleanupAbort();
+        reject(Object.assign(new Error("Thread find timed out"), { code: "timeout" }));
+      }, this.commandTimeoutMs);
+      this.threadFinds.set(reqId, {
+        resolve: (frame) => { cleanupAbort(); resolve(frame); },
+        reject: (err) => { cleanupAbort(); reject(err); },
+        timer,
+      });
+      if (options?.signal) options.signal.addEventListener("abort", onAbort, { once: true });
+      try {
+        this.send({
+          type: "find_in_thread",
+          reqId,
+          threadId: target.threadId,
+          ...(target.machine ? { machine: target.machine } : {}),
+          query,
+          ...(options?.includeInherited ? { includeInherited: true } : {}),
+        });
+      } catch (err) {
+        this.threadFinds.delete(reqId);
+        this.timers.clearTimeout(timer);
+        cleanupAbort();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  /** Whether this host advertises host-side `find_in_thread` (`null` until host_status arrives). */
+  threadFindSupported(): boolean | null { return this.hostFlags.threadFindSupported; }
 
   /** Scroll-back: one page of older lines. */
   readOlder(threadId: string, limit = 50) {

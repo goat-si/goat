@@ -184,6 +184,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // orchestration:read (includes remote-thread reads routed to bound peers)
         ClientFrame::SubscribeThread { .. }
         | ClientFrame::ReadPage { .. }
+        | ClientFrame::FindInThread { .. }
         | ClientFrame::ResyncItem { .. }
         | ClientFrame::SubscribeCards { .. }
         | ClientFrame::SubscribeProjects { .. }

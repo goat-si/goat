@@ -669,6 +669,36 @@ macro_rules! host_frame_cards_threads {
                 #[schemars(with = "InheritedHistory")]
                 inherited_history: Option<InheritedHistory>,
             },
+            /// Answer to [ClientFrame::FindInThread]: compact match coordinates in projected display order.
+            ThreadFindMatches {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                req_id: String,
+                thread_id: ThreadId,
+                matches: Vec<crate::ThreadFindMatchCoord>,
+                /// Total matches counted across the scanned persisted log (may exceed `matches.len()` when `truncated`).
+                total: u32,
+                /// True when `matches` hit the response byte budget before listing all `total` coordinates.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                truncated: bool,
+                /// True when inherited fork ancestry could not be completely scanned (e.g. missing parent log).
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                incomplete: bool,
+                /// Last persisted own-thread log seq scanned, for client live-tail merge.
+                #[serde(with = "crate::serde_util::safe_u64")]
+                #[ts(as = "u64")]
+                #[schemars(with = "u64")]
+                scanned_through_seq: u64,
+            },
         }
     };
 }

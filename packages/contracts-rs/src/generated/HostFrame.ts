@@ -81,6 +81,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
+import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -552,6 +553,11 @@ poolBrain?: PoolBrainStatus,
  */
 machineIdentity?: boolean,
 /**
+ * True when this host answers `find_in_thread` (host-side single-thread Cmd+F scan).
+ * Omitted when false, as a host before this field sends.
+ */
+threadFind?: boolean,
+/**
  * Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
  * importable state. Absent on Dev hosts or when no Dev data dir exists.
  */
@@ -720,7 +726,27 @@ replace?: true, } | { "type": "page",
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
+machine?: MachineRef, reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, inheritedHistory?: InheritedHistory, } | { "type": "thread_find_matches",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, reqId: string, threadId: ThreadId, matches: Array<ThreadFindMatchCoord>,
+/**
+ * Total matches counted across the scanned persisted log (may exceed `matches.len()` when `truncated`).
+ */
+total: number,
+/**
+ * True when `matches` hit the response byte budget before listing all `total` coordinates.
+ */
+truncated?: boolean,
+/**
+ * True when inherited fork ancestry could not be completely scanned (e.g. missing parent log).
+ */
+incomplete?: boolean,
+/**
+ * Last persisted own-thread log seq scanned, for client live-tail merge.
+ */
+scannedThroughSeq: number, } | { "type": "vcs_commits", machine?: MachineRef, reqId: string, threadId: ThreadId, list: LocalGitCommitList, } | { "type": "vcs_diff",
 /**
  * Forwarded origin; absent for this host.
  */

@@ -608,6 +608,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 machine_identity: bool,
+                /// True when this host answers `find_in_thread` (host-side single-thread Cmd+F scan).
+                /// Omitted when false, as a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                thread_find: bool,
                 /// Present on a Nightly or Release host when a local GOAT 2 (Dev) data dir exists with
                 /// importable state. Absent on Dev hosts or when no Dev data dir exists.
                 #[serde(

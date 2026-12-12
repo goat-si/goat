@@ -880,7 +880,11 @@ foldSettledTurns?: boolean, } | { "type": "unsubscribe", subId: string, } | { "t
 /**
  * Destination machine; omitted for this host.
  */
-machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_commits", reqId: string, threadId: ThreadId, runId?: RunId, machine?: MachineRef, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope,
+machine?: MachineRef, before: number, limit: number, includeInherited?: boolean, inheritedCursor?: InheritedHistoryCursor, } | { "type": "find_in_thread", reqId: string, threadId: ThreadId,
+/**
+ * Destination machine; omitted for this host.
+ */
+machine?: MachineRef, query: string, includeInherited?: boolean, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_commits", reqId: string, threadId: ThreadId, runId?: RunId, machine?: MachineRef, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope,
 /**
  * Full raw object ID for the commit scope; the host also checks issued membership.
  */
