@@ -76,8 +76,8 @@ Class C4 overall (mesh session transport, public contract field); unit 1 and uni
 |---|---|
 | Core | `goat2-fleet/src/availability.rs`: `AwakeLog {sinceMs, lastMs, lastOffEndMs?, lastOffMs?}`, pure, every method takes `now_ms`. An off period is a wall-clock step of 20 min or more since the last observation (sleep, host stopped, or a forward clock correction, counted conservatively: a machine whose clock was set forward by 20 minutes or more reads `sleeps` for 72 h; known limitation, never a false `always_on`). A step backwards is never an off period. Only the latest off period matters, so nothing is capped away. `classify`: `sleeps` while the latest off period ended within 72 h (or in the future after a clock step back), else `always_on` when `now - since >= 72 h`, else `learning`. |
 | Contract | `HostAvailability` open enum (`always_on`, `sleeps`, `learning`); `HostSample.availability` optional in the struct and in its `Raw` deserializer (older hosts omit it); schemas, TS and fixtures regenerated. |
-| Host | A host-owned heartbeat every 5 min (one timer, also while idle: 12 wakeups an hour, below the Pen supervisor's idle probe), plus an observation at start and at graceful stop. The log is saved to `<data dir>/fleet/availability.json` (atomic replace) on every observation. At start the step since the saved `lastMs` is the restart gap: at most one heartbeat late, so it errs towards an off period (never a false `always_on`). An unreadable file starts a fresh log (`learning`). The fleet snapshot and the `host.status` fallback fill `sample.availability`; peers receive it with the sample. |
-| UI | Settings > Machines detail shows "Always on", "Sleeps" or "Learning (3 days)" next to the metric cards for every machine with a sample (9 locales), existing card style. |
+| Host | A heartbeat every 5 min (12 wakeups an hour, also while idle), plus an observation at start and at graceful stop. The log is saved to `<data dir>/fleet/availability.json` (atomic replace) on every observation. At start the step since the saved `lastMs` is the restart gap: at most one heartbeat late, so it errs towards an off period (never a false `always_on`). An unreadable file starts a fresh log (`learning`). The fleet snapshot and the `host.status` fallback fill `sample.availability`; peers receive it with the sample, and `host.status` names it under `capacity.availability`. |
+| UI | Settings > Machines detail shows "Always on", "Sleeps" or "Learning" as a badge beside the route badge, with what it means on hover (9 locales), the route badge's style. A host before it shows nothing. |
 
 ## Acceptance criteria and proving commands
 - AC1 (RED->GREEN): with the owner streaming a running item and appending lines, a relayed view moves to the
@@ -133,10 +133,43 @@ Class C4 overall (mesh session transport, public contract field); unit 1 and uni
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/bec4a7ab` | P15-9 lane | units 1-2 | baseline `e4d2a513d27` (2026-12-13) |
+| `goat/bec4a7ab` | P15-9 lane | units 1-2 | baseline `e4d2a513d27` (2026-12-13); tip in the PR |
+
+## Build notes (2026-12-13)
+- Host-core budget (`host-core-src-lines`, PART_HOT): nothing new lives in `goat2-host-core`. The availability
+  log, its file and its heartbeat thread are in `crates/goat2-fleet/src/availability.rs` (`start`, `stop`,
+  `class` by data dir; a stop wakes the heartbeat thread at once); the host calls them at start, stop and in the
+  fleet snapshot. The dialer's path-aware and direct-only opens are `PenLinks::open_peer_stream`,
+  `open_peer_stream_direct` and `peer_direct_path_hint` (`pen_links/peer_streams.rs`); `PenPeerDialer` in
+  `framing.rs` only forwards (host-core net -5 lines).
+- `EnabledPeerTransport` moved to `pen_links/enabled_transport.rs` and now fences `open_with_path` and
+  `open_direct` as it fenced `open` (before, a resolved peer's transport answered no path and no direct open).
+- The availability badge replaced a fifth metric card: at the Settings width it wrapped to a lone full-width row.
+
+## C-Gate (2026-12-13)
+- R1 on `053b9f955d1`: claude-opus-5-5 xhigh PASS (3 P2, 7 P3); grok-4.7 xhigh BLOCK, one P1: after the move, lines
+  the relayed stream delivered while the candidate caught up could arrive once more, live, on the new stream (only
+  the buffer was filtered). Fixed: the move keeps `seen_floor` (epoch, last delivered seq) and drops those lines on
+  the new stream until the epoch changes; the relay-outage test now lets the relay deliver a line and text during the
+  move before it goes silent, and the viewer model fails on any line seen twice.
+- P2 fixed: a machine reads its class observed at read time (a laptop that just woke reads `sleeps` at once); the
+  heartbeat never recreates a removed data dir; unit tests for every `SessionBinding` refusal; a contract test for
+  `HostSample.availability` (absent, known, unknown, null refused).
+- P3 fixed: backoff resets on adoption; only resyncs sent after a candidate opens are repeated; the badge looks its
+  value up in a `Map`; a new direct connection starts a new hint epoch. Left: compacted `host.status` tiers omit
+  `capacity.availability` (agents see it in the full tier).
 
 ## Verification Proofs
-NOT RUN: everything (plan only).
+RED before the fix, on this branch:
+- `cargo test -p goat2-host-mesh --lib relay_uplink` before the lock fix:
+  `a_direct_commit_between_the_relay_read_and_the_lock_keeps_the_promoted_link` FAILED "the promoted link was retired"
+  (3 passed, 1 failed).
+- `cargo test -p goat2-host --test remote_thread_promotion` with `remote_thread.rs` at the baseline view (dialer and
+  mesh changes present): `a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage` FAILED "after the relay
+  went silent: nothing more reached the viewer within 15s"; `an_unbound_candidate_is_refused_and_a_later_bound_one_is_adopted`
+  FAILED "Unreachable: no candidate was opened" (0 passed, 2 failed).
+
+GREEN and gates: see the final receipts below (filled in at the PR head).
 
 ## Open Gaps
 - Units 1-2 to build.

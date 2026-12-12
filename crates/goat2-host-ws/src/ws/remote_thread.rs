@@ -493,6 +493,9 @@ async fn relay(
     // P15-9: a direct candidate catching up beside this stream, and the items resynced on this stream lately.
     let mut candidate = Candidate::Idle;
     let mut resynced: std::collections::VecDeque<ItemId> = std::collections::VecDeque::new();
+    // After a move: the last line the replaced stream delivered, in its epoch. The new stream may send the lines the
+    // old one delivered while it caught up once more, live; they are dropped (no line twice).
+    let mut seen_floor: Option<(goat2_contracts::Epoch, u64)> = None;
     loop {
         tokio::select! {
             _ = &mut deadline => return lost(answered, got_first),
@@ -514,6 +517,8 @@ async fn relay(
             () = async { match promoter.as_deref_mut() { Some(p) => p.due().await, None => std::future::pending().await } },
                 if promoter.is_some() && candidate.is_idle() && want.sub.is_some() && got_first && resume.cursor.is_some() && relayed(path.as_ref()) => {
                 if let Some(p) = promoter.as_deref() {
+                    // Only resyncs sent from now on may lack their answer when the stream is replaced.
+                    resynced.clear();
                     candidate = Candidate::Opening(p.open());
                 }
             }
@@ -617,6 +622,8 @@ async fn relay(
                                 return Relayed::Ended;
                             }
                         }
+                        seen_floor = resume.cursor.as_ref().map(|cursor| (cursor.epoch.clone(), cursor.seq.max(last)));
+                        p.adopted();
                         deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
                         for item_id in resynced.iter() {
                             let Some(sub_id) = want.sub else { break };
@@ -632,7 +639,7 @@ async fn relay(
             }
             incoming = socket.next() => {
                 let Some(text) = message_text(incoming, compressed).await else { return lost(answered, got_first) };
-                let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
+                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {
                     let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
@@ -655,6 +662,12 @@ async fn relay(
                 answered = true;
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));
+                let floor = seen_floor.as_ref().filter(|(epoch, _)| resume.cursor.as_ref().is_some_and(|c| &c.epoch == epoch)).map(|(_, seen)| *seen);
+                match floor {
+                    None => seen_floor = None,
+                    Some(seen) if !drop_seen_lines(&mut value, seen) => continue,
+                    Some(_) => {}
+                }
                 if deliver(tx, value, &kind, want, view, resume, &actual_machine).await { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;

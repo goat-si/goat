@@ -56,9 +56,10 @@ impl PenLinks {
             drop(held);
             // A new session: its path is unknown until its pipe's path line is read (on_link_path), unless the
             // caller already read it.
-            match path {
-                Some(path) => self.record_link_path(pen_node_id, path),
-                None => self.record_connection_disconnected(pen_node_id),
+            // Cleared first either way, so a new connection that is direct starts a new hint epoch.
+            self.record_connection_disconnected(pen_node_id);
+            if let Some(path) = path {
+                self.record_link_path(pen_node_id, path);
             }
             conn_gen
         };

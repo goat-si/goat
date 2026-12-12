@@ -187,6 +187,12 @@ impl Promoter {
         self.next_try = Instant::now() + wait;
     }
 
+    /// A candidate was adopted: a later move (after a redial onto a relay) starts without backoff.
+    pub(super) fn adopted(&mut self) {
+        self.attempts = 0;
+        self.next_try = Instant::now();
+    }
+
     /// The device's binding now.
     pub(super) fn bound_node(&self) -> Option<String> {
         super::warm_thread::bound_node(&*self.dialer, &self.machine)
@@ -260,6 +266,96 @@ impl Candidate {
 mod tests {
     use super::*;
     use serde_json::json;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    async fn stream(
+        node: &str,
+        device: &str,
+        protocol: u32,
+        capabilities: &[&str],
+        path: Option<PenPath>,
+    ) -> CapableStream {
+        let (near, _far) = tokio::io::duplex(64);
+        let socket = WebSocketStream::from_raw_socket(
+            goat2_host_peer::peer::peer_io(Vec::new(), near),
+            Role::Client,
+            None,
+        )
+        .await;
+        CapableStream {
+            socket,
+            hello: crate::remote_links::PeerHello {
+                hello: goat2_contracts::MeshHello {
+                    protocol_version: protocol,
+                    min_protocol_version: 1,
+                    capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+                    host_version: "test".into(),
+                },
+                machine: serde_json::from_value(json!({"nodeId": device, "name": device})).unwrap(),
+            },
+            peer_node_id: node.into(),
+            path: path.map(|p| watch::channel(Some(p)).1),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_candidate_is_adopted_only_when_bound_to_the_running_session() {
+        use goat2_mesh::pen::DirectClass;
+        let lan = || Some(PenPath::Direct(DirectClass::Lan));
+        let caps = ["ui_thread_view", "zstd"];
+        let running = stream("node-b", "device-b", 3, &caps, Some(PenPath::Relay(None))).await;
+        let binding = SessionBinding::of(&running);
+        let more = ["ui_thread_view", "zstd", "newer"];
+        let bound = stream("node-b", "device-b", 3, &more, lan()).await;
+        assert_eq!(binding.check(&bound, Some("node-b")), Ok(()));
+
+        let cases = [
+            (
+                stream("node-b", "device-b", 3, &caps, None).await,
+                Some("node-b"),
+                Refusal::NotDirect,
+            ),
+            (
+                stream("node-b", "device-b", 3, &caps, Some(PenPath::Relay(None))).await,
+                Some("node-b"),
+                Refusal::NotDirect,
+            ),
+            (
+                stream("node-x", "device-b", 3, &caps, lan()).await,
+                Some("node-b"),
+                Refusal::OtherNode,
+            ),
+            (
+                stream("node-b", "device-b", 3, &caps, lan()).await,
+                Some("node-z"),
+                Refusal::Rebound,
+            ),
+            (
+                stream("node-b", "device-b", 3, &caps, lan()).await,
+                None,
+                Refusal::Rebound,
+            ),
+            (
+                stream("node-b", "device-c", 3, &caps, lan()).await,
+                Some("node-b"),
+                Refusal::OtherDevice,
+            ),
+            (
+                stream("node-b", "device-b", 4, &caps, lan()).await,
+                Some("node-b"),
+                Refusal::ProtocolChanged,
+            ),
+            (
+                stream("node-b", "device-b", 3, &["ui_thread_view"], lan()).await,
+                Some("node-b"),
+                Refusal::FewerCapabilities,
+            ),
+        ];
+        for (candidate, bound_node, refusal) in cases {
+            assert_eq!(binding.check(&candidate, bound_node), Err(refusal));
+        }
+    }
 
     #[test]
     fn the_swap_waits_for_one_epoch_on_both_streams() {

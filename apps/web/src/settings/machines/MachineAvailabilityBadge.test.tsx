@@ -41,5 +41,6 @@ describe("Settings › Machines availability", () => {
   it("shows nothing for a host before it and for a value a newer host sends", () => {
     expect(shown(undefined)).toBeNull();
     expect(shown("hibernates")).toBeNull();
+    expect(shown("constructor")).toBeNull();
   });
 });

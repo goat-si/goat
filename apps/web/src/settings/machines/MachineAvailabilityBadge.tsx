@@ -3,11 +3,11 @@ import { HintTooltip } from "../../HintTooltip.tsx";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { MUTED, mText } from "./MachineControls.tsx";
 
-const KNOWN: Record<string, { readonly label: WebTranslationKey; readonly hint: WebTranslationKey }> = {
-  always_on: { label: "settings.machines.availability.alwaysOn", hint: "settings.machines.availability.alwaysOnHint" },
-  sleeps: { label: "settings.machines.availability.sleeps", hint: "settings.machines.availability.sleepsHint" },
-  learning: { label: "settings.machines.availability.learning", hint: "settings.machines.availability.learningHint" },
-};
+const KNOWN = new Map<string, { readonly label: WebTranslationKey; readonly hint: WebTranslationKey }>([
+  ["always_on", { label: "settings.machines.availability.alwaysOn", hint: "settings.machines.availability.alwaysOnHint" }],
+  ["sleeps", { label: "settings.machines.availability.sleeps", hint: "settings.machines.availability.sleepsHint" }],
+  ["learning", { label: "settings.machines.availability.learning", hint: "settings.machines.availability.learningHint" }],
+]);
 
 /**
  * P15-9: how a machine stayed on over its last 72 hours, as the machine classified itself: "Always on", "Sleeps" (off
@@ -16,7 +16,7 @@ const KNOWN: Record<string, { readonly label: WebTranslationKey; readonly hint: 
  */
 export function MachineAvailabilityBadge({ availability }: { readonly availability: HostAvailability | undefined }) {
   const webT = useWebT();
-  const known = availability === undefined ? undefined : KNOWN[availability];
+  const known = availability === undefined ? undefined : KNOWN.get(availability);
   if (known === undefined) return null;
   return (
     <HintTooltip label={webT(known.hint)} describe>

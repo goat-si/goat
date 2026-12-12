@@ -158,14 +158,26 @@ impl Tracker {
         };
         save(&self.path, &snapshot);
     }
+
+    /// The class at `now_ms` as if observed then (nothing saved).
+    fn class_at(&self, now_ms: u64) -> HostAvailability {
+        let mut log = self.log.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        log.observe(now_ms);
+        log.classify(now_ms)
+    }
 }
 
-/// Replaces the file, never writes in place: a crash mid-write leaves the previous log.
+/// Replaces the file, never writes in place: a crash mid-write leaves the previous log. Only inside a data dir that
+/// still exists (a heartbeat never recreates a removed one).
 fn save(path: &Path, log: &AwakeLog) {
+    let Some(fleet) = path.parent() else {
+        return;
+    };
+    if !fleet.is_dir() && !fleet.parent().is_some_and(Path::is_dir) {
+        return;
+    }
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
+    let written = std::fs::create_dir_all(fleet)
         .and_then(|()| std::fs::write(&tmp, log.to_json().to_string()))
         .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
@@ -220,19 +232,15 @@ pub fn stop(data_dir: &Path) {
     }
 }
 
-/// The class of the host running on `data_dir` now; None when it has not started.
+/// The class of the host running on `data_dir`, observed now: a machine that just woke reads `sleeps` at once, not
+/// only after its next heartbeat. None when it has not started.
 pub fn class(data_dir: &Path) -> Option<HostAvailability> {
     let tracker = trackers()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get(data_dir)
         .cloned()?;
-    let log = tracker
-        .log
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    Some(log.classify(wall_ms()))
+    Some(tracker.class_at(wall_ms()))
 }
 
 #[cfg(test)]
@@ -410,5 +418,31 @@ mod tests {
         assert!(log_path(dir.path()).is_file(), "the log is saved at start");
         stop(dir.path());
         assert_eq!(class(dir.path()), None);
+    }
+
+    #[test]
+    fn a_machine_that_just_woke_reads_sleeps_before_its_next_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let tracker = Tracker::open(log_path(dir.path()), T0);
+        let mut t = T0;
+        while t < T0 + WINDOW_MS {
+            t += HEARTBEAT_MS;
+            tracker.observe(t);
+        }
+        assert_eq!(tracker.class_at(t + MIN), HostAvailability::AlwaysOn);
+        // Nine hours of sleep: read right after the wake, before the heartbeat comes.
+        assert_eq!(tracker.class_at(t + 9 * HOUR), HostAvailability::Sleeps);
+    }
+
+    #[test]
+    fn a_heartbeat_never_recreates_a_removed_data_dir() {
+        let parent = tempfile::tempdir().unwrap();
+        let data = parent.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let tracker = Tracker::open(log_path(&data), T0);
+        assert!(log_path(&data).is_file());
+        std::fs::remove_dir_all(&data).unwrap();
+        tracker.observe(T0 + HEARTBEAT_MS);
+        assert!(!data.exists(), "the removed data dir came back");
     }
 }

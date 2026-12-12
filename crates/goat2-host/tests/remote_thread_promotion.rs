@@ -589,9 +589,22 @@ async fn a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage() {
         .await;
     assert_eq!(*mesh.dialer.direct_dials.borrow(), 0);
 
+    // Make before break: while the direct candidate opens and catches up, the relayed stream keeps delivering (a
+    // line and live text in the overlap must reach the viewer once).
     mesh.card_link_direct(1);
+    mesh.dialer
+        .direct_dialed(1, "no direct candidate was opened")
+        .await;
+    delta(&mesh.b, &id, &turn, "answer", ",");
+    rename(&mesh.b.host, &id, "During the move", "rename-overlap").await;
+    let overlap = newest_line(&mesh.b.host, &id);
+    viewer
+        .until(&mut ws, Duration::from_secs(10), "during the move", |v| {
+            v.lines.contains(&overlap) && v.texts.get("answer").is_some_and(|t| t == "Hello,")
+        })
+        .await;
     mesh.blackhole_relay();
-    delta(&mesh.b, &id, &turn, "answer", ", world");
+    delta(&mesh.b, &id, &turn, "answer", " world");
     rename(&mesh.b.host, &id, "After the relay went silent", "rename-2").await;
     let second = newest_line(&mesh.b.host, &id);
     viewer
