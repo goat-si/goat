@@ -55,28 +55,29 @@ TEST_CODE = re.compile(r"(?:\.(?:test|spec)\.[cm]?[jt]sx?$)|(?:(?:^|/)(?:test|te
 GENERATED = re.compile(r"(?:(?:^|/)_?generated/)|(?:\.(?:gen|generated|graphql)\.[cm]?[jt]sx?$)")
 IGNORED_DIRS = re.compile(r"(?:^|/)(?:dist|dist-electron|node_modules|build|coverage|\.vite-plus)/")
 
-# The reader works on bytes (no decoding) with a literal first in every pattern, so the regex engine can skip ahead.
-# import/export ... from "m" in its real shapes (default, namespace, named, type-only, re-export), at a line start
-# (the text is read with a leading newline) or after a ";" on the same line, so an export function or const never
-# makes the regex scan on to a later quote. Every match whose specifier sits inside a comment or a template literal
-# (MASKED) is dropped.
-IMPORT_BODY = (
-    rb"[ \t]*(?:import|export)\s+(?:type\s+)?(?:[\w$]+\s*(?:,\s*)?)?(?:\*\s*(?:as\s+[\w$]+\s*)?|\{[^}]*\}\s*)?"
-    rb"from\s*(['\"])([^'\"\n]+)\1"
+# The reader works on bytes (no decoding). It finds every import, export and require keyword with a plain substring
+# search, then matches the statement there: import/export ... from "m" (default, namespace, named, type-only,
+# re-export), side-effect import "m", import("m") and require("m"), with comments allowed anywhere between the tokens
+# and a no-substitution template literal accepted as the specifier. A keyword inside a comment (MASKED) is skipped.
+# scripts/lib/ratchet-lattice.ts compares every file with TypeScript's own pre-processor and fails when TypeScript
+# reads a workspace import this reader missed.
+GAP = rb"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*(?:\n|$))*"
+SPEC = rb"(['\"`])([^'\"`\n$]+)\1"
+BRACES = rb"\{(?:[^}/'\"]|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n|/(?![*/])|\"[^\"\n]*\"|'[^'\n]*')*\}"
+STATIC_AT = re.compile(
+    rb"(?:import|export)" + GAP + rb"(?:type(?![\w$])" + GAP + rb")?(?:[\w$]+" + GAP + rb"(?:," + GAP + rb")?)?"
+    rb"(?:\*" + GAP + rb"(?:as(?![\w$])" + GAP + rb"[\w$]+" + GAP + rb")?|" + BRACES + GAP + rb")?from" + GAP + SPEC
 )
-BARE_BODY = rb"[ \t]*import\s*(['\"])([^'\"\n]+)\1"
-STATIC_IMPORT = re.compile(rb"\n" + IMPORT_BODY)
-BARE_IMPORT = re.compile(rb"\n" + BARE_BODY)
-AFTER_SEMICOLON = re.compile(rb";(?=[ \t]*(?:import|export)\b)")
-STATIC_AT = re.compile(IMPORT_BODY)
-BARE_AT = re.compile(BARE_BODY)
-# import( and require( with an optional comment before the specifier; the character before must not be part of a name.
-CALL_BODY = rb"\s*\(\s*(?:/\*(?:[^*]|\*(?!/))*\*/\s*)*(['\"])([^'\"\n]+)\1"
-CALL_IMPORTS = (re.compile(rb"import" + CALL_BODY), re.compile(rb"require" + CALL_BODY))
-NAME_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$.")
-# Comments and template literals, and the quoted strings that must be skipped whole so a "//" or a backtick inside one
-# is not read as either. A regex literal holding a quote or "//" can mislead it for the rest of its line.
-MASKED = re.compile(rb"//[^\n]*|/\*.*?\*/|`(?:\\.|[^`\\])*`|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
+BARE_AT = re.compile(rb"import" + GAP + SPEC)
+CALL_AT = re.compile(rb"(?:import|require)" + GAP + rb"\(" + GAP + SPEC)
+# declare module "../x" { ... } in a module augments (and depends on) that module.
+DECLARE_AT = re.compile(rb"declare" + GAP + rb"module" + GAP + SPEC)
+KEYWORDS = (b"import", b"export", b"require", b"declare")
+NAME_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
+# Comments, and the quoted strings that must be skipped whole so a "//" or "/*" inside one is not read as a comment.
+# Template literals are not masked: a regex cannot follow their nested substitutions, and one wrong backtick would
+# hide every import up to the next; a quoted string ends at its line, so a misread one cannot reach past it.
+MASKED = re.compile(rb"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", re.S)
 QUOTES = frozenset(b"\"'")
 
 RESOLVE_EXTENSIONS = (
@@ -124,17 +125,20 @@ def check_config(config):
 
 
 def workspace_packages(root, files):
-    """name -> directory for every package.json directly under packages/ and apps/."""
+    """name -> directory for every package.json directly under packages/ and apps/, and for an app's own module
+    packages (apps/<app>/modules/<module>/package.json, e.g. the phone's native modules)."""
     out = {}
     for path in files:
         parts = path.split("/")
-        if len(parts) == 3 and parts[0] in ("packages", "apps") and parts[2] == "package.json":
+        top = len(parts) == 3 and parts[0] in ("packages", "apps")
+        module = len(parts) == 5 and parts[0] == "apps" and parts[2] == "modules"
+        if (top or module) and parts[-1] == "package.json":
             try:
                 name = load_json(os.path.join(root, path)).get("name")
             except (OSError, ValueError):
                 continue
             if name:
-                out[name] = parts[0] + "/" + parts[1]
+                out[name] = "/".join(parts[:-1])
     return out
 
 
@@ -245,30 +249,30 @@ class Lattice:
         for name in self.pkg_names:
             if spec == name or spec.startswith(name + "/"):
                 directory = self.pkg_dirs[name]
-                if directory.startswith("apps/") and spec != name:
-                    # An app imported by its package name and a subpath is a file of that app (its features keep
-                    # their barrel rule).
-                    path = self.resolve_path(directory + spec[len(name):])
-                    return ("file", path) if path else ("package", name)
+                if directory.startswith("apps/"):
+                    # An app, or one of its module packages, imported by name is a file of that app (its features
+                    # keep their barrel rule): the subpath, else the package's index, else its folder.
+                    rest = spec[len(name):]
+                    path = self.resolve_path(directory + rest) if rest else None
+                    return ("file", path or self.resolve_path(directory + "/index") or directory + "/package.json")
                 return ("package", name)
         return None
 
 
-def read_imports(raw):
+def read_imports(text):
     """Module specifiers of one file (bytes): static and type-only imports, re-exports, side-effect imports, import()
-    and typeof import(), require() and import x = require(), outside comments and template literals."""
-    text = b"\n" + raw
-    found = [(m.start(2), m.group(2)) for m in STATIC_IMPORT.finditer(text)]
-    found.extend((m.start(2), m.group(2)) for m in BARE_IMPORT.finditer(text))
-    for semi in AFTER_SEMICOLON.finditer(text):
-        match = STATIC_AT.match(text, semi.end()) or BARE_AT.match(text, semi.end())
-        if match:
-            found.append((match.start(2), match.group(2)))
-    for pattern in CALL_IMPORTS:
-        for m in pattern.finditer(text):
-            if text[m.start() - 1] not in NAME_BYTES:
-                found.append((m.start(2), m.group(2)))
-    if not found:
+    and typeof import(), require(), import x = require() and declare module augmentations, outside comments."""
+    hits = []
+    for keyword in KEYWORDS:
+        pos = text.find(keyword)
+        while pos != -1:
+            end = pos + len(keyword)
+            before = text[pos - 1] if pos > 0 else 32
+            after = text[end] if end < len(text) else 32
+            if before not in NAME_BYTES and before != 46 and after not in NAME_BYTES:  # 46: "." (vi.importActual)
+                hits.append((pos, keyword))
+            pos = text.find(keyword, end)
+    if not hits:
         return []
     starts, ends = [], []
     for m in MASKED.finditer(text):
@@ -276,11 +280,16 @@ def read_imports(raw):
             starts.append(m.start())
             ends.append(m.end())
     specs = []
-    for pos, spec in sorted(set(found)):
+    for pos, keyword in sorted(hits):
         k = bisect.bisect_right(starts, pos) - 1
         if k >= 0 and pos < ends[k]:
-            continue  # inside a comment or a template literal
-        specs.append(spec.decode("utf-8", "replace"))
+            continue  # inside a comment
+        patterns = {b"import": (STATIC_AT, CALL_AT, BARE_AT), b"export": (STATIC_AT,), b"require": (CALL_AT,), b"declare": (DECLARE_AT,)}[keyword]
+        for pattern in patterns:
+            match = pattern.match(text, pos)
+            if match:
+                specs.append(match.group(2).decode("utf-8", "replace"))
+                break
     return specs
 
 
@@ -334,8 +343,12 @@ def list_files(root):
 
 def analyze(root, config):
     lattice = Lattice(root, config, list_files(root))
-    missing = sorted(n for n, d in lattice.pkg_dirs.items()
-                     if d.startswith("packages/") and n not in lattice.ignored and n not in lattice.packages)
+    app_dirs = {spec["dir"] for spec in lattice.apps.values()}
+    missing = sorted(
+        n for n, d in lattice.pkg_dirs.items()
+        if n not in lattice.ignored and n not in lattice.packages and (
+            d.startswith("packages/") or (d.count("/") == 1 and d not in app_dirs))
+    )
     violations = {}
     sites = collections.Counter()
     unit_edges = collections.Counter()
@@ -349,6 +362,7 @@ def analyze(root, config):
         violations.setdefault(key, detail)
         sites[key] += 1
 
+    imports = {}
     for importer in scanned:
         source = lattice.unit_of(importer)
         if source is None or source[1] is None:
@@ -356,7 +370,8 @@ def analyze(root, config):
         unit, layer, app = source
         with open(os.path.join(root, importer), "rb") as f:
             text = f.read()
-        for spec in read_imports(text):
+        imports[importer] = read_imports(text)
+        for spec in imports[importer]:
             resolved = lattice.resolve(importer, spec)
             if resolved is None:
                 continue
@@ -400,7 +415,7 @@ def analyze(root, config):
                         violations[key] = f"{source} -> {target} closes an import cycle of {len(comp)} units ({comp[0]}, ...)"
                         sites[key] = unit_edges[(source, target)]
     return {"files": len(scanned), "edges": edges, "missing": missing, "violations": violations, "sites": sites,
-            "lattice": lattice}
+            "lattice": lattice, "imports": imports}
 
 
 def read_allowlist(root):
@@ -438,34 +453,50 @@ def current(root, path):
 def renames(root, merge_base):
     """old path -> new path for every file renamed since merge_base (committed, staged or in the working tree)."""
     out = {}
-    for line in git(root, "diff", "-M", "--name-status", merge_base).split("\n"):
-        parts = line.split("\t")
-        if len(parts) == 3 and parts[0].startswith("R"):
-            out[parts[1]] = parts[2]
+    fields = git(root, "diff", "-M", "-z", "--name-status", merge_base).split("\0")
+    index = 0
+    while index < len(fields) and fields[index]:
+        status = fields[index]
+        if status[0] in "RC":
+            if status[0] == "R":
+                out[fields[index + 1]] = fields[index + 2]
+            index += 3
+        else:
+            index += 2
     return out
 
 
 def changed_files(root, merge_base):
-    names = set(git(root, "diff", "--name-only", merge_base).split("\n"))
-    names |= set(git(root, "ls-files", "--others", "--exclude-standard").split("\n"))
+    names = set(git(root, "diff", "-z", "--name-only", merge_base).split("\0"))
+    names |= set(git(root, "ls-files", "-z", "--others", "--exclude-standard").split("\0"))
     return {n for n in names if n}
 
 
-def renamed_key(entry, moved):
-    """The allowlist entry an added entry continues when its importer was only renamed (same kind and target)."""
+def unit_moves(moved, lattice):
+    """new unit -> old unit for every feature folder a rename moved (features/<old>/x -> features/<new>/x)."""
+    out = {}
+    for old, new in moved.items():
+        before, after = lattice.unit_of(old), lattice.unit_of(new)
+        if before and after and before[1] == "L3" and after[1] == "L3" and before[0] != after[0]:
+            out[after[0]] = before[0]
+    return out
+
+
+def previous_keys(entry, moved, units):
+    """The keys an entry may have had at the base when only its importer file or a feature folder was renamed."""
     kind, rest = entry.split(" ", 1)
     source, target = rest.split(" -> ", 1)
-    for old, new in moved.items():
-        if new == source:
-            return f"{kind} {old} -> {target}"
-    return None
+    back = {new: old for old, new in moved.items()}
+    sources = {source, back.get(source, source), units.get(source, source)}
+    targets = {target, units.get(target, target)}
+    return [f"{kind} {s} -> {t}" for s in sources for t in targets]
 
 
-def added_entries(before, after, moved):
+def added_entries(before, after, moved, units):
     """Entries, or import sites of an entry, the allowlist gained against the base; a rename keeps its sites."""
     out = []
     for entry, count in sorted(after.items()):
-        allowed = before.get(entry, before.get(renamed_key(entry, moved), 0))
+        allowed = max(before.get(key, 0) for key in previous_keys(entry, moved, units))
         if count > allowed:
             out.append(f"{entry} ({count} import sites, base allows {allowed})")
     return out
@@ -545,8 +576,10 @@ def grown_lists(root, merge_base, moved, changed):
     before = at_base(root, merge_base, LIFTED_FILES)
     if before is not None:
         old = lifted_paths(before)
+        lifted_dirs = tuple((before.get("files") or {}).keys())
         for path in sorted(now - old):
-            if not any(new == path and prev in old for prev, new in moved.items()):
+            # A rename keeps the exemption only inside the lifted packages.
+            if not path.startswith(lifted_dirs) or not any(new == path and prev in old for prev, new in moved.items()):
                 out.append(f"{LIFTED_FILES}: {path}")
     elif now:
         dirs = sorted({"/".join(p.split("/")[:2]) for p in now})
@@ -578,6 +611,7 @@ def main(argv):
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--prune", action="store_true")
     parser.add_argument("--init", action="store_true")
+    parser.add_argument("--dump-imports", action="store_true", help="print each scanned file's module specifiers as JSON")
     args = parser.parse_args(argv)
     root = os.path.abspath(args.root)
     try:
@@ -589,6 +623,9 @@ def main(argv):
     except subprocess.CalledProcessError as err:
         print(f"check-frontend-layers: git failed: {err}", file=sys.stderr)
         return 2
+    if args.dump_imports and not args.json:
+        print(json.dumps(report["imports"]))
+        return 0
     violations, sites = report["violations"], report["sites"]
     allowlist = read_allowlist(root)
     if args.init:
@@ -615,7 +652,8 @@ def main(argv):
             changed = changed_files(root, merge_base)
             before = at_base(root, merge_base, ALLOWLIST)
             if before is not None:
-                added = added_entries({k: int(v) for k, v in (before.get("edges") or {}).items()}, allowed, moved)
+                units = unit_moves(moved, report["lattice"])
+                added = added_entries({k: int(v) for k, v in (before.get("edges") or {}).items()}, allowed, moved, units)
             else:
                 added = bootstrap_added(allowed, changed, report["lattice"])
             base_config = at_base(root, merge_base, CONFIG)
@@ -633,6 +671,7 @@ def main(argv):
             "new": [{"entry": k, "detail": violations[k]} for k in new],
             "more": [{"entry": k, "sites": sites[k], "allowed": allowed[k]} for k in more],
             "stale": stale, "added": added, "loosened": loosened, "grown": grown,
+            **({"imports": report["imports"]} if args.dump_imports else {}),
         }))
         return 1 if failed else 0
 

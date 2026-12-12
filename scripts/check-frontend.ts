@@ -10,4 +10,5 @@ import { layersPython } from "./lib/layers-python.ts";
 
 const checker = fileURLToPath(new URL("./check-frontend-layers.py", import.meta.url));
 const run = NodeChildProcess.spawnSync(layersPython(), [checker, ...process.argv.slice(2)], { stdio: "inherit" });
+if (run.error) console.error(`check:frontend: could not run Python for scripts/check-frontend-layers.py: ${run.error.message}`);
 process.exit(run.status ?? 1);

@@ -23,11 +23,11 @@ loopholes are closed and re-baselined; four AST scanners and the structural coun
 - Observed: production files (tests, `.d.ts` and generated files excluded) `apps/web/src/runtime-overrides/` 64,
   `apps/web/src/components/` 713 (the brief's 714 counted the generated `solar.generated.ts`),
   `packages/client-runtime` 463 that are not re-export shims; 71 relative import sites reach another package or app.
-- Observed (checker full scan): 5948 production files, 12614 cross-unit imports, 840 layer violations with 1939 import
-  sites: 550 mobile imports past a feature barrel (2 of them the side-effect imports in `apps/mobile/index.ts`), 150
+- Observed (checker full scan, final reader): 5948 production files, 12626 cross-unit imports, 841 layer violations with
+  1940 import sites: 550 mobile imports past a feature barrel (2 of them the side-effect imports in `apps/mobile/index.ts`), 150
   edges of one 28-feature mobile import cycle, 77 mobile kit imports of features, 61 web kit (lib, hooks, components/ui)
   imports of the web shell, `@goat2/provider-icons` importing `@goat2/client` (L2-leaf to L1), and one web file
-  importing the desktop app.
+  importing the desktop app, and one web kit file augmenting a web shell module.
 
 ## Plan (revised after plan audit round 1)
 
@@ -54,10 +54,9 @@ loopholes are closed and re-baselined; four AST scanners and the structural coun
    a new package entry or a first `features` folder are allowed); or a frozen exemption list grew
    (`scripts/lifted-v1-package-files.json`, `scripts/mobile-lazy-import-allowlist.json`). With no allowlist at the base
    (this PR), every entry's importer must be unchanged since the base, and every lifted path must be an unchanged base
-   file. Wired into `pnpm check:ratchets` (`frontend-layer-violations` max 0; `frontend-layer-allowlist` max 1939
+   file. Wired into `pnpm check:ratchets` (`frontend-layer-violations` max 0; `frontend-layer-allowlist` max 1940
    import sites), a new `pnpm check:frontend` (Node wrapper picking Python like `layers-python.ts`), and Repo Hygiene
-   (fixture tests, then `--changed HEAD^1` on every event that has a parent: the PR merge commit's base, or the
-   previous commit on a direct push).
+   (fixture tests, then `--changed` against the PR merge commit's base, or on a direct push the commit before the push).
 3. Loophole 1: `v1SeamPkgV1ImportFinding` resolves relative specifiers against the importer and counts those that land
    in `packages/(shared|client-runtime)`; its text prefilter no longer requires the package name. Re-baselined
    79 -> 109. Loophole 2: `LIFTED_V1_PACKAGE_PATTERN` is replaced by the list `scripts/lifted-v1-package-files.json`
@@ -73,10 +72,10 @@ loopholes are closed and re-baselined; four AST scanners and the structural coun
      `*Map`/`*Set`/`*List`/`entries` member, through ternaries and `??`/`||`. `useShallow` by any local name imported
      from zustand keeps it clean; any other wrapper is read through; a selector passed by name or with an equality
      function is not read.
-   - `loop-string-concat` (187): `+=`, `x = x + ...` or `x = x.concat(...)` inside a loop or an array-iteration
+   - `loop-string-concat` (217, lifted package files included): `+=`, `x = x + ...` or `x = x.concat(...)` inside a loop or an array-iteration
      callback, when the target is a binding declared as a string (scope-aware, shadowing respected) or the right side
      is a string or template literal; a function defined in a loop body starts at depth zero.
-   - `ime-enter-guard-missing` (30): `key`/`code` compared with `"Enter"`/`"NumpadEnter"`, `keyCode`/`which` with 13,
+   - `ime-enter-guard-missing` (31): `key`/`code` compared with `"Enter"`/`"NumpadEnter"`, `keyCode`/`which` with 13,
      or `case "Enter"` in a switch on `key`, in DOM code (every scanned path outside `apps/mobile/`), with no guard on
      the same event (`isImeComposingEvent(e)`, `e.isComposing`, `e.keyCode === 229`) in the same function or, before
      it, in an enclosing one. A bare mention of the guard name is not a guard.
@@ -127,6 +126,36 @@ Answers, all fixed in the plan above and covered by fixture tests unless noted:
 - Kept: mobile's kit is wider than "ui/lib/hooks" (Opus P3-1): mobile features import `state/`, `i18n/`, `native/`,
   `components/`, `connection/` and `persistence/` about 1900 times, so they are the app's kit infrastructure; with them
   as shell the first run froze 1542 violations, most of them features importing shared state.
+
+## Code review round 1 (on d26a8b0ca8; grok-4.7 xhigh: FAIL; Opus via aside exec: FAIL)
+
+Fixed, each with a fixture test:
+
+- The four AST scanners never read the 1746 lifted package files (Opus P1): a second pass reads every listed file the
+  budget leaves out; `loop-string-concat` rises 187 -> 217 (30 sites in client-runtime, which runs on Hermes).
+- Import reader misses (grok P1, Opus P2): backtick specifiers, comments between `from` and the specifier or inside
+  `import(`, `/**/import`, `}import`, a `}` inside a comment in a named import list, `declare module "x"`
+  augmentations. The reader now finds every `import`/`export`/`require`/`declare` keyword by substring search and
+  matches the statement there. Template literals are no longer masked: one with nested substitutions (regex literals
+  inside `${...}`) desynchronized the backtick masker and hid `packages/shared/src/paletteSearch.ts:722`; template text
+  is now read (a code sample there counts, conservatively), and imports inside substitutions are found.
+- Backstop: `check:ratchets` runs the checker with `--dump-imports` and fails on any workspace specifier TypeScript's
+  `preProcessFile` reads in a file and the Python reader does not (0 today). The other direction is not checked:
+  `preProcessFile` skips `export * as X from` (32 sites) and `require()` inside a function (1), which the reader sees.
+- `check:ratchets` also runs `--changed origin/goat2` when the clone has that ref (grok P2).
+- IME guard (grok P1, Opus P3): only `isImeComposingEvent` (or the name it is imported as), `.isComposing`, `keyCode/which
+  === 229`, or `isComposing` destructured in the handler's parameter; `ime-enter-guard-missing` 30 -> 31
+  (`apps/desktop/src/preview/guestPreload.cts` guards with its own `isComposingKeyEvent`, no longer accepted by name).
+- `HOT_MEMBER` matches collection suffixes at a camel boundary and no longer `Index` (`tabIndex`, `zIndex`); `useShallow` counts
+  only when imported from zustand (grok P2, P3).
+- Renames: a feature folder move carries the allowlist entries that target it; a lifted path keeps its exemption only
+  when renamed inside the lifted packages (grok P2, Opus P3).
+- An app's root `index.ts` is scanned by the AST rules (grok P2). Apps with a `package.json` missing from the config are
+  reported; `apps/<app>/modules/<m>/package.json` packages resolve into their app (Opus P3).
+- A direct push is compared with the commit before the push when it is an ancestor (Opus P2). `git` name listings use
+  `-z`; `pnpm check:frontend` prints why it could not start Python; a re-export of its own package is not a shim (Opus P3).
+- The allowlist was regenerated with the final reader (841 entries, 1940 import sites: `sentFromNavigation.ts` augments a
+  web shell module); every importer in it is unchanged since `origin/goat2`.
 
 ## Decisions
 

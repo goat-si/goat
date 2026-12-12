@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mobileLazyImportStaleFindings, perfSafetyFindings, type MobileLazyImportEntry } from "./ratchet-perf-safety.ts";
+import { liftedPerfSafetyFindings, mobileLazyImportStaleFindings, perfSafetyFindings, type MobileLazyImportEntry } from "./ratchet-perf-safety.ts";
 import { deepRelativePackageFindings, isReexportShim, liftedPackageStaleFindings, structuralCountFindings } from "./ratchet-lattice.ts";
 import { analyzeSource, type RatchetId } from "./ratchets.ts";
 import { isBudgetedFile } from "./ratchet-source.ts";
@@ -30,12 +30,14 @@ test("hot-map-subscriptions: whole-store, identity, new-collection and hot-map s
     "  const renamed = useUiStateStore(shallowly((s) => [s.a, s.b]));",
     "  const fresh = useUiStateStore((s) => new Map(s.pairs));",
     "  const either = useUiStateStore((s) => (threadId ? s.itemsById : s.fallback));",
-    "  return [all, same, byKey, visited, entries, picked, values, open, tabs, shallow, setter, one, deep, external, named, isOpenByDefault, renamed, fresh, either];",
+    "  const tabIndex = useUiStateStore((s) => s.tabIndex);",
+    "  return [all, same, byKey, visited, entries, picked, values, open, tabs, shallow, setter, one, deep, external, named, isOpenByDefault, renamed, fresh, either, tabIndex];",
     "}",
   ].join("\n");
-  const withImport = 'import { useShallow as shallowly } from "zustand/react/shallow";\n' + source;
+  const withImport = 'import { useShallow, useShallow as shallowly } from "zustand/react/shallow";\n' + source;
   assert.deepEqual(lines("hot-map-subscriptions", "apps/web/src/a/A.tsx", withImport), [3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21]);
-  assert.deepEqual(lines("hot-map-subscriptions", "apps/mobile/src/a/A.tsx", source).length, 12);
+  // Without the zustand import, useShallow and shallowly are plain wrappers: their selectors are read through.
+  assert.deepEqual(lines("hot-map-subscriptions", "apps/mobile/src/a/A.tsx", source), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20]);
   assert.deepEqual(lines("hot-map-subscriptions", "apps/web/src/a/A.test.tsx", withImport), []);
   assert.deepEqual(lines("hot-map-subscriptions", "scripts/a.ts", source), []);
   const declaration = "export function useSnoozeSettingsStore(): SnoozeStore {\n  return useSyncExternalStore(subscribe, get);\n}\n";
@@ -100,11 +102,17 @@ test("ime-enter-guard-missing: Enter checks in DOM code need an IME composition 
     '  const onK = ({ key }: KeyboardEvent) => { if (key === "Enter") submit(); };',
     '  const onL = (e: { nativeEvent: KeyboardEvent }) => { if (e.nativeEvent.key === "Enter") submit(); };',
     "  const onM = (e: KeyboardEvent) => { isImeComposingEvent; if (e.key === \"Enter\") submit(); };",
-    "  return [onA, onB, onC, onD, onE, onF, onG, onH, onI, onJ, onK, onL, onM];",
+    "  const onN = (e: KeyboardEvent) => { const isComposing = false; if (!isComposing && e.key === \"Enter\") submit(); };",
+    "  const onO = ({ key, isComposing }: KeyboardEvent) => { if (key === \"Enter\" && !isComposing) submit(); };",
+    "  const onP = (e: { isComposing: boolean; key: string }) => { if (isComposingLike(e)) return; if (e.key === \"Enter\") submit(); };",
+    "  const onQ = (e: KeyboardEvent) => { if (imeBusy(e)) return; if (e.key === \"Enter\") submit(); };",
+    "  return [onA, onB, onC, onD, onE, onF, onG, onH, onI, onJ, onK, onL, onM, onN, onO, onP, onQ];",
     "}",
   ].join("\n");
-  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", source), [2, 8, 12, 18, 19, 20, 21, 22]);
-  assert.deepEqual(lines("ime-enter-guard-missing", "packages/bot-face/src/Box.tsx", source).length, 8);
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", source), [2, 8, 12, 18, 19, 20, 21, 22, 23, 25, 26]);
+  assert.deepEqual(lines("ime-enter-guard-missing", "packages/bot-face/src/Box.tsx", source).length, 11);
+  const aliased = 'import { isImeComposingEvent as imeBusy } from "~/ui-state/ime";\n' + source;
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", aliased), [3, 9, 13, 19, 20, 21, 22, 23, 24, 26], "an imported alias is the guard");
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/mobile/src/Box.tsx", source), []);
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.test.tsx", source), []);
 });
@@ -132,6 +140,7 @@ test("mobile-unsafe-dynamic-imports: import() of react-native, expo and the app'
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/modules/goat-pen/src/load.ts", source).length, 8);
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "packages/client-runtime/src/load.ts", source).length, 8);
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/web/src/load.ts", source), []);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/index.ts", source).length, 8, "the app's root entry is scanned");
   assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/lib/load.test.ts", source), []);
 
   const allowlist: readonly MobileLazyImportEntry[] = [{ file: "apps/mobile/src/lib/load.ts", specifier: "expo-file-system", count: 1, reason: "fixture" }];
@@ -194,6 +203,7 @@ test("structural countdowns: runtime-overrides, components and non-shim client-r
   assert.equal(isReexportShim('/** Moved to @goat2/client. */\nexport { a, type B } from "@goat2/client/a";\nexport * from "@goat2/client/b";\n'), true);
   assert.equal(isReexportShim('import { a } from "@goat2/client/a";\nexport { a };\n'), false);
   assert.equal(isReexportShim('export type { A } from "@goat2/contracts-rs";\n'), true);
+  assert.equal(isReexportShim('export * from "@goat2/client-runtime/state";\n'), false, "its own package is not another package");
   assert.equal(isReexportShim('export * from "./local";\n'), false);
   assert.equal(isReexportShim('export * from "@goat2/client/a";\nexport const b = 1;\n'), false);
   assert.equal(isReexportShim(""), false);
@@ -229,3 +239,14 @@ test("lifted v1 packages: only the frozen file list leaves the code budget; a ne
   assert.deepEqual(stale.map((f) => [f.ratchet, f.file]), [["lifted-v1-package-stale-files", "packages/shared/src/gone.ts"]]);
 });
 
+
+test("the perf and safety scanners also read the lifted v1 package files the code budget leaves out", () => {
+  const loop = 'export function f(xs: string[]) {\n  let out = "";\n  for (const x of xs) out += x;\n  return out;\n}\n';
+  const files: Record<string, string> = { "packages/client-runtime/src/state/a.ts": loop, "packages/shared/src/b.ts": loop };
+  const found = liftedPerfSafetyFindings(
+    ["packages/client-runtime/src/state/a.ts", "packages/shared/src/b.ts", "packages/shared/src/gone.ts"],
+    new Set(["packages/shared/src/b.ts"]),
+    (file) => files[file],
+  );
+  assert.deepEqual(found.map((f) => [f.ratchet, f.file, f.line]), [["loop-string-concat", "packages/client-runtime/src/state/a.ts", 3]]);
+});

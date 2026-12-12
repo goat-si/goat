@@ -174,11 +174,25 @@ test("the import reader skips comments and counts type-only, typeof import(), re
     ...leaf("blockComment", '/*\nimport { id } from "@goat2/client";\n*/\nexport const a = 1;\n'),
     ...leaf("template", 'export const code = \u0060\nimport { id } from "@goat2/client";\nawait import("@goat2/client");\n\u0060;\n'),
     ...leaf("stringWithSlashes", 'const url = "https://example.invalid/x"; import { id } from "@goat2/client";\nexport const a = [url, id];\n'),
+    ...leaf("backtickSpecifier", 'export const load = () => import(\u0060@goat2/client\u0060);\n'),
+    ...leaf("commentAfterFrom", 'export * from /* c */ "@goat2/client";\n'),
+    ...leaf("lineCommentAfterFrom", 'export * from // c\n"@goat2/client";\n'),
+    ...leaf("afterBlockComment", '/**/import { id } from "@goat2/client";\nexport const a = id;\n'),
+    ...leaf("afterBrace", 'if (globalThis) {}import { id } from "@goat2/client";\nexport const a = id;\n'),
+    ...leaf("braceComment", 'import {\n  id, // }\n} from "@goat2/client";\nexport const a = id;\n'),
+    ...leaf("augmentation", 'import type { Id } from "@goat2/contracts";\ndeclare module "@goat2/client" {\n  interface X { a: Id }\n}\nexport {};\n'),
+    ...leaf("namespaceReexport", 'export * as Client from "@goat2/client";\n'),
+    ...leaf("substitution", 'export const s = async () => \u0060$' + '{await import("@goat2/client")}\u0060;\n'),
   });
   const { status, out } = check(root);
   assert.equal(status, 1, out);
   const flagged = [...out.matchAll(/NEW {3}layer packages\/icons\/src\/(\w+)\.ts/gu)].map((m) => m[1]).sort();
-  assert.deepEqual(flagged, ["chunkComment", "dynamic", "reExport", "requireCall", "sideEffect", "stringWithSlashes", "twoOnALine", "typeOnly", "typeofImport"]);
+  // Template literal text is read, not masked (a regex cannot follow nested substitutions): a code sample there counts.
+  assert.deepEqual(flagged, [
+    "afterBlockComment", "afterBrace", "augmentation", "backtickSpecifier", "braceComment", "chunkComment", "commentAfterFrom",
+    "dynamic", "lineCommentAfterFrom", "namespaceReexport", "reExport", "requireCall", "sideEffect", "stringWithSlashes",
+    "substitution", "template", "twoOnALine", "typeOnly", "typeofImport",
+  ]);
 });
 
 test("tests, generated files and declarations are not importers", () => {
@@ -475,4 +489,48 @@ test("an app imported by its package name and a subpath resolves to the file, so
   assert.equal(status, 1, out);
   assert.match(out, /NEW {3}barrel apps\/mobile\/src\/features\/chat\/Chat\.tsx -> mobile:features\/home/u);
   assert.doesNotMatch(out, /lib\/theme/u);
+});
+
+test("--changed: renaming a feature folder carries the allowlist entries that point at it", () => {
+  const root = fixture({ "apps/mobile/src/App.tsx": 'import { Home } from "./features/home/Home";\nexport const App = Home;\n' });
+  assert.equal(check(root, "--init").status, 0);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "freeze");
+  const base = git(root, "rev-parse", "HEAD").trim();
+  git(root, "mv", "apps/mobile/src/features/home", "apps/mobile/src/features/start");
+  write(root, { "apps/mobile/src/App.tsx": 'import { Home } from "./features/start/Home";\nexport const App = Home;\n' });
+  allowlist(root, { "barrel apps/mobile/src/App.tsx -> mobile:features/start": 1 });
+  const moved = check(root, "--changed", base);
+  assert.equal(moved.status, 0, moved.out);
+  allowlist(root, { "barrel apps/mobile/src/App.tsx -> mobile:features/start": 2 });
+  const more = check(root, "--changed", base);
+  assert.match(more.out, /ADDED barrel apps\/mobile\/src\/App\.tsx -> mobile:features\/start \(2 import sites, base allows 1\)/u);
+});
+
+test("--changed: a lifted file renamed out of the lifted packages loses its exemption", () => {
+  const lifted = (files: Record<string, string[]>) => JSON.stringify({ files });
+  const root = fixture({
+    "packages/client/src/old.ts": "export const old = 1;\n",
+    "scripts/lifted-v1-package-files.json": lifted({ "packages/client/": ["src/old.ts"] }),
+  });
+  const base = git(root, "rev-parse", "HEAD").trim();
+  git(root, "mv", "packages/client/src/old.ts", "packages/icons/src/old.ts");
+  write(root, { "scripts/lifted-v1-package-files.json": lifted({ "packages/client/": [], "packages/icons/": ["src/old.ts"] }) });
+  const out = check(root, "--changed", base);
+  assert.equal(out.status, 1, out.out);
+  assert.match(out.out, /^GROWN scripts\/lifted-v1-package-files\.json: packages\/icons\/src\/old\.ts$/mu);
+});
+
+test("an app missing from the config is reported, and an app's own module package resolves into that app", () => {
+  const root = fixture({
+    "apps/extra/package.json": pkg("@goat2/extra"),
+    "apps/extra/src/index.ts": "export const extra = 1;\n",
+    "apps/mobile/modules/pen/package.json": pkg("@goat/mobile-pen"),
+    "apps/mobile/modules/pen/index.ts": "export const pen = 1;\n",
+    "packages/icons/src/index.ts": 'import { pen } from "@goat/mobile-pen";\nexport const icon = pen;\n',
+  });
+  const { status, out } = check(root);
+  assert.equal(status, 1, out);
+  assert.match(out, /^@goat2\/extra: workspace package without a layer/mu);
+  assert.match(out, /NEW {3}layer packages\/icons\/src\/index\.ts -> mobile:shell/u);
 });

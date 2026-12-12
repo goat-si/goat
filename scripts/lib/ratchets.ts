@@ -22,7 +22,7 @@ import { measureHostFacadeLines } from "./ratchet-host-facade.ts";
 import { measurePartHotW4, PART_HOT_W4_DESCRIPTIONS, PART_HOT_W4_RATCHET_IDS } from "./ratchet-part-hot-w4.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
-import { MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
+import { MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
@@ -659,6 +659,7 @@ export function measureRepoRatchets(
   }
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
+  for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   byRatchet["mobile-unsafe-dynamic-imports"].push(...mobileLazyImportStaleFindings(MOBILE_LAZY_IMPORTS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));
   byRatchet["production-pre-exec"].push(...staleAllowlistFindings(repoRoot));

@@ -7,8 +7,8 @@ import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import {
-  CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, GENERATED_PATTERN, IGNORED_DIRS_PATTERN, isTestCode, normalizeRepoPath,
-  scriptKindFor,
+  CODE_FILE_PATTERN, DECLARATION_FILE_PATTERN, GENERATED_PATTERN, IGNORED_DIRS_PATTERN, LIFTED_V1_PACKAGE_FILES, isTestCode,
+  normalizeRepoPath, scriptKindFor,
 } from "./ratchet-source.ts";
 import type { RatchetFinding } from "./ratchets.ts";
 
@@ -53,11 +53,11 @@ export const MOBILE_LAZY_IMPORTS: readonly MobileLazyImportEntry[] = (
   ) as { entries: MobileLazyImportEntry[] }
 ).entries;
 
-/** Production app and package source: apps/<app>/src, apps/mobile/modules and packages/<pkg>/src, no tests. */
+/** Production app and package source: apps/<app>/src, an app's root index, apps/mobile/modules and packages/<pkg>/src, no tests. */
 export function isPerfSafetySource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   return (
-    /^(?:apps\/[^/]+\/src\/|apps\/mobile\/modules\/|packages\/[^/]+\/src\/)/u.test(file) &&
+    /^(?:apps\/[^/]+\/src\/|apps\/[^/]+\/index\.[cm]?[jt]sx?$|apps\/mobile\/modules\/|packages\/[^/]+\/src\/)/u.test(file) &&
     CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) &&
     !GENERATED_PATTERN.test(file) && !IGNORED_DIRS_PATTERN.test(file)
   );
@@ -97,26 +97,33 @@ function calleeName(node: ts.CallExpression): string | null {
 
 // hot-map-subscriptions ---------------------------------------------------------------------------------------------
 const STORE_HOOK = /^use[A-Z]\w*Store$/u;
-const HOT_MEMBER = /^by[A-Z0-9]|By\w*(?:Id|Key|Path|Name)$|(?:Map|Set|List|Index|Entries|Records)$|^(?:entries|items|groups|records|list|map)$/u;
+// Collection names at a camel-case boundary (itemsById, byThreadKey, tabMap, idSet), never tabIndex or zIndex.
+const HOT_MEMBER = /^by[A-Z0-9]|By\w*(?:Id|Key|Path|Name)$|[a-z0-9](?:Map|Set|List|Entries|Records)$|^(?:entries|items|groups|records|list|map)$/u;
 /** Calls that build a new collection from the state on every store change. */
 const DERIVED_METHODS = new Set(["map", "filter", "flatMap", "slice", "concat", "sort", "toSorted", "toReversed", "toSpliced", "reverse", "keys", "values", "entries"]);
 const DERIVED_STATICS = new Set(["Object.keys", "Object.values", "Object.entries", "Object.fromEntries", "Array.from", "Array.of"]);
 const DERIVED_CONSTRUCTORS = new Set(["Map", "Set", "Array", "Object", "WeakMap"]);
 
-/** Local names of useShallow imported from zustand (renamed imports included). */
-function useShallowNames(source: ts.SourceFile): Set<string> {
-  const names = new Set(["useShallow"]);
+/** Local names a file binds to `exported` by importing it from a module `from` matches (renamed imports included). */
+function importedNames(source: ts.SourceFile, from: RegExp, exported: string): Set<string> {
+  const names = new Set<string>();
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    if (!/^zustand(?:\/|$)/u.test(statement.moduleSpecifier.text)) continue;
+    if (!from.test(statement.moduleSpecifier.text)) continue;
     const bindings = statement.importClause?.namedBindings;
     if (!bindings || !ts.isNamedImports(bindings)) continue;
     for (const element of bindings.elements) {
-      if ((element.propertyName ?? element.name).text === "useShallow") names.add(element.name.text);
+      if ((element.propertyName ?? element.name).text === exported) names.add(element.name.text);
     }
   }
   return names;
 }
+
+/** useShallow imported from zustand, under any local name. */
+const useShallowNames = (source: ts.SourceFile) => importedNames(source, /^zustand(?:\/|$)/u, "useShallow");
+
+/** isImeComposingEvent under any local name it is imported as (from any module), and its own name where it is defined. */
+const imeGuardNames = (source: ts.SourceFile) => new Set(["isImeComposingEvent", ...importedNames(source, /./u, "isImeComposingEvent")]);
 
 function returnedExpressions(fn: ts.ArrowFunction | ts.FunctionExpression): ts.Expression[] {
   if (!ts.isBlock(fn.body)) return [fn.body];
@@ -301,13 +308,14 @@ function enterCheckEvent(node: ts.Node): string | null {
 }
 
 /** The event an IME composition guard checks, or null: isImeComposingEvent(e), e.isComposing, e.keyCode === 229. */
-function imeGuardEvent(node: ts.Node): string | null {
-  if (ts.isCallExpression(node) && /Composing/u.test(calleeName(node) ?? "")) {
+function imeGuardEvent(node: ts.Node, guardNames: ReadonlySet<string>): string | null {
+  if (ts.isCallExpression(node) && ts.isIdentifier(unwrap(node.expression)) && guardNames.has(calleeName(node) ?? "")) {
     const arg = node.arguments[0];
     return arg ? (rootName(arg) ?? ANY_EVENT) : ANY_EVENT;
   }
   if (ts.isPropertyAccessExpression(node) && node.name.text === "isComposing") return rootName(node.expression) ?? ANY_EVENT;
-  if (ts.isIdentifier(node) && node.text === "isComposing" && !ts.isPropertyAccessExpression(node.parent)) return ANY_EVENT;
+  // ({ key, isComposing }) => ...: the event's own flag, destructured in the handler's parameter.
+  if (ts.isBindingElement(node) && (node.propertyName ?? node.name).getText() === "isComposing" && ts.isParameter(node.parent.parent)) return ANY_EVENT;
   if (ts.isBinaryExpression(node) && EQUALITY.has(node.operatorToken.kind)) {
     for (const [read, value] of [[node.left, node.right], [node.right, node.left]] as const) {
       const literal = unwrap(value);
@@ -328,6 +336,7 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
   interface Frame { readonly guards: Set<string>; readonly pending: Array<{ readonly event: string; readonly finding: RatchetFinding }> }
   const findings: RatchetFinding[] = [];
   const frames: Frame[] = [{ guards: new Set(), pending: [] }];
+  const guardNames = imeGuardNames(source);
   const guarded = (guards: ReadonlySet<string>, event: string) =>
     guards.has(event) || guards.has(ANY_EVENT) || (event === ANY_EVENT && guards.size > 0);
   const settle = (frame: Frame) => {
@@ -337,7 +346,7 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
     const fn = isFunctionWithBody(node);
     if (fn) frames.push({ guards: new Set(), pending: [] });
     const frame = frames[frames.length - 1] as Frame;
-    const guard = imeGuardEvent(node);
+    const guard = imeGuardEvent(node, guardNames);
     if (guard) frame.guards.add(guard);
     const event = enterCheckEvent(node);
     // A guard in an enclosing function counts only when it came first (an early return before the inner handler).
@@ -438,3 +447,28 @@ export function perfSafetyFindings(
   return findings;
 }
 
+
+/**
+ * The lifted v1 package files sit outside the code budget (scripts/lifted-v1-package-files.json), not outside these
+ * scanners: client-runtime runs on Hermes too. Every listed file not already scanned is read here.
+ */
+export function liftedPerfSafetyFindings(
+  listed: Iterable<string>,
+  scanned: ReadonlySet<string>,
+  read: (file: string) => string | undefined,
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const file of listed) {
+    if (scanned.has(file)) continue;
+    const text = read(file);
+    if (text !== undefined) findings.push(...perfSafetyFindings(file, text));
+  }
+  return findings;
+}
+
+export function measureLiftedPerfSafety(repoRoot: string, scanned: readonly string[]): RatchetFinding[] {
+  return liftedPerfSafetyFindings(LIFTED_V1_PACKAGE_FILES, new Set(scanned), (file) => {
+    const full = NodePath.join(repoRoot, file);
+    return NodeFS.existsSync(full) ? NodeFS.readFileSync(full, "utf8") : undefined;
+  });
+}

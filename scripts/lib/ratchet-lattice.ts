@@ -45,8 +45,11 @@ export function isProductionSource(filePath: string): boolean {
   return CODE_FILE_PATTERN.test(file) && !DECLARATION_FILE_PATTERN.test(file) && !isTestCode(file) && !GENERATED_PATTERN.test(file) && !IGNORED_DIRS_PATTERN.test(file);
 }
 
-/** A file whose every statement re-exports another package (export ... from "<package>", type-only included). */
-export function isReexportShim(text: string): boolean {
+/**
+ * A file whose every statement re-exports another package (export ... from "<package>", type-only included); a
+ * re-export of its own package (ownPackage or a subpath of it) does not make a shim.
+ */
+export function isReexportShim(text: string, ownPackage = "@goat2/client-runtime"): boolean {
   const source = ts.createSourceFile("shim.ts", text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
   return (
     source.statements.length > 0 &&
@@ -55,7 +58,9 @@ export function isReexportShim(text: string): boolean {
         ts.isExportDeclaration(statement) &&
         statement.moduleSpecifier !== undefined &&
         ts.isStringLiteral(statement.moduleSpecifier) &&
-        !statement.moduleSpecifier.text.startsWith("."),
+        !statement.moduleSpecifier.text.startsWith(".") &&
+        statement.moduleSpecifier.text !== ownPackage &&
+        !statement.moduleSpecifier.text.startsWith(`${ownPackage}/`),
     )
   );
 }
@@ -98,6 +103,10 @@ export function liftedPackageStaleFindings(listed: ReadonlySet<string>, exists: 
 }
 
 interface FrontendLayerReport {
+  readonly imports: Readonly<Record<string, readonly string[]>>;
+  readonly added: readonly string[];
+  readonly loosened: readonly string[];
+  readonly grown: readonly string[];
   readonly missing: readonly string[];
   readonly allowlist: ReadonlyArray<{ readonly entry: string; readonly sites: number }>;
   readonly new: ReadonlyArray<{ readonly entry: string; readonly detail: string }>;
@@ -107,11 +116,49 @@ interface FrontendLayerReport {
 
 const entryFile = (entry: string) => entry.split(" ")[1] ?? entry;
 
-/** scripts/check-frontend-layers.py --json (full scan); it exits 1 when it finds anything. */
+/** Workspace module specifiers the layer check resolves: relative paths, the web ~/ alias and @goat2/ and @goat/ packages. */
+const WORKSPACE_SPECIFIER = /^(?:\.\.?\/|~\/|@goat2\/|@goat\/)/u;
+
+/**
+ * Workspace specifiers TypeScript's own pre-processor (a real tokenizer for comments, strings and template literals)
+ * reads in a file and the Python import reader does not: an edge the layer check would never see. The other direction
+ * is not checked: preProcessFile skips export * as ns from "m" and require() inside a function, which the reader does
+ * see.
+ */
+export function importReaderMisses(
+  dumped: Readonly<Record<string, readonly string[]>>,
+  read: (file: string) => string,
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const [file, python] of Object.entries(dumped)) {
+    const seen = new Set(python);
+    const missed = new Set<string>();
+    for (const { fileName } of ts.preProcessFile(read(file), true, true).importedFiles) {
+      if (WORKSPACE_SPECIFIER.test(fileName) && !seen.has(fileName)) missed.add(fileName);
+    }
+    for (const spec of missed) {
+      findings.push({ ratchet: "frontend-layer-violations", file, line: 1, detail: `scripts/check-frontend-layers.py read_imports missed ${spec}, which TypeScript reads` });
+    }
+  }
+  return findings;
+}
+
+/** The base the shrink-only comparison runs against inside pnpm check:ratchets, when this clone has it. */
+function changedBase(repoRoot: string): string | null {
+  const merged = NodeChildProcess.spawnSync("git", ["merge-base", "origin/goat2", "HEAD"], { cwd: repoRoot, stdio: "ignore" });
+  return merged.status === 0 ? "origin/goat2" : null;
+}
+
+/**
+ * scripts/check-frontend-layers.py --json (full scan, plus --changed origin/goat2 when the clone has that ref: Repo
+ * Hygiene runs the same against the PR base); it exits 1 when it finds anything.
+ */
 export function measureFrontendLayers(repoRoot: string): { violations: RatchetFinding[]; allowlist: RatchetFinding[] } {
   let stdout: string;
+  const base = changedBase(repoRoot);
+  const args = ["scripts/check-frontend-layers.py", "--json", "--dump-imports", ...(base ? ["--changed", base] : [])];
   try {
-    stdout = NodeChildProcess.execFileSync(layersPython(), ["scripts/check-frontend-layers.py", "--json"], { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    stdout = NodeChildProcess.execFileSync(layersPython(), args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   } catch (error) {
     const failed = error as { status?: number; stdout?: string };
     if (failed.status !== 1 || !failed.stdout) throw error;
@@ -125,6 +172,10 @@ export function measureFrontendLayers(repoRoot: string): { violations: RatchetFi
       ...report.new.map((item) => violation(entryFile(item.entry), `new: ${item.entry}`)),
       ...report.more.map((item) => violation(entryFile(item.entry), `${item.sites} import sites, allowlist allows ${item.allowed}: ${item.entry}`)),
       ...report.stale.map((entry) => violation(entryFile(entry), `stale allowlist entry: ${entry}`)),
+      ...report.added.map((entry) => violation(entryFile(entry), `allowlist grew against ${base}: ${entry}`)),
+      ...report.loosened.map((item) => violation("scripts/frontend-layers.json", `config loosened against ${base}: ${item}`)),
+      ...report.grown.map((item) => violation(item.split(":")[0] ?? item, `exemption list grew against ${base}: ${item}`)),
+      ...importReaderMisses(report.imports, (file) => NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8")),
     ],
     allowlist: report.allowlist.map((item) => ({ ratchet: "frontend-layer-allowlist" as const, file: entryFile(item.entry), line: 1, detail: item.entry, weight: item.sites })),
   };
