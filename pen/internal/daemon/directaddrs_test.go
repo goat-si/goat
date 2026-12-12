@@ -56,7 +56,7 @@ func TestTheAddrsStreamAnswersOnlyAListedPhone(t *testing.T) {
 	listed, other := phone(t), phone(t)
 	h.setList(t, 1, listed)
 
-	port := netip.MustParseAddrPort(a.d.DirectAddr()).Port()
+	port := directPort(t, a)
 	want := []string{"127.0.0.1:" + strconv.Itoa(int(port))}
 	// More asks than the per-key phone slot cap: every answered session gives its slot back.
 	for i := range phoneSlotsPerKey + 2 {
