@@ -1,5 +1,4 @@
 // GOAT 2: split out of components/CommandPalette.tsx (the adapted v1 lift), code moved unchanged.
-import { useRef } from "react";
 import { resolvePastedPath } from "@goat2/client/path";
 import {
   addProjectRemoteSourceLabel,
@@ -23,8 +22,11 @@ import {
   addProjectMachineFor,
   addProjectSourcesLabel,
   addProjectTargetMachine,
+  beginRemoteAddProjectResolve,
   cachedRemoteAddProjectCapability,
+  cancelRemoteAddProjectResolve,
   consumePendingAddProjectMachine,
+  finishRemoteAddProjectResolve,
   fleetMachineStatusSummary,
   onlineFleetRemoteMachines,
   remoteAddProjectTarget,
@@ -123,8 +125,6 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
   } = ctx;
   const webT = useWebT();
   const hostClient = useOptionalHostClient();
-  const remoteResolveGenRef = useRef(0);
-  const remoteResolvePendingRef = useRef<string | null>(null);
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
     browseNavigation.invalidate();
     dispatchSearch({ type: "push", view });
@@ -132,8 +132,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     setHighlightedItemValue(null);
   });
   const popView = useStableCallback((): void => {
-    remoteResolveGenRef.current += 1;
-    remoteResolvePendingRef.current = null;
+    cancelRemoteAddProjectResolve();
     browseNavigation.invalidate();
     cloneLookupGenerationRef.current += 1;
     setIsRemoteProjectLookingUp(false);
@@ -327,12 +326,10 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     ];
   };
   const openRemoteMachineSources = async (machine: { readonly nodeId: string; readonly name: string }): Promise<void> => {
-    if (remoteResolvePendingRef.current === machine.nodeId) return;
-    const gen = remoteResolveGenRef.current + 1;
-    remoteResolveGenRef.current = gen;
     const needsFetch = cachedRemoteAddProjectCapability(machine.nodeId) === null;
+    const gen = beginRemoteAddProjectResolve(machine.nodeId, needsFetch);
+    if (gen === null) return;
     if (needsFetch) {
-      remoteResolvePendingRef.current = machine.nodeId;
       const connectingView: NoticePaletteView = {
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [],
@@ -341,10 +338,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       pushPaletteView(connectingView);
     }
     const target = await resolveRemoteAddProjectTarget(hostClient, machine);
-    if (remoteResolvePendingRef.current === machine.nodeId) {
-      remoteResolvePendingRef.current = null;
-    }
-    if (remoteResolveGenRef.current !== gen) return;
+    if (!finishRemoteAddProjectResolve(machine.nodeId, gen)) return;
     if (needsFetch) dispatchSearch({ type: "back" });
     if (target.ok) {
       startAddProjectSourceSelection(target.environmentId);

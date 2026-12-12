@@ -14,6 +14,8 @@ import { currentPalettePort } from "./palettePort";
 
 /** Explicit machine requested via openCommandPalette({ open: "add-project", machine }). */
 let pendingAddProjectMachine: MachineRef | null = null;
+let remoteResolveGen = 0;
+let remoteResolvePendingNodeId: string | null = null;
 
 export function setPendingAddProjectMachine(machine: MachineRef | null): void {
   pendingAddProjectMachine = machine;
@@ -23,6 +25,26 @@ export function consumePendingAddProjectMachine(): MachineRef | null {
   const next = pendingAddProjectMachine;
   pendingAddProjectMachine = null;
   return next;
+}
+
+/** Starts a remote Add Project lookup; returns null if the same machine is already resolving. */
+export function beginRemoteAddProjectResolve(nodeId: string, markPending: boolean): number | null {
+  if (remoteResolvePendingNodeId === nodeId) return null;
+  remoteResolveGen += 1;
+  if (markPending) remoteResolvePendingNodeId = nodeId;
+  return remoteResolveGen;
+}
+
+/** Completes a remote Add Project lookup; returns true only if still the active generation. */
+export function finishRemoteAddProjectResolve(nodeId: string, gen: number): boolean {
+  if (remoteResolvePendingNodeId === nodeId) remoteResolvePendingNodeId = null;
+  return remoteResolveGen === gen;
+}
+
+/** Invalidates any in-flight remote Add Project lookup (on view pop or cancel). */
+export function cancelRemoteAddProjectResolve(): void {
+  remoteResolveGen += 1;
+  remoteResolvePendingNodeId = null;
 }
 
 /** The other machine the showing New chat runs on, or null (This machine, or New chat is not showing). */
