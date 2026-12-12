@@ -137,11 +137,27 @@ private fun testMarkdown() {
   check(true) { "markdown cache" }
 }
 
+private fun testInsertionOrder() {
+  val model = FeedModel()
+  model.apply(JsonValue.parse("""{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}]}"""))
+  val outcome = model.apply(JsonValue.parse("""{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"},{"id":"I","kind":"separator","label":"New"}]}]}"""))
+  val diff = (outcome as FeedBatchOutcome.Applied).diff
+  // Replays the list notifications against a plain list, the way RecyclerView's adapter helper does.
+  val shown = mutableListOf("A", "B")
+  for (id in diff.removed + diff.reloaded) shown.remove(id)
+  for ((id, position) in model.listInsertions(diff)) {
+    check(position <= shown.size) { "insert " + id + " at " + position + " beyond " + shown.size }
+    if (position <= shown.size) shown.add(position, id)
+  }
+  check(shown == model.rows.map { it.id }) { "list order after reload batch: " + shown }
+}
+
 fun main(args: Array<String>) {
   fixtures = File(args[0])
   testRowBatches()
   testPolicies()
   testMarkdown()
+  testInsertionOrder()
   println("goat-thread-feed (Kotlin core): " + (checks - failures) + "/" + checks + " checks passed")
   exitProcess(if (failures == 0) 0 else 1)
 }

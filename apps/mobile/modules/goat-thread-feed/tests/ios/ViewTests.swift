@@ -116,6 +116,18 @@ func runViewTests() {
     check(visibleCell(feed, "u") === user, "updateItem reconfigures the same cell")
   }
 
+  // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}"#))
+    let result = feed.apply(batch(1, 2, #"{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"},{"id":"I","kind":"separator","label":"New"}]}"#))
+    check(result["accepted"] as? Bool == true, "reload batch accepted: \(result)")
+    let shown = (0..<feed.collectionView.numberOfItems(inSection: 0)).compactMap {
+      (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?.itemIdentifier(for: IndexPath(item: $0, section: 0))
+    }
+    check(shown == feed.model.rows.map(\.id), "list order after reload batch: \(shown) vs \(feed.model.rows.map(\.id))")
+  }
+
   // The tail stays pinned through streaming growth and programmatic offset changes.
   do {
     let feed = makeFeed(height: 400)
