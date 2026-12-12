@@ -1,0 +1,158 @@
+package expo.modules.goatthreadfeed
+
+import java.net.URI
+import java.net.URISyntaxException
+
+/** WebView navigation rules, the same as the TS reference and the current RN WebViews. */
+object FeedNavigationPolicy {
+  private val HTTPS_FRAME_DOMAIN = Regex("^https://(\\*\\.)?([a-z0-9-]+(?:\\.[a-z0-9-]+)*)(?::(\\d{1,5}))?$", RegexOption.IGNORE_CASE)
+
+  fun withoutFragment(url: String): String = url.substringBefore('#')
+
+  /** An html render loads only its own host URL (fragment ignored). */
+  fun htmlRenderAllows(url: String, uri: String): Boolean = url.isNotEmpty() && withoutFragment(url) == withoutFragment(uri)
+
+  private class HttpUrl(val scheme: String, val host: String, val port: String, val href: String)
+
+  private fun parseHttpUrl(raw: String): HttpUrl? {
+    if (raw.isEmpty() || raw.any { it.code <= 0x1f || it.code == 0x7f }) return null
+    val uri = try { URI(raw) } catch (_: URISyntaxException) { return null }
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.lowercase() ?: return null
+    if (host.isEmpty() || uri.rawUserInfo != null) return null
+    val defaultPort = if (scheme == "https") 443 else 80
+    val port = if (uri.port == -1 || uri.port == defaultPort) "" else uri.port.toString()
+    val path = uri.rawPath.let { if (it.isNullOrEmpty()) "/" else it }
+    val query = uri.rawQuery?.let { "?" + it } ?: ""
+    val href = scheme + "://" + host + (if (port.isEmpty()) "" else ":" + port) + path + query
+    return HttpUrl(scheme, host, port, href)
+  }
+
+  private fun matchesHttpsFrameDomain(target: HttpUrl, frameDomains: List<String>): Boolean {
+    if (target.scheme != "https" || frameDomains.isEmpty()) return false
+    val targetPort = if (target.port.isEmpty()) "443" else target.port
+    for (domain in frameDomains) {
+      val match = HTTPS_FRAME_DOMAIN.find(domain) ?: continue
+      val wildcard = match.groupValues[1].isNotEmpty()
+      val host = match.groupValues[2].lowercase()
+      val port = match.groupValues[3].ifEmpty { "443" }
+      if (targetPort != port) continue
+      if (if (wildcard) target.host.endsWith(".$host") else target.host == host) return true
+    }
+    return false
+  }
+
+  /** Same rule as `shouldAllowMcpAppNavigation`. */
+  fun mcpAppAllows(url: String, isTopFrame: Boolean?, appUri: String, frameDomains: List<String>, platform: String = "android"): Boolean {
+    if (url.isEmpty()) return false
+    if (withoutFragment(url) == "about:blank") return true
+    val initial = parseHttpUrl(appUri) ?: return false
+    val target = parseHttpUrl(url) ?: return false
+    if (withoutFragment(target.href) == withoutFragment(initial.href)) return true
+    return (isTopFrame == false || platform == "android") && matchesHttpsFrameDomain(target, frameDomains)
+  }
+}
+
+enum class WebViewPressure(val wire: String) {
+  NORMAL("normal"), MEMORY_WARNING("memoryWarning"), BACKGROUND("background");
+
+  companion object {
+    fun of(wire: String): WebViewPressure = values().first { it.wire == wire }
+  }
+}
+
+/** Live WebViews, most recently used first. Evicted rows show a restore control (no snapshots). */
+class WebViewLru {
+  companion object {
+    const val NORMAL_CAP = 2
+    const val MEMORY_WARNING_CAP = 1
+    const val BACKGROUND_CAP = 0
+
+    fun cap(pressure: WebViewPressure): Int = when (pressure) {
+      WebViewPressure.NORMAL -> NORMAL_CAP
+      WebViewPressure.MEMORY_WARNING -> MEMORY_WARNING_CAP
+      WebViewPressure.BACKGROUND -> BACKGROUND_CAP
+    }
+  }
+
+  private val liveIds = ArrayList<String>()
+  var pressure = WebViewPressure.NORMAL
+    private set
+
+  val live: List<String> get() = liveIds.toList()
+
+  data class Touch(val granted: Boolean, val evicted: List<String>)
+
+  fun touch(id: String): Touch {
+    val cap = cap(pressure)
+    if (cap == 0) return Touch(false, emptyList())
+    liveIds.remove(id)
+    liveIds.add(0, id)
+    return Touch(true, trim(cap))
+  }
+
+  fun setPressure(next: WebViewPressure): List<String> {
+    pressure = next
+    return trim(cap(next))
+  }
+
+  fun remove(id: String) {
+    liveIds.remove(id)
+  }
+
+  private fun trim(cap: Int): List<String> {
+    val evicted = ArrayList<String>()
+    while (liveIds.size > cap) evicted.add(liveIds.removeAt(liveIds.size - 1))
+    return evicted
+  }
+}
+
+data class ScrollPositionEvent(val pinned: Boolean, val nearBottom: Boolean)
+
+enum class KeyboardLiftMode(val wire: String) {
+  PERSISTENT("persistent"), WHEN_AT_END("whenAtEnd");
+
+  companion object {
+    fun of(wire: String?): KeyboardLiftMode = values().firstOrNull { it.wire == wire } ?: WHEN_AT_END
+  }
+}
+
+/**
+ * Keeps the newest row visible while the user stays at the bottom. Only user scrolls (drag or fling)
+ * change the pin; programmatic moves and item measurement never do.
+ */
+class PinnedTailAnchor(private val threshold: Double = 24.0) {
+  var pinned = true
+    private set
+  var nearBottom = true
+    private set
+  var liftMode = KeyboardLiftMode.WHEN_AT_END
+  private var emitted = ScrollPositionEvent(pinned = true, nearBottom = true)
+
+  fun contentChanged(contentHeight: Double, viewport: Double): Double? =
+    if (pinned) maxOf(0.0, contentHeight - viewport) else null
+
+  fun scrolled(offset: Double, contentHeight: Double, viewport: Double, user: Boolean): ScrollPositionEvent? {
+    val distance = maxOf(0.0, contentHeight - (offset + viewport))
+    nearBottom = distance <= threshold
+    if (user) pinned = nearBottom
+    return emit()
+  }
+
+  data class Inset(val target: Double?, val emit: ScrollPositionEvent?)
+
+  fun insetChanged(contentHeight: Double, viewport: Double): Inset {
+    if (liftMode == KeyboardLiftMode.PERSISTENT) pinned = true
+    if (!pinned) return Inset(null, emit())
+    nearBottom = true
+    return Inset(maxOf(0.0, contentHeight - viewport), emit())
+  }
+
+  private fun emit(): ScrollPositionEvent? {
+    val current = ScrollPositionEvent(pinned, nearBottom)
+    if (current == emitted) return null
+    emitted = current
+    return current
+  }
+}
