@@ -12,12 +12,12 @@ import { serverEnvironment } from "~/state/server";
 import {
   EMPTY_PROJECT_SCRIPT_INPUT,
   editorRequestForScript,
-  ProjectScriptEditorDialog,
   ScriptIcon,
   type NewProjectScriptInput,
   type ProjectScriptActionResult,
   type ProjectScriptEditorRequest,
-} from "./projectScriptEditor";
+} from "./projectScriptEditorModel";
+import { ProjectScriptEditorDialog } from "./deferredProjectScriptEditorDialog";
 import { Button } from "./ui/button";
 import { Group, GroupSeparator } from "./ui/group";
 import {

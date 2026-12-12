@@ -4,7 +4,10 @@ import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   budgetProblems,
+  ENTRY_BUDGET,
+  FIRST_FRAME_BUDGETS,
   findInitialLeaks,
+  firstFrameBudgetProblems,
   firstFrameChunkNames,
   importChain,
   initialChunkNames,
@@ -15,6 +18,7 @@ import {
   measureInitial,
   missingStartRoutes,
   moduleGroup,
+  START_MODE_ROUTES,
 } from "./check-entry-bundle.mjs";
 
 const chunk = (fileName, extra = {}) => ({ type: "chunk", fileName, code: "", modules: {}, imports: [], dynamicImports: [], facadeModuleId: null, ...extra });
@@ -118,3 +122,19 @@ test("finds the lazy English keys and the prefixes only they have, as literals a
   assert.deepEqual(lazyKeyLiterals(code, names), ["settings.search.title", "settings.search.row."]);
 });
 
+
+test("each start state has its own first-frame ceiling, and a state without one fails (P14-5)", () => {
+  const budgets = { bots: { raw: 100, gzip: 50 }, threads: { raw: 200, gzip: 90 } };
+  assert.deepEqual(firstFrameBudgetProblems("bots", { raw: 100, gzip: 50 }, budgets), []);
+  // Within the threads ceiling but over its own: a smaller state cannot grow under a larger state's ceiling.
+  assert.deepEqual(firstFrameBudgetProblems("bots", { raw: 150, gzip: 40 }, budgets), ["first-frame JS (bots) is 150 B raw, over the 100 B budget"]);
+  assert.deepEqual(firstFrameBudgetProblems("threads", { raw: 150, gzip: 40 }, budgets), []);
+  assert.deepEqual(firstFrameBudgetProblems("bots with a worker panel", { raw: 1, gzip: 1 }, budgets), [
+    "first-frame JS (bots with a worker panel) has no budget: add it to FIRST_FRAME_BUDGETS",
+  ]);
+});
+
+test("every start state the guard measures has a first-frame ceiling", () => {
+  assert.deepEqual(Object.keys(FIRST_FRAME_BUDGETS).sort(), Object.keys(START_MODE_ROUTES).sort());
+  for (const budget of Object.values(FIRST_FRAME_BUDGETS)) assert.ok(budget.raw > ENTRY_BUDGET.raw && budget.gzip > ENTRY_BUDGET.gzip);
+});

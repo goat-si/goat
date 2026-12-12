@@ -5,7 +5,8 @@
 //     (apps/web/entryIsolation.ts) names; a leak prints the static import chain that brought it in;
 //   - the entry closure stays within ENTRY_BUDGET;
 //   - the first-frame JS of each start state (the entry closure plus the route chunks main.tsx awaits before its first
-//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET;
+//     render for that state, with their static imports) stays within that state's FIRST_FRAME_BUDGETS ceiling (P14-5:
+//     one ceiling per state, so a smaller state cannot grow under a larger state's ceiling);
 //   - the entry closure names no key of a lazy English catalog group (apps/web/src/i18n/groups) as a string literal or
 //     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
 //     defines, would show untranslated.
@@ -28,15 +29,22 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-4b's AFTER measurement on its PR head (entry 8,037,348 / 2,435,003 B; largest first frame, threads
- * with a terminal drawer open, 9,540,222 / 2,929,717 B) plus about 1% headroom (P14-4a's were 9,600,000 / 2,915,000 and
- * 10,015,000 / 3,058,000 B). Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from P14-5's AFTER measurement on its PR head plus about 1% (devlog 2026-12-13-p14-5-web-entry-bundle-diet):
+ * entry ENTRY_RAW / ENTRY_GZIP B (P14-4b's ceiling was 8,118,000 / 2,460,000 B). Each start state has its own first-frame
+ * ceiling; P14-4b's single one was 9,636,000 / 2,960,000 B. Lower them as later slices cut more; raise them only with a
+ * reason in the devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 8_118_000, gzip: 2_460_000 });
-export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 9_636_000, gzip: 2_960_000 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 0, gzip: 0 });
+export const FIRST_FRAME_BUDGETS = Object.freeze({
+  bots: Object.freeze({ raw: 0, gzip: 0 }),
+  "bots with a split thread": Object.freeze({ raw: 0, gzip: 0 }),
+  "bots with a worker panel": Object.freeze({ raw: 0, gzip: 0 }),
+  threads: Object.freeze({ raw: 0, gzip: 0 }),
+  "threads with a terminal drawer": Object.freeze({ raw: 0, gzip: 0 }),
+});
 
-/** Where the entry diet series (P14-4) is heading; printed, not enforced. */
-export const SERIES_TARGET = Object.freeze({ raw: 6_500_000, gzip: 2_000_000 });
+/** Where the entry diet series (P14-4, P14-5) is heading; printed, not enforced. */
+export const SERIES_TARGET = Object.freeze({ raw: 0, gzip: 0 });
 
 /** The route chunks main.tsx awaits before the first render, by start state (app/workspaceRoutes.tsx). */
 export const START_MODE_ROUTES = Object.freeze({
@@ -183,6 +191,13 @@ function readLazyEnglishNames() {
   return lazyEnglishNames(groupSources, domains);
 }
 
+/** A start state's first-frame budget problems; a state without its own ceiling is one too (P14-5). */
+export function firstFrameBudgetProblems(mode, size, budgets) {
+  const budget = budgets[mode];
+  if (!budget) return ["first-frame JS (" + mode + ") has no budget: add it to FIRST_FRAME_BUDGETS"];
+  return budgetProblems("first-frame JS (" + mode + ")", size, budget);
+}
+
 /** Budget problems as sentences; empty when within budget. */
 export function budgetProblems(what, size, budget) {
   const problems = [];
@@ -311,7 +326,7 @@ async function buildAndCheck(argv) {
     const frame = names ? measureChunks(bundle, names) : size;
     firstFrame[mode] = { chunks: names ?? initial, ...frame };
     console.log("first-frame JS, " + mode + ": " + line(frame) + (names ? " (entry + " + (names.length - initial.length) + " route chunks)" : " (routes in the entry)"));
-    problems.push(...budgetProblems("first-frame JS (" + mode + ")", frame, FIRST_FRAME_BUDGET));
+    problems.push(...firstFrameBudgetProblems(mode, frame, FIRST_FRAME_BUDGETS));
   }
   console.log("largest parts of the entry (rendered bytes):");
   const composition = initialComposition(bundle);
