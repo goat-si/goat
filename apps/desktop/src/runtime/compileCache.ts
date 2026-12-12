@@ -24,6 +24,7 @@
 import * as nodeModule from "node:module";
 import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync } from "node:fs";
 import { copyFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import * as nodePath from "node:path";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cachedDataVersionTag } from "node:v8";
@@ -100,6 +101,11 @@ const SAFE_KEY = /^[A-Za-z0-9._-]+$/u;
 const APPIMAGE_ENV = "APPIMAGE";
 /** desktop.log detail of a prepare run outside a packaged app (never shown in the UI). */
 const PREPARE_NEEDS_PACKAGED_APP = "a prepare run needs a packaged app";
+/** desktop.log details of the prepare refusals below. */
+const PREPARE_ALREADY_PREPARED = "the app already has a prepared cache (packaging removes it first)";
+const PREPARE_NOT_ON_MACOS = "a macOS app is not prepared yet (its signature covers Resources)";
+/** Seed skip reason: the per-user cache and the app are on different drives. */
+export const PREPARED_OTHER_VOLUME = "the cache and the app are on different drives";
 
 export function compileCacheRoot(input: { readonly platform: NodeJS.Platform; readonly homeDir: string; readonly bundleId: string; readonly userDataDir: string }): string {
   return input.platform === "darwin"
@@ -139,6 +145,14 @@ export function compileCacheKey(activeDir: string, filename: string): string {
   return crc32(relative(activeDir, filename), crc32(Uint8Array.of(ESM_CACHE_TYPE))).toString(16).padStart(8, "0");
 }
 
+/**
+ * Whether Node can key a chunk in dir by a path relative to the cache folder activeDir: not across drives on Windows,
+ * where it keeps the absolute name (std::filesystem lexically_relative returns nothing).
+ */
+export function portableKeyReaches(activeDir: string, dir: string, path: Pick<typeof nodePath, "relative" | "isAbsolute"> = nodePath): boolean {
+  return !path.isAbsolute(path.relative(activeDir, dir));
+}
+
 function enableAt(
   api: CompileCacheApi,
   options: { readonly directory: string; readonly portable: true } | undefined,
@@ -175,11 +189,21 @@ export function enableMainCompileCache(input: {
   return enableAt(input.api, versionDir === null ? undefined : { directory: versionDir, portable: true }, source, versionDir);
 }
 
-/** A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache. */
-export function enablePreparingCompileCache(input: { readonly api: CompileCacheApi; readonly resourcesDir: string | null }): CompileCacheOutcome {
-  if (input.resourcesDir === null) {
-    return { source: "prepare", status: "failed", directory: null, versionDir: null, message: PREPARE_NEEDS_PACKAGED_APP };
-  }
+/**
+ * A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache. Refused outside
+ * a packaged app, on macOS (writing into a signed bundle breaks it) and when that folder exists: the packager removes
+ * it first, so an existing one means an installed app, whose shipped entries users' caches link to.
+ */
+export function enablePreparingCompileCache(input: {
+  readonly api: CompileCacheApi;
+  readonly resourcesDir: string | null;
+  readonly platform: NodeJS.Platform;
+  readonly exists: (path: string) => boolean;
+}): CompileCacheOutcome {
+  const refuse = (message: string): CompileCacheOutcome => ({ source: "prepare", status: "failed", directory: null, versionDir: null, message });
+  if (input.resourcesDir === null) return refuse(PREPARE_NEEDS_PACKAGED_APP);
+  if (input.platform === "darwin") return refuse(PREPARE_NOT_ON_MACOS);
+  if (input.exists(join(input.resourcesDir, COMPILE_CACHE_DIR_NAME))) return refuse(PREPARE_ALREADY_PREPARED);
   return enableAt(input.api, { directory: join(input.resourcesDir, COMPILE_CACHE_DIR_NAME), portable: true }, "prepare", null);
 }
 
@@ -277,6 +301,9 @@ export function seedPreparedCompileCache(input: {
   if (typeof manifest === "string") return none(manifest);
   if (!sameRuntime(manifest.runtime, input.runtime)) return none("made for " + describeRuntime(manifest.runtime));
   if (manifest.versionKey !== input.versionKey) return none("made for " + manifest.versionKey);
+  // Node keys an entry by a relative path only when it can make one; across drives (Windows) it keeps the absolute
+  // name, so a seeded entry would never be read.
+  if (!portableKeyReaches(input.activeDir, input.distDir)) return none(PREPARED_OTHER_VOLUME);
   let linked = 0;
   let copied = 0;
   let present = 0;
@@ -529,7 +556,7 @@ export function startMainCompileCache(input: {
   const warmMode = compileCacheWarmMode(input.env);
   const outcome =
     warmMode === "prepare"
-      ? enablePreparingCompileCache({ api: nodeModule, resourcesDir: input.resourcesDir })
+      ? enablePreparingCompileCache({ api: nodeModule, resourcesDir: input.resourcesDir, platform: input.platform, exists: existsSync })
       : enableMainCompileCache({ api: nodeModule, env: input.env, root, versionKey });
   const activeDir = nodeModule.getCompileCacheDir();
   const seed =

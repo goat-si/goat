@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
 import { cleanHostTestEnv } from "../test-fixtures/cleanTestEnv.ts";
@@ -20,6 +20,7 @@ import {
   enablePreparingCompileCache,
   finishPreparedCompileCache,
   parsePreparedManifest,
+  portableKeyReaches,
   pruneStaleCompileCaches,
   seedPreparedCompileCache,
   warmCompileCache,
@@ -117,13 +118,22 @@ describe("main-process compile cache", () => {
     assert.equal(compileCacheWarmMode({}), null);
   });
 
-  it("prepares into <resources>/node-compile-cache, and only in a packaged app", () => {
+  it("prepares into <resources>/node-compile-cache, only in a packaged app without one, and not on macOS yet", () => {
     const fake = fakeApi({ status: STATUS.ENABLED, directory: "/r/node-compile-cache" });
-    const outcome = enablePreparingCompileCache({ api: fake.api, resourcesDir: join("/app", "resources") });
+    const prepare = (over: { resourcesDir?: string | null; platform?: NodeJS.Platform; exists?: boolean } = {}) =>
+      enablePreparingCompileCache({
+        api: fake.api,
+        resourcesDir: over.resourcesDir === undefined ? join("/app", "resources") : over.resourcesDir,
+        platform: over.platform ?? "linux",
+        exists: () => over.exists ?? false,
+      });
+    const outcome = prepare();
     assert.deepEqual(fake.enabled, [{ directory: join("/app", "resources", COMPILE_CACHE_DIR_NAME), portable: true }]);
     assert.deepEqual([outcome.source, outcome.status, outcome.versionDir], ["prepare", "enabled", null]);
-    const unpackaged = enablePreparingCompileCache({ api: fake.api, resourcesDir: null });
-    assert.deepEqual([unpackaged.status, unpackaged.message], ["failed", "a prepare run needs a packaged app"]);
+    assert.deepEqual([prepare({ resourcesDir: null }).status, prepare({ resourcesDir: null }).message], ["failed", "a prepare run needs a packaged app"]);
+    // An installed app already has one: preparing again would rewrite files users' caches link to.
+    assert.match(prepare({ exists: true }).message ?? "", /already has a prepared cache/u);
+    assert.match(prepare({ platform: "darwin" }).message ?? "", /macOS app is not prepared yet/u);
     assert.equal(fake.enabled.length, 1);
   });
 });
@@ -229,6 +239,12 @@ describe("seeding from a prepared compile cache", () => {
     const { fs, ops } = fakeSeedFs({ manifest: manifestText, notRegular: [join(prepared, "0000000b")] });
     assert.deepEqual(seed(fs), { linked: 1, copied: 0, present: 0, failed: 1 });
     assert.deepEqual(ops, [["link", join(prepared, "0000000a"), keyOf("a.js")]]);
+  });
+
+  it("knows Node keys nothing relative across Windows drives", () => {
+    assert.equal(portableKeyReaches("C:\\Users\\me\\cache\\v24", "C:\\Program Files\\GOAT 2\\resources\\app.asar\\dist", win32), true);
+    assert.equal(portableKeyReaches("D:\\data\\cache\\v24", "C:\\Program Files\\GOAT 2\\resources\\app.asar\\dist", win32), false);
+    assert.equal(portableKeyReaches("/home/me/.goat2/cache/v24", "/opt/goat2/resources/app.asar/dist", posix), true);
   });
 });
 

@@ -276,15 +276,20 @@ fn an_index_written_after_the_copy_is_kept() {
     std::fs::write(&index, "old").unwrap();
     std::fs::write(&copy, "refreshed").unwrap();
     let stamp = IndexStamp::read(&index).unwrap();
-    // An agent's git writes the index the way git does: a new file renamed over it.
+    // An agent's git writes the index the way git does: a new file renamed over it. Same length and
+    // mtime, so only the file's identity (inode; creation time on Windows) tells it apart.
     let theirs = dir.path().join("theirs");
-    std::fs::write(&theirs, "agent").unwrap();
+    std::fs::write(&theirs, "new").unwrap();
+    set_mtime(
+        &theirs,
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+    );
     std::fs::rename(&theirs, &index).unwrap();
     assert_eq!(
         install_refreshed_copy(&index, &copy, &stamp),
         DeferredOutcome::IndexChanged
     );
-    assert_eq!(std::fs::read_to_string(&index).unwrap(), "agent");
+    assert_eq!(std::fs::read_to_string(&index).unwrap(), "new");
     assert!(!dir.path().join("index.lock").exists());
 }
 

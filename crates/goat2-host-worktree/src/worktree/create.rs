@@ -780,7 +780,7 @@ pub async fn create_worktree_cancellable(
         }
     }
 
-    // v1 `refreshNewWorktreeIndex` (GitVcsDriverCore.ts:4193): a checkout this call has just made
+    // v1 `refreshNewWorktreeIndex` (GitVcsDriverCore.ts:4191): a checkout this call has just made
     // gets one index refresh, so the host's lock-free status reads stop hashing its files again
     // (index_refresh.rs). Never fails the creation.
     if guard.is_some()

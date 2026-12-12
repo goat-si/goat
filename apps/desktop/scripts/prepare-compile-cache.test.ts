@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { COMPILE_CACHE_DIR_NAME, PREPARED_MANIFEST_FILE } from "../src/runtime/compileCache.ts";
 import {
+  appTreeChanges,
   checkPreparedCompileCache,
   compileCacheWarmGuard,
   nativeArch,
   packagedAppLayout,
   prepareBundledCompileCache,
+  snapshotAppTree,
+  spawnWarmRun,
   verifyPreparedCompileCache,
   warmArguments,
   warmEnvironment,
@@ -112,6 +115,26 @@ describe("prepare run environment", () => {
 });
 
 describe("prepared cache check", () => {
+  it("tells added, removed and rewritten app files apart, and leaves the prepared folder out", async () => {
+    const root = await mkdtemp(join(tmpdir(), "goat2-app-tree-"));
+    try {
+      await mkdir(join(root, "resources", COMPILE_CACHE_DIR_NAME), { recursive: true });
+      await writeFile(join(root, "keep.txt"), "a");
+      await writeFile(join(root, "gone.txt"), "a");
+      await writeFile(join(root, "resources", "app.asar"), "asar");
+      const before = await snapshotAppTree(root, "resources/" + COMPILE_CACHE_DIR_NAME);
+      await writeFile(join(root, "resources", COMPILE_CACHE_DIR_NAME, "0000000a"), "cache");
+      await rm(join(root, "gone.txt"));
+      await writeFile(join(root, "resources", "app.asar"), "asar, longer");
+      await writeFile(join(root, "new.log"), "x");
+      assert.deepEqual(appTreeChanges(before, await snapshotAppTree(root, "resources/" + COMPILE_CACHE_DIR_NAME)), [
+        "added new.log", "removed gone.txt", "rewrote resources/app.asar",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("accepts a complete cache for this package", () => {
     assert.deepEqual(verifyPreparedCompileCache(files("0000000a", "0000000b"), manifestOf(), EXPECTED), []);
   });
@@ -144,6 +167,40 @@ describe("prepared cache check", () => {
 });
 
 describe("prepareBundledCompileCache", () => {
+  it("does not wait for a helper that keeps the app's output open after it exited", async () => {
+    const root = await mkdtemp(join(tmpdir(), "goat2-warm-drain-"));
+    const pidFile = join(root, "grandchild.pid");
+    // The app starts a helper that inherits its stdout/stderr and lives on, writes the helper's pid, then exits.
+    const app = [
+      "const { spawn } = require('node:child_process'); const { writeFileSync, renameSync } = require('node:fs');",
+      "const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'] });",
+      "writeFileSync(process.argv[1] + '.tmp', String(g.pid)); renameSync(process.argv[1] + '.tmp', process.argv[1]);",
+      "g.unref(); process.exit(0);",
+    ].join("\n");
+    let grandchild = 0;
+    try {
+      const started = Date.now();
+      const result = await spawnWarmRun(process.execPath, ["-e", app, pidFile], {
+        env: { PATH: process.env["PATH"] ?? "", SystemRoot: process.env["SystemRoot"] ?? "" },
+        timeoutMs: 60_000,
+      });
+      grandchild = Number(await readFile(pidFile, "utf8"));
+      assert.ok(grandchild > 0, "the helper proved it started");
+      assert.deepEqual([result.code, result.timedOut], [0, false]);
+      // discipline-allow: test-wall-clock the bound under test is the 3 s drain after exit, far below the 60 s helper
+      assert.ok(Date.now() - started < 30_000, "the result came after the exit drain, not after the helper");
+    } finally {
+      if (grandchild > 0) {
+        try {
+          process.kill(grandchild, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  });
+
   // Real folders on this machine, so the run's layout uses this OS's paths; the app is a fake runner.
   const here = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
   const host = { platform: process.platform, machine: "x86_64" };
@@ -219,6 +276,13 @@ describe("prepareBundledCompileCache", () => {
       await assert.rejects(prepareBundledCompileCache(options(appPath, partial)), /not complete: no entry for app\.asar\/dist\/b\.js/u);
       const nothing: WarmRunner = async () => ({ code: 0, signal: null, timedOut: false, output: "" });
       await assert.rejects(prepareBundledCompileCache(options(appPath, nothing)), /wrote no node-compile-cache folder/u);
+      // Anything the run writes beside the prepared folder would ship: refused.
+      const stray: WarmRunner = async () => {
+        await writeCache(preparedDir, manifestHere(), ["0000000a", "0000000b"]);
+        await writeFile(join(appPath, "debug.log"), "x");
+        return { code: 0, signal: null, timedOut: false, output: "" };
+      };
+      await assert.rejects(prepareBundledCompileCache(options(appPath, stray)), /changed the app outside node-compile-cache: added debug\.log/u);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

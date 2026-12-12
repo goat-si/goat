@@ -16,7 +16,7 @@
 //   wired yet: its fused Electron Framework runs only once signed, so the run would need a sign, run, sign-again order
 //   (docs/design/devlog/2026-12-13-p14-7-compile-cache-packaging-index-refresh.md).
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { machine, tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import {
@@ -186,8 +186,13 @@ export interface WarmRunResult {
 export type WarmRunner = (executable: string, args: readonly string[], options: { readonly env: Record<string, string>; readonly timeoutMs: number }) => Promise<WarmRunResult>;
 
 const OUTPUT_TAIL = 8 * 1024;
+/** After the app exited (or was killed at the cap), how long a helper still holding its output may delay the result. */
+const EXIT_DRAIN_MS = 3_000;
 
-/** Starts the app with exactly env (nothing inherited) and stops it at timeoutMs. */
+/**
+ * Starts the app with exactly env (nothing inherited) and stops it at timeoutMs. Resolves once its output closed, or at
+ * most EXIT_DRAIN_MS after it exited: a leftover helper holding the pipes never keeps packaging waiting.
+ */
 export const spawnWarmRun: WarmRunner = (executable, args, options) =>
   new Promise((resolve) => {
     let output = "";
@@ -196,21 +201,62 @@ export const spawnWarmRun: WarmRunner = (executable, args, options) =>
     };
     const child = spawn(executable, [...args], { env: options.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let timedOut = false;
+    let drain: ReturnType<typeof setTimeout> | null = null;
+    let settled = false;
+    const finish = (result: WarmRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (drain !== null) clearTimeout(drain);
+      resolve(result);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGKILL");
+      // The kill may not end what holds the pipes: the result does not wait for them past the drain.
+      drain = setTimeout(() => finish({ code: null, signal: "SIGKILL", timedOut, output }), EXIT_DRAIN_MS);
     }, options.timeoutMs);
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ code: null, signal: null, timedOut, output: output + String(error) });
+    child.on("error", (error) => finish({ code: null, signal: null, timedOut, output: output + String(error) }));
+    child.on("exit", (code, signal) => {
+      if (drain !== null) clearTimeout(drain);
+      drain = setTimeout(() => finish({ code, signal, timedOut, output }), EXIT_DRAIN_MS);
     });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, timedOut, output });
-    });
+    child.on("close", (code, signal) => finish({ code, signal, timedOut, output }));
   });
+
+/** Every path under root (folders with a trailing slash) with its size and mtime, except the prepared cache folder. */
+export async function snapshotAppTree(root: string, preparedRel: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const walk = async (rel: string): Promise<void> => {
+    for (const entry of await readdir(join(root, rel), { withFileTypes: true })) {
+      const child = rel === "" ? entry.name : rel + "/" + entry.name;
+      if (child === preparedRel) continue;
+      const info = await lstat(join(root, child));
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        out.set(child + "/", "dir");
+        await walk(child);
+      } else {
+        out.set(child, info.size + ":" + info.mtimeMs);
+      }
+    }
+  };
+  await walk("");
+  return out;
+}
+
+/** What changed between two snapshots: added, removed or rewritten paths. */
+export function appTreeChanges(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): string[] {
+  const changes: string[] = [];
+  for (const [path, stamp] of after) {
+    const was = before.get(path);
+    if (was === undefined) changes.push("added " + path);
+    else if (was !== stamp) changes.push("rewrote " + path);
+  }
+  for (const path of before.keys()) if (!after.has(path)) changes.push("removed " + path);
+  return changes.sort();
+}
 
 export type PreparedCompileCacheResult =
   | { readonly status: "prepared"; readonly entries: number; readonly preparedDir: string }
@@ -245,6 +291,10 @@ export async function prepareBundledCompileCache(options: {
   const layout = packagedAppLayout(options.platform, options.appPath, options.exeName);
   // A kept stage may hold an earlier run's folder: this run starts from nothing.
   await rm(layout.preparedDir, { recursive: true, force: true });
+  // Nothing but the prepared folder may change in the app: whatever else the run wrote would ship.
+  const pathApi = options.platform === "win32" ? win32 : posix;
+  const preparedRel = pathApi.relative(options.appPath, layout.preparedDir).split(pathApi.sep).join("/");
+  const before = await snapshotAppTree(options.appPath, preparedRel);
   const scratch = await mkdtemp(join(tmpdir(), "goat2-compile-cache-"));
   let result: WarmRunResult;
   let desktopLog = "";
@@ -264,6 +314,8 @@ export async function prepareBundledCompileCache(options: {
     const how = result.timedOut ? "stopped after " + (options.timeoutMs ?? PREPARE_TIMEOUT_MS) + " ms" : result.code === null ? "ended by " + String(result.signal) : "exit " + result.code;
     throw new Error("the prepare run failed (" + how + "): " + (lines(desktopLog) || result.output.trim().slice(-2000)));
   }
+  const changed = appTreeChanges(before, await snapshotAppTree(options.appPath, preparedRel));
+  if (changed.length > 0) throw new Error("the prepare run changed the app outside " + COMPILE_CACHE_DIR_NAME + ": " + changed.slice(0, 10).join(", "));
   const read = await readPreparedCompileCache(layout.preparedDir);
   const issues = read === null
     ? ["the prepare run wrote no " + COMPILE_CACHE_DIR_NAME + " folder"]

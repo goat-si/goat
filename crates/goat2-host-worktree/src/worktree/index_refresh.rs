@@ -1,7 +1,7 @@
 //! One index refresh for a worktree GOAT has just checked out.
 //!
 //! Ported from v1 `apps/server/src/vcs/worktreeIndexRefresh.ts` (`refreshNewWorktreeIndex`) and its call
-//! in `GitVcsDriverCore.ts:4193` @ `916b5ccc1b2`. Every git the host runs has `GIT_OPTIONAL_LOCKS=0`
+//! in `GitVcsDriverCore.ts:4191` @ `916b5ccc1b2`. Every git the host runs has `GIT_OPTIONAL_LOCKS=0`
 //! ([`super::git`]), so a status read never writes back the stat data it checked: a file git still
 //! has to compare by content (written in the second the index was written, or with stat data that
 //! no longer matches) is hashed again on every read until something writes the index. Right after
@@ -157,24 +157,13 @@ pub fn install_refreshed_copy(index: &Path, copy: &Path, copied: &IndexStamp) ->
     }
 }
 
-/// Creates `lock` holding the contents of `copy`: a hard link (instant), else an exclusive new file
-/// written from the copy (file systems without hard links).
+/// Creates `lock` as a hard link to `copy`, as v1 does. No other way is tried: a new file written
+/// from the copy would carry the install time as its mtime, and git compares by content only the
+/// entries whose mtime is not before the index's own, so an equal-size edit made in the second the
+/// copy was refreshed could go unseen. Where hard links fail (some FAT, SMB or FUSE mounts) nothing is
+/// installed and status reads stay as before.
 fn take_lock(copy: &Path, lock: &Path) -> io::Result<()> {
-    match std::fs::hard_link(copy, lock) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(_) => {}
-    }
-    // The source is opened first, so a failure to open it never leaves a lock behind.
-    let mut source = File::open(copy)?;
-    let mut out = OpenOptions::new().write(true).create_new(true).open(lock)?;
-    let written = io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
-    if let Err(error) = written {
-        drop(out);
-        let _ = std::fs::remove_file(lock);
-        return Err(error);
-    }
-    Ok(())
+    std::fs::hard_link(copy, lock)
 }
 
 fn lock_path(index: &Path) -> PathBuf {
@@ -184,7 +173,8 @@ fn lock_path(index: &Path) -> PathBuf {
 }
 
 /// What identifies one version of the index file: git replaces it by renaming a new file over it,
-/// so any write changes the identity (Unix: device and inode; Windows: creation and write times).
+/// so any write changes the identity (Unix: device and inode; Windows: volume serial number and
+/// file index; NTFS may carry the old creation time over to a file renamed into the same name).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexStamp {
     len: u64,
@@ -202,8 +192,8 @@ impl IndexStamp {
         };
         #[cfg(windows)]
         let identity = {
-            use std::os::windows::fs::MetadataExt;
-            (meta.creation_time(), meta.last_write_time())
+            let (volume, index) = super::managed_record::windows_file_id(&File::open(path)?)?;
+            (u64::from(volume), index)
         };
         #[cfg(not(any(unix, windows)))]
         let identity = (0, 0);

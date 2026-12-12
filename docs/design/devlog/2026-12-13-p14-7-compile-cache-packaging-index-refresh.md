@@ -30,7 +30,7 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
   `git update-index -q --refresh --force-write-index`, each read hashed 0. The P4-E2 devlog measured the same effect
   on macOS (516 ms after add, 57 ms after a refresh).
 - Read: GOAT 1 `apps/server/src/vcs/worktreeIndexRefresh.ts` refreshes a new worktree's index (called at
-  `GitVcsDriverCore.ts:4193`); GOAT 2 listed it as not ported (`crates/goat2-host-worktree/src/worktree/create.rs:11-13`).
+  `GitVcsDriverCore.ts:4191`); GOAT 2 listed it as not ported (`crates/goat2-host-worktree/src/worktree/create.rs:11-13`).
 - Read: `apps/desktop/dist/main.js` has no static import of a chunk (12 lazy chunks, all `import()`), so every
   `dist/*.js` but `main.js` is compiled after the cache is on.
 
@@ -58,7 +58,7 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
   macOS once a prepared cache ships, and Node never writes into the signed bundle (entries are replaced by rename).
 - Index refresh: ported as v1 (`crates/goat2-host-worktree/src/worktree/index_refresh.rs`), called in `create.rs`
   after a new checkout (and any carried fork snapshot), while GOAT still holds it. Differences: unique copy names,
-  lock by hard link or exclusive file, the background pass holds the repository's admin lock so GOAT's own
+  the lock is a hard link only, as v1 (C-Gate review 2), the background pass holds the repository's admin lock so GOAT's own
   `git worktree remove` never meets the copy (found while auditing the Unix-only worktree tests).
 - Accuracy (A-gate P1): `update-index --refresh` records new stat data only for entries whose contents it read and
   found equal; racily clean entries are compared by content and a changed one is smudged on write. Afterwards the
@@ -118,9 +118,29 @@ NOT RUN: `cargo fmt --all --check` on Windows (os error 206, command line too lo
 4. P2 (C-Gate review 1): under an AppImage the cache stays off, as before this slice. GOAT 1 seeds a per-launch
    portable folder there and removes it at exit (`scripts/lib/server-compile-cache.ts` @ 916b5ccc1b2). GOAT 2 ships
    no AppImage today; do the same if one ships.
+5. P3 (C-Gate review 2): a synchronous refresh killed at its 5-minute bound, or by a dropped creation, can leave
+   `index.lock` in the new worktree; remove it only when it was created after the refresh started.
 
 ## C-Gate
 
 - Review 1, Codex `xai/grok-4.7` xhigh on `30229c1f46`: PASS, no P0/P1. P3 fixed: `finishPreparedCompileCache`
   refuses a runtime folder that is not directly inside `<resources>/node-compile-cache` before it removes it, and
   seeding links or copies only a regular shipped file (tests added). P2 AppImage recorded as gap 4.
+- Review 2, Codex `anthropic/claude-opus-5-5` xhigh on `30229c1f46`: PASS, no P0/P1. Fixed:
+  - P2-1: the index lock is a hard link only (as v1). A lock written as a new file carried the install time as the
+    index mtime, so an equal-size edit in the second the copy was refreshed could stop being compared by content.
+  - P3-2: a prepare run refuses an app that already has `node-compile-cache` (an installed app; packaging removes it
+    first) and refuses macOS until its hook is wired.
+  - P3-3: no seeding when the per-user cache and the app are on different Windows drives (Node keys the absolute
+    name there; `portableKeyReaches`).
+  - P3-4: the prepare run's result comes at most 3 s after the app exited or was killed, even when a helper still
+    holds its output (red on Linux without the exit drain: 60 s, green: 3.06 s; on Windows the helper does not hold
+    the pipes, so the test passes either way there).
+  - P3-5: the hook fails when the run added, removed or rewrote anything in the app folder outside
+    `node-compile-cache`.
+  - P3-6: the identity test uses equal length and mtime; red with the identity check removed. It then failed once
+    in a full Windows run: NTFS carries the old creation time to a file renamed into the name, so the Windows
+    identity is now the volume serial number and file index (`managed_record::windows_file_id`): 30 of 30 runs pass.
+  - The v1 call is at `GitVcsDriverCore.ts:4191` @ 916b5ccc1b2 (corrected).
+  - Not changed, gap 5: P3-1, a refresh killed by its 5-minute bound or a dropped creation can leave `index.lock`
+    (same in v1 and in the existing merge step of create.rs).
