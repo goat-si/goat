@@ -30,7 +30,8 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactTextValue")]
-            pub artifact_text: Option<crate::ArtifactTextValue>,
+            // Boxed to keep `CommandValue` small on the debug command stack.
+            pub artifact_text: Option<Box<crate::ArtifactTextValue>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -489,7 +490,8 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::PullRequestSummary")]
-            pub pull_request: Option<crate::PullRequestSummary>,
+            // Boxed to keep `CommandValue` small on the debug command stack.
+            pub pull_request: Option<Box<crate::PullRequestSummary>>,
             /// Result of `pull_request_get` when `includeDetail` is true (P3-G). Absent-only; null is invalid.
             #[serde(
                 default,
