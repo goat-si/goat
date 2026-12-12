@@ -5,6 +5,11 @@ import { expect, it } from "vitest";
 
 it("reconstructs the original lifted minimap", () => {
   let source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineMinimap.tsx", import.meta.url)), "utf8");
+  // #5525: the row keys ignore the Enter that confirms an IME composition.
+  expect(source).toContain("import { isImeComposingEvent } from \"../../ui-state/ime.ts\";\n");
+  source = source.replace("import { isImeComposingEvent } from \"../../ui-state/ime.ts\";\n", "");
+  expect(source).toContain("              if (isImeComposingEvent(event)) return;\n");
+  source = source.replace("              if (isImeComposingEvent(event)) return;\n", "");
   expect(source).toContain("              const position = readPosition();\n              const index = resolveIndex(position);\n              const item = index === null || position.atEnd ? null : items[index + 1];\n              if (item) onSelect(item);");
   source = source.replace("              const position = readPosition();\n              const index = resolveIndex(position);\n              const item = index === null || position.atEnd ? null : items[index + 1];\n              if (item) onSelect(item);", "              if (nextItem) onSelect(nextItem);");
   expect(source).toContain("            disabled={(availability & 2) === 0}");
