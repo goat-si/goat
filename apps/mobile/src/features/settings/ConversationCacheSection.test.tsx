@@ -14,6 +14,7 @@ vi.mock("../../connection/conversation-cache", () => ({ conversationCacheInBuild
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (source: string) => source }));
 vi.mock("../../perf/part12Flags", () => ({
   part12Flags: () => ({ "mobile.conversationCache": mocks.thisLaunch }),
+  part12FlagValues: () => ["off", "on"],
   readPart12Record: () => ({ overrides: { ...mocks.overrides } }),
   setPart12FlagOverride: (name: string, value: string | null) => {
     mocks.set(name, value);
