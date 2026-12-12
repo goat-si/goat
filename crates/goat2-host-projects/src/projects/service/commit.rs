@@ -121,16 +121,22 @@ impl Projects {
         )?)
     }
 
-    /// The live project that holds `path`: the innermost project whose workspace root is `path` or one
-    /// of its folders, else, for a linked git worktree outside every root, the project that holds
-    /// its main checkout. None when `path` is not an existing folder or nothing holds it. A thread
-    /// launched with an explicit cwd is filed under this project (docs/lanes/MCP-T3.md S6).
+    /// The live project that holds `path`: the innermost project whose workspace root or task folder
+    /// member (P15-PR5) is `path` or one of its folders, else, for a linked git worktree outside every
+    /// root, the project that holds its main checkout. None when `path` is not an existing folder or
+    /// nothing holds it. A thread launched with an explicit cwd is filed under this project
+    /// (docs/lanes/MCP-T3.md S6).
     pub fn containing(&self, path: &str) -> Option<Project> {
         let real = self.normalize(path.trim(), false).ok()?;
         let projects = self.list(false);
         let held = |dir: &Path| {
             let dir = dir.to_str()?;
-            (projects.iter()).find(|p| paths::same_folder(p.workspace_root.as_str(), dir))
+            (projects.iter())
+                .find(|p| paths::same_folder(p.workspace_root.as_str(), dir))
+                .or_else(|| {
+                    (projects.iter())
+                        .find(|p| (p.member_roots.iter()).any(|m| paths::same_folder(&m.path, dir)))
+                })
         };
         if let Some(project) = Path::new(&real).ancestors().find_map(held) {
             return Some(project.clone());

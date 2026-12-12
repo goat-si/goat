@@ -1354,3 +1354,252 @@ async fn host_fills_repository_identity_from_the_configured_remote_without_crede
 
     host.shutdown().await;
 }
+
+/// P15-PR5: a project script gets its project's secrets in memory only: through its environment,
+/// redacted from stored text while it runs, never in any file GOAT writes; a secret this machine
+/// cannot read refuses the start by key, without the value and without starting anything.
+#[cfg(unix)]
+#[tokio::test]
+async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unready_ones() {
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, ModelSelection, ProjectScript, ProjectScriptIconKnown,
+        ProjectSecretBinding, ProjectSecrets, RuntimeMode, ThreadCreated, ThreadEnvMode,
+        ThreadKind, ThreadWorkspace,
+    };
+
+    const VALUE: &str = "p15-injected-s3cret-value";
+
+    struct Reader;
+    #[async_trait::async_trait]
+    impl crate::secrets::ReferenceReader for Reader {
+        async fn read(
+            &self,
+            _reference: &goat2_contracts::SecretReference,
+        ) -> Result<crate::secrets::SecretValue, ()> {
+            Err(())
+        }
+
+        async fn read_with(
+            &self,
+            reference: &goat2_contracts::SecretReference,
+            options: &crate::secrets::ReadOptions,
+        ) -> Result<crate::secrets::SecretValue, crate::secrets::ReadFailure> {
+            assert_eq!(options.budget, crate::secrets::ReadBudget::ProcessStart);
+            match reference.reference.as_str() {
+                "op://v/i/key" => Ok(crate::secrets::SecretValue::new(VALUE)),
+                _ => Err(crate::secrets::ReadFailure::cli_failed(
+                    "The 1Password CLI (op)",
+                    &format!("not signed in (near {VALUE})"),
+                )),
+            }
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let repo_dir = tmp.path().join("repo");
+    let wt_dir = tmp.path().join("wt");
+    let out_dir = tmp.path().join("out");
+    for dir in [&repo_dir, &wt_dir, &out_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+    let mut opts =
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), repo_dir.display().to_string());
+    opts.project_script_shell = Some(PathBuf::from("/bin/sh"));
+    opts.secret_reader = Some(std::sync::Arc::new(Reader));
+    let host = crate::core::Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let seen = out_dir.join("seen");
+    let script = |id: &str, command: String| ProjectScript {
+        id: ProjectText::parse(id).unwrap(),
+        name: ProjectText::parse(id).unwrap(),
+        command: ProjectText::parse(&command).unwrap(),
+        icon: ProjectScriptIconKnown::Play.into(),
+        run_on_worktree_create: false,
+        run_on_settle: None,
+        stop_on_settle: Some(true),
+        run_as_check: None,
+        check_in_shared_checkout: None,
+        run_async: None,
+        preview_url: None,
+        auto_open_preview: None,
+    };
+    let mut create_input = create("p-secret-script", &repo_dir);
+    create_input.scripts = Some(vec![
+        script(
+            "dev",
+            format!(
+                "printf '%s\\n' \"$API_KEY\" > '{}'; exec sleep 60",
+                seen.display()
+            ),
+        ),
+        script(
+            "broken",
+            format!("touch '{}/broken-ran'", out_dir.display()),
+        ),
+    ]);
+    let projects = host.inner.forge.projects().as_ref().unwrap().clone();
+    projects.create(create_input).unwrap();
+    let secrets = |env: &[(&str, &str)]| ProjectSecrets {
+        env: env
+            .iter()
+            .map(|(key, reference)| ProjectSecretBinding {
+                key: (*key).into(),
+                reference: (*reference).into(),
+            })
+            .collect(),
+        ..ProjectSecrets::default()
+    };
+    let mut patch = crate::projects::ProjectPatch::new(pid("p-secret-script"));
+    patch.secrets = Some(Some(secrets(&[("API_KEY", "op://v/i/key")])));
+    projects.update(patch).unwrap();
+
+    let tid = ThreadId::new("thr-secret-script");
+    host.create(
+        &tid,
+        ThreadCreated {
+            capability_ceiling: None,
+            kind: ThreadKind::User,
+            title: "Secret Script Thread".into(),
+            project_id: Some(pid("p-secret-script")),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: Some(ThreadWorkspace {
+                mode: ThreadEnvMode::Worktree,
+                root: repo_dir.display().to_string(),
+                worktree_path: Some(wt_dir.display().to_string()),
+                branch: Some("feat/secret".into()),
+                base_ref: Some("main".into()),
+                managed: true,
+                preparation: None,
+                note: None,
+                repository: None,
+                same_repository: None,
+            }),
+            client_request_id: None,
+            request_hash: None,
+            engine: EngineConfig {
+                interaction_mode: None,
+                provider_instance_id: "codex".into(),
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "m".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::FullAccess,
+                cwd: wt_dir.display().to_string(),
+            },
+            follow_up_mode: FollowUpMode::Steer,
+            bot_work_kind: None,
+        },
+    )
+    .unwrap();
+
+    host.run_project_script(&tid, "dev").await.unwrap();
+    // AGENTS.md fake-child rule: wait (bounded) for the script to prove it ran.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline
+        && !std::fs::read_to_string(&seen).is_ok_and(|s| s.ends_with('\n'))
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap().trim(),
+        VALUE,
+        "the script's env had it"
+    );
+    assert_eq!(
+        crate::secrets::redact::redact_text(&format!("log {VALUE}")),
+        "log [REDACTED]",
+        "redacted while the script runs"
+    );
+    // No file GOAT wrote (data dir, repository, worktree) holds the value.
+    fn holds(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(holds(&path, needle));
+            } else if std::fs::read(&path)
+                .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+    for dir in [&data, &repo_dir, &wt_dir] {
+        let found = holds(dir, VALUE.as_bytes());
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    // A secret this machine cannot read refuses the start, by key and without the value.
+    let mut patch = crate::projects::ProjectPatch::new(pid("p-secret-script"));
+    patch.secrets = Some(Some(secrets(&[
+        ("API_KEY", "op://v/i/key"),
+        ("DB_URL", "op://v/i/db"),
+    ])));
+    projects.update(patch).unwrap();
+    let Err(refused) = host.run_project_script(&tid, "broken").await else {
+        panic!("a start with an unready secret is refused");
+    };
+    let shown = format!("{refused:?}");
+    assert!(
+        shown.contains("DB_URL") && !shown.contains(VALUE),
+        "{shown}"
+    );
+    assert!(!out_dir.join("broken-ran").exists(), "nothing started");
+
+    host.organize(
+        &tid,
+        crate::thread_actions::OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline
+        && !host
+            .inner
+            .forge
+            .project_scripts()
+            .running_scripts()
+            .is_empty()
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert!(
+        host.inner
+            .forge
+            .project_scripts()
+            .running_scripts()
+            .is_empty()
+    );
+    // The settle stop takes the script off the list, then ends it; the value stays registered until
+    // the script is gone, so wait (bounded) for that.
+    let logged = || crate::secrets::redact::redact_text(&format!("log {VALUE}"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline && logged() != format!("log {VALUE}") {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert_eq!(
+        logged(),
+        format!("log {VALUE}"),
+        "unregistered once the script is gone"
+    );
+    host.shutdown().await;
+}

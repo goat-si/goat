@@ -7,7 +7,7 @@
 //! (`MESH_CAP_UI_REMOTE_PROJECTS`) answers one snapshot of this host's projects, the list its own feed sends, with
 //! this host's secrets redacted from each project's folder and its scripts' names and commands.
 
-use goat2_contracts::{ClientFrame, CommandError, CommandValue, Project, ProjectText};
+use goat2_contracts::{ClientFrame, CommandError, CommandValue, Project};
 use serde_json::Value;
 
 use crate::api::{Reason, WsHost, command_error};
@@ -99,25 +99,10 @@ fn peer_project_request_id(peer_node_id: &str, request_id: &str) -> String {
     format!("peer-project:{:x}", hash.finalize())
 }
 
-/// One project as another machine sees it: its title, its folder and every script's name and command pass through
-/// this host's secret filter (a script line can carry a token); the project itself is always sent.
-fn redact_project(filter: &PeerSecretFilter<'_>, mut project: Project) -> Project {
-    let redact = |text: &ProjectText| -> ProjectText {
-        let redacted = filter.redact_str(text.as_str());
-        if redacted == text.as_str() {
-            return text.clone();
-        }
-        ProjectText::parse(&redacted).unwrap_or_else(|_| {
-            ProjectText::parse("[REDACTED]").expect("the redaction marker is a valid project text")
-        })
-    };
-    project.title = redact(&project.title);
-    project.workspace_root = redact(&project.workspace_root);
-    for script in &mut project.scripts {
-        script.name = redact(&script.name);
-        script.command = redact(&script.command);
-    }
-    project
+/// One project as another machine sees it: its texts (title, folders, scripts, secret references) pass through this
+/// host's secret filter (a script line can carry a token); the project itself is always sent.
+fn redact_project(filter: &PeerSecretFilter<'_>, project: Project) -> Project {
+    crate::projects::task_folder::redact_project_texts(project, |text| filter.redact_str(text))
 }
 
 #[cfg(test)]

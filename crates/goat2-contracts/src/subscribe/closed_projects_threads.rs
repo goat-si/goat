@@ -110,6 +110,8 @@ pub(super) type UpdateProjectFields = (
     Option<Option<crate::ProjectText>>,
     Option<Option<crate::card::ThreadEnvModeKnown>>,
     Option<Vec<crate::ProjectScript>>,
+    Option<Vec<crate::TaskFolderMemberInput>>,
+    Option<Option<crate::ProjectSecrets>>,
     Option<bool>,
     Option<bool>,
 );
@@ -131,6 +133,8 @@ pub(super) fn closed_update_project<'de, D: serde::Deserializer<'de>>(
         input.favicon_path,
         input.default_thread_env_mode,
         input.scripts,
+        input.member_roots,
+        input.secrets,
         input.pinned,
         input.archived,
     ))

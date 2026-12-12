@@ -296,4 +296,39 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
             .await,
     );
     assert_eq!(missing["error"]["reason"], "not_found", "{missing}");
+
+    // P15-PR5: an agent may make the project a task folder, but never set its secrets (a member's
+    // included): those pick the vault items a script's environment gets.
+    let members = value(
+        host.mcp()
+            .project_update(
+                &bot,
+                decode(json!({"projectId":id, "memberRoots":[{"path":root}], "clientRequestId":"members"})),
+            )
+            .await,
+    );
+    assert_eq!(members["status"], "ok", "{members}");
+    assert_eq!(
+        members["value"]["memberRoots"][0]["primary"], true,
+        "{members}"
+    );
+    for (key, change) in [
+        (
+            "secrets",
+            json!({"secrets":{"env":[{"key":"API_KEY","reference":"op://v/i/f"}]}}),
+        ),
+        ("secrets-null", json!({"secrets":null})),
+        (
+            "member-secrets",
+            json!({"memberRoots":[{"path":root, "secrets":{"env":[]}}]}),
+        ),
+    ] {
+        let mut input = change;
+        input["projectId"] = json!(id);
+        input["clientRequestId"] = json!(key);
+        let refused = value(host.mcp().project_update(&bot, decode(input)).await);
+        assert_eq!(refused["error"]["reason"], "person_only", "{refused}");
+    }
+    let read = value(host.mcp().project_read(&bot, read_input()).await);
+    assert!(read["value"].get("secrets").is_none(), "{read}");
 }

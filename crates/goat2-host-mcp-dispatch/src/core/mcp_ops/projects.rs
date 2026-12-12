@@ -167,6 +167,17 @@ impl McpSurface {
                 "Only a person can change repository actions",
             );
         }
+        // P15-PR5: project secrets choose which vault items a script's environment gets; an agent that
+        // could set them could bind any item into a script it also writes.
+        if args.input.secrets.is_some()
+            || (args.input.member_roots.iter().flatten()).any(|member| member.secrets.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change project secrets",
+            );
+        }
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }

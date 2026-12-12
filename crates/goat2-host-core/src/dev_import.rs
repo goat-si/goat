@@ -795,6 +795,8 @@ fn stage_projects(
             auto_pull: src.auto_pull,
             repository_actions_enabled: src.repository_actions_enabled,
             scripts: src.scripts,
+            member_roots: src.member_roots,
+            secrets: src.secrets,
             pinned_at: src.pinned_at,
             archived_at: src.archived_at,
             created_at: now.clone(),

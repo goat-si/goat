@@ -19,6 +19,10 @@ use spans::{
     write_marker,
 };
 
+/// Exact values handed to running children, redacted by every call below while registered.
+pub mod live;
+pub use live::{LiveSecret, MIN_LIVE_SECRET_BYTES, live_secret_count, register_live_secret};
+
 /// The ruleset, as committed (workspace-relative path, checked by a test).
 pub const RULES_JSON: &str = include_str!("../../../packages/secret-redaction/rules.json");
 /// The shared fixtures both engines must pass.
@@ -649,6 +653,9 @@ fn redact_with(
     replacement: &[u8],
     preserve_auth_scheme: bool,
 ) -> String {
+    // Registered live values first: they may have no shape a rule recognises.
+    let live = live::redact_live(text, replacement);
+    let text = live.as_deref().unwrap_or(text);
     let rules = &*RULES;
     let mut cards = find_cards(text.as_bytes(), &rules.text);
     let mut out = text.as_bytes().to_vec();

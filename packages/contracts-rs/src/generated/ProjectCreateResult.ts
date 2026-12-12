@@ -3,7 +3,9 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProjectIcon } from "./ProjectIcon.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
+import type { ProjectSecrets } from "./ProjectSecrets.ts";
 import type { RepositoryIdentity } from "./RepositoryIdentity.ts";
+import type { TaskFolderMember } from "./TaskFolderMember.ts";
 import type { ThreadEnvMode } from "./ThreadEnvMode.ts";
 
 /**
@@ -25,4 +27,12 @@ autoPull?: boolean,
 /**
  * Absent on older projects means repository actions are enabled.
  */
-repositoryActionsEnabled?: boolean, scripts: Array<ProjectScript>, pinnedAt?: string | null, archivedAt?: string | null, createdAt: string, updatedAt: string, deletedAt: string | null, };
+repositoryActionsEnabled?: boolean, scripts: Array<ProjectScript>,
+/**
+ * The folders of a multi-repo task folder (P15-PR5); absent for a single-folder project.
+ */
+memberRoots?: Array<TaskFolderMember>,
+/**
+ * Secrets the project's processes get on the machine that runs them (references only).
+ */
+secrets?: ProjectSecrets, pinnedAt?: string | null, archivedAt?: string | null, createdAt: string, updatedAt: string, deletedAt: string | null, };

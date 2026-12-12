@@ -57,17 +57,6 @@ impl Host {
                 format!("Project {project_id} was not found."),
             )
         })?;
-        let script = project
-            .scripts
-            .iter()
-            .find(|s| s.id.as_str() == script_id)
-            .ok_or_else(|| {
-                Refusal::new(
-                    Reason::InvalidRequest,
-                    format!("Project {project_id} has no script \"{script_id}\"."),
-                )
-            })?;
-
         let project_root = PathBuf::from(project.workspace_root.as_str());
         let cwd = card
             .workspace
@@ -77,12 +66,25 @@ impl Host {
             .filter(|p| !p.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| project.workspace_root.as_str().to_owned());
+        // P15-PR5: the scripts of the task folder member the thread works in, with what it inherits.
+        use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
+        let config = effective_config(&project, member_for_path(&project, Path::new(&cwd)));
+        let script =
+            (config.scripts.iter().find(|s| s.id.as_str() == script_id)).ok_or_else(|| {
+                Refusal::new(
+                    Reason::InvalidRequest,
+                    format!("Project {project_id} has no script \"{script_id}\"."),
+                )
+            })?;
         if !Path::new(&cwd).is_dir() {
             return Err(Refusal::new(
                 Reason::NotAvailable,
                 format!("Script working directory {cwd} does not exist."),
             ));
         }
+        let secret_env = secret_env_for(&project, Path::new(&cwd), self.secret_reader().as_ref())
+            .await
+            .map_err(|err| Refusal::new(Reason::NotAvailable, err.to_string()))?;
         let shell = self
             .inner
             .opts
@@ -93,7 +95,7 @@ impl Host {
         self.inner
             .forge
             .project_scripts()
-            .spawn_tracked_script(
+            .spawn_tracked_script_with_env(
                 since,
                 thread_id.clone(),
                 cwd,
@@ -102,6 +104,7 @@ impl Host {
                 script.command.as_str(),
                 &project_root,
                 script.stop_on_settle.unwrap_or(false),
+                secret_env,
             )
             .await
             .map_err(|err| {

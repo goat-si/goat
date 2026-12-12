@@ -106,6 +106,8 @@ pub struct TrackedScriptProcess {
     /// Set by the stops (thread stop, delete, settle), unlike [Self::reaped] after a natural exit.
     pub stopped: Arc<AtomicBool>,
     _sandbox_temp_dir: Option<crate::sandbox::SandboxTempDir>,
+    /// The project secrets this script got, redacted from stored text while it is tracked (P15-PR5).
+    _live_secrets: goat2_host_secrets::LiveSecrets,
 }
 
 impl TrackedScriptProcess {
@@ -196,6 +198,23 @@ impl TrackedScriptHandle {
 
 /// v1 `appendOutputTail` (`ObservedCheckService.ts:83-90`): keeps the last lines a check printed,
 /// bounded in both line count (40) and UTF-16 code units (4,000, matching JS `.length`).
+/// A script's environment overrides whose entries from `from` on are secret values: those are zeroed
+/// when this drops (the child and the OS keep their own copies).
+struct ZeroSecretVars {
+    vars: Vec<(String, String)>,
+    from: usize,
+}
+
+impl Drop for ZeroSecretVars {
+    fn drop(&mut self) {
+        for (_, value) in self.vars.iter_mut().skip(self.from) {
+            let mut bytes = std::mem::take(value).into_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&mut bytes);
+        }
+    }
+}
+
 pub fn append_output_tail(lines: &mut Vec<String>, line: String) {
     lines.push(line);
     if lines.len() > OBSERVED_CHECK_OUTPUT_TAIL_LINES {
@@ -468,7 +487,7 @@ impl ProjectScripts {
         project_root: &Path,
         stop_on_settle: bool,
     ) -> std::io::Result<TrackedScriptHandle> {
-        self.spawn_tracked_setup_script(
+        self.spawn_tracked_script_with_env(
             since,
             thread_id,
             worktree_path,
@@ -477,7 +496,37 @@ impl ProjectScripts {
             command,
             project_root,
             stop_on_settle,
+            goat2_host_secrets::ProjectSecretEnv::default(),
+        )
+        .await
+    }
+
+    /// [Self::spawn_tracked_script] with the project's secrets (P15-PR5): their values reach the child
+    /// only through its environment (never a file), GOAT's own copies are zeroed once it started, and
+    /// they stay registered for redaction while the script is tracked.
+    #[allow(clippy::too_many_arguments)] // reason: the spawn's separate inputs plus the secrets it gets
+    pub async fn spawn_tracked_script_with_env(
+        &self,
+        since: ScriptEpochs,
+        thread_id: ThreadId,
+        worktree_path: impl Into<String>,
+        script_id: impl Into<String>,
+        shell: &Path,
+        command: &str,
+        project_root: &Path,
+        stop_on_settle: bool,
+        secret_env: goat2_host_secrets::ProjectSecretEnv,
+    ) -> std::io::Result<TrackedScriptHandle> {
+        self.spawn_tracked(
+            since,
+            thread_id,
+            worktree_path.into(),
+            script_id.into(),
+            (shell, command),
+            project_root,
+            stop_on_settle,
             None,
+            secret_env,
         )
         .await
     }
@@ -495,8 +544,33 @@ impl ProjectScripts {
         stop_on_settle: bool,
         file_script: Option<&crate::worktree::setup_script::ProjectScriptSpec>,
     ) -> std::io::Result<TrackedScriptHandle> {
-        let worktree_path = worktree_path.into();
-        let script_id = script_id.into();
+        self.spawn_tracked(
+            since,
+            thread_id,
+            worktree_path.into(),
+            script_id.into(),
+            (shell, command),
+            project_root,
+            stop_on_settle,
+            file_script,
+            goat2_host_secrets::ProjectSecretEnv::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // reason: the thread, paths, command, settle flag, file script and secrets are separate inputs of one spawn
+    async fn spawn_tracked(
+        &self,
+        since: ScriptEpochs,
+        thread_id: ThreadId,
+        worktree_path: String,
+        script_id: String,
+        (shell, command): (&Path, &str),
+        project_root: &Path,
+        stop_on_settle: bool,
+        file_script: Option<&crate::worktree::setup_script::ProjectScriptSpec>,
+        secret_env: goat2_host_secrets::ProjectSecretEnv,
+    ) -> std::io::Result<TrackedScriptHandle> {
         let wt_path = PathBuf::from(&worktree_path);
 
         let home = std::env::var_os("HOME")
@@ -516,11 +590,20 @@ impl ProjectScripts {
             scratch_dir: scratch_dir.as_deref(),
             home: home.as_deref(),
         };
-        let env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
+        let mut env_overrides = crate::worktree::setup_script::setup_script_env_with_options(
             project_root,
             Some(&wt_path),
             &env_opts,
         );
+        // Secrets last, so the project's own variables cannot replace them; zeroed after the spawn.
+        let plain_vars = env_overrides.len();
+        env_overrides.extend(secret_env.vars().map(|(k, v)| (k.to_owned(), v.to_owned())));
+        let live_secrets = secret_env.register_live();
+        drop(secret_env);
+        let env_overrides = ZeroSecretVars {
+            vars: env_overrides,
+            from: plain_vars,
+        };
         let mut sandbox_cfg = match &self.sandbox {
             Some(config) => config.clone(),
             None => crate::sandbox::HostSandboxConfig::from_env()
@@ -543,7 +626,7 @@ impl ProjectScripts {
                 shell,
                 ["-c", command],
                 &wt_path,
-                &env_overrides,
+                &env_overrides.vars,
                 &policy,
                 sandbox_cfg.launcher_bin.as_deref(),
             )
@@ -569,7 +652,7 @@ impl ProjectScripts {
                 .current_dir(&wt_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null());
-            for (k, v) in env_overrides {
+            for (k, v) in &env_overrides.vars {
                 plain_cmd.env(k, v);
             }
             &mut plain_cmd
@@ -643,6 +726,7 @@ impl ProjectScripts {
                 reaped: reaped.clone(),
                 stopped: stopped.clone(),
                 _sandbox_temp_dir: sandbox_temp_dir,
+                _live_secrets: live_secrets,
             });
             (child_arc, reaped, stopped, handle, pgid)
         };
