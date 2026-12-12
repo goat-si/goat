@@ -1560,11 +1560,17 @@ fn windows_launcher_target_prefers_cli_exe_for_goat2_when_present() {
 
 #[test]
 fn resolve_installer_base_url_rewrites_raw_github_host_feed_to_releases_download() {
+    // The remote installers get the GitHub repository's releases/download base, never the unsigned feed's own URLs;
+    // SSH host prepare pins the feed's tag when it has no version (host_prepare/run.rs, live Nightly report 2026-12-12).
     assert_eq!(
         resolve_installer_base_url(
             "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json"
         )
         .unwrap(),
+        "https://github.com/goat-si/goat2-releases/releases/download"
+    );
+    assert_eq!(
+        resolve_installer_base_url(super::release_source::DEFAULT_NIGHTLY_HOST_FEED).unwrap(),
         "https://github.com/goat-si/goat2-releases/releases/download"
     );
     assert_eq!(
