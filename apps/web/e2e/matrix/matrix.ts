@@ -40,7 +40,9 @@ export const MATRIX_VIEWPORTS: ReadonlyArray<MatrixViewport> = [
 
 export const MATRIX_SCENES: ReadonlyArray<MatrixScene> = [
   { id: "demo-home", path: "/?fake=1", fakeOnly: true, description: "the demo host's home" },
-  { id: "demo-fleet-rows", path: "/?fake=1&demo=fleet-rows", fakeOnly: true, expectText: { desktop: "Full Mac", mobile: "2 of 2 online" }, description: "#4794 fleet-rows preset (the narrow Computers card shows only its count)" },
+  // A phone opens on the thread with the sidebar folded; its old "2 of 2 online" came from the 980px layout a phone
+  // used before index.html declared a viewport (every cell now checks that it lays out at its own width).
+  { id: "demo-fleet-rows", path: "/?fake=1&demo=fleet-rows", fakeOnly: true, expectText: { desktop: "Full Mac" }, description: "#4794 fleet-rows preset" },
   { id: "demo-phones", path: "/?fake=1&demo=phones", fakeOnly: true, description: "#4794 phones preset" },
   { id: "demo-lan", path: "/?fake=1&demo=lan", fakeOnly: true, description: "#4794 lan preset" },
   { id: "live-home", path: "", fakeOnly: false, description: "a live host at the base url" },
