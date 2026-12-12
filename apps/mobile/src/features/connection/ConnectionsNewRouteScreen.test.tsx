@@ -1070,6 +1070,21 @@ it("shows a calm error without dialing when params.pen is malformed", async () =
   expect(screen.container.textContent).toContain("Invalid pairing link");
 });
 
+it("shows the invalid-link error without dialing for an empty goat2://pair?pen= (#5673)", async () => {
+  using screen = setup({ intent: "add-server" }, false);
+  expect(screen.container.textContent).not.toContain("Invalid pairing link");
+
+  // React Navigation hands over goat2://pair?pen= as { pen: "" }.
+  await act(async () => {
+    screen.rerender({ intent: "add-server", pen: "" });
+    await Promise.resolve();
+  });
+
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  expect(harness.connect).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Invalid pairing link. Scan the QR code again.");
+});
+
 const TAILSCALE_LINE =
   "To pair over Tailscale, turn on Tailscale on both this phone and the machine, signed in to the same tailnet.";
 const ALERTS_LINE = "Without an account, this phone gets alerts only while GOAT is open on it.";
