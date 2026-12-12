@@ -21,6 +21,7 @@ const OAUTH_CALLBACK_HOST = "oauth";
 const OAUTH_CALLBACK_PATH = "/callback";
 
 export type MobileOAuthProvider = "google" | "github";
+export type MobileAccountProvider = MobileOAuthProvider | "apple";
 
 export interface PkceSession {
   readonly codeVerifier: string;
@@ -63,7 +64,7 @@ export interface MobileDeviceTokenPayload {
   readonly accountId: string;
   readonly sub: string;
   readonly email: string;
-  readonly provider: MobileOAuthProvider;
+  readonly provider: MobileAccountProvider;
   readonly assertionJson: string;
   readonly entitlement?: string;
   readonly meshId?: string;

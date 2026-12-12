@@ -1,6 +1,7 @@
 package penbridge
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 
@@ -45,6 +46,32 @@ func PollMobileDeviceToken(
 	if err != nil {
 		return "", err
 	}
+	return encodeMobileDeviceTokenResult(res)
+}
+
+// SignInWithApple exchanges a native Apple credential and returns the verified mobile sign-in result.
+func SignInWithApple(noiseKey, loginURL, deviceName, identityToken, authorizationCode, nonce string, timeoutMs int) (string, error) {
+	key, err := base64.RawURLEncoding.DecodeString(noiseKey)
+	if err != nil {
+		return "", errors.New("penbridge: invalid phone identity")
+	}
+	defer clear(key)
+	makePhoneIdentity := MakeIdentity
+	if len(key) == 64 {
+		makePhoneIdentity = MakeIdentityFromSecret
+	}
+	id, err := makePhoneIdentity(key)
+	if err != nil {
+		return "", errors.New("penbridge: invalid phone identity")
+	}
+	res, err := mobile.SignInWithApple(id, loginURL, deviceName, identityToken, authorizationCode, nonce, timeoutMs)
+	if err != nil {
+		return "", err
+	}
+	return encodeMobileDeviceTokenResult(res)
+}
+
+func encodeMobileDeviceTokenResult(res *mobile.MobileDeviceTokenResult) (string, error) {
 	var membersRaw json.RawMessage
 	if res.MembersJSON != "" && json.Valid([]byte(res.MembersJSON)) {
 		membersRaw = json.RawMessage(res.MembersJSON)
