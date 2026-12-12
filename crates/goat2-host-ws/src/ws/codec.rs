@@ -9,8 +9,10 @@
 //! streams wait and catch up from their buffers. Control frames stay on the text path and are never
 //! held by the window.
 
+use super::client_compression::{self, ClientWsZstdMode, DecodeError};
 use super::transport_negotiation::ConnTransport;
 use axum::extract::ws::{CloseFrame, Message};
+use goat2_contracts::limits;
 use goat2_mobile_transport::flow::MAX_VT_FRAME_BYTES;
 use goat2_mobile_transport::frame::{self, DecodeLimits, Frame, FrameError, FrameKind, StreamId};
 
@@ -39,9 +41,39 @@ fn close(code: u16, reason: &'static str) -> Inbound {
 }
 
 impl ConnTransport {
-    /// Takes one binary frame from the client.
+    fn map_client_zstd_error(err: DecodeError) -> Inbound {
+        match err {
+            DecodeError::TooLarge => close(CLOSE_TOO_BIG, "frame over the 8 MiB cap"),
+            DecodeError::NotNegotiated => close(
+                CLOSE_UNSUPPORTED_DATA,
+                "client_ws.zstd/1 was not negotiated",
+            ),
+            DecodeError::BadCompression | DecodeError::NotUtf8 => {
+                close(CLOSE_INVALID_PAYLOAD, "bad client_ws.zstd payload")
+            }
+            DecodeError::Truncated | DecodeError::InvalidHeader => {
+                close(CLOSE_PROTOCOL_ERROR, "bad client_ws.zstd frame")
+            }
+        }
+    }
+
+    /// Takes one binary frame from the client, demultiplexing `Z1` (`client_ws.zstd/1`) and
+    /// `GSB1` (SchemaBinary) by magic without collision.
     pub(super) fn inbound_binary(&mut self, bytes: &[u8]) -> Inbound {
+        if bytes.starts_with(&client_compression::MAGIC) {
+            return match client_compression::decode_binary_envelope(
+                bytes,
+                self.client_ws_zstd(),
+                limits::WS_MAX_CLIENT_MESSAGE_BYTES,
+            ) {
+                Ok(text) => Inbound::Text { text, ack: None },
+                Err(err) => Self::map_client_zstd_error(err),
+            };
+        }
         if !self.binary() {
+            if self.client_ws_zstd() != ClientWsZstdMode::Off && !bytes.starts_with(&frame::MAGIC) {
+                return close(CLOSE_PROTOCOL_ERROR, "unknown binary frame magic");
+            }
             return close(
                 CLOSE_UNSUPPORTED_DATA,
                 "binary frames need transport negotiation",
@@ -91,6 +123,24 @@ impl ConnTransport {
                 Inbound::Text { text, ack }
             }
         }
+    }
+
+    /// Async counterpart to [Self::inbound_binary] that offloads large `Z1` frames onto the
+    /// blocking pool after checking the 8-byte header synchronously.
+    pub(super) async fn inbound_binary_off_runtime(&mut self, bytes: Vec<u8>) -> Inbound {
+        if bytes.starts_with(&client_compression::MAGIC) {
+            return match client_compression::decode_binary_envelope_off_runtime(
+                bytes,
+                self.client_ws_zstd(),
+                limits::WS_MAX_CLIENT_MESSAGE_BYTES,
+            )
+            .await
+            {
+                Ok(text) => Inbound::Text { text, ack: None },
+                Err(err) => Self::map_client_zstd_error(err),
+            };
+        }
+        self.inbound_binary(&bytes)
     }
 
     /// Whether the connection may take the next terminal frame now: always on the text path, and
