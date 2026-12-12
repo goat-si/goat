@@ -10,8 +10,9 @@ permissions:
   contents: read
 jobs:
   actionlint:
-    # PR merge pushes skip in 0s; force pushes and direct pushes run (owner 2026-12-08).
-    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
+    # PR merge pushes skip in 0s; force pushes and direct pushes run (owner 2026-12-08). A Dependabot PR skips while
+    # DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it).
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
