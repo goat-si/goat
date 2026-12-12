@@ -529,6 +529,8 @@ export declare function useV1ThreadComposerState(input: {
   readonly onPasteUpload?: ((chip: V1LargePasteChip) => void) | undefined;
   readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
   readonly pasteUploadsAvailable?: boolean | undefined;
+  readonly pasteUploadChipIds?: ReadonlyArray<string> | undefined;
+  readonly pasteUploadsHeld?: boolean | undefined;
 }): {
   readonly draft: string;
   readonly setDraft: (update: string | ((current: string) => string)) => void;

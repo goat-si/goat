@@ -211,6 +211,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
   const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
+  // #5628: true while a send waits on the dock; its message may already name a staged pasted-text upload.
+  const [sendingPastes, setSendingPastes] = useState(false);
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
     draftKey: botDraftKey,
@@ -226,6 +228,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     },
     onReleasePasteUpload: uploads.removeByPasteChipId,
     pasteUploadsAvailable: uploads.available,
+    pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
+    pasteUploadsHeld: sendingPastes,
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -496,7 +500,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    if (!(await dock.beforeSend(outgoingText))) return;
+    setSendingPastes(true);
+    const admitted = await dock.beforeSend(outgoingText).finally(() => setSendingPastes(false));
+    if (!admitted) return;
     if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
     setError(null);
     // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.

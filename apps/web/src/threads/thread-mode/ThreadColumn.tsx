@@ -143,6 +143,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     return out;
   })();
   const uploads = useComposerAttachmentUploads({ threadId: draftThreadId, machine: card?.machine ?? openingThread?.machine ?? null });
+  const busy = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
@@ -161,6 +163,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           },
           onReleasePasteUpload: uploads.removeByPasteChipId,
           pasteUploadsAvailable: uploads.available,
+          // #5628: the chips with an upload staged here, and no upload let go while a send that may name it is in flight.
+          pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
+          pasteUploadsHeld: submitting,
         }
       : {}),
   });
@@ -261,8 +266,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     locale,
   });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
-  const busy = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
   const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
