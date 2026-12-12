@@ -155,15 +155,35 @@ pub fn macos_volume_root(path: &Path) -> Option<PathBuf> {
 }
 
 /// Re-probe currently recorded volume issues off the async executor (bounded to 2 s per check)
-/// and clear any entry whose path has become accessible again (e.g. after remounting an SSD).
+/// and clear any entry whose absolute path has become accessible again (e.g. after remounting an SSD).
+/// At most one recheck runs at a time so a wedged mount cannot pile up blocking pool tasks.
 pub async fn recheck_active_volume_issues() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    struct Reset(&'static AtomicBool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    let _guard = Reset(&IN_FLIGHT);
+
     let entries: Vec<(String, PathBuf)> = {
         let reg = registry();
         reg.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(k, v)| (k.clone(), PathBuf::from(&v.path)))
+            .filter_map(|(k, v)| {
+                let p = PathBuf::from(&v.path);
+                p.is_absolute().then(|| (k.clone(), p))
+            })
             .collect()
     };
     if entries.is_empty() {

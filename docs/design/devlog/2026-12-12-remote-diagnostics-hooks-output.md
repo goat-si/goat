@@ -82,6 +82,10 @@ Issues: `#5526`, `#5531`, `#5532` (plus macOS external volume/TCC host access wa
   - Fixed P1-3: Replaced blocking `std::fs::canonicalize` in `is_home_directory` with pure non-blocking path normalization (`crates/goat2-host-ports/src/mcp/remote_dispatch.rs`) and skipped `cwd_note` computation when an assistant answer exists (`completion.rs`).
   - Fixed P2-4/5/6/7/8/9/10: Included turn ID + ordinal in hook `ItemId` and cleared `reported_hooks` on goal continuation; recorded `hook_block_reason` before dedupe; added early `turnId: null` hook buffering integration test; added bounded `recheck_active_volume_issues()` on the 5 s `folder_status` tick; added `"timeout"` and `"unsupported"` (`CaptureError::Unsupported`) checkpoint messages; tightened `hostItems.ts` matching; logged slow provider probes (`>= 5 s`) at `warn!`; moved `folder_hint` into `goat2-host-engines` to stay under `host-core-src-lines`.
 
+### Dual C-Gate Pre-PR Reviews (Round 2 -> PASS)
+- **Review 1 Round 2 (`codex/gpt-6.1-terra` `xhigh`):** **PASS** (0 P0/P1 findings on `ebe5e8586996a3f871c14b4fa8436fd50aa01e64`).
+- **Review 2 Round 2 (`codex/anthropic/claude-opus-5-5` `xhigh`):** **PASS** (0 P0/P1 findings on `ebe5e8586996a3f871c14b4fa8436fd50aa01e64`). Follow-up non-blocking P2/P3 polish also applied in final commit: `AtomicBool` in-flight guard + `is_absolute()` filter in `recheck_active_volume_issues()`, and `>/dev/null 2>&1` redirect on the macOS SSH watchdog subshell so `sleep` never holds the command-substitution pipe open.
+
 ### Final Local Verification Gates (post-merge + C-Gate fixes)
 - `cargo fmt --all --check`: PASS
 - `cargo clippy --no-deps -p goat2-engine-codex -p goat2-host-engines -p goat2-host-checkpoint -p goat2-host-service -p goat2-host-ports -p goat2-host-ws -p goat2-host-core --all-targets -- -D warnings`: PASS (0 warnings; `--no-deps` isolates touched crates from pre-existing `origin/goat2` `goat2-host-kit` lint tracked in PR #5556)

@@ -675,7 +675,7 @@ check_codex_state() {{\n\
           else\n\
             ls \"$vol_root\" >/dev/null 2>&1 &\n\
             ls_pid=$!\n\
-            (sleep 5; kill \"$ls_pid\" 2>/dev/null) &\n\
+            (sleep 5; kill \"$ls_pid\" 2>/dev/null) >/dev/null 2>&1 &\n\
             wd_pid=$!\n\
             wait \"$ls_pid\" 2>/dev/null || vol_rc=$?\n\
             kill \"$wd_pid\" 2>/dev/null; wait \"$wd_pid\" 2>/dev/null || true\n\
