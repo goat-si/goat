@@ -213,6 +213,13 @@ pub async fn search(
 ) -> CommandReply {
     let thread_id_str = thread_id.map(|t| t.as_str().to_owned());
     let requested_limit = limit.map(|l| l as usize);
+    // #5709: registered external folders join this search as they join the MCP tool's.
+    let external_applies = super::service::external_search_applies(
+        scope,
+        project_key.is_some() || thread_id_str.is_some(),
+        false,
+    );
+    let external_query = external_applies.then(|| query.clone());
     // Over-fetch before per-file deduplication so multiple chunks matching in one file don't
     // reduce the number of distinct files returned below the caller's requested limit.
     let v2_fetch_limit = requested_limit.map(|l| {
@@ -236,7 +243,7 @@ pub async fn search(
     // When an explicit UI query consists solely of short/filler tokens (e.g. "CI", "UI", "Go",
     // "DB") that v2's per-turn recall stopword filter dropped before scanning any file, fall back
     // to exact/FTS substring search so explicit Settings searches still find matching files.
-    let res = if v2.hits.is_empty() && v2.scanned_files == 0 && !query.trim().is_empty() {
+    let mut res = if v2.hits.is_empty() && v2.scanned_files == 0 && !query.trim().is_empty() {
         let fallback_req = SearchRequest {
             query,
             scope,
@@ -259,6 +266,12 @@ pub async fn search(
         }
         projected
     };
+    if let Some(external_query) = external_query {
+        let limit = requested_limit.unwrap_or(goat2_contracts::limits::MEMORY_SEARCH_DEFAULT_LIMIT);
+        service
+            .merge_external_hits(&mut res, &external_query, limit)
+            .await;
+    }
     Ok(CommandValue {
         memory_search: Some(res),
         ..CommandValue::default()
