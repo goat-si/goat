@@ -39,6 +39,7 @@ describe("McpOAuthRow", () => {
       connections: { linear: { server: "linear", state: "signed_out", scopes: [] } },
       busy: null,
       failure: { server: "linear", code: "too_many_sign_ins" },
+      authorization: null,
     });
     const root = createRoot(container);
     await act(async () => {

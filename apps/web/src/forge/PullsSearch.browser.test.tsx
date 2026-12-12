@@ -146,7 +146,9 @@ describe("Pull requests list, All of GitHub scope (Chromium browser)", () => {
       );
       await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
       mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
-      await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).not.toBeNull();
+      // The Pull Requests route is lazy: its first visit waits for the chunk, which a loaded CI Chromium served after
+      // expect.poll's 1 s default (ci:full 49013330795).
+      await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]'), { timeout: 15_000 }).not.toBeNull();
       const scope = mount.querySelector('[data-pulls-scope]');
       expect(scope?.textContent).toBe("WorkspaceAll of GitHub");
       mount.querySelector<HTMLButtonElement>('[data-pulls-scope-option="github"]')!.click();
