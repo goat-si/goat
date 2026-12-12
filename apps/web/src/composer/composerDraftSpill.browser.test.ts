@@ -150,6 +150,29 @@ it("keeps every draft inline in localStorage when IndexedDB is unavailable", asy
   expect(getComposerDraft(key).text).toBe(big);
 });
 
+it("still writes synchronously on pagehide while an idle write waits on IndexedDB", async () => {
+  const big = bigText("closing while the blob is written");
+  const put = IDBObjectStore.prototype.put;
+  let closed = false;
+  let storedAtClose: string | undefined;
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: Parameters<IDBObjectStore["put"]>) {
+    const request = put.apply(this, args);
+    if (!closed) {
+      closed = true;
+      // The tab closes while the blob is on its way: nothing of this draft is in localStorage yet.
+      window.dispatchEvent(new Event("pagehide"));
+      storedAtClose = stored().byKey[key]?.text;
+    }
+    return request;
+  });
+  setComposerDraftText(key, big);
+  await expect.poll(() => closed, { timeout: 5_000 }).toBe(true);
+  expect(storedAtClose).toBe(big);
+  // Once the blob committed, the idle write replaces the inline copy with a reference.
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  vi.restoreAllMocks();
+});
+
 it("falls back to inline when IndexedDB refuses to open", async () => {
   vi.spyOn(IDBFactory.prototype, "open").mockImplementation(() => {
     throw new DOMException("blocked", "SecurityError");

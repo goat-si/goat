@@ -116,6 +116,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let written = new Map<string, Written>();
   /** The last write kept a draft over the spill line inline (a lifecycle write, or IndexedDB refused). */
   let wroteBigInline = false;
+  /** Idle writes waiting on IndexedDB: their drafts are not in localStorage yet, so a lifecycle flush must still write. */
+  let idleWritesInFlight = 0;
 
   const blobStore = (): Promise<DraftBlobStore | null> => {
     blobs ??= import("./composerDraftBlobs.ts").then((module) => module.openDraftBlobStore(), () => null);
@@ -213,6 +215,15 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   }
 
   async function writeIdle(): Promise<void> {
+    idleWritesInFlight += 1;
+    try {
+      await writeIdleNow();
+    } finally {
+      idleWritesInFlight -= 1;
+    }
+  }
+
+  async function writeIdleNow(): Promise<void> {
     const toPut: Array<readonly [string, ComposerDraftEntry]> = [];
     if (blobsUsable) {
       for (const [key, entry] of Object.entries(options.snapshot())) {
@@ -301,7 +312,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
 
   function flush(): boolean {
     cancelScheduled();
-    if (!dirty) return true;
+    if (!dirty && idleWritesInFlight === 0) return true;
     dirty = false;
     const ok = writeIndex("sync");
     // A big draft this synchronous write kept inline moves back to IndexedDB in a later idle write.
