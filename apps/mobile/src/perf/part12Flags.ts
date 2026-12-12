@@ -1,0 +1,211 @@
+import { AppState } from "react-native";
+
+import { defaultHotShellKvStore } from "../persistence/hot-shell-store";
+
+/**
+ * PRD Part 12 mobile flags. The first value of each flag is its safe value: the path the app shipped before Part 12.
+ * Flags are read once per launch and frozen for the process, so a rendering path never flips mid-session; changes
+ * apply at the next launch.
+ */
+const PART12_FLAG_VALUES = {
+  "mobile.fastWorkspaceNavigation": ["off", "on"],
+  "mobile.conversationPreparation": ["off", "on"],
+  "mobile.botStructuralTimeline": ["legacy", "structural"],
+  "mobile.incrementalChildIndex": ["legacy", "incremental"],
+  "mobile.clientCore": ["rn", "rust"],
+  "mobile.feedThread": ["rn", "native"],
+  "mobile.feedBot": ["rn", "native"],
+  "mobile.conversationCache": ["off", "on"],
+} as const satisfies Record<string, readonly [string, ...Array<string>]>;
+
+export type Part12FlagName = keyof typeof PART12_FLAG_VALUES;
+export type Part12FlagValue<Name extends Part12FlagName> = (typeof PART12_FLAG_VALUES)[Name][number];
+export type Part12Flags = { readonly [Name in Part12FlagName]: Part12FlagValue<Name> };
+
+/** One record in the synchronous hot-shell KV store (SQLite on device), read once at launch. */
+const RECORD_KEY = "goat.mobile.part12.v1";
+/** This many launches in a row that never proved healthy put every flag back on its safe value. */
+const CRASH_LOOP_LIMIT = 2;
+/** Foreground time after which a launch counts as healthy (reaching the background normally also counts). */
+const HEALTHY_AFTER_MS = 10_000;
+const LAUNCH_GLOBAL = "__GOAT_PART12_LAUNCH__";
+
+export type Part12Kill = "manual" | "crash-loop";
+
+export interface Part12Record {
+  readonly overrides: Readonly<Partial<Record<Part12FlagName, string>>>;
+  readonly killed: Part12Kill | null;
+  /** Launches with a non-safe flag that started and have not yet proved healthy. */
+  readonly pendingLaunches: number;
+  /** Turn perf tracing on at launch (release-device qualification runs). */
+  readonly trace: boolean;
+}
+
+export interface Part12Kv {
+  readonly getStringSync: (key: string) => string | null;
+  readonly setStringSync: (key: string, value: string) => void;
+}
+
+/** How a launch tells the crash-loop guard about itself. Null disables the guard (dev builds reload constantly). */
+export interface Part12LaunchGuard {
+  /** False for a background launch (silent push, background fetch): it never counts toward a crash loop. */
+  readonly foreground: boolean;
+  /** Calls back once, when the launch has proved healthy. */
+  readonly whenHealthy: (callback: () => void) => void;
+}
+
+export interface Part12Launch {
+  readonly flags: Part12Flags;
+  /** defaults: no overrides; overrides: at least one flag off its safe value; killed / crash-loop: forced safe. */
+  readonly source: "defaults" | "overrides" | Part12Kill;
+  readonly trace: boolean;
+}
+
+const EMPTY_RECORD: Part12Record = { overrides: {}, killed: null, pendingLaunches: 0, trace: false };
+
+function flagNames(): Array<Part12FlagName> {
+  return Object.keys(PART12_FLAG_VALUES) as Array<Part12FlagName>;
+}
+
+function isFlagName(name: string): name is Part12FlagName {
+  return Object.hasOwn(PART12_FLAG_VALUES, name);
+}
+
+function isFlagValue(name: Part12FlagName, value: unknown): boolean {
+  return typeof value === "string" && (PART12_FLAG_VALUES[name] as ReadonlyArray<string>).includes(value);
+}
+
+function safeFlags(): Part12Flags {
+  return Object.fromEntries(flagNames().map((name) => [name, PART12_FLAG_VALUES[name][0]])) as Part12Flags;
+}
+
+/** Anything unreadable decodes to the safe record: corrupt JSON, unknown flags and unknown values are dropped. */
+function decodeRecord(raw: string | null): Part12Record {
+  if (raw === null) return EMPTY_RECORD;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return EMPTY_RECORD;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return EMPTY_RECORD;
+  const fields = parsed as Record<string, unknown>;
+  const overrides: Partial<Record<Part12FlagName, string>> = {};
+  if (typeof fields.overrides === "object" && fields.overrides !== null) {
+    for (const [name, value] of Object.entries(fields.overrides)) {
+      if (isFlagName(name) && isFlagValue(name, value) && typeof value === "string") overrides[name] = value;
+    }
+  }
+  const pending = fields.pendingLaunches;
+  return {
+    overrides,
+    killed: fields.killed === "manual" || fields.killed === "crash-loop" ? fields.killed : null,
+    pendingLaunches: typeof pending === "number" && Number.isInteger(pending) && pending > 0 ? pending : 0,
+    trace: fields.trace === true,
+  };
+}
+
+function writeRecord(kv: Part12Kv, record: Part12Record): void {
+  kv.setStringSync(RECORD_KEY, JSON.stringify(record));
+}
+
+/** The record as it stands now: what the next launch will read. */
+export function readPart12Record(kv: Part12Kv = defaultHotShellKvStore): Part12Record {
+  return decodeRecord(kv.getStringSync(RECORD_KEY));
+}
+
+/**
+ * Reads the record once and resolves this launch's flags. A launch running any non-safe flag counts as pending
+ * until it proves healthy; when CRASH_LOOP_LIMIT launches in a row never did, this launch writes a crash-loop kill
+ * (clearing the streak in the same write) and runs every flag on its safe value.
+ */
+export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null): Part12Launch {
+  const record = readPart12Record(kv);
+  if (record.killed !== null) return { flags: safeFlags(), source: record.killed, trace: record.trace };
+  if (guard !== null && record.pendingLaunches >= CRASH_LOOP_LIMIT) {
+    writeRecord(kv, { ...record, killed: "crash-loop", pendingLaunches: 0 });
+    return { flags: safeFlags(), source: "crash-loop", trace: record.trace };
+  }
+  const flags: Record<string, string> = { ...safeFlags() };
+  for (const name of flagNames()) {
+    const value = record.overrides[name];
+    if (value !== undefined) flags[name] = value;
+  }
+  const resolved = flags as Part12Flags;
+  const safe = safeFlags();
+  const experimental = flagNames().some((name) => resolved[name] !== safe[name]);
+  if (experimental && guard !== null && guard.foreground) {
+    writeRecord(kv, { ...record, pendingLaunches: record.pendingLaunches + 1 });
+    guard.whenHealthy(() => {
+      // Re-read: a flag change made during this launch must survive the acknowledgement.
+      writeRecord(kv, { ...readPart12Record(kv), pendingLaunches: 0 });
+    });
+  }
+  return { flags: resolved, source: experimental ? "overrides" : "defaults", trace: record.trace };
+}
+
+/** Release builds: healthy after HEALTHY_AFTER_MS of running, or as soon as the app reaches the background normally. */
+function appLaunchGuard(): Part12LaunchGuard | null {
+  if (typeof __DEV__ !== "undefined" && __DEV__) return null;
+  return {
+    foreground: AppState.currentState !== "background",
+    whenHealthy: (callback) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        subscription.remove();
+        callback();
+      };
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "background") finish();
+      });
+      const timer = setTimeout(finish, HEALTHY_AFTER_MS);
+    },
+  };
+}
+
+/**
+ * This process's launch, resolved on first use and kept on globalThis so a module re-run (fast refresh) neither
+ * re-reads the record nor counts a second launch.
+ */
+export function part12Launch(): Part12Launch {
+  const holder = globalThis as { [LAUNCH_GLOBAL]?: Part12Launch };
+  const existing = holder[LAUNCH_GLOBAL];
+  if (existing !== undefined) return existing;
+  const launch = loadPart12Launch(defaultHotShellKvStore, appLaunchGuard());
+  holder[LAUNCH_GLOBAL] = launch;
+  return launch;
+}
+
+/** The Part 12 flags this process runs with. */
+export function part12Flags(): Part12Flags {
+  return part12Launch().flags;
+}
+
+/** Sets (or with null clears) a flag for the next launch. Returns false for an unknown flag or value. */
+export function setPart12FlagOverride(name: string, value: string | null, kv: Part12Kv = defaultHotShellKvStore): boolean {
+  if (!isFlagName(name) || (value !== null && !isFlagValue(name, value))) return false;
+  const record = readPart12Record(kv);
+  const overrides: Partial<Record<Part12FlagName, string>> = { ...record.overrides };
+  if (value === null) delete overrides[name];
+  else overrides[name] = value;
+  writeRecord(kv, { ...record, overrides });
+  return true;
+}
+
+/** Kill switch: from the next launch every flag runs on its safe value until restorePart12Flags. */
+export function killPart12Flags(kv: Part12Kv = defaultHotShellKvStore): void {
+  writeRecord(kv, { ...readPart12Record(kv), killed: "manual", pendingLaunches: 0 });
+}
+
+/** Lifts a manual or crash-loop kill and clears the pending streak; overrides apply again from the next launch. */
+export function restorePart12Flags(kv: Part12Kv = defaultHotShellKvStore): void {
+  writeRecord(kv, { ...readPart12Record(kv), killed: null, pendingLaunches: 0 });
+}
+
+/** Whether perf tracing turns itself on at the next launch. */
+export function setPart12TraceAtLaunch(enabled: boolean, kv: Part12Kv = defaultHotShellKvStore): void {
+  writeRecord(kv, { ...readPart12Record(kv), trace: enabled });
+}
