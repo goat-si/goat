@@ -149,7 +149,7 @@
     "uniwind": "1.13.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.7",
+    "@babel/core": "^7.29.17",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@pierre/trees": "1.0.0-beta.6",
@@ -157,7 +157,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "babel-preset-expo": "~58.0.17",
-    "generaltranslation": "9.5.9",
+    "generaltranslation": "9.5.15",
     "jsdom": "^30.0.1",
     "tailwindcss": "^4.0.0",
     "typescript": "npm:@tsc-rs/typescript@0.8.0",
