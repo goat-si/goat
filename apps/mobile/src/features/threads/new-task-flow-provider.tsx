@@ -512,7 +512,20 @@ export function NewTaskFlowProvider(
     }
   };
 
+  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
+  const setSwitchingToEnvironmentId = (switchingToEnvironmentId: EnvironmentId | null) =>
+    updateFlow({ switchingToEnvironmentId });
+  const { request: latestSwitchRef } = useMemo(
+    () => ({ flowKey, request: React.createRef<object | null>() }),
+    [flowKey],
+  );
+  // A person's own pick wins over a machine still opening: its late answer must not move the draft.
+  const cancelPendingSwitch = () => {
+    latestSwitchRef.current = null;
+    if (readFlow().switchingToEnvironmentId !== null) setSwitchingToEnvironmentId(null);
+  };
   const setProject = (project: EnvironmentProject) => {
+    cancelPendingSwitch();
     carryDraftContentTo(project);
     updateFlow({
       environmentId: project.environmentId,
@@ -521,6 +534,7 @@ export function NewTaskFlowProvider(
   };
 
   const selectEnvironment = (environmentId: EnvironmentId) => {
+    cancelPendingSwitch();
     const match = resolveEnvironmentProjectMatch(
       projects.filter((project) => project.environmentId === environmentId),
       selectedProject,
@@ -533,27 +547,16 @@ export function NewTaskFlowProvider(
     }
     setSelectedEnvironmentId(environmentId);
     setSelectedProjectKey(match ? scopedProjectKey(match.environmentId, match.id) : null);
-    fleet.forget();
   };
 
-  const openScratch = useAtomCommand(projectEnvironment.openScratch, { reportFailure: false });
-  const setSwitchingToEnvironmentId = (switchingToEnvironmentId: EnvironmentId | null) =>
-    updateFlow({ switchingToEnvironmentId });
-  const { request: latestSwitchRef } = useMemo(
-    () => ({ flowKey, request: React.createRef<object | null>() }),
-    [flowKey],
-  );
-  /**
-   * Opens a fleet machine. Its one copy of the draft's project takes the draft there; without one the draft stays
-   * where it is and the person picks one of that machine's projects (chooseProject), so nothing starts in a project
-   * nobody chose.
-   */
+  // A fleet machine's one copy of the draft's project takes the draft (its PR checkout cannot be prepared there); without
+  // one the draft stays and the person picks a project there. Not while a queued task is edited (it starts from the outbox).
   const switchToFleetMachine = async (
     environmentId: EnvironmentId,
   ): Promise<NewTaskFleetSwitchOutcome> => {
-    if (environmentId === selectedEnvironmentId) {
-      latestSwitchRef.current = null;
-      setSwitchingToEnvironmentId(null);
+    if (editingPendingTask !== null) return "failed";
+    if (environmentId === selectedEnvironmentId && selectedProject !== null) {
+      cancelPendingSwitch();
       return "switched";
     }
     const request = {};
@@ -566,7 +569,7 @@ export function NewTaskFlowProvider(
     if (opened === null) return "failed";
     const match = matchCarriedFleetProject(opened, selectedProject);
     if (match === null) return "chooseProject";
-    carryDraftContentTo(match, { keepPullRequestWorkspace: isSameRepository(match, selectedProject) });
+    carryDraftContentTo(match);
     updateFlow({ environmentId, projectKey: scopedProjectKey(match.environmentId, match.id) });
     return "switched";
   };
@@ -907,7 +910,7 @@ export function NewTaskFlowProvider(
     selectedProject,
     savedConnectionsById,
     scratchEnvironments: isScratchDraft ? scratchEnvironments : null,
-    fleetMachines,
+    fleetMachines: editingPendingTask === null ? fleetMachines : [],
     fleetTarget,
   });
 

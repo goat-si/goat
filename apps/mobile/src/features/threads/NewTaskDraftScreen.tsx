@@ -40,6 +40,7 @@ import {
   AuthOrchestrationOperateScope,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
+  type EnvironmentId,
 } from "@goat2/contracts";
 
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
@@ -330,17 +331,27 @@ export function NewTaskDraftScreen(props: {
     (environment) =>
       environment.fleet === undefined || newTaskFleetMachineSelectable(environment.fleet.status),
   );
+  // A fleet machine that only asked for a project choice leaves the draft where it is; the next press moves past it.
+  const cycleAnchorRef = useRef<{
+    readonly selected: EnvironmentId | null;
+    readonly anchor: EnvironmentId;
+  } | null>(null);
   const cycleEnvironment = () => {
     if (isComposerInteractionLocked) return true;
+    const anchor =
+      cycleAnchorRef.current?.selected === selectedEnvironmentId ? cycleAnchorRef.current.anchor : null;
+    cycleAnchorRef.current = null;
     const next = nextEnvironmentId(
       cyclableEnvironments,
-      switchingToEnvironmentId ?? selectedEnvironmentId,
+      switchingToEnvironmentId ?? anchor ?? selectedEnvironmentId,
     );
     if (next === null) return true;
     if (environments.some((environment) => environment.environmentId === next && environment.fleet)) {
       // Without its copy of the draft's project the draft stays; the person picks one of that machine's projects.
       void flow.switchToFleetMachine(next).then((outcome) => {
-        if (outcome === "chooseProject") navigation.navigate("NewTaskProject", { machine: String(next) });
+        if (outcome !== "chooseProject") return;
+        cycleAnchorRef.current = { selected: selectedEnvironmentId, anchor: next };
+        navigation.navigate("NewTaskProject", { machine: String(next) });
       });
     } else void switchEnvironment(next);
     return true;

@@ -32,6 +32,7 @@ const harness = vi.hoisted(() => ({
   scopes: [] as ReadonlyArray<unknown>,
   environments: [] as ReadonlyArray<unknown>,
   flowEnvironments: [] as ReadonlyArray<unknown>,
+  alerts: [] as unknown[][],
   selectedEnvironmentId: "env-mac",
   dispatched: [] as unknown[],
 }));
@@ -141,7 +142,9 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: (...args: unknown[]) => void harness.alerts.push(args),
+}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, mediumIconSize: 18 }),
 }));
@@ -301,6 +304,7 @@ beforeEach(() => {
   harness.threads = THREADS;
   harness.environments = ENVIRONMENTS;
   harness.flowEnvironments = [];
+  harness.alerts = [];
   harness.selectedEnvironmentId = "env-mac";
   harness.scopes = buildHomeProjectScopes({
     projects: PROJECTS,
@@ -409,6 +413,17 @@ describe("Choose project (phone new-thread flow)", () => {
     expect(rows()).toEqual(["goat2", "dotfiles"]);
     expect(harness.appBarProps?.subtitle).toBe("Projects on mac-studio");
     expect(rowText("goat2")).toContain("mac-studio");
+    // Neither the paired machine's folder for threads without a project nor its Add project is offered here.
+    expect(container.querySelector('button[aria-label="No project"]')).toBeNull();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.alerts).toEqual([
+      [
+        "Add the project on mac-studio from a computer",
+        "This phone adds projects only on machines it is paired with. Add it on mac-studio from GOAT on a computer, or pair this phone with mac-studio.",
+      ],
+    ]);
+    expect(harness.dispatched).toEqual([]);
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="goat2"]')!.click();
     });

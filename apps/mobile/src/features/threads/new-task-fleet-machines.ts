@@ -107,13 +107,20 @@ function publishOptions() {
   for (const listener of listeners) listener();
 }
 
-/** Keeps one fleet machine's options: the machine New Thread last opened replaces the one before. */
+/** Fleet machines New Thread opened lately keep their options (one entry each), so a draft stacked under another keeps
+ * its machine's projects; the oldest go past MAX_KEPT_FLEET_MACHINES. */
+const MAX_KEPT_FLEET_MACHINES = 8;
+
 export function setNewTaskFleetMachineOptions(
   environmentId: EnvironmentId,
   options: NewTaskFleetMachineOptions,
 ): void {
-  optionsByMachine.clear();
+  optionsByMachine.delete(String(environmentId));
   optionsByMachine.set(String(environmentId), options);
+  for (const key of optionsByMachine.keys()) {
+    if (optionsByMachine.size <= MAX_KEPT_FLEET_MACHINES) break;
+    optionsByMachine.delete(key);
+  }
   publishOptions();
 }
 

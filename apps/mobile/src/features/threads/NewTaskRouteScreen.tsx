@@ -184,15 +184,26 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
   const addProjectParams =
     selectedEnvironmentId === null ? undefined : { environmentId: String(selectedEnvironmentId) };
+  const routeMachineId = Array.isArray(route.params?.machine)
+    ? route.params.machine[0]
+    : route.params?.machine;
+  // A fleet machine picked without its copy of the draft's project: only its projects, starting there.
+  const choosingOn =
+    environments.find(
+      (environment) =>
+        environment.fleet !== undefined && String(environment.environmentId) === routeMachineId,
+    ) ??
+    null;
   // A phone adds projects only on machines it reaches itself (phone_policy.rs keeps browse_directory, create_project
   // and open_project_folder with machine desktop-only), so on a fleet machine Add project says where to do it.
   const addProject = () => {
-    if (fleetTarget !== null) {
+    const fleetLabel = fleetTarget?.label ?? choosingOn?.environmentLabel ?? null;
+    if (fleetLabel !== null) {
       Dialog.alert(
-        gt("Add the project on {machine} from a computer", { machine: fleetTarget.label }),
+        gt("Add the project on {machine} from a computer", { machine: fleetLabel }),
         gt(
           "This phone adds projects only on machines it is paired with. Add it on {machine} from GOAT on a computer, or pair this phone with {machine}.",
-          { machine: fleetTarget.label },
+          { machine: fleetLabel },
         ),
       );
       return;
@@ -229,16 +240,6 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               count: incomingShare.attachments.length,
             })
     : null;
-  const routeMachineId = Array.isArray(route.params?.machine)
-    ? route.params.machine[0]
-    : route.params?.machine;
-  // A fleet machine picked without its copy of the draft's project: only its projects, starting there.
-  const choosingOn =
-    environments.find(
-      (environment) =>
-        environment.fleet !== undefined && String(environment.environmentId) === routeMachineId,
-    ) ??
-    null;
   const screenTitle = incomingShare ? gt("Start a task") : gt("Choose project");
   const screenSubtitle =
     incomingShareSubtitle ??
@@ -305,7 +306,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     ) ??
     scratchEnvironments[0] ??
     null;
-  const canStartScratch = scratchEnvironment !== null && reservedDestinationProject === null;
+  // A fleet machine's project list offers no paired machine's folder for threads without a project.
+  const canStartScratch =
+    scratchEnvironment !== null && reservedDestinationProject === null && choosingOn === null;
   const scratchStartInFlightRef = useRef(false);
 
   async function selectProject(project: EnvironmentProject): Promise<void> {

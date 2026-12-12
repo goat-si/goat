@@ -36,7 +36,6 @@ import { projectEnvironment } from "../../state/projects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ComposerDraft, ComposerDraftWorkspaceSelection } from "../../state/use-composer-drafts";
 import {
-  clearNewTaskFleetMachineOptions,
   listNewTaskFleetMachines,
   newTaskFleetMachineProjects,
   newTaskFleetMachineProjectsFrom,
@@ -172,8 +171,6 @@ export function useNewTaskFleet(input: {
     open,
     isListed: (environmentId: EnvironmentId) =>
       machines.some((candidate) => candidate.environmentId === environmentId),
-    /** Leaving the fleet machine for a paired one drops its projects. */
-    forget: clearNewTaskFleetMachineOptions,
   };
 }
 

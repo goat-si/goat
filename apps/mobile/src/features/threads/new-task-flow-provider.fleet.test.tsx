@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   readFleetOptions: vi.fn(),
   hold: vi.fn(),
   release: vi.fn(),
+  queued: vi.fn(),
   snapshots: { value: [] as unknown[] },
 }));
 vi.mock("@goat2/client/fleet-interest", () => ({
@@ -117,7 +118,7 @@ vi.mock("../../state/use-composer-drafts", () => ({
 }));
 vi.mock("../../lib/useThreadContextHosts", () => ({ useThreadContextHosts: () => new Map() }));
 vi.mock("../../state/thread-outbox", () => ({
-  flattenQueuedThreadMessages: () => [],
+  flattenQueuedThreadMessages: () => mocks.queued() ?? [],
   threadOutboxManager: { queuedMessagesByThreadKeyAtom: Atom.make({}) },
 }));
 vi.mock("../../state/use-thread-outbox", () => ({
@@ -127,7 +128,7 @@ vi.mock("../../state/use-thread-outbox", () => ({
 }));
 vi.mock("../../state/pending-task-editor-writes", () => ({
   capturePendingTaskEditorWriteBaseline: vi.fn(),
-  flushPendingTaskEditorWrite: vi.fn(),
+  flushPendingTaskEditorWrite: vi.fn(async () => true),
 }));
 vi.mock("../../state/peerLinks", () => ({ useLinkedEnvironments: () => new Map() }));
 vi.mock("../../state/project-has-threads", () => ({ useProjectHasThreads: () => false }));
@@ -139,7 +140,10 @@ vi.mock("../../state/shell", () => ({ useEnvironmentShellReadiness: () => ({}) }
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => 0 }));
 
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
-import { clearNewTaskFleetMachineOptions } from "./new-task-fleet-machines";
+import {
+  clearNewTaskFleetMachineOptions,
+  getNewTaskFleetMachineOptions,
+} from "./new-task-fleet-machines";
 import { remoteMachineKey } from "../../lib/fleetMachineKey";
 
 const HOME = EnvironmentId.make("home");
@@ -498,4 +502,79 @@ it("returns to the paired machine's project and releases the fleet machine", asy
   expect(screen.current.selectedProject).toMatchObject({ environmentId: HOME, id: "home-goat" });
   expect(screen.current.fleetTarget).toBeNull();
   expect(mocks.release).toHaveBeenCalledTimes(1);
+  // The machine's projects stay for a draft stacked under this one that still runs there.
+  expect(getNewTaskFleetMachineOptions().has(String(MAC_STUDIO))).toBe(true);
+});
+
+it("lets a person's own pick win over a fleet machine that answers late", async () => {
+  using screen = setup();
+  let answer: (value: unknown) => void = () => {};
+  mocks.readFleetOptions.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await screen.render();
+  const draftKey = screen.current.draftKey!;
+  let pending: Promise<string> | undefined;
+  act(() => {
+    pending = screen.current.switchToFleetMachine(MAC_STUDIO);
+  });
+  expect(screen.current.switchingToEnvironmentId).toBe(MAC_STUDIO);
+  // The person leaves the picker and keeps the paired machine's project before mac-studio answers.
+  await act(async () => screen.current.selectEnvironment(HOME));
+  expect(screen.current.switchingToEnvironmentId).toBeNull();
+  let outcome: string | undefined;
+  await act(async () => {
+    answer(
+      AsyncResult.success({
+        projects: [project("ignored", "studio-goat", "/Users/jun/Developer/goat")],
+        providers: remoteProviders,
+        addProject: true,
+      }),
+    );
+    outcome = await pending;
+  });
+  expect(outcome).toBe("failed");
+  expect(screen.current.selectedEnvironmentId).toBe(HOME);
+  expect(screen.snapshot(draftKey).project).toEqual({ environmentId: HOME, projectId: "home-goat" });
+});
+
+it("drops a pull request checkout when the draft moves to a fleet machine", async () => {
+  using screen = setup();
+  await screen.render();
+  const draftKey = screen.current.draftKey!;
+  await act(async () => {
+    await screen.current.switchToFleetMachine(MAC_STUDIO);
+  });
+  // No keepPullRequestWorkspace: the PR worktree cannot be prepared on another machine from here.
+  expect(mocks.retargetDraft).toHaveBeenLastCalledWith(
+    draftKey,
+    { environmentId: MAC_STUDIO, projectId: "studio-goat" },
+    undefined,
+  );
+});
+
+it("offers no fleet machine while a queued task is edited (it starts from the outbox)", async () => {
+  using screen = setup();
+  mocks.queued.mockReturnValue([
+    {
+      environmentId: "home",
+      threadId: "thread-q",
+      messageId: "message-q",
+      commandId: "command-q",
+      text: "Queued work",
+      attachments: [],
+      modelSelection: { instanceId: "codex", model: "gpt-5" },
+      creation: { projectId: "home-goat", workspaceMode: "local", branch: null, worktreePath: null },
+      createdAt: "2026-12-12T00:00:00Z",
+    },
+  ]);
+  await screen.render();
+  await act(async () => {
+    expect(screen.current.beginEditingPendingTask("message-q")).toBe(true);
+  });
+  expect(screen.current.environments.some((environment) => environment.fleet)).toBe(false);
+  let outcome: string | undefined;
+  await act(async () => {
+    outcome = await screen.current.switchToFleetMachine(MAC_STUDIO);
+  });
+  expect(outcome).toBe("failed");
+  expect(mocks.readFleetOptions).not.toHaveBeenCalled();
 });

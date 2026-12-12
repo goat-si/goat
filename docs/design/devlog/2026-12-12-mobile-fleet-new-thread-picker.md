@@ -77,7 +77,19 @@ live run against a real fleet.
 
 1. Add Project on a fleet machine from the phone: host phone policy keeps it desktop-only; needs an owner decision
    and a host change (`phone_policy.rs` BrowseDirectory/CreateProject/CreateDirectory/OpenProjectFolder with machine).
-2. "No project" on a fleet machine and attachments in a fleet start: the relayed start carries neither yet.
+2. "No project" on a fleet machine: the relay already starts a thread with no project and no folder (the desktop
+   does: `apps/web/src/NewThreadHero.tsx`, `newThreadDraft.ts` `newThreadCwd`). Mobile does not offer it yet: a
+   draft without a project lists no fleet machines, and a fleet machine with zero projects is refused with a reason.
+   The owner's repro was a project draft ("What should we build in goat-si/goat?"). Next step: list fleet machines
+   for no-project drafts and start them with no project and no cwd.
+3. Attachments in a fleet start: `execute_remote_start` refuses them, so the phone asks to remove them first.
+4. Opus P3s, deferred:
+   - Thread context chips on the fleet machine read as "on another machine".
+   - `worktreeProjectIds` is not used to gate New worktree.
+   - Returning to a paired machine does not restore the project the draft had before.
+   - The options cache outlives New Thread.
+   - After an unknown-outcome failure, the creation id is reused for the same screen. This is deliberate: a fresh
+     id there could create a duplicate thread.
 
 ## PABCD receipts
 
@@ -127,4 +139,23 @@ live run against a real fleet.
   - **P3, deferred:** the options cache outlives the flow, so a stale project list is possible. If that machine no
     longer has the project, the host refuses the start with its own message.
 - Opus 5.5: the remote run through aside on mbp-hub did not complete. The local fallback review at xhigh is running.
+- Opus 5.5 at xhigh, local fallback, on 2ceefba returned APPROVE with 0 P0/P1. Its P2s, fixed on this branch:
+  - A late answer from a fleet machine could override a later manual pick. `setProject` and `selectEnvironment`
+    now cancel the pending switch.
+  - Editing a queued task, then picking a fleet machine, stranded the queued task. Fleet machines are neither listed
+    nor switchable while a queued task is edited.
+  - A single shared options cache could blank a stacked draft. The cache now keeps up to 8 machines and is not
+    cleared on return to a paired machine. Re-picking a machine whose project is missing reloads it.
+  - A PR draft moved to a fleet machine could start on a stale branch. The move now drops the PR checkout.
+  - Corrected: P2 "No project" drafts never list fleet machines. This is in Open Gaps; the devlog's earlier wording
+    was wrong.
+
+### C-Gate round 2 (head a4b47e5329)
+
+- Grok 4.7 (`continueFrom` of round 1) returned APPROVE. The round-1 P1, P2 and P3 are closed. Two P2s, fixed:
+  - The "Projects on {machine}" picker still offered the paired machine's Add project and folder for threads without
+    a project. Now Add project explains where to add it on that machine, and that folder is hidden.
+  - `cycleHost` stayed on a fleet machine that only asked for a project choice. The next press now moves past it.
+- C-Gate result: both reviewers APPROVE with 0 open P0/P1. The P2 fixes above came after both verdicts and get no
+  further review round (repo rule: at most two rounds, only P0/P1 block).
 
