@@ -99,11 +99,63 @@ row test `McpOAuthRow.browserOpen.test.tsx` (#5559 adds `McpOAuthRow.test.tsx`).
 - Exact issuer match also for the pre-RFC 9728 origin issuer: RFC 8414 section 3.3 names no exception.
 - State-based reconcile with an index (the dropped diff watcher missed coalesced changes and restarts).
 
+## A-Gate round 2 (CHANGES REQUIRED) and resolutions (no round 3: two rounds at most)
+- P1 #5558, crash and failure contract: the fence runs first in a sign-out (before any account file is cleared),
+  writes an empty list atomically, removes the file when that fails, and returns any error into the sign-out's and
+  account deletion's errors; it always holds in memory. An unreadable list loads as empty (fail closed). Tests:
+  restart after sign-out, unreadable list, a write the folder refuses (reported, still fenced).
+- P2 #5578, out-of-order completions: each member keeps its newest exchange per account generation; tested in reverse
+  completion order. Dropping inbound credit is a deliberate availability trade (Open Gaps).
+- P1 #5560, a URL changed and back before the reconcile: kept by design (Open Gaps). The other ordering (a settings
+  change between a URL check and a save) is closed: the reconcile re-reads settings and record under the server's
+  lock, and marks the settings seen before each pass.
+
 ## Verification Proofs
-(filled in during B and C)
+Base `a99696f0cce6`; branch commits `a88a297d6c` (#5561), `4c1e0a750e` (#5578), `9957b3cf00` (#5558),
+`69860fe614` (#5560), `f2c17601b9` + `7def5d550f` (#5572), then a test-only follow-up for #5560 (event waits).
+
+RED on the base behaviour, GREEN with the fix:
+
+| Issue | RED (fails before) | GREEN (passes after) |
+|---|---|---|
+| #5561 | `cargo test -p goat2-host-mcp --lib oauth::tests::issuer`: 3 failed (trailing-slash metadata accepted; callback `iss` with a slash accepted; legacy path bound the derived origin, not the stated issuer) | `--lib oauth`: 38 passed |
+| #5578 | `go test ./internal/daemon -run TestAccountRoomKeyPreRequestSyncOnTheSameClockTickIsNotFresh`: "A handed the key out on exchanges from before the request (same clock tick): <nil>" (the Windows failure, reproduced on macOS with a frozen clock) | `-run TestAccountRoomKey -count=3`: 7 tests x 3 passed |
+| #5558 | `go test ./internal/daemon -run TestDeviceLoginFence`: 7 failed, each **signed in** after a sign-out, account deletion, restart, unreadable list, or a start that spanned a sign-out | `-run 'TestDeviceLogin|TestLoginFlights|TestOnboardingLoginFlight'` passed; fence tests 10 x 2 passed |
+| #5560 | `cargo test -p goat2-host-core --lib mcp_oauth_reconcile`: "the started host kept the OAuth record of a server its settings no longer list" (compiles on the base); `--lib oauth::tests::records` with the new entry points stubbed to the base behaviour: 7 failed, 3 preserving tests passed | `--lib oauth`: 48 passed; host-core wiring: 1 passed; `cargo test -p goat2-host-secrets --lib mcp_oauth`: 6 passed |
+| #5572 | row test with the base opener contract (`openUrl`): 2 failed (no alert, link or copy when the page did not open; the pending state rendered) | `vitest run src/auth src/settings/mcp src/McpOAuthRow.browserOpen.test.tsx src/skillsMcpSettings.test.tsx src/onboarding src/i18n src/settings/AccountSettingsPage.test.tsx`: 43 files, 331 passed; Chromium `--project browser src/McpOAuthRow.browser.test.tsx`: 2 passed |
+
+Gates on the head (juns-Mac-Studio): `cargo fmt --all --check` ok; `cargo clippy -p goat2-host-mcp -p goat2-host-secrets
+-p goat2-host-kit -p goat2-host-core --all-targets -- -D warnings` ok; `cargo test --lib`: goat2-host-secrets and
+goat2-host-kit 264 each, goat2-host-ws 391 passed, goat2-host-core 813 passed (one cadence timing test failed only while
+the Go and Rust suites ran together; alone it passes), goat2-host-mcp all but the describe ratchet below; `go vet ./...`
+ok; `go test ./... -count=1` in `pen/`: every package ok except one daemon test below; `pnpm -r typecheck`,
+`pnpm check:ratchets`, `pnpm check:frontend --changed origin/goat2`, `pnpm check:i18n` (9 languages),
+`node scripts/check-surface-parity.ts` (0 findings), `python3 scripts/check-layers.py --manifests` ok;
+`node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+Failing on the base too, untouched by this change (proved by checking the base files out and running them):
+`goat2-host-mcp` `mcp::describe::tests::tier1_describe_full_fits_under_antigravity_8kib_cap_for_all_entries`
+(`project.update +outputSchema` 7566 B > 7500 B) and `pen` `TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure`
+("the writer never got going", 2 of 2 on the base on this Mac).
+
+Light and Dark screenshots of the row with the browser not opened: `McpOAuthRow.browser.test.tsx` in Chromium with the
+app's stylesheets under `[data-v1]` (the evidence run also processed CSS, which the browser project normally skips).
+
+NOT RUN: Windows Pen tests (no Windows Pen CI job; #5578 is reproduced with a frozen clock instead); a 50-run load proof
+(the new tests start no fake child under a deadline); a live MCP provider or real account (fakes only).
 
 ## Open Gaps
-(filled in during C)
+- #5559 (open) edits the same web files in other hunks; whichever lands second merges `goat2` once. Its row test is
+  `McpOAuthRow.test.tsx`, this one's `McpOAuthRow.browserOpen.test.tsx`.
+- A-Gate round 2 P1 on #5560 (a URL changed and changed back before the reconcile runs keeps the record) is kept by
+  design: the tokens are for the URL configured again, were never usable at the other URL (`usable_record` matches the
+  URL exactly), and any sign-in meanwhile retired them first.
+- Records saved before the index existed, of servers removed before this release, are deleted locally but cannot be
+  revoked (their seal needs the server name the index never held).
+- Inbound room-key syncs no longer count for freshness: a member this node cannot reach itself makes it refuse the key
+  (fail closed), even if that member reached this node.
+- Pen restart in the middle of a sign-in with an unreadable `login-starts.json` (or one started by an older Pen) asks
+  the person to sign in again.
 
 ## A-Gate round 1 (codex gpt-6.1-terra xhigh, CHANGES REQUIRED) and resolutions
 All six findings adopted; the plan sections above are superseded where these differ.
@@ -141,3 +193,4 @@ All six findings adopted; the plan sections above are superseded where these dif
    protected-resource document the issuer must equal the declared identifier exactly. Without one, the derived
    origin's two spellings (`origin`, `origin/`) are both candidates and the metadata's issuer, which must be one of
    them exactly, becomes the bound issuer; the callback `iss` must equal it exactly. Tests for both.
+
