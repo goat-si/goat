@@ -58,6 +58,8 @@ import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
 import { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
 import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
+import { PopOutThreadButton } from "../desktop/PopOutThreadButton.tsx";
+import { threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import { SidebarOrganizeProvider } from "../surfaces.ts";
 
 export { FROM_SIDE_CHAT_PREFIX } from "./thread-mode/constants.ts";
@@ -664,6 +666,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       panelHint={webT("nav.toggleRightPanel", undefined, modeLocale)}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
+      headerActions={selected && !nativePlace && threadPopoutsBridge() ? <PopOutThreadButton card={selected} /> : undefined}
       header={selected ? (() => {
         const breadcrumbParent = nativePlace
           ? { threadId: threadKey(selected.id, selected.machine), title: selected.title }

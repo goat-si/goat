@@ -162,6 +162,49 @@ test("mobile-unsafe-dynamic-imports: import() of react-native, expo and the app'
   );
 });
 
+test("mobile-unsafe-dynamic-imports: native bridges load only through lazyNativeModules.ts and hold one export *", () => {
+  const caller = [
+    'export const fs = () => import("../native/lazy/fileSystem");',
+    "export const pen = () => import(\u0060../native/lazy/$" + "{name}\u0060);",
+    'export const ok = () => import("../native/lazyNativeModules");',
+    'export const other = () => import("./reactNativeRuntime");',
+    'export type Fs = typeof import("../native/lazy/fileSystem");',
+    'import { File } from "../native/lazy/fileSystem";',
+    'import type { File as F } from "../native/lazy/fileSystem";',
+    'export * from "../native/lazy/crypto";',
+    'export type { Paths } from "../native/lazy/fileSystem";',
+    'const req = require("../native/lazy/haptics");',
+    "export const above = () => import(\u0060../native/$" + "{dir}/fileSystem\u0060);",
+    'export const joined = () => import("../native/" + "lazy/fileSystem");',
+    "export const sibling = () => import(\u0060./$" + "{name}\u0060);",
+  ].join("\n");
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/lib/load.ts", caller), [1, 2, 6, 8, 10, 11, 12]);
+  const staticOnly = 'import { File } from "../native/lazy/fileSystem";\nexport const f = File;\n';
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/lib/load.ts", staticOnly), [1], "a file with no import() is still read");
+  const loader = 'export const loadFileSystem = () => import("./lazy/fileSystem");\n';
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazyNativeModules.ts", loader), []);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/other.ts", loader), [1], "only the loader may reach the bridges");
+  const bridge = '// Loaded only through loadFileSystem.\nexport * from "expo-file-system";\n';
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/fileSystem.ts", bridge), []);
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/pen.ts", 'export * from "@goat/mobile-pen-native";\n'), []);
+  for (const commonJs of ["react-native", "@react-native/assets-registry", "react-native-webview"]) {
+    assert.deepEqual(
+      lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/rn.ts", `export * from "${commonJs}";\n`),
+      [1],
+      `${commonJs}: export * reads every export, getters included`,
+    );
+  }
+  const stray = [
+    'export * from "expo-file-system";',
+    'export * from "expo-crypto";',
+    'export { File } from "expo-file-system";',
+    'export * as FS from "expo-file-system";',
+    'import "expo-crypto";',
+    "export const extra = 1;",
+  ].join("\n");
+  assert.deepEqual(lines("mobile-unsafe-dynamic-imports", "apps/mobile/src/native/lazy/fileSystem.ts", stray), [2, 3, 4, 5, 6]);
+});
+
 test("react-effect-hooks-justified counts the effect hooks a reason comment takes out of react-effect-hooks", () => {
   const source = [
     "export function A() {",

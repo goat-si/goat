@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "Отчётов по задачам журнала GOAT: {count}",
   "ux.runtime.goat.cloud-machine-change": "Изменено облачных машин: {count}",
   "ux.runtime.goat.cloud-machine-list": "Просмотров списка облачных машин: {count}",
+  "ux.runtime.goat.code-run": "Запусков Code Mode: {count}",
   "ux.runtime.goat.connection-add": "Сохранено SSH-подключений: {count}",
   "ux.runtime.goat.connection-list": "Просмотров сохранённых подключений: {count}",
   "ux.runtime.goat.connection-remove": "Удалено сохранённых подключений: {count}",

@@ -771,6 +771,11 @@ pub struct RequestAskArgs {
     /// never approves: the asker is told it expired, which v1 reads as no.
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// When true (for `question` or `decision`, never `approval`), post the ask asynchronously
+    /// and return `status: "ok"` immediately so the agent can continue working while waiting for
+    /// the reply (injected mid-turn via steer when active, or as a wake when idle).
+    #[serde(default)]
+    pub non_blocking: Option<bool>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }

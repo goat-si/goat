@@ -163,7 +163,13 @@ impl Shared {
                     }
                 };
                 let turn_id = turn.turn_id.clone();
-                shared_settle::emit_remaining_steers(&turn_id, &mut turn, &outcome, &mut out);
+                shared_settle::emit_remaining_steers(
+                    &turn_id,
+                    &mut turn,
+                    &outcome,
+                    !state.pending.is_empty(),
+                    &mut out,
+                );
                 let _ = turn.settled_tx.send(true);
                 out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }

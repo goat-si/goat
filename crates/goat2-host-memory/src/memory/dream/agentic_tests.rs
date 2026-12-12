@@ -30,6 +30,62 @@ fn cand(id: &str, driver: &str, models: &[&str]) -> DreamProviderCandidate {
     }
 }
 
+/// The shared Auto ranker (goat2-host-kit `lightweight_model`) keeps Dreaming's tie-breaks: the same chain step on
+/// two providers goes to the earlier one, two spellings of one step on a provider to the first listed, and equal
+/// lowest-tier models to the earlier provider.
+#[test]
+fn auto_ties_keep_the_pool_order() {
+    let pick = |pool: &[DreamProviderCandidate]| match resolve_agentic_dream_model(
+        &DreamModelPolicy::Auto,
+        pool,
+    )
+    .tier
+    {
+        DreamExecutionTier::Tier1AutoProvider {
+            provider_instance_id,
+            model_id,
+            selection_reason,
+            ..
+        } => (provider_instance_id, model_id, selection_reason),
+        other => panic!("expected Tier 1, got {other:?}"),
+    };
+    let work = cand("codex-work", "codex", &["gpt-6-luna"]);
+    let codex = cand("codex", "codex", &["openai.gpt-6-luna"]);
+    assert_eq!(
+        pick(&[work.clone(), codex.clone()]),
+        (
+            "codex-work".into(),
+            "gpt-6-luna".into(),
+            "priority_1_gpt_6_luna".into()
+        )
+    );
+    assert_eq!(
+        pick(&[codex, work]),
+        (
+            "codex".into(),
+            "openai.gpt-6-luna".into(),
+            "priority_1_gpt_6_luna".into()
+        )
+    );
+    let claude = cand(
+        "claudeAgent",
+        "claudeAgent",
+        &["claude-opus-5-5", "claude-haiku-5.5", "claude-haiku-5-5"],
+    );
+    assert_eq!(
+        pick(&[claude]),
+        (
+            "claudeAgent".into(),
+            "claude-haiku-5.5".into(),
+            "priority_2_claude_haiku_5_5".into()
+        )
+    );
+    let a = cand("grok-a", "grok", &["grok-5-pro", "grok-4-fast"]);
+    let b = cand("grok-b", "grok", &["grok-4-fast"]);
+    assert_eq!(pick(&[b.clone(), a.clone()]).0, "grok-b");
+    assert_eq!(pick(&[a, b]).0, "grok-a");
+}
+
 #[test]
 fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel() {
     let codex = cand("codex", "codex", &["gpt-6-terra", "gpt-6-luna"]);

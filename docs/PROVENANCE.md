@@ -257,7 +257,7 @@ All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece
 | packages/contracts/src/providerSession.ts | packages/contracts/src/provider.ts | excerpt: ProviderSessionStatus, ProviderSession |
 | packages/contracts/src/serverProvider.ts | packages/contracts/src/server.ts | trimmed excerpt: ServerProviderAuth, ServerProvider (dropped fields listed in file header) |
 | packages/provider-icons/src/Icons.tsx | apps/web/src/components/Icons.tsx | excerpt: OpenAI, ClaudeAI verbatim; `cn` replaced. GOAT 1's AntigravityIcon (a 128x128 PNG, `ANTIGRAVITY_ICON_DATA_URL`) was replaced by a vector renderer of `antigravityMark` (next row) |
-| packages/goat2-client/src/provider-meta/antigravityMark.ts | `@lobehub/icons-static-svg` 1.107.0 `icons/antigravity-color.svg` (MIT) | the Antigravity "A" silhouette path copied; its eleven blurred color blobs replaced by GOAT 2's own linear and radial gradient layers |
+| packages/provider-icons/src/antigravityMark.ts | `@lobehub/icons-static-svg` 1.107.0 `icons/antigravity-color.svg` (MIT) | the Antigravity "A" silhouette path copied; its eleven blurred color blobs replaced by GOAT 2's own linear and radial gradient layers |
 | packages/provider-icons/src/providerIconDefs.ts | packages/provider-core/src/client.ts | ProviderIcon, ProviderIconGradient interfaces |
 | packages/provider-icons/src/providerIconDefs.ts | packages/provider-{pi,opencode,grok,muse,cursor}/src/client.ts | each `icon` object verbatim |
 | packages/provider-icons/src/assets/* | same sources as above | extracted files (svg/png) for design tools |

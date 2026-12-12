@@ -262,6 +262,7 @@ impl AcpSession {
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
+                steps: SteerSteps::for_flavor(shared.flavor.as_ref()),
             });
             let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {

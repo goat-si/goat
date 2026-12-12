@@ -548,6 +548,9 @@ importers:
       '@goat2/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@goat2/provider-icons':
+        specifier: workspace:*
+        version: link:../../packages/provider-icons
       '@goat2/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -1293,10 +1296,6 @@ importers:
         version: 8.22.0
 
   packages/provider-icons:
-    dependencies:
-      '@goat2/client':
-        specifier: workspace:*
-        version: link:../goat2-client
     devDependencies:
       '@types/react':
         specifier: 'catalog:'

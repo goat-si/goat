@@ -57,6 +57,7 @@ import ns_onboarding from "./ja/onboarding.json";
 import ns_onboardingDiag from "./ja/onboardingDiag.json";
 import ns_outbox from "./ja/outbox.json";
 import ns_passkeys from "./ja/passkeys.json";
+import ns_popout from "./ja/popout.json";
 import ns_prLink from "./ja/prLink.json";
 import ns_prWatch from "./ja/prWatch.json";
 import ns_preview from "./ja/preview.json";
@@ -187,6 +188,7 @@ const catalog = {
   ...ns_onboardingDiag,
   ...ns_outbox,
   ...ns_passkeys,
+  ...ns_popout,
   ...ns_prLink,
   ...ns_prWatch,
   ...ns_preview,

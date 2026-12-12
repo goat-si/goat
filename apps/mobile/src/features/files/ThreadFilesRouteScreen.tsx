@@ -56,6 +56,7 @@ import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { ThreadInspectorContentStack } from "../threads/thread-inspector-content-stack";
 import { FileTreeBrowser } from "./FileTreeBrowser";
 import { useFileTreeEntries } from "./useFileTreeEntries";
+import { useWorkspaceNewFolder } from "./useWorkspaceNewFolder";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 import { FileSourceSurface } from "./FileSourceSurface";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
@@ -374,6 +375,14 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     searchQuery,
     threadId,
   });
+  // The tablet file navigator (hasFileInspector) offers its own New folder.
+  const newFolder = useWorkspaceNewFolder({
+    environmentId,
+    cwd: !canReadFiles || hasFileInspector ? null : cwd,
+    threadId,
+    location: projectName,
+    tree: entriesQuery,
+  });
   const handleReturnToThread = () => {
     if (navigation.canGoBack()) {
       navigation.goBack();
@@ -487,6 +496,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
         onSearchQueryChange={setSearchQuery}
         onRefresh={entriesQuery.refresh}
         onBack={handleReturnToThread}
+        onNewFolder={newFolder.open ?? undefined}
       />
       <ScreenContent insetHorizontal={layout.usesSplitView}>
         <FileTreeBrowser
@@ -503,6 +513,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
         />
         <FilesToolbarBottomFade />
       </ScreenContent>
+      {newFolder.sheet}
     </>
   );
 

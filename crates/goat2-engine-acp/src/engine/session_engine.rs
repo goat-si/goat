@@ -1,5 +1,6 @@
 //! The [EngineSession] impl of [AcpSession].
 
+use super::shared_requests::PermissionAnswer;
 use super::*;
 
 #[async_trait]
@@ -128,6 +129,7 @@ impl EngineSession for AcpSession {
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
+                steps: SteerSteps::for_flavor(shared.flavor.as_ref()),
             });
             if let Some(run_id) = settings.run_id.clone() {
                 emit(
@@ -470,75 +472,52 @@ impl EngineSession for AcpSession {
     }
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
-        let pending = self
-            .shared
-            .state
-            .lock()
-            .expect("state")
-            .pending
-            .remove(key)
-            .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
+        // The request leaves `pending` and a declined or refused permission taints the turn under
+        // one lock (Shared::resolve_permission_answer): no root update or prompt settle can see the
+        // request gone before the decline is recorded (STEER-01).
+        let mut out = Vec::new();
+        let (pending, permission) = {
+            let mut guard = self.shared.state.lock().expect("state");
+            let state = &mut *guard;
+            let pending = state
+                .pending
+                .remove(key)
+                .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
+            let permission = match &pending {
+                Pending::Permission {
+                    options,
+                    identity,
+                    suppress_session,
+                    ..
+                } => self.shared.resolve_permission_answer(
+                    state,
+                    &answer.outcome,
+                    options,
+                    identity.as_ref(),
+                    *suppress_session,
+                    &mut out,
+                ),
+                _ => PermissionAnswer::default(),
+            };
+            (pending, permission)
+        };
+        for event in out {
+            emit(&self.shared, event);
+        }
         match pending {
             Pending::Permission {
                 responder,
                 options,
-                identity,
-                suppress_session,
                 execute_turn,
+                ..
             } => {
-                let choice = match answer.outcome {
-                    RequestOutcome::Accept => Some(PermissionChoice::Accept),
-                    RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
-                        if suppress_session {
-                            Some(PermissionChoice::Accept)
-                        } else {
-                            Some(PermissionChoice::AcceptForSession)
-                        }
-                    }
-                    RequestOutcome::Decline => Some(PermissionChoice::Decline),
-                    _ => None,
-                };
-                // P2-B: updates that arrived while the approval waited may name another tool; the
-                // person approved the tool shown, so an accept then becomes a refusal.
-                // A record that existed when the approval was raised and is gone now cannot be
-                // checked, so it counts as changed (review P3).
-                let changed = identity.as_ref().is_some_and(|shown| {
-                    match self
-                        .shared
-                        .state
-                        .lock()
-                        .expect("state")
-                        .call_records
-                        .view(&shown.session, &shown.identity.call_id)
-                    {
-                        Some(record) => record.contradicts(&shown.identity),
-                        None => shown.recorded,
-                    }
-                });
-                if changed
-                    && matches!(
-                        choice,
-                        Some(PermissionChoice::Accept | PermissionChoice::AcceptForSession)
-                    )
-                {
-                    self.shared.refuse_permission(
-                        "the tool call changed after the approval was shown",
-                        &options,
-                        responder,
-                    );
-                    self.shared.rearm_idle_settlement();
-                    self.shared.rearm_transcript_settlement();
-                    return Ok(());
-                }
-                let option =
-                    choice.and_then(|c| self.shared.flavor.permission_option_id(&options, c));
-                if suppress_session && choice == Some(PermissionChoice::Accept) && option.is_none()
-                {
-                    self.shared.refuse_permission(
-                        "this tool cannot be allowed for the session and the agent offered no allow-once option",
-                        &options,
-                        responder,
-                    );
+                let PermissionAnswer {
+                    choice,
+                    option,
+                    refusal,
+                } = permission;
+                if refusal.is_some() {
+                    let _ = responder.respond(self.shared.decline_response(&options));
                     self.shared.rearm_idle_settlement();
                     self.shared.rearm_transcript_settlement();
                     return Ok(());
@@ -552,23 +531,6 @@ impl EngineSession for AcpSession {
                         Some(PermissionChoice::Accept) => grants.turn = Some(turn.clone()),
                         _ => {}
                     }
-                }
-                if matches!(
-                    answer.outcome,
-                    RequestOutcome::Decline | RequestOutcome::Cancel
-                ) {
-                    if let Some(turn) = self.shared.state.lock().expect("state").turn.as_mut() {
-                        turn.record_permission_decline(None);
-                    }
-                } else if matches!(
-                    answer.outcome,
-                    RequestOutcome::Accept
-                        | RequestOutcome::AcceptForSession
-                        | RequestOutcome::AcceptAlways
-                ) && let Some(turn) =
-                    self.shared.state.lock().expect("state").turn.as_mut()
-                {
-                    turn.permission_decline = None;
                 }
                 let response = option.map(|id| selected(&id)).unwrap_or_else(cancelled);
                 responder

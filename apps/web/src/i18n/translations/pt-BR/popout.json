@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Fechar janela",
+  "popout.dock": "Voltar para a janela principal",
+  "popout.failed.description": "O GOAT não conseguiu abrir uma janela para esta conversa. Tente de novo pelo menu da conversa.",
+  "popout.failed.title": "Não foi possível abrir a conversa em outra janela",
+  "popout.limit.description": "Até {limit} conversas podem ficar em janelas próprias ao mesmo tempo. Feche uma para abrir outra.",
+  "popout.limit.title": "Conversas demais em janelas próprias",
+  "popout.loading": "Abrindo conversa…",
+  "popout.menu.popOut": "Abrir conversa em uma janela",
+  "popout.refused": "O GOAT não aceitou este dispositivo, então esta conversa não pode ser exibida.",
+  "popout.status.failed": "Falhou",
+  "popout.status.idle": "Inativa",
+  "popout.status.needsYou": "Precisa de você",
+  "popout.status.queued": "Na fila",
+  "popout.status.running": "Em execução",
+  "popout.unavailable": "Esta conversa não está disponível. Ela pode ter sido arquivada ou excluída.",
+  "popout.windowTitle": "Conversa"
+}

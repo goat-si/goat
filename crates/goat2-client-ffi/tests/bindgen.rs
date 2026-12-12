@@ -106,9 +106,23 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "case other(name: String",
         "public struct ThreadKey",
         "extension ChangeBatch: Sendable {}",
+        // P12-9: the socket ingress and the card indexes, sync calls only.
+        "func classifyAndIngestRaw(rawUtf8: String) throws  -> RawIngestDecision",
+        "func routeSubscription(subId: String, scope: StreamScope) throws  -> Bool",
+        "func unrouteSubscription(subId: String) throws  -> Bool",
+        "public enum RawIngestAction",
+        "public struct ResyncRequest",
+        "open class CardIndexes: CardIndexesProtocol, @unchecked Sendable",
+        "func recordCards(cards: [ChildCard]) throws  -> IndexNotifications",
+        "func drainNotifications() throws  -> IndexNotifications",
+        "public func childListKey(parentThreadId: String) -> String",
     ] {
         assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
     }
+    assert!(
+        !swift.contains(" async "),
+        "the FFI exports sync calls only: an async export would need a Rust executor on the phone"
+    );
 
     let kotlin = &first["expo/modules/goatpenrs/core/goat_client_core.kt"];
     for symbol in [
@@ -126,9 +140,19 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "data class ThreadKey",
         "sealed class ClientCoreException",
         "\"goat2_client_ffi\"",
+        "fun `classifyAndIngestRaw`(`rawUtf8`: kotlin.String): RawIngestDecision",
+        "fun `routeSubscription`(`subId`: kotlin.String, `scope`: StreamScope): kotlin.Boolean",
+        "enum class RawIngestAction",
+        "data class RawIngestDecision",
+        "open class CardIndexes: Disposable, AutoCloseable, CardIndexesInterface",
+        "fun `recordCards`(`cards`: List<ChildCard>): IndexNotifications",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }
+    assert!(
+        !kotlin.contains("suspend fun"),
+        "the FFI exports sync calls only"
+    );
     // minSdk 24: java_8_compatible must keep Reference.reachabilityFence (API 28) out of the bindings. UniFFI
     // ignores unknown config keys, so a typo would otherwise only show up as a crash on Android 7-8.
     assert!(

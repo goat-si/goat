@@ -20,6 +20,7 @@ import {
   removeIncomingShareDraft,
   writeIncomingShareDraft,
 } from "./incoming-share-storage";
+import { loadFileSystem } from "../../native/lazyNativeModules";
 
 const getIncomingSharePayloads = createIncomingSharePayloadReader({
   platform: Platform.OS,
@@ -49,12 +50,12 @@ async function incomingShareIdForPayloads(payloads: ReadonlyArray<SharePayload>)
 }
 
 async function readBase64(uri: string): Promise<string> {
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   return new File(uri).base64();
 }
 
 async function readFileSize(uri: string): Promise<number | null> {
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   return new File(uri).size ?? null;
 }
 
@@ -64,7 +65,7 @@ async function removeOwnedFile(uri: string, persisted = false): Promise<void> {
     return;
   }
   try {
-    const { File, Paths } = await import("expo-file-system");
+    const { File, Paths } = await loadFileSystem();
     // Delete only app-owned files; iOS open-in-place shares can reference the sender's original.
     const owned =
       persisted ||
