@@ -83,8 +83,10 @@ Inferred from code (paths at the baseline):
   writes the claim (review R1 P2s).
 - Replica sync runs in one tracked worker per host; a kick while a step runs is kept (one more
   step follows) instead of being dropped.
-- The checkpoint replicates exactly when its own gate recorded a brain permit
-  (`pool_brain::gated`); with no main-bot thread it asks `in_pool_now`.
+- The checkpoint replicates exactly when its own gate recorded a brain permit on the main bot's
+  thread (`pool_brain::gated`); for any other thread (none, or the archived former main bot
+  of a desktop that lost the claim) it replicates whenever the machine is in a Pool
+  (`in_pool_now`), so a losing desktop never emits unreplicated (review R2 round 2).
 - With no control record the Pool keeps no timer: the join task (`pool::join_loop`) and the
   brain keeper (`pool_brain::keep_loop`) end once the installed control plane is `Disabled`
   (the slot is set once at server start and a disabled handle never becomes active), after the
@@ -122,6 +124,9 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
     replication task").
   - no role pin, with `GOAT2_POOL_ROLE=worker`: `cargo test -p goat2-host-bot --lib` 115
     passed, 88 failed; with the pin 203 passed, 0 failed.
+  - checkpoint replicating only on a recorded permit for any thread: the losing desktop's step in
+    `two_desktops_join_the_pool_by_default_and_lose_no_conversation` FAILED (`Claimed` instead of
+    `PoolNotPrimary`).
   - old checkpoint condition: the same test FAILED with
     `PoolNotPrimary("pool_not_joined: missing local machine or main bot")` instead of `Claimed`.
 - `cargo test -p goat2-control -p goat2-host-bot`: goat2-control 107 lib + 23 failover + 3 hardening
@@ -150,11 +155,12 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
    on none, and update a record's voters together. Next step: let the gate treat a record that
    cannot write Pool entries yet (a voter below format 3, confirmed by a linearizable read) and
    holds no Pool state as outside a Pool.
-2. Headless hosts can win the main claim on a record with no founder. Workaround: start headless
-   hosts with `GOAT2_POOL_ROLE=worker` before their first start with this build (remembered in
-   `pool/join.json`; a machine that already holds the main keeps it). Next step: a host signal
-   for headless that a desktop host never has, or a claim rule that prefers a main bot with a
-   conversation.
+2. Headless hosts can win the main claim on a record with no founder. Workaround: start each
+   headless host once with `GOAT2_POOL_ROLE=worker` before its first start with this build (it is
+   remembered in `pool/join.json`; a machine that already holds the main keeps it), then drop the
+   variable so it does not reach agent shells: with it set, goat2-host-mcp-dispatch lib tests that
+   build bot hosts fail (53 at `bffe294`, review R2). Next step: a host signal for headless that a
+   desktop host never has, or a claim rule that prefers a main bot with a conversation.
 3. A control plane that is configured but `Failed`, `Stopped` or `Superseded` counts as in a Pool
    (fail closed), so its main bot refuses non-read tools until the record runs again.
 4. Default on alone does not give multi-machine bot history: each machine still needs a running
@@ -164,4 +170,7 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
    their own start; about 15 doc comments outside goat2-host-bot still say `GOAT2_POOL=1`; a
    replica push that reaches a desktop before host start sets `pool_on` is refused `pool_off`;
    `GOAT2_POOL`, `GOAT2_POOL_ROLE` and `GOAT2_CONTROL_PLANE*` are not in the agent env scrub list.
+   A panic inside one replication step ends the worker with its flags still set, so replication
+   stops until restart (the per-tick task it replaced left `pool_sync_running` set the same way); reset
+   both in a drop guard.
 6. NOT RUN: a live two-desktop upgrade on real machines.

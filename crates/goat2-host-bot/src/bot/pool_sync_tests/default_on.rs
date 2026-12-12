@@ -366,6 +366,22 @@ async fn two_desktops_join_the_pool_by_default_and_lose_no_conversation() {
         "m-b makes no second main bot"
     );
 
+    // m-b lost the claim: its archived bot's proactive output is not emitted without the Pool.
+    let decision = claim_before_emit(
+        &b.host,
+        Some(&b_thread),
+        "goat",
+        "morning:goat:2026-12-12:08:30",
+        &["cause:travel".to_owned()],
+        now_ms() as i64,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(decision, ClaimDecision::PoolNotPrimary(_)),
+        "{decision:?}"
+    );
+
     // m-a takes the brain; its replica of the Pool's main bot reaches m-b.
     assert!(matches!(
         tick(&a.host, &a.link, "m-a", 1, T0).await,

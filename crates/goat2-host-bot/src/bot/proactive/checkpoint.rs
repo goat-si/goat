@@ -250,12 +250,15 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
     }
 
-    // The gate above decided whether this is a Pool write; replicate exactly then, decided before
-    // the claim is written. A join that enrolls this machine meanwhile cannot turn a claim made
-    // outside the Pool into a failed replication that leaves the firing claimed and unsent.
+    // Decided before the claim is written. On the main bot's thread the gate above decided whether
+    // this is a Pool write: replicate exactly then, so a join that enrolls this machine meanwhile
+    // cannot turn a claim made outside the Pool into a failed replication that leaves the firing
+    // claimed and unsent. Any other thread (none, or the archived former main bot of a desktop
+    // that lost the claim, which the gate does not gate) replicates whenever this machine is in a
+    // Pool, so a desktop without the Pool's main bot never emits unreplicated.
     let replicate = match main_bot_thread {
-        Some(tid) => pool_brain::gated(host, tid),
-        None => pool_brain::in_pool_now(host).await,
+        Some(tid) if pool_brain::main_bot_of(host, tid).is_some() => pool_brain::gated(host, tid),
+        _ => pool_brain::in_pool_now(host).await,
     };
 
     let data_dir = host.options().data_dir.clone();
