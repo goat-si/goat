@@ -43,6 +43,7 @@ import { loadRepoEnv } from "./lib/public-config.ts";
 import {
   GOAT_PEN_RS_BUILD,
   goatPenRsLinkState,
+  goatPenRsPrebuildSettings,
   goatPenRsPreflight,
   planGoatPenRs,
   type GoatPenRsPlan,
@@ -784,12 +785,9 @@ async function main(): Promise<void> {
   }
   NodeProcess.stdout.write(`\n${penRsPlan.message}\n`);
   if (penRsPlan.action === "build") run(GOAT_PEN_RS_BUILD, ["ios"], at);
-  if (penRsPlan.action === "skip") {
-    env.GOAT_MOBILE_LINK_PEN_RS = "0";
-    delete env.GOAT_MOBILE_REQUIRE_PEN_RS;
-  } else {
-    env.GOAT_MOBILE_REQUIRE_PEN_RS = "1";
-    delete env.GOAT_MOBILE_LINK_PEN_RS;
+  for (const [name, value] of Object.entries(goatPenRsPrebuildSettings(penRsPlan))) {
+    if (value === undefined) delete env[name];
+    else env[name] = value;
   }
 
   run(

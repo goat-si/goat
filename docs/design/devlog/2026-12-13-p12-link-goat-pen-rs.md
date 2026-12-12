@@ -196,3 +196,22 @@ NOT RUN: Kotlin compile of the changed `GoatPenRsModule.kt` and the Swift compil
 `GoatConversationCacheModule.swift`) against ExpoModulesCore: they compile only when the module is linked.
 NOT RUN: Release Hermes iOS Simulator boot of this head and its PR evidence screenshot (no Xcode on the lane Mac): handed to the
 coordinator's simulator lane. With no artifacts the build leaves goat-pen-rs out, so that boot proves the default path.
+
+## Post-build review (C gate), round 1 on `3b0675fd2e`
+
+Grok 4.7 (codex, xhigh; the A-gate reviewer continued): **APPROVE**, every A-gate P1/P2 closed, no new P0/P1. Opus 5.5
+(codex, xhigh): **APPROVE**, no P0/P1 (also read `ad4e3499f5`; it downloaded `jna-5.17.0.aar`: 64-bit `libjnidispatch.so`
+`p_align` 0x4000). Rounds end here (no P0/P1); the P2/P3 below were taken before the PR:
+
+| finding | resolution |
+|---|---|
+| P2 (Grok, Opus P3) an `attachSocket` racing `OnDestroy` could register an engine nobody detaches | `ad4e3499f5`: the attach runs under the module lock (Swift) / monitor (Kotlin); lock order module -> socket table -> `NativeFrameIngress`, never reversed |
+| P2 (Grok) the APK check passed a linked build that packaged no Rust library | `ad4e3499f5`: with goat-pen-rs linked, every ABI in each APK must carry `libgoat2_client_ffi.so` |
+| P2 (Opus) a prebuild without `--clean` kept an earlier exclude while strict mode passed | the plugin removes its own exclude when the decision is "link" (test: excluded template + link -> template) |
+| P2 (Opus) `generate-bindings.sh` or `check-host` after a linking prebuild rewrote `generated/`, which the pod and Gradle compiled against the old library (UniFFI checksum crash in local builds) | the build copies the bindings next to the library (`ios/Vendor/GoatClientCore.swift`, `android/bindings/`), the podspec and Gradle compile those, and the stamp hashes every linked file (xcframework `Info.plist`, each slice's binary, header and module map, the Swift copy; the Kotlin copy and each `.so`); test: regenerating `generated/` keeps the pair ready, replacing one side is not ready |
+| P3 (Opus) `pipefail` hid the "no UniFFI functions" message | `{ grep ... \|\| true; }` |
+| P3 (Opus) stamp fingerprint taken after the build | taken before the build (`GOAT_PEN_RS_BUILD_FINGERPRINT`); a change during the build fails it |
+| P3 (Opus) hardcoded `target/`; iOS kept `RUSTFLAGS` | every cargo call passes `--target-dir <worktree>/target` and drops `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS` |
+| P3 (Opus) AABs unchecked; the check folder left behind on failure | `base/lib/*` of every `.aab` is checked too; cleanup removes the folder and `android/bindings` |
+| P3 (Opus) the plan -> prebuild settings hand-off untested | `goatPenRsPrebuildSettings` (`scripts/lib/mobile-goat-pen-rs.ts`) with a test |
+| (Opus) AGENTS.md section 8 wants `ci:mobile` and a Release Hermes screenshot | the coordinator's brief for this slice is Fast CI only (no opt-in labels); the simulator boot and screenshot go to the coordinator's simulator lane (NOT RUN here) |

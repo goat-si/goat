@@ -42,16 +42,35 @@ const FINGERPRINT_FILES = [
 /** Per crate: the manifest, build inputs and src/ (tests, benches and docs do not reach the library). */
 const CRATE_TOP_FILES = ["Cargo.toml", "build.rs", "uniffi.toml"];
 
-/** The generated files each platform compiles (generate-bindings.sh). */
-const BINDINGS = {
-  ios: ["GoatClientCore.swift", "GoatClientCoreFFI.h", "GoatClientCoreFFI.modulemap"],
-  android: ["expo/modules/goatpenrs/core/goat_client_core.kt"],
-};
 const IOS_SLICES = ["ios-arm64", "ios-arm64-simulator"];
+const IOS_FRAMEWORK = "ios/Vendor/GoatClientCoreFFI.xcframework";
+
+/**
+ * The files a linked build compiles and links, relative to the module. build-goat-pen-rs.sh writes them together (the
+ * bindings are copied out of generated/ next to the library they were generated with), so regenerating generated/
+ * later (generate-bindings.sh, check-host) cannot pair new bindings with an old library: UniFFI would fail its checksum
+ * check at the first Rust call.
+ */
+function linkedFiles(platform, abis) {
+  if (platform === "ios") {
+    return [
+      "ios/Vendor/GoatClientCore.swift",
+      IOS_FRAMEWORK + "/Info.plist",
+      ...IOS_SLICES.flatMap((slice) => [
+        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/GoatClientCoreFFI",
+        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/Headers/GoatClientCoreFFI.h",
+        IOS_FRAMEWORK + "/" + slice + "/GoatClientCoreFFI.framework/Modules/module.modulemap",
+      ]),
+    ];
+  }
+  return [
+    "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt",
+    ...abis.map((abi) => "android/src/main/jniLibs/" + abi + "/libgoat2_client_ffi.so"),
+  ];
+}
 
 function paths(moduleDir = MODULE_DIR) {
   return {
-    generated: path.join(moduleDir, "generated"),
     xcframework: path.join(moduleDir, "ios", "Vendor", "GoatClientCoreFFI.xcframework"),
     iosStamp: path.join(moduleDir, "ios", "Vendor", "GoatClientCoreFFI.stamp.json"),
     jniLibs: path.join(moduleDir, "android", "src", "main", "jniLibs"),
@@ -106,12 +125,11 @@ function fileSha256(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-/** Hashes of the platform's generated bindings; null for a file that does not exist. */
-function bindingHashes(platform, moduleDir) {
-  const generated = paths(moduleDir).generated;
+/** Hashes of the given module-relative files; null for a file that does not exist. */
+function fileHashes(moduleDir, files) {
   return Object.fromEntries(
-    BINDINGS[platform].map((relative) => {
-      const file = path.join(generated, ...relative.split("/"));
+    files.map((relative) => {
+      const file = path.join(moduleDir, ...relative.split("/"));
       return [relative, fs.existsSync(file) ? fileSha256(file) : null];
     }),
   );
@@ -137,48 +155,31 @@ function readStamp(file) {
 }
 
 /**
- * Whether the platform's artifacts are present and built from the current sources. The stamp also pins the bindings
- * the library was built with: a library and bindings from different sources fail UniFFI's checksum check at the first
- * Rust call, so they only count as ready together.
+ * Whether the platform's artifacts are present, unchanged since build-goat-pen-rs.sh stamped them, and built from the
+ * current sources. The stamp pins every linked file (library and bindings) by hash, so a partial copy or a library
+ * replaced without its bindings never counts as ready.
  */
 function artifactState(platform, options = {}) {
   const moduleDir = options.moduleDir || MODULE_DIR;
   if (platform !== "ios" && platform !== "android") throw new Error("unknown platform " + JSON.stringify(platform));
   const fingerprint = options.fingerprint || sourceFingerprint(options.repoRoot || REPO_ROOT);
   const p = paths(moduleDir);
-  const problems = [];
+  const abis = platform === "android" ? options.abis || androidAbis(options.env || process.env) : [];
   const stampFile = platform === "ios" ? p.iosStamp : p.androidStamp;
   const stamp = readStamp(stampFile);
-  const hashes = bindingHashes(platform, moduleDir);
-  for (const [relative, hash] of Object.entries(hashes)) {
-    if (hash === null) problems.push("missing generated/" + relative);
-  }
-  if (platform === "ios") {
-    for (const slice of IOS_SLICES) {
-      const framework = path.join(p.xcframework, slice, "GoatClientCoreFFI.framework");
-      const binary = path.join(framework, "GoatClientCoreFFI");
-      const header = path.join(framework, "Headers", "GoatClientCoreFFI.h");
-      if (!fs.existsSync(binary)) problems.push("missing " + path.relative(moduleDir, binary));
-      else if (!fs.existsSync(header) || fileSha256(header) !== hashes["GoatClientCoreFFI.h"]) {
-        problems.push("stale: " + path.relative(moduleDir, header) + " differs from generated/GoatClientCoreFFI.h");
-      }
-    }
-  } else {
-    for (const abi of options.abis || androidAbis(options.env || process.env)) {
-      const so = path.join(p.jniLibs, abi, "libgoat2_client_ffi.so");
-      if (!fs.existsSync(so)) problems.push("missing " + path.relative(moduleDir, so));
-    }
-  }
+  const hashes = fileHashes(moduleDir, linkedFiles(platform, abis));
+  const problems = [];
+  const missing = Object.keys(hashes).filter((relative) => hashes[relative] === null);
+  if (missing.length === 1) problems.push("missing " + missing[0]);
+  else if (missing.length > 1) problems.push("missing " + missing.length + " linked files (" + missing[0] + ", ...)");
   if (stamp === null) {
     problems.push("missing or unreadable " + path.relative(moduleDir, stampFile));
   } else {
     if (stamp.platform !== platform) problems.push("stamp is for " + String(stamp.platform));
     if (stamp.fingerprint !== fingerprint) problems.push("stale: built from other Rust sources than this checkout");
-    const stamped = stamp.bindings && typeof stamp.bindings === "object" ? stamp.bindings : {};
+    const stamped = stamp.files && typeof stamp.files === "object" ? stamp.files : {};
     for (const [relative, hash] of Object.entries(hashes)) {
-      if (hash !== null && stamped[relative] !== hash) {
-        problems.push("stale: generated/" + relative + " is not the one the library was built with");
-      }
+      if (hash !== null && stamped[relative] !== hash) problems.push("changed since the build: " + relative);
     }
   }
   return { platform, ready: problems.length === 0, problems };
@@ -236,18 +237,19 @@ function decideLink(platform, options = {}) {
   };
 }
 
+/** Called by build-goat-pen-rs.sh once every linked file is in place. */
 function writeStamp(platform, options = {}) {
   const moduleDir = options.moduleDir || MODULE_DIR;
   const p = paths(moduleDir);
-  const bindings = bindingHashes(platform, moduleDir);
-  const missing = Object.keys(bindings).filter((relative) => bindings[relative] === null);
-  if (missing.length > 0) throw new Error("cannot stamp: missing generated/" + missing.join(", generated/"));
+  const abis = platform === "android" ? options.abis || androidAbis(options.env || process.env) : [];
+  const files = fileHashes(moduleDir, linkedFiles(platform, abis));
+  const missing = Object.keys(files).filter((relative) => files[relative] === null);
+  if (missing.length > 0) throw new Error("cannot stamp: missing " + missing.join(", "));
   const stamp = {
     schema: STAMP_SCHEMA,
     platform,
     fingerprint: options.fingerprint || sourceFingerprint(options.repoRoot || REPO_ROOT),
-    bindings,
-    ...(platform === "android" ? { abis: options.abis || androidAbis(options.env || process.env) } : {}),
+    files,
   };
   const file = platform === "ios" ? p.iosStamp : p.androidStamp;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -289,8 +291,10 @@ function main(argv) {
         return 2;
       }
     case "write-stamp": {
+      // The fingerprint the build started from (build-goat-pen-rs.sh takes it before cargo runs).
+      const fingerprint = (process.env.GOAT_PEN_RS_BUILD_FINGERPRINT || "").trim() || undefined;
       const abis = rest.length > 0 ? rest : undefined;
-      process.stdout.write(writeStamp(platformArg(), { abis }) + "\n");
+      process.stdout.write(writeStamp(platformArg(), { abis, fingerprint }) + "\n");
       return 0;
     }
     case "status": {

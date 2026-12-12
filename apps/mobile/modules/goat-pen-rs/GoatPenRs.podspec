@@ -2,7 +2,8 @@
 # scripts/build-goat-pen-rs.sh ios builds the vendored xcframework and the Swift bindings; plugins/withGoatPenRs.cjs
 # leaves this pod out of a build whose artifacts are missing or stale (README "Linking").
 xcframework = 'ios/Vendor/GoatClientCoreFFI.xcframework'
-bindings = 'generated/GoatClientCore.swift'
+# The bindings the library was built with (build-goat-pen-rs.sh copies them next to it), not generated/.
+bindings = 'ios/Vendor/GoatClientCore.swift'
 missing = [xcframework, bindings].reject { |path| File.exist?(File.join(__dir__, path)) }
 unless missing.empty?
   raise "GoatPenRs: missing #{missing.join(', ')}. Build them with apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios, " \

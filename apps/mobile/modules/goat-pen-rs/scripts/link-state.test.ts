@@ -44,21 +44,24 @@ function write(root: string, relative: string, content: string): void {
   NodeFS.writeFileSync(file, content);
 }
 
-/** A module folder with generated bindings, and the iOS slices or Android libraries a build leaves. */
+const XCFRAMEWORK = "ios/Vendor/GoatClientCoreFFI.xcframework/";
+
+/** A module folder as build-goat-pen-rs.sh leaves it: the iOS slices or Android libraries next to their bindings. */
 function builtModule(platform: "ios" | "android", abis: ReadonlyArray<string> = ["arm64-v8a", "x86_64"]): string {
   const moduleDir = tempDir("goat-pen-rs-module-");
   write(moduleDir, "generated/GoatClientCore.swift", "// swift bindings\n");
-  write(moduleDir, "generated/GoatClientCoreFFI.h", "// header\n");
-  write(moduleDir, "generated/GoatClientCoreFFI.modulemap", "module GoatClientCoreFFI {}\n");
-  write(moduleDir, "generated/expo/modules/goatpenrs/core/goat_client_core.kt", "// kotlin bindings\n");
   if (platform === "ios") {
+    write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// swift bindings\n");
+    write(moduleDir, XCFRAMEWORK + "Info.plist", "<plist/>\n");
     for (const slice of ["ios-arm64", "ios-arm64-simulator"]) {
-      const framework = "ios/Vendor/GoatClientCoreFFI.xcframework/" + slice + "/GoatClientCoreFFI.framework/";
-      write(moduleDir, framework + "GoatClientCoreFFI", "!<arch>\n");
+      const framework = XCFRAMEWORK + slice + "/GoatClientCoreFFI.framework/";
+      write(moduleDir, framework + "GoatClientCoreFFI", "!<arch>\n" + slice);
       write(moduleDir, framework + "Headers/GoatClientCoreFFI.h", "// header\n");
+      write(moduleDir, framework + "Modules/module.modulemap", "framework module GoatClientCoreFFI {}\n");
     }
   } else {
-    for (const abi of abis) write(moduleDir, "android/src/main/jniLibs/" + abi + "/libgoat2_client_ffi.so", "\x7fELF");
+    write(moduleDir, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt", "// kotlin bindings\n");
+    for (const abi of abis) write(moduleDir, "android/src/main/jniLibs/" + abi + "/libgoat2_client_ffi.so", "\x7fELF" + abi);
   }
   linkState.writeStamp(platform, { moduleDir, fingerprint: "sources-1", abis });
   return moduleDir;
@@ -129,26 +132,28 @@ describe("goat-pen-rs link state", () => {
     expect(() => linkState.linkMode({ GOAT_MOBILE_REQUIRE_PEN_RS: "true" })).toThrow(/1 or 0/);
   });
 
-  it("counts iOS artifacts as ready only with both slices, their header and the bindings they were built with", () => {
+  it("counts iOS artifacts as ready only when every linked file is the one the build stamped", () => {
     const moduleDir = builtModule("ios");
     const state = (fingerprint = "sources-1") => linkState.artifactState("ios", { moduleDir, fingerprint });
     expect(state()).toEqual({ platform: "ios", ready: true, problems: [] });
     expect(state("sources-2").problems).toEqual(["stale: built from other Rust sources than this checkout"]);
 
+    // generate-bindings.sh or check-host after the build rewrite generated/: the linked pair is not affected.
     write(moduleDir, "generated/GoatClientCore.swift", "// regenerated from newer sources\n");
-    expect(state().problems).toEqual(["stale: generated/GoatClientCore.swift is not the one the library was built with"]);
-    write(moduleDir, "generated/GoatClientCore.swift", "// swift bindings\n");
+    expect(state().ready).toBe(true);
 
-    write(moduleDir, "generated/GoatClientCoreFFI.h", "// header v2\n");
-    expect(state().ready).toBe(false);
-    expect(state().problems).toContain(
-      "stale: ios/Vendor/GoatClientCoreFFI.xcframework/ios-arm64/GoatClientCoreFFI.framework/Headers/GoatClientCoreFFI.h differs from generated/GoatClientCoreFFI.h",
-    );
-    write(moduleDir, "generated/GoatClientCoreFFI.h", "// header\n");
+    // A library or bindings replaced without the other is never ready (UniFFI would fail its checksum check).
+    write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// other bindings\n");
+    expect(state().problems).toEqual(["changed since the build: ios/Vendor/GoatClientCore.swift"]);
+    write(moduleDir, "ios/Vendor/GoatClientCore.swift", "// swift bindings\n");
+    write(moduleDir, XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\nother");
+    expect(state().problems).toEqual(["changed since the build: " + XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI"]);
+    write(moduleDir, XCFRAMEWORK + "ios-arm64/GoatClientCoreFFI.framework/GoatClientCoreFFI", "!<arch>\nios-arm64");
+    expect(state().ready).toBe(true);
 
-    NodeFS.rmSync(NodePath.join(moduleDir, "ios/Vendor/GoatClientCoreFFI.xcframework/ios-arm64-simulator"), { recursive: true });
+    NodeFS.rmSync(NodePath.join(moduleDir, XCFRAMEWORK + "ios-arm64-simulator"), { recursive: true });
     expect(state().problems).toEqual([
-      "missing ios/Vendor/GoatClientCoreFFI.xcframework/ios-arm64-simulator/GoatClientCoreFFI.framework/GoatClientCoreFFI",
+      "missing 3 linked files (" + XCFRAMEWORK + "ios-arm64-simulator/GoatClientCoreFFI.framework/GoatClientCoreFFI, ...)",
     ]);
   });
 
@@ -156,10 +161,15 @@ describe("goat-pen-rs link state", () => {
     const moduleDir = builtModule("android", ["arm64-v8a", "x86_64"]);
     const state = (abis: ReadonlyArray<string>) => linkState.artifactState("android", { moduleDir, fingerprint: "sources-1", abis });
     expect(state(["arm64-v8a", "x86_64"]).ready).toBe(true);
+    expect(state(["arm64-v8a"]).ready).toBe(true);
     expect(state(["armeabi-v7a", "arm64-v8a", "x86", "x86_64"]).problems).toEqual([
-      "missing android/src/main/jniLibs/armeabi-v7a/libgoat2_client_ffi.so",
-      "missing android/src/main/jniLibs/x86/libgoat2_client_ffi.so",
+      "missing 2 linked files (android/src/main/jniLibs/armeabi-v7a/libgoat2_client_ffi.so, ...)",
     ]);
+    write(moduleDir, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt", "// other bindings\n");
+    expect(state(["arm64-v8a", "x86_64"]).problems).toEqual([
+      "changed since the build: android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt",
+    ]);
+    write(moduleDir, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt", "// kotlin bindings\n");
     NodeFS.rmSync(NodePath.join(moduleDir, "android/goat2_client_ffi.stamp.json"));
     expect(state(["arm64-v8a", "x86_64"]).problems).toEqual(["missing or unreadable android/goat2_client_ffi.stamp.json"]);
   });
@@ -184,8 +194,8 @@ describe("goat-pen-rs link state", () => {
     expect(() => decide({ GOAT_MOBILE_LINK_PEN_RS: "1" }, missing)).toThrow(/not ready/);
   });
 
-  it("refuses to stamp a build whose bindings are missing", () => {
+  it("refuses to stamp a build whose linked files are missing", () => {
     const moduleDir = tempDir("goat-pen-rs-empty-");
-    expect(() => linkState.writeStamp("ios", { moduleDir, fingerprint: "sources-1" })).toThrow(/missing generated\/GoatClientCore\.swift/);
+    expect(() => linkState.writeStamp("ios", { moduleDir, fingerprint: "sources-1" })).toThrow(/cannot stamp: missing ios\/Vendor\/GoatClientCore\.swift/);
   });
 });

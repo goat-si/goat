@@ -105,8 +105,10 @@ commits.
 `scripts/build-goat-pen-rs.sh` builds the native artifacts from `crates/goat2-client-ffi` (`release-mobile`) and the
 bindings (`generate-bindings.sh`) in one run, checks them, and stamps them with the sources' fingerprint
 (`scripts/link-state.cjs`: the FFI crate and every workspace crate it depends on, the root manifests, the toolchain file and
-these scripts) and the hashes of the generated bindings. Output is git-ignored: `ios/Vendor/`, `android/src/main/jniLibs/`,
-`generated/`.
+these scripts) and the hash of every file a build links. The bindings a build compiles are copied next to the library they
+were generated with (`ios/Vendor/GoatClientCore.swift`, `android/bindings/`), so running `generate-bindings.sh` or
+`check-host` later never pairs new bindings with an older library (UniFFI's checksum check would stop the app at the first
+Rust call). Output is git-ignored: `ios/Vendor/`, `android/src/main/jniLibs/`, `android/bindings/`, `generated/`.
 
 ```sh
 apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios        # macOS + Xcode, Rust aarch64-apple-ios(-sim)

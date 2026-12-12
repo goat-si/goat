@@ -9,7 +9,7 @@ const require = NodeModule.createRequire(import.meta.url);
 const { compileModsAsync } = require("expo/config-plugins");
 const { getConfig } = require("expo/config");
 const withGoatPenRs = require("./withGoatPenRs.cjs");
-const { excludeFromPodfile, excludeFromSettingsGradle } = withGoatPenRs;
+const { excludeFromPodfile, excludeFromSettingsGradle, includeInPodfile, includeInSettingsGradle } = withGoatPenRs;
 
 const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 
@@ -24,14 +24,17 @@ afterEach(() => {
   for (const root of projectRoots.splice(0)) NodeFS.rmSync(root, { recursive: true, force: true });
 });
 
-/** Runs the plugin's Podfile and settings.gradle mods on a scratch project made of the template files. */
-async function prebuildWith(decideLink) {
+/** Runs the plugin's Podfile and settings.gradle mods on a scratch project made of the given (default: template) files. */
+async function prebuildWith(decideLink, files = {}) {
   const projectRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat-pen-rs-plugin-"));
   projectRoots.push(projectRoot);
   NodeFS.mkdirSync(NodePath.join(projectRoot, "ios"));
   NodeFS.mkdirSync(NodePath.join(projectRoot, "android"));
-  NodeFS.writeFileSync(NodePath.join(projectRoot, "ios/Podfile"), templateFile("ios/Podfile"));
-  NodeFS.writeFileSync(NodePath.join(projectRoot, "android/settings.gradle"), templateFile("android/settings.gradle"));
+  NodeFS.writeFileSync(NodePath.join(projectRoot, "ios/Podfile"), files.podfile ?? templateFile("ios/Podfile"));
+  NodeFS.writeFileSync(
+    NodePath.join(projectRoot, "android/settings.gradle"),
+    files.settings ?? templateFile("android/settings.gradle"),
+  );
   const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
   const config = withGoatPenRs({ ...exp, mods: null }, { decideLink });
   await compileModsAsync(
@@ -66,6 +69,15 @@ describe("withGoatPenRs", () => {
     const exclude = lines.indexOf("expoAutolinking.exclude = ['goat-pen-rs'] // @generated goat-pen-rs exclude");
     expect(exclude).toBeGreaterThanOrEqual(0);
     expect(lines[exclude + 1]).toBe("expoAutolinking.useExpoModules()");
+  });
+
+  it("removes an earlier exclude when a prebuild without --clean now links", async () => {
+    const excluded = await prebuildWith(decision(false));
+    const out = await prebuildWith(decision(true), excluded);
+    expect(out.podfile).toBe(templateFile("ios/Podfile"));
+    expect(out.settings).toBe(templateFile("android/settings.gradle"));
+    expect(includeInPodfile(templateFile("ios/Podfile"))).toBe(templateFile("ios/Podfile"));
+    expect(includeInSettingsGradle(templateFile("android/settings.gradle"))).toBe(templateFile("android/settings.gradle"));
   });
 
   it("fails the prebuild in strict mode instead of excluding", async () => {

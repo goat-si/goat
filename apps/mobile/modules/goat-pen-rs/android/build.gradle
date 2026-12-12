@@ -1,6 +1,6 @@
 // The phone's Rust library (crates/goat2-client-ffi) behind the GoatPenRs and GoatConversationCache Expo modules.
-// scripts/build-goat-pen-rs.sh android puts the Kotlin bindings in ../generated and the per-ABI libgoat2_client_ffi.so
-// (16 KB pages) in src/main/jniLibs; plugins/withGoatPenRs.cjs leaves this project out of a build without them.
+// scripts/build-goat-pen-rs.sh android puts the Kotlin bindings the libraries were built with in bindings/ and the per-ABI
+// libgoat2_client_ffi.so (16 KB pages) in src/main/jniLibs; plugins/withGoatPenRs.cjs leaves this project out of a build without them.
 apply plugin: 'com.android.library'
 apply plugin: 'org.jetbrains.kotlin.android'
 
@@ -14,7 +14,7 @@ android {
     targetSdkVersion rootProject.ext.targetSdkVersion
     consumerProguardFiles 'consumer-rules.pro'
   }
-  sourceSets { main { java.srcDirs += ['../generated'] } }
+  sourceSets { main { java.srcDirs += ['bindings'] } }
 }
 dependencies {
   implementation project(':expo-modules-core')
@@ -30,7 +30,7 @@ def goatPenRsAbis = (findProperty('reactNativeArchitectures') ?: 'armeabi-v7a,ar
   .split(',').collect { it.trim() }.findAll { it }
 tasks.register('verifyGoatPenRsNativeLibs') {
   def jniLibs = file('src/main/jniLibs')
-  def bindings = file('../generated/expo/modules/goatpenrs/core/goat_client_core.kt')
+  def bindings = file('bindings/expo/modules/goatpenrs/core/goat_client_core.kt')
   inputs.property('abis', goatPenRsAbis)
   doLast {
     def missing = goatPenRsAbis.findAll { !new File(jniLibs, "${it}/libgoat2_client_ffi.so").isFile() }

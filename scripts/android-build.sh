@@ -25,6 +25,7 @@ cleanup() {
          "$root/apps/mobile/android/.gradle" "$root/apps/mobile/android/.cxx" "$root/apps/mobile/android/app/.cxx"
   rm -f "$root/apps/mobile/modules/goat-pen/android/libs/goatpen.aar" "$root/apps/mobile/modules/goat-pen/android/libs/goatpen-sources.jar"
   rm -rf "$root/apps/mobile/modules/goat-pen-rs/android/src/main/jniLibs" "$root/apps/mobile/modules/goat-pen-rs/android/goat2_client_ffi.stamp.json"
+  rm -rf "$root/apps/mobile/modules/goat-pen-rs/android/bindings" "$root/target/goat-pen-rs/apk-check"
   find "$root/node_modules" "$root/apps/mobile/node_modules" -type d \( -path '*/android/build' -o -path '*/android/.cxx' -o -path '*/android/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
   find "$root/apps/mobile/modules" -type d \( -path '*/android/build' -o -path '*/android/.cxx' -o -path '*/android/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
   find "$root/node_modules" -type d \( -path '*/expo-gradle-plugin/*/build' -o -path '*/expo-gradle-plugin/.gradle' -o -path '*/@react-native/gradle-plugin/*/build' -o -path '*/@react-native/gradle-plugin/.gradle' \) -prune -exec rm -rf {} + 2>/dev/null || true
@@ -69,14 +70,18 @@ fi
 ( cd apps/mobile/android && nice -n 10 ./gradlew --no-daemon -Pandroid.builder.sdkDownload=false "$task" )
 mkdir -p "$out"
 find apps/mobile/android/app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} "$out"/ \;
-# Play's 16 KB page rule (Android 15+) for every native library in the APKs: libgoat2_client_ffi.so must pass (and, when
-# goat-pen-rs is linked, be packaged for every ABI the APK carries); the others are reported (#5590 tracks libgojni.so).
+# Play's 16 KB page rule (Android 15+) for every native library in the APKs and AABs: libgoat2_client_ffi.so must pass
+# (and, when goat-pen-rs is linked, be packaged for every ABI the output carries); the others are reported (#5590 tracks
+# libgojni.so).
 so_check="$root/target/goat-pen-rs/apk-check"
-for apk in "$out"/*.apk; do
+for apk in "$out"/*.apk "$out"/*.aab; do
   [ -f "$apk" ] || continue
   rm -rf "$so_check"
   mkdir -p "$so_check"
-  unzip -q -o "$apk" 'lib/*' -d "$so_check" 2>/dev/null || continue
+  # An APK keeps its libraries in lib/<abi>/, an AAB in base/lib/<abi>/.
+  unzip -q -o "$apk" 'lib/*' 'base/lib/*' -d "$so_check" 2>/dev/null || true
+  [ -d "$so_check/base/lib" ] && mv "$so_check/base/lib" "$so_check/lib"
+  [ -d "$so_check/lib" ] || continue
   echo "android-build: 16 KB check of $(basename "$apk")"
   find "$so_check/lib" -name '*.so' -print0 | xargs -0 node apps/mobile/modules/goat-pen-rs/scripts/elf-page-align.cjs || true
   while IFS= read -r -d '' rust_so; do

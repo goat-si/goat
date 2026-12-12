@@ -3,4 +3,5 @@
 # scripts/build-goat-pen-rs.sh output: native libraries and their stamps, rebuilt per build machine.
 /ios/Vendor/
 /android/src/main/jniLibs/
+/android/bindings/
 /android/goat2_client_ffi.stamp.json

@@ -29,6 +29,16 @@ function excludeFromSettingsGradle(contents) {
   return contents.slice(0, anchor.index) + line + contents.slice(anchor.index);
 }
 
+/** Undoes excludeFromPodfile: a prebuild without --clean that now links must not keep an earlier exclude. */
+function includeInPodfile(contents) {
+  return contents.replace(/^([ \t]*)use_expo_modules!\(exclude: \['goat-pen-rs'\]\) # @generated goat-pen-rs exclude$/m, "$1use_expo_modules!");
+}
+
+/** Undoes excludeFromSettingsGradle. */
+function includeInSettingsGradle(contents) {
+  return contents.replace(/^[ \t]*expoAutolinking\.exclude = \['goat-pen-rs'\] \/\/ @generated goat-pen-rs exclude\n/m, "");
+}
+
 /** The decision for one platform; throws in strict mode, warns when auto mode leaves the module out. */
 function decide(decideFn, platform, env) {
   const decision = decideFn(platform, { env });
@@ -43,13 +53,15 @@ function decide(decideFn, platform, env) {
 function withGoatPenRs(config, props = {}) {
   const decideFn = props.decideLink || decideLink;
   config = withPodfile(config, (next) => {
-    if (!decide(decideFn, "ios", process.env).link) next.modResults.contents = excludeFromPodfile(next.modResults.contents);
+    const contents = next.modResults.contents;
+    next.modResults.contents = decide(decideFn, "ios", process.env).link ? includeInPodfile(contents) : excludeFromPodfile(contents);
     return next;
   });
   return withSettingsGradle(config, (next) => {
-    if (!decide(decideFn, "android", process.env).link) {
-      next.modResults.contents = excludeFromSettingsGradle(next.modResults.contents);
-    }
+    const contents = next.modResults.contents;
+    next.modResults.contents = decide(decideFn, "android", process.env).link
+      ? includeInSettingsGradle(contents)
+      : excludeFromSettingsGradle(contents);
     return next;
   });
 }
@@ -57,3 +69,5 @@ function withGoatPenRs(config, props = {}) {
 module.exports = withGoatPenRs;
 module.exports.excludeFromPodfile = excludeFromPodfile;
 module.exports.excludeFromSettingsGradle = excludeFromSettingsGradle;
+module.exports.includeInPodfile = includeInPodfile;
+module.exports.includeInSettingsGradle = includeInSettingsGradle;

@@ -57,6 +57,20 @@ export function planGoatPenRs(input: {
 }
 
 /** build-goat-pen-rs.sh preflight ios: exit 3 means a toolchain piece is missing (its reason on stderr). */
+/**
+ * The goat-pen-rs settings prebuild runs with, so the plugin links exactly what the plan decided: a skip leaves the
+ * module out even if older artifacts look ready, a link or build is strict, so artifacts that are not ready fail.
+ */
+export function goatPenRsPrebuildSettings(plan: GoatPenRsPlan): {
+  readonly GOAT_MOBILE_LINK_PEN_RS: "0" | undefined;
+  readonly GOAT_MOBILE_REQUIRE_PEN_RS: "1" | undefined;
+} {
+  return plan.action === "skip"
+    ? { GOAT_MOBILE_LINK_PEN_RS: "0", GOAT_MOBILE_REQUIRE_PEN_RS: undefined }
+    : { GOAT_MOBILE_LINK_PEN_RS: undefined, GOAT_MOBILE_REQUIRE_PEN_RS: "1" };
+}
+
+/** build-goat-pen-rs.sh preflight ios: exit 3 means a toolchain piece is missing (its reason on stderr). */
 export function goatPenRsPreflight(env: NodeJS.ProcessEnv): GoatPenRsPreflight {
   const result = NodeChildProcess.spawnSync(GOAT_PEN_RS_BUILD, ["preflight", "ios"], { encoding: "utf8", env });
   if (result.status === 0) return { ok: true };

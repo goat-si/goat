@@ -26,7 +26,7 @@ import {
   type ArchiveFacts,
 } from "./mobile-testflight.ts";
 import { loadAscEnvOverlay, resolveAscCredentials } from "./lib/asc-testflight.ts";
-import { planGoatPenRs } from "./lib/mobile-goat-pen-rs.ts";
+import { goatPenRsPrebuildSettings, planGoatPenRs } from "./lib/mobile-goat-pen-rs.ts";
 import {
   apiKeyArgs,
   archiveSigningArgs,
@@ -913,6 +913,19 @@ describe("planGoatPenRs", () => {
     assert.deepEqual(planGoatPenRs({ mode: "off", ready: true, preflight: unused }), {
       action: "skip",
       message: "goat-pen-rs left out (GOAT_MOBILE_LINK_PEN_RS=0).",
+    });
+  });
+
+  it("hands prebuild a strict link after a link or build and an explicit leave-out after a skip", () => {
+    for (const action of ["link", "build"] as const) {
+      assert.deepEqual(goatPenRsPrebuildSettings({ action, message: "" }), {
+        GOAT_MOBILE_LINK_PEN_RS: undefined,
+        GOAT_MOBILE_REQUIRE_PEN_RS: "1",
+      });
+    }
+    assert.deepEqual(goatPenRsPrebuildSettings({ action: "skip", message: "" }), {
+      GOAT_MOBILE_LINK_PEN_RS: "0",
+      GOAT_MOBILE_REQUIRE_PEN_RS: undefined,
     });
   });
 });
