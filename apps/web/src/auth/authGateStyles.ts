@@ -24,9 +24,7 @@ export const SHELL_STYLE: CSSProperties = {
   display: "flex",
   alignItems: "flex-start",
   justifyContent: "center",
-  // viewport-fit=cover lets a phone draw under the notch and home indicator; keep the gate clear of them.
-  padding:
-    "max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left))",
+  padding: 24,
   boxSizing: "border-box",
 };
 

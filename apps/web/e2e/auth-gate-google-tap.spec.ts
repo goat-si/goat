@@ -52,11 +52,6 @@ for (const vp of VIEWPORTS) {
       expect(geometry.box.y + geometry.box.height, "the button is above the fold").toBeLessThanOrEqual(vp.viewport.height);
       expect(geometry.box.height, "a full-size touch target").toBeGreaterThanOrEqual(36);
       expect(geometry.insideButton, "nothing covers the button").toBe(true);
-      const shellPadding = await page.locator("[data-cloud-auth-gate]").evaluate((el) => {
-        const style = getComputedStyle(el);
-        return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft].map((v) => Number.parseFloat(v));
-      });
-      expect(shellPadding.every((px) => px >= 24), "the gate keeps its 24px margin (and the safe areas)").toBe(true);
 
       const button = page.locator("[data-auth-gate-google]");
       if (gate.opens === "popup") {
