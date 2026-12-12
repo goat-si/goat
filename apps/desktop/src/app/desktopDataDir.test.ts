@@ -13,6 +13,7 @@ test("a missing desktop data dir and the parents it creates are private on Unix"
     chmodSync(root, 0o755);
     const data = join(visible, "above", "data");
     prepareDesktopDataDir(data);
+    assert.equal(statSync(visible).mode & 0o777, 0o700);
     assert.equal(statSync(join(visible, "above")).mode & 0o777, 0o700);
     assert.equal(statSync(data).mode & 0o777, 0o700);
   } finally {
