@@ -498,6 +498,16 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return rendered;
             }
         }
+        Some(CliCommand::Doctor(_)) => {
+            if let Some(rendered) = super::domains::history_cmd::render_doctor_human(value) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Import(_)) => {
+            if let Some(rendered) = super::domains::history_cmd::render_import_human(value) {
+                return rendered;
+            }
+        }
         Some(
             CliCommand::Help | CliCommand::Version | CliCommand::Auth(_) | CliCommand::Repl(_),
         )

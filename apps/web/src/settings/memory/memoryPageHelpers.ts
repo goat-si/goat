@@ -70,6 +70,7 @@ export function deriveBotsList(
       botId: bot.botId,
       name: bot.name,
       ...(bot.purpose ? { purpose: bot.purpose } : {}),
+      role: bot.role,
       excludeSharedMemory:
         overrides[bot.botId] !== undefined
           ? overrides[bot.botId] === true

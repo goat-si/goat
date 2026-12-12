@@ -428,6 +428,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::DevImportReport")]
             pub dev_import: Option<crate::DevImportReport>,
+            /// Result of `import_goat1_threads` (local UI only). Absent-only.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::Goat1ImportReport")]
+            pub goat1_import: Option<Box<crate::Goat1ImportReport>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",

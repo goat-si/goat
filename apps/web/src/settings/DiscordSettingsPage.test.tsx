@@ -104,8 +104,11 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
 
 describe("DiscordSettingsPage", () => {
   it("builds a least-privilege OAuth2 invite URL only for valid Discord snowflake application IDs", () => {
-    expect(buildDiscordInviteUrl("123456789012345678")).toContain("client_id=123456789012345678");
-    expect(buildDiscordInviteUrl("123456789012345678")).toContain("scope=bot%20applications.commands");
+    const url = buildDiscordInviteUrl("123456789012345678");
+    expect(url).toContain("client_id=123456789012345678");
+    expect(url).toContain("permissions=274878008320");
+    expect(url).toContain("scope=bot%20applications.commands");
+    expect((274878008320n & (1n << 15n)) !== 0n).toBe(true);
     expect(buildDiscordInviteUrl("not-a-snowflake")).toBeNull();
   });
 

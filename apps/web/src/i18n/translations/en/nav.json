@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Drag here to pin",
   "nav.expandNeedsYou": "Expand Needs you",
   "nav.fleet": "Fleet",
+  "nav.history.back": "Go back",
+  "nav.history.forward": "Go forward",
   "nav.inbox": "Inbox",
   "nav.inboxWaitingAria": "Inbox, {count} waiting on you",
   "nav.inboxWaitingTitle": "Inbox · {count} waiting on you",

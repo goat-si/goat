@@ -22,6 +22,10 @@ export interface DesktopApplicationMenuActions {
   readonly openShortcutsHelp?: () => void;
   /** Appearance recovery (Layer 3): back to the default look, handled by main even when page styles are broken. */
   readonly resetAppearance?: () => void;
+  /** Help (#5631): open the logs folder, open the local crash reports folder, copy redacted diagnostics. */
+  readonly showLogs?: () => void;
+  readonly showCrashReports?: () => void;
+  readonly copyDiagnostics?: () => void;
   readonly zoomMain: (direction: MainWindowZoomDirection) => void;
   readonly runMainContentsCommand: (command: MainWindowContentsCommand) => void;
 }
@@ -213,6 +217,13 @@ export function buildApplicationMenuTemplate(
       ],
     },
   );
+  // Help last on every platform (#5631): where a person finds what to attach to a bug report after a crash.
+  const help: MenuItemConstructorOptions[] = [
+    ...(actions.showLogs ? [{ label: t("showLogs"), click: actions.showLogs }] : []),
+    ...(actions.showCrashReports ? [{ label: t("showCrashReports"), click: actions.showCrashReports }] : []),
+    ...(actions.copyDiagnostics ? [{ label: t("copyDiagnostics"), click: actions.copyDiagnostics }] : []),
+  ];
+  if (help.length > 0) template.push({ role: "help", label: t("help"), submenu: help });
   return template;
 }
 

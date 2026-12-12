@@ -16,6 +16,8 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   const notificationIpc = readFileSync(new URL("./notifications/desktopNotificationIpc.ts", import.meta.url), "utf8");
   const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
   const mainIpc = readFileSync(new URL("./mainIpcHandlers.ts", import.meta.url), "utf8");
+  // Every app window's hooks (the main window's and each thread popout's) send the trackpad scroll end.
+  const appWindowLifecycle = readFileSync(new URL("./window/appWindowLifecycle.ts", import.meta.url), "utf8");
   const literals = new Set([...preload.matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1]));
   for (const match of helperPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
   for (const match of benchProbe.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
@@ -24,6 +26,9 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   assert.deepEqual([...literals].sort(), [...values].sort());
   const used = new Set([...main.matchAll(/(?:ipcMain\.(?:on|handle)|(?:contents|win\.webContents)\.send)\(IPC_CHANNELS\.([A-Z_]+)/gu)].map((match) => match[1]));
   for (const match of mainIpc.matchAll(/(?:ipcMain\.(?:on|handle)|(?:contents|win\.webContents)\.send)\(IPC_CHANNELS\.([A-Z_]+)/gu)) {
+    if (match[1]) used.add(match[1]);
+  }
+  for (const match of appWindowLifecycle.matchAll(/contents\.send\(IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }
   for (const match of mainBench.matchAll(/win\.webContents\.send\(IPC_CHANNELS\.([A-Z_]+)/gu)) {

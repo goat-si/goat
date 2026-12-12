@@ -7,9 +7,10 @@ import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuar
 import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
+  describeIncomingLink,
   GOAT_THREAD_LINK_PREFIX,
   validateOpenFilePath,
-  type DesktopThreadDeepLink,
+  type DesktopRendererDeepLink,
 } from "./app/deepLinks.ts";
 import { setDesktopUiStrings } from "./i18n/desktopText.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
@@ -216,7 +217,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     if (ref === null) throw new Error("Invalid thread popout request.");
     const closed = threadPopouts?.close(ref) ?? false;
     if ((payload as { readonly dock?: unknown }).dock === true) {
-      deliverThreadDeepLink({
+      deliverDeepLink({
         kind: "thread",
         threadId: b.lazy().threadOpenKey(ref),
         url: GOAT_THREAD_LINK_PREFIX + encodeURIComponent(ref.threadId),
@@ -258,7 +259,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   // External editor / Finder launcher, folder picker, file drag, powerSaveBlocker, and deep-link/open-file bridges.
   const MAX_QUEUED_EVENTS = 32;
-  const pendingDeepLinks: DesktopThreadDeepLink[] = [];
+  const pendingDeepLinks: DesktopRendererDeepLink[] = [];
   const pendingOpenFiles: string[] = [];
   const deepLinkReadyContents = new WeakSet<Electron.WebContents>();
   const openFileReadyContents = new WeakSet<Electron.WebContents>();
@@ -443,7 +444,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     b.powerGuard().set(key, mode, event.sender.id);
   };
 
-  function deliverThreadDeepLink(link: DesktopThreadDeepLink): void {
+  /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
+  function deliverDeepLink(link: DesktopRendererDeepLink): void {
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
     // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
@@ -491,11 +493,19 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   function openIncomingUrl(url: string | undefined): boolean {
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
-    if (classified === null) return false;
+    if (classified === null) {
+      b.log("deep link ignored: " + describeIncomingLink(url) + " is not a link this app opens");
+      return false;
+    }
     if (classified.kind === "thread") {
       // P15: a link to a thread that is popped out brings its popout forward.
       if (threadPopouts?.focusThread(classified.threadId) === true) return true;
-      deliverThreadDeepLink(classified);
+      deliverDeepLink(classified);
+      return true;
+    }
+    if (classified.kind === "settings") {
+      // #5621: Settings opens in the main window's page, also when the link started the app.
+      deliverDeepLink(classified);
       return true;
     }
     if (classified.kind === "oauth_callback") {
@@ -576,7 +586,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     setPowerSaveBlock,
     livePermissionDockContents,
     livePromptContents,
-    deliverThreadDeepLink,
+    deliverDeepLink,
     deliverOpenFile,
     openIncomingUrl,
     openAppLink,
