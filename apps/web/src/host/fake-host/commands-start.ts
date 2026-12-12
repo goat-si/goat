@@ -400,6 +400,9 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           this.emitProactiveChanged();
         }
         if (frame.memoryDreamModel !== undefined) this.settings = { ...this.settings, memoryDreamModel: frame.memoryDreamModel };
+        if (frame.memoryDreamAuthorizedProviders !== undefined) {
+          this.settings = { ...this.settings, memoryDreamAuthorizedProviders: frame.memoryDreamAuthorizedProviders };
+        }
         this.memory?.applySettingsPatch({
           ...(frame.memoryEnabled !== undefined ? { memoryEnabled: frame.memoryEnabled } : {}),
           ...(frame.memorySyncEnabled !== undefined ? { memorySyncEnabled: frame.memorySyncEnabled } : {}),

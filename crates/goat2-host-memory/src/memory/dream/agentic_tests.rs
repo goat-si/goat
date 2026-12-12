@@ -37,6 +37,13 @@ fn cand(id: &str, driver: &str, models: &[&str]) -> DreamProviderCandidate {
 fn auto_ties_keep_the_pool_order() {
     let pick = |pool: &[DreamProviderCandidate]| match resolve_agentic_dream_model(
         &DreamModelPolicy::Auto,
+        &DreamModelConsentConfig {
+            authorized_providers: pool
+                .iter()
+                .map(|candidate| candidate.provider_instance_id.clone())
+                .collect(),
+            ..Default::default()
+        },
         pool,
     )
     .tier
@@ -100,10 +107,17 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
         &["gemini-4-neon", "gemini-4-hydrogen"],
     );
     let grok = cand("grok", "grok", &["grok-5-pro", "grok-4-fast"]);
+    let consent = DreamModelConsentConfig {
+        authorized_providers: ["codex", "claudeAgent", "antigravity", "grok"]
+            .map(str::to_owned)
+            .into(),
+        ..Default::default()
+    };
 
     // 1. All connected -> Priority 1: codex / gpt-6-luna
     let r1 = resolve_agentic_dream_model(
         &DreamModelPolicy::Auto,
+        &consent,
         &[grok.clone(), agy.clone(), claude.clone(), codex.clone()],
     );
     assert!(matches!(
@@ -118,10 +132,13 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
             && selection_reason == "priority_1_gpt_6_luna"
     ));
 
-    // 2. No codex -> Priority 2: claudeAgent / claude-haiku-5-5
+    // 2. Revoke Codex while it remains ready -> Priority 2: claudeAgent / claude-haiku-5-5
+    let mut consent = consent;
+    consent.authorized_providers.remove("codex");
     let r2 = resolve_agentic_dream_model(
         &DreamModelPolicy::Auto,
-        &[grok.clone(), agy.clone(), claude.clone()],
+        &consent,
+        &[grok.clone(), agy.clone(), claude.clone(), codex.clone()],
     );
     assert!(matches!(
         r2.tier,
@@ -136,7 +153,11 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
     ));
 
     // 3. No codex or claude -> Priority 3: antigravity / gemini-4-hydrogen
-    let r3 = resolve_agentic_dream_model(&DreamModelPolicy::Auto, &[grok.clone(), agy.clone()]);
+    let r3 = resolve_agentic_dream_model(
+        &DreamModelPolicy::Auto,
+        &consent,
+        &[grok.clone(), agy.clone()],
+    );
     assert!(matches!(
         r3.tier,
         DreamExecutionTier::Tier1AutoProvider {
@@ -150,7 +171,11 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
     ));
 
     // 4. Only other provider -> Priority 4: T3-style lightweight sub-model (`grok-4-fast`)
-    let r4 = resolve_agentic_dream_model(&DreamModelPolicy::Auto, std::slice::from_ref(&grok));
+    let r4 = resolve_agentic_dream_model(
+        &DreamModelPolicy::Auto,
+        &consent,
+        std::slice::from_ref(&grok),
+    );
     assert!(matches!(
         r4.tier,
         DreamExecutionTier::Tier1AutoProvider {
@@ -174,7 +199,8 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
     };
     let r5 = resolve_agentic_dream_model(
         &DreamModelPolicy::from_contract(&pinned_cfg),
-        &[codex.clone(), claude.clone()],
+        &consent,
+        std::slice::from_ref(&claude),
     );
     assert_eq!(
         r5.tier,
@@ -185,11 +211,23 @@ fn priority_auto_chain_resolves_luna_then_haiku_then_hydrogen_then_t3_submodel()
     );
 
     // 6. Zero providers -> Tier 0 deterministic with honest fallback_reason
-    let r6 = resolve_agentic_dream_model(&DreamModelPolicy::Auto, &[]);
+    let r6 = resolve_agentic_dream_model(&DreamModelPolicy::Auto, &consent, &[]);
     assert_eq!(r6.tier, DreamExecutionTier::Tier0Deterministic);
     assert_eq!(
         r6.fallback_reason.as_deref(),
         Some("no_authenticated_ready_provider")
+    );
+
+    consent.authorized_providers.remove("claudeAgent");
+    let pinned = resolve_agentic_dream_model(
+        &DreamModelPolicy::from_contract(&pinned_cfg),
+        &consent,
+        &[claude],
+    );
+    assert_eq!(pinned.tier, DreamExecutionTier::Tier0Deterministic);
+    assert_eq!(
+        pinned.fallback_reason.as_deref(),
+        Some("pinned_provider_egress_not_authorized"),
     );
 }
 
@@ -218,6 +256,62 @@ fn dream_target_path_and_garbage_filters_block_junk_slugs_and_chatter() {
     assert!(
         filter_episodic_bullet_for_agent("Prefer pnpm over npm in workspace repos.", true)
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn transactional_dream_skips_ready_provider_after_egress_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let shard = svc.memory_root().join("episodic/2026-12-12/home-mac.md");
+    fs::create_dir_all(shard.parent().unwrap()).unwrap();
+    fs::write(
+        shard,
+        "# Episodic Log — 2026-12-12 (device: home-mac)\n\n\
+         ## 10:00 UTC · thread:thr_demo\n\
+         <!-- e:01JAGENTIC0000000000000001 src:user observed:2026-12-12 scope:shared -->\n\
+         - GOAT project switched from npm to pnpm.\n",
+    )
+    .unwrap();
+
+    struct ClaudePool;
+    impl DreamProviderPool for ClaudePool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            vec![cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"])]
+        }
+    }
+    struct UncalledRunner;
+    #[async_trait]
+    impl DreamAgenticRunner for UncalledRunner {
+        async fn run_agentic_dream(
+            &self,
+            _req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            panic!("Dreaming must not call a provider after consent is revoked");
+        }
+    }
+
+    let engine = svc.dream_engine();
+    engine.set_provider_pool(Arc::new(ClaudePool));
+    engine.set_agentic_runner(Arc::new(UncalledRunner));
+    let auto = MemoryDreamModelConfig::default();
+    svc.sync_dream_authorized_providers(&["claudeAgent".into()]);
+    assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
+    svc.sync_dream_authorized_providers(&[]);
+    assert_eq!(engine.resolve_effective_model(&auto).1, "deterministic");
+
+    let outcome = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
+    assert_eq!(outcome.executed_mode, "deterministic");
+    assert_eq!(
+        outcome.report.fallback_reason.as_deref(),
+        Some("no_authorized_memory_egress_provider"),
     );
 }
 
@@ -367,6 +461,19 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
     svc.dream_engine().set_provider_pool(Arc::new(MockPool));
     svc.dream_engine()
         .set_agentic_runner(Arc::new(MultiTurnFakeAgentRunner));
+
+    let (resolution, mode) = svc
+        .dream_engine()
+        .resolve_effective_model(&MemoryDreamModelConfig::default());
+    assert_eq!(mode, "deterministic");
+    assert_eq!(
+        resolution.fallback_reason.as_deref(),
+        Some("no_authorized_memory_egress_provider"),
+    );
+    svc.dream_engine()
+        .model_consent_store()
+        .grant_provider_egress("codex")
+        .unwrap();
 
     let outcome = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
@@ -676,6 +783,7 @@ async fn agentic_store_audit_runs_on_legacy_migration_allows_relocation_and_bloc
     svc.dream_engine().set_provider_pool(Arc::new(CleanupPool));
     svc.dream_engine()
         .set_agentic_runner(Arc::new(CleanupAuditAgent));
+    svc.sync_dream_authorized_providers(&["codex".into()]);
 
     let outcome = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
@@ -807,6 +915,7 @@ async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1
     svc.dream_engine().set_provider_pool(Arc::new(Pool));
     svc.dream_engine()
         .set_agentic_runner(Arc::new(UnapprovedL1RelocationAgent));
+    svc.sync_dream_authorized_providers(&["codex".into()]);
 
     let outcome = svc
         .run_transactional_dream_now(TransactionalDreamOptions {

@@ -406,7 +406,8 @@ impl MemoryDreamEngine {
             );
         }
         let candidates = self.provider_pool().list_candidates();
-        let resolution = resolve_agentic_dream_model(&policy, &candidates);
+        let consent = self.model_consent_store().load().unwrap_or_default();
+        let resolution = resolve_agentic_dream_model(&policy, &consent, &candidates);
         let mode = match resolution.tier {
             DreamExecutionTier::Tier0Deterministic => "deterministic",
             DreamExecutionTier::Tier1AutoProvider { .. }

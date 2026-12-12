@@ -7,6 +7,7 @@ import type {
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { MemoryDreamProviderConsent } from "./MemoryDreamProviderConsent.tsx";
 import { displayBotPurpose } from "../../bot-home/copy.ts";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../../providers/ui.tsx";
 import { MemoryStorageMeter } from "./MemoryStorageMeter.tsx";
@@ -356,6 +357,8 @@ export function MemoryConfigureTab({
             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
             <span>{webT("settings.memory.config.dreamPending", { count: detail.dreamPendingSessions })}</span>
           </div>
+
+          {detail.hasV2Fields ? <MemoryDreamProviderConsent disabled={controlsDisabled} /> : null}
 
           <div data-memory-dream-stages="" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
             {DREAM_STAGE_ORDER.map((stage, index) => {

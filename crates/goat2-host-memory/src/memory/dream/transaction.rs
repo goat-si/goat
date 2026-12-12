@@ -252,7 +252,8 @@ impl MemoryDreamEngine {
             && agentic_runner.is_configured()
         {
             let pool_candidates = self.provider_pool().list_candidates();
-            let resolution = resolve_agentic_dream_model(&effective_policy, &pool_candidates);
+            let resolution =
+                resolve_agentic_dream_model(&effective_policy, &consent_cfg, &pool_candidates);
             if matches!(resolution.tier, DreamExecutionTier::Tier0Deterministic) {
                 agentic_fallback_reason = resolution.fallback_reason;
             } else {

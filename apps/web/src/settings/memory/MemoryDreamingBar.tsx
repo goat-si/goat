@@ -50,6 +50,9 @@ function formatFallbackReason(reason: string, webT: ReturnType<typeof useWebT>):
       return webT("settings.memory.dreamBar.fallbackNoReadyProvider");
     case "no_agentic_sandbox_provider":
       return webT("settings.memory.dreamBar.fallbackNoSandboxProvider");
+    case "no_authorized_memory_egress_provider":
+    case "pinned_provider_egress_not_authorized":
+      return webT("settings.memory.dreamBar.fallbackNoProviderConsent");
     case "no_eligible_model_in_provider_pool":
       return webT("settings.memory.dreamBar.fallbackNoEligibleModel");
     case "pinned_provider_unavailable":

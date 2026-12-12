@@ -544,18 +544,18 @@ pub fn resolve_dream_model(
 ///
 /// - `DeterministicOnly`: strictly Tier 0 (zero LLM/agent calls).
 /// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
-///   Memory tab model picker whenever that provider is authenticated, ready, and supports the
-///   sandboxed Agentic Dreaming session.
+///   Memory tab model picker when the provider is authorized, authenticated, ready, and sandboxed.
 /// - `Auto` (default): resolves in strict priority order, by the Auto ranker background text
 ///   generation shares (goat2-host-kit `lightweight_model`):
 ///   1. `codex` / `gpt-6-luna`
 ///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
 ///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
-///   4. The lowest-tier eligible chat model across any ready/authenticated sandbox-capable
-///      provider (lowest input price -> lightweight keyword -> cost rank -> id)
+///   4. The lowest-tier eligible chat model across authorized, ready/authenticated sandbox-capable
+///      providers (lowest input price -> lightweight keyword -> cost rank -> id)
 ///   5. Clean fallback to `Tier0Deterministic` with an explicit `fallback_reason`.
 pub fn resolve_agentic_dream_model(
     policy: &DreamModelPolicy,
+    consent: &DreamModelConsentConfig,
     candidates: &[DreamProviderCandidate],
 ) -> DreamModelResolution {
     match policy {
@@ -588,6 +588,12 @@ pub fn resolve_agentic_dream_model(
                 return DreamModelResolution {
                     tier: DreamExecutionTier::Tier0Deterministic,
                     fallback_reason: Some("pinned_provider_lacks_agentic_sandbox".to_owned()),
+                };
+            }
+            if !consent.is_provider_authorized(provider_instance_id) {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_provider_egress_not_authorized".to_owned()),
                 };
             }
             let model_known =
@@ -627,11 +633,21 @@ pub fn resolve_agentic_dream_model(
                     fallback_reason: Some("no_agentic_sandbox_provider".to_owned()),
                 };
             }
+            let authorized: Vec<_> = sandboxed
+                .into_iter()
+                .filter(|c| consent.is_provider_authorized(&c.provider_instance_id))
+                .collect();
+            if authorized.is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("no_authorized_memory_egress_provider".to_owned()),
+                };
+            }
 
             // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
             // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
             // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
-            let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = sandboxed
+            let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = authorized
                 .iter()
                 .flat_map(|cand| {
                     cand.models

@@ -739,6 +739,8 @@ impl MemoryService {
             .set_authorized_providers(providers.iter().cloned())
         {
             tracing::warn!(%err, "failed to persist dream authorized providers");
+        } else {
+            self.mark_status_dirty();
         }
     }
 }
