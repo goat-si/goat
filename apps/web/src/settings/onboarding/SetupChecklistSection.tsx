@@ -1,7 +1,7 @@
 // Compact, dismissible & re-openable Setup Checklist inside Settings > General (zero one-way doors).
 // Reflects live account, provider, pairing/connection, notifications, and Computer Use state and
 // reconciles any interrupted onboarding checkpoint without trapping the user.
-import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import {
   deriveOnboardingChecklist,
   type OnboardingChecklistItem,
@@ -12,10 +12,11 @@ import { useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
+import { readComputerUsePermissions, type ComputerUsePermissions } from "../../host/computerUsePermissions.ts";
 import type { PhonesFeed } from "../../host/phones.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { useMachineIdentity } from "../../identity/machineIdentity.ts";
-import { notificationPrefs } from "../../notifications/prefs.ts";
+import { notificationPrefs, type NotificationPrefsSnapshot } from "../../notifications/prefs.ts";
 import { useProviderEntries, useProviderFeed } from "../../providers/context.tsx";
 import type { SettingsPagePath } from "../settingsSearch.ts";
 import {
@@ -140,6 +141,27 @@ function useOptionalComputerUseEnabled(client: HostClient | null): boolean {
   );
 }
 
+export function notificationSetupComplete(
+  notifications: Readonly<Pick<NotificationPrefsSnapshot, "mode" | "modeIsExplicit">>,
+  notificationPermission: NotificationPermission | null,
+  trustRendererPermission: boolean,
+): boolean {
+  if (notifications.mode === "off") return false;
+  if (notifications.mode === "sound" || notifications.modeIsExplicit) return true;
+  return trustRendererPermission && notificationPermission === "granted";
+}
+
+export function computerUseSetupComplete(
+  enabled: boolean,
+  permissions: ComputerUsePermissions | null,
+): boolean {
+  if (!enabled || permissions?.state !== "ready") return false;
+  if (permissions.platform === "macos") {
+    return permissions.accessibility === "granted" && permissions.screenRecording === "granted";
+  }
+  return true;
+}
+
 const HEADER_BAR_STYLE: CSSProperties = {
   alignItems: "center",
   display: "flex",
@@ -249,6 +271,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
   );
   const computerUseCap = useHostCapability(client, "computerUsePermissions");
   const computerUseEnabled = useOptionalComputerUseEnabled(client);
+  const [computerUsePermissions, setComputerUsePermissions] = useState<ComputerUsePermissions | null>(null);
   const prefs = useOnboardingChecklistPrefs();
   const checkpoint = useOnboardingCheckpoint();
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -267,9 +290,40 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
     providerFeed?.status !== "disconnected" &&
     providerFeed?.status !== "disposed" &&
     identity.state.status !== "error";
-  const notificationsEnabled =
-    notifications.mode !== "off" &&
-    (notifications.threadAlerts !== undefined || notifications.botAlerts !== "off");
+  const notificationsEnabled = notificationSetupComplete(
+    notifications,
+    typeof Notification === "undefined" ? null : Notification.permission,
+    typeof window !== "undefined" && window.goat2Desktop === undefined,
+  );
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Reads host Computer Use permission readiness when General settings is mounted and again when the person returns from System Settings; late replies are discarded after unmount.
+  useEffect(() => {
+    if (!client || computerUseCap !== true || !computerUseEnabled) return;
+    let cancelled = false;
+    let inFlight = false;
+    const refresh = () => {
+      if (cancelled || inFlight || document.visibilityState === "hidden") return;
+      inFlight = true;
+      void readComputerUsePermissions(true, (body) => client.command(body))
+        .then((result) => {
+          if (!cancelled) setComputerUsePermissions(result);
+        })
+        .catch(() => {
+          if (!cancelled) setComputerUsePermissions(null);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [client, computerUseCap, computerUseEnabled]);
 
   const recovery = evaluateWebOnboardingCheckpoint(checkpoint, {
     signedIn: account.data ? signedIn : null,
@@ -315,7 +369,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
       },
       computer_use: {
         applicable: computerUseCap === true,
-        completed: computerUseEnabled,
+        completed: computerUseSetupComplete(computerUseEnabled, computerUsePermissions),
         skipped: skippedSet.has("computer_use"),
       },
     },
