@@ -5,9 +5,11 @@
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, InputMode, InputSource, LogEvent, RequestId, RequestOutcome, RequestResponseMode,
-    RuntimeMode,
+    ClientFrame, InputMode, LogEvent, RequestId, RequestOutcome, RequestResponseMode, RuntimeMode,
 };
+// Only the Unix process test reads an input source; on Windows the import was unused (Windows cross-lint).
+#[cfg(unix)]
+use goat2_contracts::InputSource;
 use serde_json::json;
 
 use super::test_support::*;
