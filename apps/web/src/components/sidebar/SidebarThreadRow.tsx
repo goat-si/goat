@@ -22,7 +22,7 @@ import {
   resolveThreadActivityTimestamp,
 } from "@goat2/client-runtime/state/thread-sort";
 import { type EnvironmentThreadSearchMatch } from "@goat2/client-runtime/state/thread-search";
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentMachineKind,
@@ -69,7 +69,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import type { SidebarThreadSummary } from "../../types";
-import type { EnvironmentProject } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { cn } from "~/lib/utils";
 import { isImeComposingEvent } from "~/ui-state/ime";
 import { textDirection } from "~/textDirection";

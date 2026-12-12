@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { PreviewFrameEvent } from "@goat2/contracts-rs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

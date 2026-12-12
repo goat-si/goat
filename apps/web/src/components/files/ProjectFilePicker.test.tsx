@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import type { ProjectSearchEntriesInput } from "@goat2/contracts-rs";
 

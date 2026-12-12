@@ -74,6 +74,7 @@
   "settings.skillsMcp.oauth.connected": "Signed in with {issuer}. Every agent reaches this server through GOAT.",
   "settings.skillsMcp.oauth.error.generic": "Sign-in failed. Try again.",
   "settings.skillsMcp.oauth.error.pkce": "This server's sign-in does not support PKCE, so GOAT will not use it.",
+  "settings.skillsMcp.oauth.error.tooMany": "Too many sign-ins are waiting for the browser. Finish one or wait a few minutes, then try again.",
   "settings.skillsMcp.oauth.error.unsafe": "This server's sign-in points to an address GOAT will not call.",
   "settings.skillsMcp.oauth.error.unsupported": "This server does not offer sign-in.",
   "settings.skillsMcp.oauth.needsSignIn": "The sign-in expired and could not be renewed. Sign in again.",

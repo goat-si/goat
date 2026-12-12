@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -286,6 +287,132 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(kv["touched"], "goat2-parity")
         self.assertEqual(kv["check_args"], "-p goat2-parity")
         self.assertEqual(kv["rust_deps_changed"], "false")
+
+
+
+def load_selector_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ci_select_rust_crates", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PrRustTestShardTests(unittest.TestCase):
+    """--pr-shards / --pr-shard: the ci:rust-test opt-in runs touched crates in the lane=full rust-tests buckets."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = load_selector_module()
+        cls.metadata = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=REPO_ROOT, text=True
+            )
+        )
+        workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        cls.n = cls.mod.host_it_total(workflow)
+        cls.crate_dirs, cls.rdeps = cls.mod.build_workspace_graph(cls.mod.load_toml_workspace(REPO_ROOT))
+        # What lane=full runs in each rust-tests shard (scripts/ci-rust-tests.sh --print).
+        job = workflow.split("\n  rust-tests:\n", 1)[1].split("\n  rust:\n", 1)[0]
+        matrix = re.search(r"^\s+shard:\s*\[([^\]]*)\]", job, re.MULTILINE)
+        assert matrix
+        cls.full_shards = {}
+        for shard in (s.strip() for s in matrix.group(1).split(",") if s.strip()):
+            cls.full_shards[shard] = subprocess.check_output(
+                ["bash", str(REPO_ROOT / "scripts" / "ci-rust-tests.sh"), shard, "--print"], cwd=REPO_ROOT, text=True
+            )
+
+    def plan(self, *paths: str) -> dict[str, list[str]]:
+        return self.mod.plan_pr_rust_tests(list(paths), self.crate_dirs, self.rdeps, REPO_ROOT, self.n)
+
+    @staticmethod
+    def targets_of(plan: dict[str, list[str]]) -> list[str]:
+        return sorted(re.findall(r"--test (\S+)", " ".join(c for cmds in plan.values() for c in cmds)))
+
+    def test_the_cargo_toml_workspace_matches_cargo_metadata(self) -> None:
+        toml_ws = self.mod.load_toml_workspace(REPO_ROOT)
+        self.assertEqual(
+            {p["name"]: p["manifest_path"] for p in toml_ws["packages"]},
+            {p["name"]: p["manifest_path"] for p in self.metadata["packages"]},
+        )
+        host = next(p for p in self.metadata["packages"] if p["name"] == "goat2-host")
+        self.assertEqual(
+            self.mod.host_test_targets(REPO_ROOT / "crates" / "goat2-host" / "tests"),
+            sorted(t["name"] for t in host["targets"] if "test" in t["kind"]),
+        )
+
+    def test_every_crate_lands_in_the_lane_full_shard_that_tests_it(self) -> None:
+        for name, rel_dir in sorted(self.crate_dirs.items()):
+            with self.subTest(crate=name):
+                plan = self.plan(f"{rel_dir}/src/lib.rs")
+                self.assertEqual(len(plan), 1, plan)
+                (shard,) = plan
+                if name == "goat2-host":
+                    self.assertEqual(shard, "host-lib")
+                    self.assertIn("-p goat2-host --lib", self.full_shards[shard])
+                    continue
+                self.assertIn(shard, self.full_shards, f"{name} planned into {shard}, not a lane=full shard")
+                self.assertRegex(self.full_shards[shard], rf"(?:^|\s)-p {re.escape(name)}(?:\s|$)")
+                self.assertRegex(" ".join(plan[shard]), rf"(?:^|\s)-p {re.escape(name)}(?:\s|$)")
+
+    def test_every_host_test_target_runs_in_its_lane_full_host_it_shard(self) -> None:
+        for target in self.mod.host_test_targets(REPO_ROOT / "crates" / "goat2-host" / "tests"):
+            with self.subTest(target=target):
+                plan = self.plan(f"crates/goat2-host/tests/{target}.rs")
+                full = [s for s, out in self.full_shards.items() if re.search(rf"--test {re.escape(target)}(?:\s|$)", out)]
+                self.assertEqual(list(plan), full)
+                self.assertEqual(plan[full[0]], [f"cargo test --locked --no-fail-fast -p goat2-host --test {target}"])
+
+    def test_only_the_touched_crates_of_a_shard_run(self) -> None:
+        plan = self.plan("crates/goat2-host-ws/src/lib.rs", "crates/goat2-memory/src/lib.rs", "docs/x.md")
+        self.assertEqual(plan, {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-memory"],
+            "host-crates": ["cargo test --locked --no-fail-fast -p goat2-host-ws"],
+        })
+
+    def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:
+        for paths in (("Cargo.lock",), (".github/workflows/ci.yml",), ("rust-toolchain.toml", "docs/a.md")):
+            with self.subTest(paths=paths):
+                self.assertEqual(self.plan(*paths), {"smoke": ["cargo test --locked --no-fail-fast -p goat2-contracts"]})
+
+    def test_host_source_runs_library_tests_and_never_the_integration_shards(self) -> None:
+        self.assertEqual(list(self.plan("crates/goat2-host/src/lib.rs", "crates/goat2-host/Cargo.toml")), ["host-lib"])
+        # pen/ maps to goat2-host with no path inside it: its library tests.
+        self.assertIn("host-lib", self.plan("pen/go.mod"))
+
+    def test_shared_test_folders_run_only_the_targets_that_use_them(self) -> None:
+        self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/support/vcs_ready.rs")), ["forge_wiring", "remote_panels"])
+        self.assertIn("code_mode", self.targets_of(self.plan("crates/goat2-host/tests/fixtures/legacy_plan_runtime.jsonl")))
+        self.assertEqual(self.targets_of(self.plan("crates/goat2-host/tests/core_behaviour/cross_thread.rs")), ["core_behaviour"])
+
+    def test_a_deleted_test_target_runs_nothing_for_the_host(self) -> None:
+        self.assertEqual(list(self.plan("crates/goat2-host/tests/no_such_target_any_more.rs")), ["smoke"])
+
+    def test_host_binary_crates_follow_the_host_build_in_host_it_1(self) -> None:
+        self.assertEqual(self.plan("crates/goat2-parity/src/lib.rs"), {f"host-it-1-of-{self.n}": [
+            "cargo build --locked -p goat2-host --bins",
+            "cargo test --locked --no-fail-fast -p goat2-parity",
+        ]})
+
+    def test_the_cli_plans_without_cargo_and_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as empty_bin:
+            def cli(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT), "--repo-root", str(REPO_ROOT), *args],
+                    env={"PATH": empty_bin}, text=True, capture_output=True, check=False,
+                )
+
+            shards = cli("--pr-shards", "--changed-file", "crates/goat2-host-ws/src/lib.rs", "--changed-file", "crates/goat2-host/src/lib.rs")
+            self.assertEqual(shards.returncode, 0, shards.stderr)
+            self.assertEqual(shards.stdout.strip(), '["host-crates","host-lib"]')
+            one = cli("--pr-shard", "host-lib", "--changed-file", "crates/goat2-host/src/lib.rs")
+            self.assertEqual(one.stdout.strip(), "cargo test --locked --no-fail-fast -p goat2-host --lib")
+            self.assertEqual(cli("--pr-shard", "core", "--changed-file", "crates/goat2-host/src/lib.rs").returncode, 2)
+            workflow = pathlib.Path(empty_bin) / "ci.yml"
+            workflow.write_text("jobs:\n  rust-tests:\n    x: 1\n  rust:\n    y: 2\n", encoding="utf-8")
+            self.assertEqual(cli("--pr-shards", "--workflow", str(workflow), "--changed-file", "Cargo.lock").returncode, 2)
 
 
 if __name__ == "__main__":

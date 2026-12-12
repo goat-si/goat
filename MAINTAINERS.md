@@ -19,21 +19,23 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
 - **Owner & contributor PR lifecycle (fast-only -> batched squash -> periodic full CI):**
   1. **Draft PRs (owner & contributor):** skip expensive TS/Rust compiles (`Repo Hygiene` + `Detect changed areas` + `PR Fast Gate` only) until marked **Ready for review** (`ready_for_review`) or explicitly opted in via a maintainer `ci:*` label.
   2. **Ready PRs (owner & contributor):** run **fast-only** by default — `Repo Hygiene`, path-filtered `Fast TypeScript checks`, and changed-crate-scoped `Fast Rust check` (`scripts/ci-select-rust-crates.py` computes affected crates + workspace reverse dependents from `cargo metadata --no-deps --locked`, falling back fail-open to `--workspace` on root manifest/lockfile/toolchain/CI edits).
-  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `warm-hosted-rust-cache` refreshes the hosted `ubuntu-latest` `shared-key: fast-check` cache on manual `lane=warm-hosted-cache` (dispatch it on `goat2` after Rust manifests/lockfile/toolchain change), while PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU.
-  4. **Batched squash landing -> manual full verification:** merge green owner and contributor PRs via squash (preserving contributor commits / `Co-authored-by:` per the attribution rules below) or local `scripts/lane-merge.sh --batch`, then run **one** batched `scripts/ci-full.sh <tip-sha>` (`lane=full`) check on the `goat2` integration tip (and always before cutting a release). If the batch run turns red, pause merges on the broken surface, bisect by squash locally, fix `goat2`, and resume once green.
+  3. **Fork PR runner & cache isolation:** contributor fork PRs **never** run on self-hosted `lidge` runners (`github.event.pull_request.head.repo.full_name == github.repository` keeps forks strictly on `ubuntu-latest`). `warm-hosted-rust-cache` refreshes the hosted `ubuntu-latest` `shared-key: fast-check` cache on manual `lane=warm-hosted-cache` (dispatch it on `goat2` after Rust manifests/lockfile/toolchain change), while hosted PR runs set `save-if: false` so they read the warm cache without evicting the 10 GB repo cache LRU. The Rust opt-in jobs on lidge save into the namespaces they share with `lane=full` (`shared-key: rust-tests-<shard>-lidge` and `rust-lint-lidge`, #5582). Dependabot PRs skip all CI until a maintainer adds `ci:run` or `ci:full` and stay on hosted runners (#5570, `docs/operations/dependabot.md`).
+  4. **Batched squash landing -> manual full verification:** merge green owner and contributor PRs via squash (preserving contributor commits / `Co-authored-by:` per the attribution rules below) or local `scripts/lane-merge.sh --batch`, with the sharded opt-in jobs (labels below) green on each exact head. The full suite (`scripts/ci-full.sh <tip-sha>`, `lane=full`) runs on the `goat2` tip before a release cut and to recover a red base, not continuously between releases. If the batch run turns red, pause merges on the broken surface, bisect by squash locally, fix `goat2`, and resume once green.
 - **Selective small-slice opt-in on PRs (maintainer-applied labels, standard `pull_request` — never `pull_request_target`):**
 
   | Label | Effect on Draft PR | Effect on Ready PR |
   |---|---|---|
   | `ci:run` | Run normal scoped `Fast TypeScript checks` + `Fast Rust check` | No-op (already runs) |
-  | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)` on touched crates (`--lib` for `goat2-host`) | Adds `PR Rust tests (opt-in)` |
+  | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)`: one job per `lane=full` Rust test shard that holds a touched crate (`core`, `engines`, `host-crates`, `host-lib` for `goat2-host` sources, `host-it-<i>-of-3` for changed `goat2-host` integration tests; `smoke` for `Cargo.lock`/CI-only changes), each testing only its touched crates | Adds `PR Rust tests (opt-in)` |
   | `ci:rust-full` | Run `--workspace` `Fast Rust check` + `PR Rust clippy (opt-in)` | Widens `Fast Rust check` to `--workspace` + adds Clippy |
-  | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` | Adds `PR Web & Desktop (opt-in)` |
-  | `ci:mobile` | Run **only** `PR Mobile (opt-in)` | Adds `PR Mobile (opt-in)` |
+  | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` (four parallel jobs: `build-desktop`, web unit Vitest shards `unit-1-of-3`..`unit-3-of-3`) | Adds `PR Web & Desktop (opt-in)` |
+  | `ci:mobile` | Run **only** `PR Mobile (opt-in)` (two parallel Vitest shards; the first typechecks) | Adds `PR Mobile (opt-in)` |
   | `ci:pen` | Run **only** `PR Pen (Go) (opt-in)` | Adds `PR Pen (Go) (opt-in)` |
   | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`, `mobile`, `pen`) |
 
   All PR opt-in jobs use distinct names (`PR ... (opt-in)`) so they never satisfy release `REQUIRED_CI_JOBS` and are skipped on `lane=full`.
+
+  Apply only the labels of the areas the diff touches: extra jobs hold shared lidge slots. Before a squash-merge the maintainer checks that PR Fast Gate and every affected opt-in job are green on the exact 40-character head SHA, then merges with `--match-head-commit <head>`. Details: `docs/operations/landing-speed.md` section 0.
 - **Manual targeted & full-suite dispatches (`workflow_dispatch`):**
   - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|web|mobile|pen]` (required for releases; ignores `crates`).
   - Tiny targeted Rust crate slice on any branch/PR ref:

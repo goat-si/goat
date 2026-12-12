@@ -105,6 +105,9 @@ not in the live app; a long-session memory comparison with and without reclaim.
 
 1. P2: no packaging hook runs warm mode yet (scripts/build-dev-app.sh and the release packager). Next: call the packaged
    app once with GOAT2_WARM_COMPILE_CACHE=1 after install on the same machine, and prove it on macOS.
+   2026-12-13: Linux and Windows release packages now ship a prepared cache made by the packaged app itself
+   (GOAT2_WARM_COMPILE_CACHE=prepare); macOS is still open
+   ([P14-7 devlog](./2026-12-13-p14-7-compile-cache-packaging-index-refresh.md)).
 2. P2: dist/main.js itself (the 139 KiB boot chunk) is not cached because the cache turns on inside it. The reviewer
    reports that GOAT 1 enables it from a tiny boot entry. Next: a small entry that enables the cache and then imports
    main.js, measured on macOS before landing.

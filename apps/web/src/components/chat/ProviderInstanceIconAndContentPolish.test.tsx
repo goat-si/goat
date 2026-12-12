@@ -11,7 +11,7 @@ import {
 import {
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "~/runtime-overrides/shared/themePalettes.ts";
+} from "~/lib/themePalettes.ts";
 import {
   GOAT_CONNECT_CLI_COMING_SOON_MESSAGE,
   GOAT_CONNECT_COMING_SOON,

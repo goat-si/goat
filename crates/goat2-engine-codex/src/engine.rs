@@ -293,6 +293,14 @@ struct Owned {
     /// Agent messages of this turn that streamed non-blank text: a blank completion of one of them
     /// still goes out, so the host ends that live stream (and keeps no answer from a blank item).
     streamed_text: HashSet<String>,
+    /// Whether Codex echoed a `userMessage` item for this turn (absent when a `UserPromptSubmit`
+    /// hook blocked the prompt before it reached the model).
+    saw_user_message: bool,
+    /// Bounded, redacted reason from a Codex hook (`hook/completed`) that blocked or stopped this
+    /// turn, so an empty blocked turn is never reported as a plain `Done` run (#5531).
+    hook_block_reason: Option<String>,
+    /// Hook run IDs for which a notice has already been emitted in this turn.
+    reported_hooks: HashSet<String>,
 }
 
 enum DispatchPhase {
@@ -538,6 +546,7 @@ fn notification_thread(notification: &Notification) -> Option<&str> {
         Notification::ThreadStatusChanged { thread_id, .. } => Some(thread_id),
         Notification::TurnStarted(n) | Notification::TurnCompleted(n) => Some(&n.thread_id),
         Notification::ItemStarted(n) | Notification::ItemCompleted(n) => Some(&n.thread_id),
+        Notification::HookStarted(n) | Notification::HookCompleted(n) => Some(&n.thread_id),
         _ => None,
     }
 }

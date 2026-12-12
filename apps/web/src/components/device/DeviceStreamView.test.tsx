@@ -9,7 +9,7 @@ import {
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DevicePanel } from "./DevicePanel";

@@ -1,4 +1,4 @@
-import { scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
   ChatFileAttachment,
   INCOGNITO_BROWSER_PROFILE_ID,

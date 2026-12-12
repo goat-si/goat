@@ -315,6 +315,8 @@ export function useBranches(input: {
   readonly cwd: string | null;
   readonly query?: string | null;
   readonly threadId?: string | null;
+  /** A fleet machine's project reached through environmentId's host (New Thread on that machine). */
+  readonly machine?: BranchMachineRef | null;
 }) {
   const query = input.query?.trim() ?? "";
   return useEnvironmentQuery(
@@ -324,6 +326,7 @@ export function useBranches(input: {
           input: {
             cwd: input.cwd,
             ...(input.threadId?.startsWith("goat2-remote:") ? { threadId: input.threadId } : {}),
+            ...(input.machine ? { machine: input.machine } : {}),
             ...(query.length > 0 ? { query } : {}),
             limit: VCS_REF_LIST_LIMIT,
           },
@@ -332,14 +335,26 @@ export function useBranches(input: {
   );
 }
 
+/** The machine a ref listing runs on when it is not the environment's own (list_refs machine). */
+export interface BranchMachineRef {
+  readonly nodeId: string;
+  readonly name: string;
+}
+
 export function usePaginatedBranches(
-  target: VcsRefTarget & { readonly threadId?: string | null; readonly refKind?: VcsListRefsInput["refKind"] },
+  target: VcsRefTarget & {
+    readonly threadId?: string | null;
+    readonly refKind?: VcsListRefsInput["refKind"];
+    readonly machine?: BranchMachineRef | null;
+  },
 ) {
   const query = target.query?.trim() ?? "";
   const { refKind } = target;
+  const machineNodeId = target.machine?.nodeId ?? null;
+  const machineName = target.machine?.name ?? null;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
-      ? JSON.stringify([target.environmentId, target.cwd, target.threadId, query, refKind])
+      ? JSON.stringify([target.environmentId, target.cwd, target.threadId, query, refKind, machineNodeId])
       : null;
   const [pagination, setPagination] = useState<{
     readonly targetKey: string | null;
@@ -358,6 +373,9 @@ export function usePaginatedBranches(
               input: {
                 cwd: target.cwd!,
                 ...(target.threadId?.startsWith("goat2-remote:") ? { threadId: target.threadId } : {}),
+                ...(machineNodeId !== null
+                  ? { machine: { nodeId: machineNodeId, name: machineName ?? machineNodeId } }
+                  : {}),
                 ...(query.length > 0 ? { query } : {}),
                 ...(cursor === undefined ? {} : { cursor }),
                 ...(refKind === undefined ? {} : { refKind }),
@@ -366,7 +384,7 @@ export function usePaginatedBranches(
             }),
           )
         : [],
-    [target.environmentId, target.cwd, target.threadId, query, refKind, cursors],
+    [target.environmentId, target.cwd, target.threadId, query, refKind, cursors, machineNodeId, machineName],
   );
   const pagesAtom = useMemo(
     () =>

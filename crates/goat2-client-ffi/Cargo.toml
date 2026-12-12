@@ -29,6 +29,8 @@ bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 goat2-client-core.workspace = true
+# The conversation cache (src/cache.rs, P12-15): SQLite WAL baselines behind the suspension lifecycle.
+goat2-client-cache.workspace = true
 # Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -40,6 +42,12 @@ uniffi.workspace = true
 uniffi = { workspace = true, features = ["bindgen", "cargo-metadata"] }
 camino = "1"
 tempfile.workspace = true
+# tests/conversation_cache_cycles.rs: another process holding the write lock.
+rusqlite.workspace = true
+
+# tests/conversation_cache_cycles.rs: the external lock probe (F_GETLK) and the descriptor scan.
+[target.'cfg(unix)'.dev-dependencies]
+libc.workspace = true
 
 # Layer 1: on top of the pure client core (scripts/check-layers.py).
 [package.metadata.goat2]

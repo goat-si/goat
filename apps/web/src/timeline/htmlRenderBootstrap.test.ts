@@ -6,7 +6,7 @@ import {
   buildLiveVisualShellHtml,
   htmlRenderTheme,
 } from "@goat2/shared/htmlRender";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/runtime-overrides/shared/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/lib/themePalettes.ts";
 
 const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);

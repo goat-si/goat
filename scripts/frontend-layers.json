@@ -77,6 +77,9 @@
     "@goat2/browser-core": {
       "layer": "L0"
     },
+    "@goat2/features": {
+      "layer": "L0"
+    },
     "@goat2/client": {
       "layer": "L1"
     },
@@ -131,7 +134,8 @@
         "src/lib/",
         "src/hooks/",
         "src/components/ui/"
-      ]
+      ],
+      "features": "src/features/"
     },
     "mobile": {
       "dir": "apps/mobile",

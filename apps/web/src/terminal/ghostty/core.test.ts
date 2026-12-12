@@ -7,7 +7,7 @@ import {
   readTerminalOutputUpdate,
   terminalOutputText,
   type TerminalBufferState,
-} from "~/runtime-overrides/client-runtime/state/terminal.ts";
+} from "@goat2/client-runtime/state/terminal-session";
 
 import {
   terminalPromptNavigationData,

@@ -513,6 +513,19 @@ export function removeComposerLargePaste(key: string, chipId: string): void {
   );
 }
 
+/** Swaps a chip for its next revision in place (the pasted-text viewer's line edit and undo), keeping chip order. */
+export function replaceComposerLargePaste(key: string, chipId: string, next: LargePasteChip): void {
+  updateKey(
+    key,
+    (current) => ({
+      text: current.text,
+      largePastes: current.largePastes.map((chip) => (chip.id === chipId ? next : chip)),
+      ...(current.contextRecords ? { contextRecords: current.contextRecords } : {}),
+    }),
+    { immediatePersist: true },
+  );
+}
+
 export function expandComposerLargePaste(key: string, chipId: string): string | null {
   const current = getComposerDraft(key);
   const chip = current.largePastes.find((item) => item.id === chipId);
@@ -557,6 +570,9 @@ export function useComposerDraft(key: string | null) {
   const removeLargePaste = (chipId: string) => {
     if (key !== null) removeComposerLargePaste(key, chipId);
   };
+  const replaceLargePaste = (chipId: string, next: LargePasteChip) => {
+    if (key !== null) replaceComposerLargePaste(key, chipId, next);
+  };
   const expandLargePaste = (chipId: string) =>
     key !== null ? expandComposerLargePaste(key, chipId) : null;
   const clear = () => {
@@ -572,6 +588,7 @@ export function useComposerDraft(key: string | null) {
     setDraft,
     addLargePaste,
     removeLargePaste,
+    replaceLargePaste,
     expandLargePaste,
     clear,
   };

@@ -7,7 +7,8 @@
       "apps/desktop/src/",
       "apps/mobile/src/",
       "packages/client-runtime/src/",
-      "packages/shared/src/"
+      "packages/shared/src/",
+      "packages/goat2-client/runtime/"
     ],
     "entries": [
       {
@@ -190,7 +191,8 @@
       }
     ],
     "shared": [
-      "packages/goat2-client/src/"
+      "packages/goat2-client/src/",
+      "packages/goat2-client/runtime/"
     ],
     "surfaces": {
       "desktop": [
@@ -524,7 +526,8 @@
         {
           "surface": "shared",
           "paths": [
-            "packages/goat2-client/src/"
+            "packages/goat2-client/src/",
+            "packages/goat2-client/runtime/"
           ],
           "trigger": false
         },
@@ -923,6 +926,7 @@
   "exhaustive": {
     "roots": [
       "packages/goat2-client/src/",
+      "packages/goat2-client/runtime/",
       "apps/web/src/",
       "apps/desktop/src/",
       "apps/mobile/src/",

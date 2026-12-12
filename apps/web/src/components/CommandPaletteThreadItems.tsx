@@ -1,6 +1,6 @@
 import { usePaletteHiddenParentKeys } from "./sidebar/usePaletteVisibility";
 import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
-import { scopedThreadKey, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
   claimThreadOpen,

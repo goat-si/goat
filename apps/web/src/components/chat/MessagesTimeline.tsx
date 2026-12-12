@@ -9,6 +9,7 @@ import {
 } from "./TimelineListFooter";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useDeferredWorkLoading } from "./useDeferredWorkLoading";
+import { useHoverPrefetch } from "~/hooks/useHoverPrefetch";
 import type { HostFoldedTurn } from "../../timeline/messages-timeline/turnFolds";
 import { liveAnswerPreview, useTimelineDisplay } from "./MessagesTimeline.toolCallVisibility";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
@@ -37,7 +38,7 @@ import {
   type RunId,
   ThreadId,
 } from "@goat2/contracts";
-import { parseScopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
 import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
 import { observeResize } from "~/lib/observeResize";
@@ -1659,10 +1660,19 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  // A collapsed turn whose work the host's replay left out (and that is not loading or failed): resting on its
+  // "Worked for" header loads that work ahead of the click (P14-2), so the click opens it at once.
+  const hostFold = row.hostFold;
+  const prefetchable =
+    !row.expanded && hostFold !== undefined && !hostFold.loading && hostFold.error === null;
+  const prefetch = useHoverPrefetch(() => {
+    if (prefetchable) ctx.onExpandHostFoldedTurn?.(row.runId);
+  }, prefetchable);
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
       <div className="relative flex items-center gap-1">
         <button
+          {...prefetch}
           type="button"
           aria-expanded={row.expanded}
           data-scroll-anchor-ignore

@@ -1,7 +1,7 @@
 import { isSideChatThread } from "@goat2/contracts";
-import type { EnvironmentThreadShell } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useSideChatStore } from "./sideChatStore";
 

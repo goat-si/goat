@@ -527,12 +527,20 @@ function toGoat2ContextRecord(
 function prepareGoat2MessageWithContext(
   text: string,
   context: OrchestrationMessageContext | undefined,
+  options?: {
+    /**
+     * False writes every record into the text: a start relayed to another machine carries no
+     * contextRecords (execute_remote_start), so structured records would be dropped there.
+     */
+    readonly structuredRecords?: boolean;
+  },
 ): {
   readonly text: string;
   readonly contextRecords?: Array<Goat2ComposerContextRecord>;
 } {
   const records = context?.records ?? [];
   if (records.length === 0) return { text };
+  const structured = options?.structuredRecords !== false;
 
   const mappedRecords: Array<Goat2ComposerContextRecord> = [];
   const mappedById = new Map<string, V1ComposerContextRecord>();
@@ -541,7 +549,7 @@ function prepareGoat2MessageWithContext(
 
   for (const [i, record] of records.entries()) {
     const mapped =
-      mappedRecords.length < MAX_COMPOSER_CONTEXT_RECORDS
+      structured && mappedRecords.length < MAX_COMPOSER_CONTEXT_RECORDS
         ? toGoat2ContextRecord(record, usedIds, i)
         : null;
     if (mapped !== null) {
@@ -1710,6 +1718,12 @@ export function launchGoat2Thread(
       }),
     );
   }
+  const remote = input.threadId === undefined ? null : decodeRemoteMachineThreadId(input.threadId);
+  if (remote !== null && input.threadId !== undefined) {
+    const remoteThreadId = input.threadId;
+    // Suspended: the machine's name is read when the launch runs (rememberRemoteMachine may come just before).
+    return Effect.suspend(() => launchRemoteGoat2Thread(wire, input, remoteThreadId, remote.nodeId));
+  }
   if (input.interactionMode !== "default" && !supportsGoat2PlanMode(wire, input.modelSelection.instanceId)) {
     return Effect.fail(
       new OrchestrationV2ThreadLaunchError({
@@ -1785,6 +1799,80 @@ export function launchGoat2Thread(
         Effect.mapError((error) => mapLaunchError(input, error)),
       );
     }),
+  );
+}
+
+/**
+ * A new thread on another machine of the paired host's fleet: the client names it with a
+ * 'goat2-remote:<node>:<id>' thread id, and the paired host relays start_thread with that machine
+ * (execute_remote_start; the phone socket allows it with orchestration:operate). The relayed start
+ * carries no attachments and no structured context records, so attachments are refused here with
+ * the reason and context records go into the text. The owner checks the model and Plan support,
+ * so this host's provider list is not consulted. The created thread is returned in the same
+ * remote form the shell lists that machine's threads in.
+ */
+function launchRemoteGoat2Thread(
+  wire: Wire,
+  input: OrchestrationV2ThreadLaunchInput,
+  remoteThreadId: string,
+  nodeId: string,
+): Effect.Effect<OrchestrationV2ThreadLaunchResult, unknown> {
+  const target = wireThread(remoteThreadId, wire);
+  const machine = target.machine ?? { nodeId, name: nodeId };
+  const machineName = machine.name.trim() || nodeId;
+  if ((input.initialMessage?.attachments.length ?? 0) > 0) {
+    return Effect.fail(
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: `Attachments can't be sent with a new thread on ${machineName} yet. Remove them and try again.`,
+      }),
+    );
+  }
+  const explicitCwd =
+    input.workspaceStrategy.type === "existing_worktree"
+      ? input.workspaceStrategy.worktreePath
+      : undefined;
+  const projectTarget = resolveProjectTarget(input.projectId, explicitCwd);
+  const prepared =
+    input.initialMessage !== undefined
+      ? prepareGoat2MessageWithContext(input.initialMessage.text, input.initialMessage.context, {
+          structuredRecords: false,
+        })
+      : undefined;
+  const body: CommandBody = {
+    type: "start_thread",
+    kind: "user",
+    ...(input.title ? { title: input.title } : {}),
+    modelSelection: mapModelSelection(input.modelSelection),
+    runtimeMode: input.runtimeMode,
+    ...(input.interactionMode !== "default" ? { interactionMode: input.interactionMode } : {}),
+    ...(projectTarget.projectId !== undefined ? { projectId: projectTarget.projectId } : {}),
+    ...(projectTarget.cwd !== undefined ? { cwd: projectTarget.cwd } : {}),
+    workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
+    ...(prepared !== undefined ? { text: prepared.text } : {}),
+    machine,
+  };
+  return wire.command(body, { clientRequestId: input.commandId }).pipe(
+    Effect.flatMap((value) => {
+      if (!value?.threadId) {
+        return Effect.fail(
+          new OrchestrationV2ThreadLaunchError({
+            commandId: input.commandId,
+            projectId: input.projectId,
+            message: `${machineName} did not return the created thread`,
+          }),
+        );
+      }
+      const threadId = ThreadId.make(encodeRemoteMachineThreadId(nodeId, value.threadId));
+      return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
+        threadId,
+        projection: buildLaunchThreadProjection(threadId, input),
+        resumed: Boolean(value.deduped),
+        sequence: nextSequence(),
+      });
+    }),
+    Effect.mapError((error) => mapLaunchError(input, error)),
   );
 }
 

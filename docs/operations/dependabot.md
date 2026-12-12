@@ -45,5 +45,5 @@ Not proposed by Dependabot, by design:
 Lift an `ignore` entry in `.github/dependabot.yml` to let one through. To drop one update from a red grouped PR,
 comment `@dependabot ignore <package>` on it (closing the PR alone only brings it back next week).
 
-A Dependabot PR that changes `apps/mobile/package.json` still needs the simulator screenshot the PR Evidence check
-asks for (AGENTS.md section 8) before it lands.
+A Dependabot PR that changes `apps/mobile/package.json` still needs the Release Hermes simulator boot proof the PR
+Evidence check asks for (AGENTS.md section 8) on its final head before it lands.

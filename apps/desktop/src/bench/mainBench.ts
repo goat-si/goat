@@ -7,7 +7,7 @@
 // the first window only for the subsystem chunk): each use chains on that load, marks with the event's own time, so no
 // mark or renderer report is lost or late however the load races the first window. Once the load settled with bench
 // mode refused, pages are no longer told to install the probe. The host's environment loses every GOAT2_BENCH* variable.
-import { app, type BrowserWindow } from "electron";
+import { app, BrowserWindow } from "electron";
 import { homedir, userInfo } from "node:os";
 import { DESKTOP_BUILD_CHANNELS, desktopChannelIdentity, resolveDesktopDataDir } from "../app/desktopChannel.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
@@ -15,11 +15,12 @@ import type { BenchWindowPort, DesktopBench } from "./desktopBench.ts";
 import { liveHostPidOf } from "./liveHost.ts";
 
 export interface MainBench {
-  /** An app window. The first one is the one the scenario drives, and its ready-to-show is marked. */
-  watchWindow(win: BrowserWindow): void;
   /** goat2:host-info's extra field: the page's preload installs its probe (bench/benchProbe.ts), unless refused. */
   hostInfo(): { readonly bench?: true };
-  /** goat2:bench-renderer: taken only from a trusted top frame (main.ts trustedInvoke), passed on once bench mode is on. */
+  /**
+   * goat2:bench-renderer: taken only from a trusted top frame (main.ts trustedInvoke), passed on once bench mode is on.
+   * The app window that sends the first trusted report (the first window's "usable") is the one the scenario drives.
+   */
   report(event: Electron.IpcMainEvent, payload: unknown, trusted: (event: Electron.IpcMainEvent) => boolean): void;
 }
 
@@ -69,22 +70,25 @@ export function startMainBench(
       return null;
     },
   );
-  let watched = false;
+  // The app's first window: its ready-to-show is marked with the event's own time (BrowserWindow events, no main.ts hook).
+  app.once("browser-window-created", (_event, win) => {
+    win.once("ready-to-show", () => {
+      const at = process.hrtime.bigint();
+      void loading.then((loaded) => loaded?.mark("ready-to-show", {}, at));
+    });
+  });
+  let attached = false;
   return {
-    watchWindow(win) {
-      if (watched) return;
-      watched = true;
-      void loading.then((loaded) => loaded?.attachWindow(benchWindowPort(win)));
-      win.once("ready-to-show", () => {
-        const at = process.hrtime.bigint();
-        void loading.then((loaded) => loaded?.mark("ready-to-show", {}, at));
-      });
-    },
     hostInfo: () => (settled && bench === null ? {} : { bench: true }),
     report(event, payload, trusted) {
       if (!trusted(event)) return;
       const senderId = event.sender.id;
-      void loading.then((loaded) => loaded?.rendererReport(senderId, payload));
+      const win = attached ? null : BrowserWindow.fromWebContents(event.sender);
+      if (win !== null) attached = true;
+      void loading.then((loaded) => {
+        if (win !== null) loaded?.attachWindow(benchWindowPort(win));
+        loaded?.rendererReport(senderId, payload);
+      });
     },
   };
 }

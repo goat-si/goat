@@ -14,8 +14,19 @@
 //!   which the snapshot middleware passes through untouched; the defining file must say `no-store`.
 //! - [Wire::Stream]: a WebSocket upgrade or a long-lived stream; its frames are budgeted by
 //!   `tests/wire_budget.rs`.
-//! - [Wire::Media]: binary media with its own validators (`ETag` / `304`, `Range`).
+//! - [Wire::Media]: binary media with its own validators (`ETag` / `304`, `Range`); a content-addressed
+//!   source may answer `IMMUTABLE_CACHE_CONTROL` (P14-2), a file that can change under its URL revalidates.
+//! - [Wire::Immutable]: every URL names bytes that never change (a write-once name), so the route answers
+//!   `http_wire::IMMUTABLE_CACHE_CONTROL` (`private, max-age=31536000, immutable`); the defining file must use it.
 //! - [Wire::Exempt]: left as it is on purpose, with the reason.
+//!
+//! Immutable caching is locked the other way too ([immutable_problems]): a production file of the host
+//! crates that sends `IMMUTABLE_CACHE_CONTROL` must define a GET route classified `Immutable` or `Media`,
+//! and an `immutable` directive is spelled out (in any string literal, any case) only where the value is
+//! defined ([IMMUTABLE_DEFINITION]). A mutable or auth-varying route therefore cannot start answering
+//! `immutable` without changing its class here. Which answers of the `Media` asset route carry it (its
+//! content-addressed sources only) is a run-time decision this scan cannot see: it is locked by
+//! `crates/goat2-host-assets/src/assets/cache_policy_tests.rs` and wire row #29.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
@@ -29,6 +40,7 @@ enum Wire {
     NoStore,
     Stream,
     Media,
+    Immutable,
     Exempt(&'static str),
 }
 
@@ -63,8 +75,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/fleet/decommissions", Wire::Snapshot),
     ("/api/fleet/drain-state", Wire::Snapshot),
     ("/debug/mesh", Wire::Snapshot),
-    // Asset files: strong ETag, 304 and Range (wire_budget media rows).
+    // Asset files: strong ETag, 304 and Range (wire_budget media rows); content-addressed sources (thread
+    // blobs, icons) answer immutable, workspace and host files revalidate (P14-2).
     ("/api/assets/{token}/{name}", Wire::Media),
+    // Write-once `av_<uuid>` names: immutable (P14-2).
+    ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
     (
@@ -82,7 +97,6 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/account/phone/bind-sign-key/pending", Wire::NoStore),
     ("/api/account/phone-admits", Wire::NoStore),
     ("/api/account/room-key", Wire::NoStore),
-    ("/api/bots/avatars/{filename}", Wire::NoStore),
     ("/api/channels/oauth/callback", Wire::NoStore),
     ("/api/fleet/runtime-status", Wire::NoStore),
     ("/api/fleet/remote-mcp/status", Wire::NoStore),
@@ -163,6 +177,10 @@ const WIRE_LAYERED: &[(&str, &str)] = &[
         "crates/goat2-host-mesh/src/remote_links.rs",
     ),
 ];
+
+/// The one production file that spells out the immutable Cache-Control value
+/// (`goat2_host_assets::assets::IMMUTABLE_CACHE_CONTROL`, re-exported as `http_wire::IMMUTABLE_CACHE_CONTROL`).
+const IMMUTABLE_DEFINITION: &str = "crates/goat2-host-assets/src/assets/http.rs";
 
 /// One route registration found in the sources.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,7 +352,19 @@ fn is_raw_string_start(b: &[u8], i: usize) -> bool {
 /// Blanks every item under a `#[cfg(..)]` that names `test` outside `not(test)`: test modules,
 /// test-only functions and routers behind `feature = "test-support"` together with `test`.
 fn mask_test_items(masked: &mut [u8]) {
+    for (from, to) in test_item_ranges(masked) {
+        for byte in &mut masked[from..to] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+}
+
+/// The byte ranges [mask_test_items] blanks, read from masked text.
+fn test_item_ranges(masked: &[u8]) -> Vec<(usize, usize)> {
     let text = String::from_utf8_lossy(masked).into_owned();
+    let mut ranges = Vec::new();
     let mut from = 0;
     while let Some(at) = text[from..].find("#[cfg(").map(|p| from + p) {
         let open = at + 1;
@@ -356,13 +386,127 @@ fn mask_test_items(masked: &mut [u8]) {
                 Some(_) => j += 1,
             }
         };
-        for byte in &mut masked[at..end] {
+        ranges.push((at, end));
+        from = end;
+    }
+    ranges
+}
+
+/// `src` as production code with its strings: comments and test items blanked, `use` items dropped (a
+/// re-export names a value without sending it).
+fn production_code(src: &str) -> String {
+    let mut kept = mask_with(src, false);
+    for (from, to) in test_item_ranges(&mask(src)) {
+        for byte in &mut kept[from..to] {
             if *byte != b'\n' {
                 *byte = b' ';
             }
         }
-        from = end;
     }
+    let text = String::from_utf8_lossy(&kept).into_owned();
+    let mut out = String::with_capacity(text.len());
+    let mut in_use = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !in_use {
+            in_use = ["use ", "pub use ", "pub(crate) use ", "pub(super) use "]
+                .iter()
+                .any(|start| trimmed.starts_with(start));
+        }
+        if in_use {
+            in_use = !line.contains(';');
+            out.push('\n');
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The string literals of `src`'s production code (comments and test items left out), as written. [mask]
+/// keeps each literal's quotes and blanks its body, so the quotes pair up around the bodies.
+fn production_literals(src: &str) -> Vec<String> {
+    let masked = mask(src);
+    let tests = test_item_ranges(&masked);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = masked[from..]
+        .iter()
+        .position(|&b| b == b'"')
+        .map(|p| from + p)
+    {
+        let Some(close) = masked[open + 1..]
+            .iter()
+            .position(|&b| b == b'"')
+            .map(|p| open + 1 + p)
+        else {
+            break;
+        };
+        if !tests
+            .iter()
+            .any(|(start, end)| (*start..*end).contains(&open))
+        {
+            out.push(src[open + 1..close].to_owned());
+        }
+        from = close + 1;
+    }
+    out
+}
+
+/// Whether a string literal holds an `immutable` Cache-Control directive (one comma-separated item, any case).
+fn spells_immutable(literal: &str) -> bool {
+    literal
+        .split(',')
+        .any(|item| item.trim().eq_ignore_ascii_case("immutable"))
+}
+
+/// Problems with immutable caching (P14-2, see the module docs): the value spelled out outside
+/// [IMMUTABLE_DEFINITION], a file that sends it without a GET route classified `Immutable` or `Media`, and
+/// an `Immutable` route whose file does not send it. `files` are (repo-relative path, source).
+fn immutable_problems(found: &[Found], files: &[(String, String)]) -> Vec<String> {
+    let class_of = |key: &str| ROUTES.iter().find(|(k, _)| *k == key).map(|(_, c)| *c);
+    let mut problems = Vec::new();
+    let mut senders = Vec::new();
+    for (file, src) in files {
+        let code = production_code(src);
+        // An alias would hide the constant from the scan below.
+        if without_comments(src).contains("IMMUTABLE_CACHE_CONTROL as ") {
+            problems.push(format!(
+                "{file}: aliases IMMUTABLE_CACHE_CONTROL; use it by its name"
+            ));
+        }
+        let spelled = production_literals(src)
+            .iter()
+            .any(|literal| spells_immutable(literal));
+        if spelled && file != IMMUTABLE_DEFINITION {
+            problems.push(format!(
+                "{file}: spells out an immutable Cache-Control; send http_wire::IMMUTABLE_CACHE_CONTROL from a route classified Immutable or Media"
+            ));
+        }
+        if spelled || has_word(&code, "IMMUTABLE_CACHE_CONTROL") {
+            senders.push(file.as_str());
+        }
+    }
+    for file in &senders {
+        let allowed = found.iter().any(|f| {
+            f.file == *file && matches!(class_of(&f.key), Some(Wire::Immutable | Wire::Media))
+        });
+        if !allowed {
+            problems.push(format!(
+                "{file}: sends IMMUTABLE_CACHE_CONTROL but defines no GET route classified Immutable or Media"
+            ));
+        }
+    }
+    for f in found {
+        if class_of(&f.key) == Some(Wire::Immutable) && !senders.contains(&f.file.as_str()) {
+            problems.push(format!(
+                "{}:{}: {} is Immutable but {} never sends IMMUTABLE_CACHE_CONTROL",
+                f.file, f.line, f.key, f.file
+            ));
+        }
+    }
+    problems
 }
 
 /// A cfg predicate with every `not(..)` group removed: `cfg(not(test))` and
@@ -734,10 +878,9 @@ fn crates_dir() -> PathBuf {
         .to_path_buf()
 }
 
-/// Every GET-capable registration in the host crates' production sources, sorted by file and line.
-fn scan_host() -> Vec<Found> {
+/// The host crates' production source files as (repo-relative path, source), sorted.
+fn host_files() -> Vec<(String, String)> {
     let crates = crates_dir();
-    let consts = all_consts();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&crates)
         .expect("read crates/")
         .filter_map(Result::ok)
@@ -749,7 +892,7 @@ fn scan_host() -> Vec<Found> {
         })
         .collect();
     dirs.sort();
-    let mut found = Vec::new();
+    let mut out = Vec::new();
     for dir in dirs {
         let mut files = Vec::new();
         rust_files(&dir.join("src"), &mut files);
@@ -760,10 +903,19 @@ fn scan_host() -> Vec<Found> {
                 .expect("under the repo")
                 .to_string_lossy()
                 .replace('\\', "/");
-            found.extend(scan_source(&rel, &src, &consts));
+            out.push((rel, src));
         }
     }
-    found
+    out
+}
+
+/// Every GET-capable registration in the host crates' production sources, sorted by file and line.
+fn scan_host(files: &[(String, String)]) -> Vec<Found> {
+    let consts = all_consts();
+    files
+        .iter()
+        .flat_map(|(rel, src)| scan_source(rel, src, &consts))
+        .collect()
 }
 
 /// What is wrong with the classification of `found` against `table`: unclassified registrations,
@@ -801,7 +953,8 @@ fn classification_problems(found: &[Found], table: &[(&str, Wire)]) -> Vec<Strin
 
 #[test]
 fn every_get_route_is_wire_classified() {
-    let found = scan_host();
+    let files = host_files();
+    let found = scan_host(&files);
     // The scan must see the routers it is meant to guard (a path or scanner change that finds
     // nothing must not pass).
     assert!(found.len() >= 40, "only {} GET routes found", found.len());
@@ -822,6 +975,7 @@ fn every_get_route_is_wire_classified() {
         &read("crates/goat2-host/src/server.rs"),
         read,
     ));
+    problems.extend(immutable_problems(&found, &files));
     assert!(
         problems.is_empty(),
         "{} problem(s):\n{}",
@@ -946,4 +1100,101 @@ fn a_snapshot_or_no_store_class_without_evidence_fails() {
     assert!(problems[0].starts_with("crate::remote_links::debug_router(: not merged"));
     assert!(problems[1].contains("/diagnostics is Snapshot but"));
     assert!(problems[2].contains("/api/account/status is NoStore but"));
+}
+
+/// Immutable caching only where the table allows it (P14-2): a file that spells the value out, a file that
+/// sends it from routes of another class, and an Immutable route that does not send it all fail; a
+/// re-export, a comment, a test item and an unrelated "immutable" string do not count.
+#[test]
+fn immutable_caching_outside_an_immutable_or_media_class_fails() {
+    let found = |key: &str, file: &str| Found {
+        call: "route",
+        key: key.to_owned(),
+        methods: "get(x)".to_owned(),
+        file: file.to_owned(),
+        line: 1,
+    };
+    let rows = [
+        // Real classes from ROUTES, in synthetic files.
+        found(
+            "/api/assets/{token}/{name}",
+            "crates/goat2-host-x/src/media.rs",
+        ),
+        found(
+            "/api/media-gen/file/{token}",
+            "crates/goat2-host-x/src/library.rs",
+        ),
+        found(
+            "/api/bots/avatars/{filename}",
+            "crates/goat2-host-x/src/avatars.rs",
+        ),
+        found("/diagnostics", "crates/goat2-host-x/src/spelled.rs"),
+    ];
+    let file = |path: &str, src: &str| (path.to_owned(), src.to_owned());
+    let files = [
+        // Media sending the constant: allowed.
+        file(
+            "crates/goat2-host-x/src/media.rs",
+            "fn cc(i: bool) -> &'static str { if i { IMMUTABLE_CACHE_CONTROL } else { \"private, max-age=3600\" } }",
+        ),
+        // A NoStore route's file sending it: refused.
+        file(
+            "crates/goat2-host-x/src/library.rs",
+            "fn h() { r.header(CACHE_CONTROL, crate::http_wire::IMMUTABLE_CACHE_CONTROL); }",
+        ),
+        // The Immutable route's file without it: refused.
+        file(
+            "crates/goat2-host-x/src/avatars.rs",
+            "// sends private, max-age=31536000, immutable\nfn h() { r.header(CACHE_CONTROL, \"private, max-age=60\"); }",
+        ),
+        // The value spelled out (and from a Snapshot route): refused twice.
+        file(
+            "crates/goat2-host-x/src/spelled.rs",
+            "fn h() { r.header(\"cache-control\", \"public, max-age=600, immutable\"); }",
+        ),
+        // Split, cased and multi-line spellings count too (from a file without routes: refused twice).
+        file(
+            "crates/goat2-host-x/src/split.rs",
+            "const A: &str = concat!(\"private, max-age=60, \", \"Immutable\");\nconst B: &str = \"private,\n    IMMUTABLE\";",
+        ),
+        // Not sending: a re-export, a test item, an unrelated string.
+        file(
+            "crates/goat2-host-x/src/quiet.rs",
+            "pub use goat2_host_assets::assets::{\n    IMMUTABLE_CACHE_CONTROL,\n};\nconst M: &str = \"an immutable signing key\";\n#[cfg(test)]\nmod tests { const C: &str = \"private, max-age=31536000, immutable\"; }",
+        ),
+    ];
+    let problems = immutable_problems(&rows, &files);
+    assert_eq!(problems.len(), 6, "{problems:#?}");
+    assert!(problems[0].starts_with("crates/goat2-host-x/src/spelled.rs: spells out"));
+    assert!(problems[1].starts_with("crates/goat2-host-x/src/split.rs: spells out"));
+    assert!(
+        problems[2]
+            .starts_with("crates/goat2-host-x/src/library.rs: sends IMMUTABLE_CACHE_CONTROL but")
+    );
+    assert!(
+        problems[3]
+            .starts_with("crates/goat2-host-x/src/spelled.rs: sends IMMUTABLE_CACHE_CONTROL but")
+    );
+    assert!(
+        problems[4]
+            .starts_with("crates/goat2-host-x/src/split.rs: sends IMMUTABLE_CACHE_CONTROL but")
+    );
+    assert!(problems[5].contains("/api/bots/avatars/{filename} is Immutable but"));
+    // Each literal on its own: a sentence that mentions the word is not a directive.
+    assert!(spells_immutable(" Immutable "));
+    assert!(!spells_immutable(
+        "an immutable approval signing key; re-pair to rotate"
+    ));
+    // An alias hides the constant: refused.
+    let aliased = [file(
+        "crates/goat2-host-x/src/media.rs",
+        "use crate::http_wire::IMMUTABLE_CACHE_CONTROL as FOREVER;\nfn cc() -> &'static str { FOREVER }",
+    )];
+    let problems = immutable_problems(&rows, &aliased);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("aliases IMMUTABLE_CACHE_CONTROL")),
+        "{problems:#?}"
+    );
 }
