@@ -74,6 +74,25 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.listPendingNodeIds()).toEqual([]);
   });
 
+  it("finishes saving an approved key promoted just before an app restart", async () => {
+    const s = setup([], undefined, {
+      readIdentity: async () => ({ ...answer, phoneId: answer.deviceId }),
+    });
+    const publicKey = toBase64Url(new Uint8Array(32).fill(3));
+    const phoneKeyRef = `goat.pen.key.${publicKey}`;
+    const { pending: { key, server } } = JSON.parse(pendingRecord(publicKey));
+    s.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
+    s.values.set(`goat.pen.pairing.${nodeId}`, JSON.stringify({ current: { key, server, deviceId: answer.deviceId } }));
+    s.keys.set(phoneKeyRef, toBase64Url(new Uint8Array(32).fill(4)));
+
+    expect(await s.client.listPendingNodeIds()).toEqual([nodeId]);
+    expect(await s.client.resume(nodeId)).toEqual({ tag: "paired", deviceId: answer.deviceId });
+    expect(await s.client.identified()).toBe("completed");
+    expect(s.native.pair).not.toHaveBeenCalled();
+    expect(s.targets).toEqual([expect.objectContaining({ nodeId, phoneKeyRef })]);
+    expect(await s.client.listPendingNodeIds()).toEqual([]);
+  });
+
   it("names the invite and channel causes when native rejects the dial with ERR_PEN_REFUSED", async () => {
     const s = setup([]);
     s.native.pair.mockRejectedValueOnce(refused());

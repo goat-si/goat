@@ -4,7 +4,7 @@ import { discardPairing, runPairing, resumePairing, noteSessionIssued, type Pair
 import type { Clock, Random } from "../../../../packages/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
 import { createPenMachines } from "./penMachines";
-import { nodeItems, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
+import { penPairingRecords, PEN_KEY_PREFIX, serialized, validNodeId, type SecureItems } from "./penSecureItems";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 type NativePen = typeof import("@goat/mobile-pen-native");
@@ -109,7 +109,7 @@ const refsOf = (record: StoredRecord | undefined) =>
 interface PairingKeys {
   store: PairingStore;
   ids(): Promise<string[]>;
-  pendingNodeIds(): Promise<string[]>;
+  pendingNodeIds(machineKeyRefs: ReadonlyMap<string, readonly string[]>): Promise<string[]>;
   /** Deletes those key items no pairing record and no machine refers to. */
   sweep(candidates: Iterable<string>): Promise<void>;
 }
@@ -121,7 +121,7 @@ const pairingStores = new WeakMap<SecureItems, PairingKeys>();
  * record that refers to it, and a key is deleted only after no record or machine refers to it.
  */
 function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machineRefs: () => Promise<string[]>): PairingKeys {
-  const items = nodeItems(storage, "goat.pen.pairings", "goat.pen.pairing.", "Pen pairing record");
+  const items = penPairingRecords(storage);
   const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-pairings", operation);
   const readStored = async (nodeId: string): Promise<StoredRecord | undefined> => {
     const raw = await items.get(nodeId);
@@ -184,10 +184,14 @@ function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machine
   return {
     store,
     ids: () => items.ids(),
-    pendingNodeIds: async () => {
+    pendingNodeIds: async (machineKeyRefs) => {
       const pending: string[] = [];
       for (const nodeId of await items.ids()) {
-        if ((await readStored(nodeId))?.pending?.stage === "post-202") pending.push(nodeId);
+        const record = await readStored(nodeId);
+        const currentRef = record?.current?.key.privateKeyRef;
+        const promotionInterrupted = currentRef !== undefined && !record?.pending
+          && !machineKeyRefs.get(nodeId)?.includes(currentRef);
+        if (record?.pending?.stage === "post-202" || promotionInterrupted) pending.push(nodeId);
       }
       return pending;
     },
@@ -434,6 +438,14 @@ export function createPenPairing(options: PenPairingOptions) {
     return outcome;
   };
   let identifying: Promise<IdentityOutcome> | undefined;
+  const listPendingNodeIds = async () => {
+    const machineKeyRefs = new Map((await machines.list()).map((machine) => [
+      machine.nodeId,
+      machine.previousPhoneKeyRef ? [machine.phoneKeyRef, machine.previousPhoneKeyRef] : [machine.phoneKeyRef],
+    ]));
+    return pairingKeys.pendingNodeIds(machineKeyRefs);
+  };
+
   return {
     machines: {
       async list() { try { return await machines.list(); } catch { throw new Error("could not load Pen machines"); } },
@@ -534,9 +546,17 @@ export function createPenPairing(options: PenPairingOptions) {
     async discardPending(nodeId?: string): Promise<PairingView | undefined> {
       const target = nodeId ?? activeNodeId ?? lastNodeId;
       if (target === null || !validNodeId(target)) return undefined;
+      if (!pairingBusy.has(options.storage)) {
+        const record = await pairingStore.load(target);
+        if (record?.current && !record.pending && (await listPendingNodeIds()).includes(target)) {
+          if (record.previous) await pairingStore.save(target, { current: record.previous });
+          else await pairingStore.remove(target);
+          return { tag: "discarded" };
+        }
+      }
       return await discardPairing(deps, target);
     },
-    listPendingNodeIds: pairingKeys.pendingNodeIds,
+    listPendingNodeIds,
     async resume(nodeId: string): Promise<PairingView | undefined> {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
