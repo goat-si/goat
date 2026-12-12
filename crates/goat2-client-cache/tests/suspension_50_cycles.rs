@@ -9,7 +9,8 @@
 //! acknowledged state, and no write stamped with an old generation committed.
 //!
 //! The child processes are this test binary re-run with `--exact` and a role variable (scrubbed environment).
-#![cfg(unix)]
+// macOS and Linux only: the fd scan needs F_GETPATH or /proc/self/fd (it must never pass by seeing nothing).
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 mod support;
 
@@ -270,11 +271,6 @@ fn fd_path(fd: i32) -> Option<PathBuf> {
     }
     let len = buf.iter().position(|b| *b == 0)?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn fd_path(_fd: i32) -> Option<PathBuf> {
-    None
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -839,13 +835,18 @@ fn check_acknowledged(h: &Harness, generation: u64, cycle: u64) {
             .iter()
             .map(|d| (d.seq, d.payload.as_slice()))
             .collect();
-        for (seq, payload) in acked.get(scope).into_iter().flatten() {
-            assert_eq!(
-                stored.get(seq).copied(),
-                Some(payload.as_slice()),
-                "cycle {cycle}: acknowledged {scope}#{seq} lost"
-            );
-        }
+        let expected: HashMap<u64, &[u8]> = acked
+            .get(scope)
+            .into_iter()
+            .flatten()
+            .map(|(seq, payload)| (*seq, payload.as_slice()))
+            .collect();
+        // Exactly the acknowledged deltas: none lost, and none committed behind an error reply (Interrupted,
+        // StaleGeneration, Busy). Workers are held here, so every acknowledgement is already recorded.
+        assert_eq!(
+            stored, expected,
+            "cycle {cycle}: {scope} differs from its acknowledged deltas"
+        );
         assert!(snap.generation <= generation);
     }
 }

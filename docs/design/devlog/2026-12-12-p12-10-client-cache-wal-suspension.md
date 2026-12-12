@@ -27,7 +27,7 @@ Storage (`schema.rs`, `PRAGMA user_version = 1`):
 Writes (`CacheWrite`): `ReplaceBaseline{scope, seq, payload}` (row upsert, deltas deleted, cursor = seq),
 `AppendDeltas{scope, expected_cursor, deltas}` (rejects cursor mismatch or a seq gap with no change),
 `RemoveScope{scope}`, `Batch(Vec<CacheWrite>)` (one transaction). Bounded: at most 256 deltas / 1024 ops and
-8 MiB payload per transaction (`CacheError::TooLarge`). Each write carries the lifecycle generation it was started
+8 MiB payload per transaction (`CacheError::InvalidInput`). Each write carries the lifecycle generation it was started
 under and a class: `Essential` or `Optional`.
 
 Reads: `load_scope(generation, class, scope)` (baseline + deltas + cursor in one read transaction),
@@ -62,7 +62,7 @@ Lifecycle state machine (`lifecycle.rs`, one `Mutex<Lifecycle>` + `Condvar`; con
 - Generations: monotonically increasing u64 from native. `pause_writes(g)`/`quiesce_and_close(g, ..)` with
   `g < epoch` and `resume_writes(g)` with `g <= epoch` are stale and ignored (`LifecycleOutcome::Stale`).
   A write admitted under generation g commits only while the epoch is still g: the writer checks the epoch under an
-  epoch gate (RwLock read guard held for the transaction; `resume_writes` takes the write guard to bump the epoch),
+  epoch gate (a Mutex held by the writer only around its epoch check and COMMIT; `resume_writes` takes it to bump the epoch; see the round-1 table),
   so no stale-generation write commits after a resume, and late completions from the old epoch get `StaleGeneration`.
 - `quiesce_and_close`: reject admission; interrupt speculative reads; wait (condvar) for admitted writes and reads
   until the deadline; at the deadline set the cancel flag, `sqlite3_interrupt` the writer and readers, fail queued
@@ -135,3 +135,27 @@ The advisor could not read the worktree (sandbox) and reviewed the design from t
 | P1-7 open order | The writer always opens first (`ensure_open` spawns the writer before any reader), sets WAL and the schema; readers open READ_WRITE (no CREATE) + `query_only` + the same flags and assert `journal_mode == wal`. |
 | P2 | write retry budget (2 s, `Busy`); `AppendDeltas` on a missing scope -> `UnknownScope`; `user_version > 1` -> `UnsupportedSchema`; classes on every read; checked arithmetic in `verify`; writer panic caught per write (admission released, `WriterGone`); state lock never held across SQL except reader/writer open. |
 | P3 | `mmap_size = 0`. No root `[workspace.dependencies]` entry: nothing depends on the crate yet and P12-6 inserts `goat2-client-core` on the same line; `members = ["crates/*"]` picks the crate up and `layer = 0` is declared. |
+
+## C gate (post-build) and fix-forward
+
+- Grok 4.7 review of e69f1bf8: **PASS-WITH-FIXES**, no P0/P1. aside Opus 5.5 advisor (code inlined in the prompt):
+  **PASS-WITH-FIXES**, no P0.
+- Fixed in this PR: `wal_autocheckpoint=0` on the writer (an automatic checkpoint inside COMMIT ran under the epoch
+  gate and stalled `resume_writes`); the writer runs a PASSIVE checkpoint every 128 commits between writes, where a
+  drain cancels/interrupts it. `CheckpointResult.busy` (always 0 for PASSIVE) became `complete`
+  (`log_frames == checkpointed_frames`). `CloseFailed` doc matches `Faulted`. README hook contract: one generation
+  bump per return to the foreground (willEnterForeground after a background, else didBecomeActive); extensions must
+  use the same file settings. The 50-cycle suite now requires stored worker deltas to equal the acknowledged ones
+  exactly (none lost, none committed behind an error reply) and only builds on macOS/Linux (no vacuous fd scan).
+- Rebutted: "the 50-cycle suite never reaches the commit-time fence / a mid-transaction rollback" (advisor P1). True,
+  and by design: those windows are reachable deterministically only through the `cfg(test)` writer hook, which an
+  integration test cannot reach without a self dev-dependency (`scripts/check-layers.py`); `src/tests.rs` proves
+  them and each was shown RED with its fix removed.
+- Fix-forward (not done): reader/writer open happens under the state mutex (a drain's expiration call can wait behind
+  one open); speculative-read interrupt can land between statements (counted as an attempt); lifecycle calls accept
+  generations above i64::MAX (writes then refuse them); the 50-cycle waits on the blocker queue spin with
+  `yield_now`.
+- Load proof (AGENTS.md fake-child rule) on mac-studio (16 cores): 50 runs of all four test binaries,
+  `RUST_TEST_THREADS=4`, 4 parallel copies, a busy loop on every core: see the PR for the run on the final head.
+- NOT RUN: a forced `sqlite3_close` failure (`Phase::Faulted` path); Windows build of the crate (the stress file is
+  macOS/Linux only; the library has no unix-only code); simulator wiring (P12-8 facade does not exist yet).

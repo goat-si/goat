@@ -16,6 +16,10 @@ use crate::error::{CacheError, is_busy};
 use crate::model::{CacheWrite, WriteReceipt};
 use crate::{CheckpointResult, store};
 
+/// Commits between two PASSIVE checkpoints run by the writer outside any transaction and outside the epoch gate
+/// (SQLite's own auto-checkpoint is off, see connection.rs). Small writes keep the WAL to a few hundred pages.
+const CHECKPOINT_EVERY: u32 = 128;
+
 pub(crate) enum Command {
     Write {
         generation: u64,
@@ -112,6 +116,7 @@ fn run(
     shared: &Shared,
     cancel: &WriterCancel,
 ) {
+    let mut since_checkpoint = 0u32;
     for command in receiver {
         match command {
             Command::Write {
@@ -129,8 +134,17 @@ fn run(
                 if !conn.conn().is_autocommit() {
                     let _ = conn.conn().execute_batch("ROLLBACK");
                 }
+                let committed = result.is_ok();
                 shared.write_finished(&result);
                 let _ = reply.send(result);
+                if committed {
+                    since_checkpoint += 1;
+                }
+                // After the reply, so no admitted write waits for it; a drain that expires interrupts it.
+                if since_checkpoint >= CHECKPOINT_EVERY && !cancel.is_cancelled() {
+                    since_checkpoint = 0;
+                    let _ = passive_checkpoint(&conn);
+                }
             }
             Command::Close { checkpoint, reply } => {
                 let result = (checkpoint && !cancel.is_cancelled())
@@ -240,10 +254,13 @@ fn transact(
 fn passive_checkpoint(conn: &CountedConnection) -> Option<CheckpointResult> {
     conn.conn()
         .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            // Column 0 (busy) is always 0 for PASSIVE; completeness is the frame counts.
+            let log_frames: i64 = row.get(1)?;
+            let checkpointed_frames: i64 = row.get(2)?;
             Ok(CheckpointResult {
-                busy: row.get::<_, i64>(0)? != 0,
-                log_frames: row.get(1)?,
-                checkpointed_frames: row.get(2)?,
+                complete: log_frames == checkpointed_frames,
+                log_frames,
+                checkpointed_frames,
             })
         })
         .ok()

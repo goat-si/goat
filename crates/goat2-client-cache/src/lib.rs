@@ -107,7 +107,8 @@ pub enum QuiesceOutcome {
     /// This call drained and closed the connections.
     Closed,
     /// This call drained, but an `sqlite3_close` failed: `open_connections_after` is not 0 and file locks may
-    /// remain. The cache still admits nothing until `resume_writes`.
+    /// remain for the life of the process. The cache is `Faulted`: it admits nothing and `resume_writes` does not
+    /// recover it. Drop it and open a new one; the app is not safe to suspend while `open_connection_count() != 0`.
     CloseFailed,
     /// Another call was draining; this one shortened its deadline (if earlier) and waited for it.
     Joined,
@@ -118,8 +119,9 @@ pub enum QuiesceOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckpointResult {
-    /// The checkpoint could not copy every frame (a reader or another process held part of the WAL).
-    pub busy: bool,
+    /// Every WAL frame was copied into the database (`log_frames == checkpointed_frames`). A PASSIVE checkpoint
+    /// never waits: readers or another process holding part of the WAL leave it incomplete.
+    pub complete: bool,
     pub log_frames: i64,
     pub checkpointed_frames: i64,
 }

@@ -102,6 +102,10 @@ fn configure(conn: &Connection, role: Role, config: &CacheConfig) -> Result<(), 
         Role::Writer => {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
             conn.pragma_update(None, "journal_size_limit", config.journal_size_limit_bytes)?;
+            // No checkpoint inside COMMIT: COMMIT runs under the epoch gate, so an automatic checkpoint there would
+            // stall resume_writes for its whole length. The writer checkpoints PASSIVE between writes instead
+            // (writer.rs CHECKPOINT_EVERY), where the drain can cancel and interrupt it.
+            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
         }
         Role::Reader => conn.pragma_update(None, "query_only", true)?,
     }

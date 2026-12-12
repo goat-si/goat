@@ -181,7 +181,7 @@ fn quiesce_with_time_left_checkpoints_passively_before_closing() {
     }
     let report = cache.quiesce_and_close(1, 5_000);
     let checkpoint = report.checkpoint.expect("checkpoint ran");
-    assert!(!checkpoint.busy);
+    assert!(checkpoint.complete);
     assert_eq!(checkpoint.log_frames, checkpoint.checkpointed_frames);
     assert!(!report.deadline_expired);
     assert_eq!(report.open_connections_after, 0);

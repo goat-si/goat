@@ -23,7 +23,8 @@ closed before suspension. `quiesce_and_close` returns only after `sqlite3_close`
   files stay, so a background reopen never creates files on a locked device), `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`
   (close never runs an unbounded checkpoint under an EXCLUSIVE lock), `locking_mode=NORMAL` (checked; never
   EXCLUSIVE), `mmap_size=0`. Writer: `synchronous=NORMAL` (the last commits may be lost on power loss, never torn),
-  `journal_size_limit` 4 MiB.
+  `journal_size_limit` 4 MiB, `wal_autocheckpoint=0`: no checkpoint runs inside COMMIT (which holds the epoch gate); the writer runs a
+  PASSIVE checkpoint every 128 commits between writes, where a drain can cancel and interrupt it.
 - Storage invariant: `cursor_seq == baseline_seq + count(deltas)` with deltas contiguous after the baseline. Every
   write commits whole or not at all; `verify_consistency` checks the invariant.
 
@@ -63,8 +64,15 @@ never leaves the module). All three calls block: call them on a background queue
 |---|---|---|
 | `applicationWillResignActive` | `GoatBackgroundGraceSubscriber` (main queue; starts a 5 s background task) | `pause_writes(g)`, dispatched off the main queue |
 | `didEnterBackgroundNotification` | `GoatBackgroundQuiesceModule.registerObservers` | inside `beginBackgroundTask`: `quiesce_and_close(g, budget_ms)` on a background queue, then `endBackgroundTask` |
-| background task expiration handler | `GoatBackgroundGraceSubscriber.endTask` | `quiesce_and_close(g, 0)` (returns after the close; bounded by one interrupt + busy_timeout) |
-| `willEnterForegroundNotification` / `applicationDidBecomeActive` | both modules | `g += 1`; `resume_writes(g)` |
+| background task expiration handler | `GoatBackgroundGraceSubscriber.endTask` | `quiesce_and_close(g, 0)` (returns after the close: one interrupt round plus at most one 50 ms busy wait, or a connection open already in progress) |
+| `willEnterForegroundNotification` (the app was in the background) | `GoatBackgroundQuiesceModule` | `g += 1`; `resume_writes(g)` |
+| `applicationDidBecomeActive` after a resign that never reached the background | `GoatBackgroundGraceSubscriber` | `g += 1`; `resume_writes(g)` |
+
+Bump `g` **once per return to the foreground**: `willEnterForeground` when the app went to the background, otherwise
+`didBecomeActive`. A second bump on the same return would turn the first foreground work (already stamped with the
+first new `g`) into `StaleGeneration`, including a COMMIT in flight. Work submitted by an app extension or another
+process must open the file with the same settings (WAL, PERSIST_WAL, NO_CKPT_ON_CLOSE): a process without
+PERSIST_WAL that closes last deletes `-wal`/`-shm`.
 
 Android maps the same calls onto BackgroundQuiesce (`onPause` -> pause, background mark -> quiesce, `onResume` ->
 resume). `open_connection_count()` and `active_transaction_count()` are the facade's health checks after a quiesce.
@@ -79,4 +87,7 @@ resume). `open_connection_count()` and `active_transaction_count()` are the faca
   connection's -shm lock. After every resume: consistent file, coordinator scope exactly its last acknowledged
   state, every acknowledged delta present, no stale payload committed, no torn snapshot seen by any reader.
 - `tests/lifecycle.rs`, `tests/cursor.rs`, `src/tests.rs` (in-transaction resume and deadline, the
-  quiesce/resume/quiesce overlap, connection settings, p99 <= 20 ms).
+  quiesce/resume/quiesce overlap, connection settings, p99 <= 20 ms). The windows inside a running transaction (a resume
+  landing before COMMIT, a deadline between two ops of a batch) are reachable only through the `cfg(test)` writer
+  hook, so `src/tests.rs` proves the commit-time generation fence and mid-transaction rollback; the 50-cycle suite
+  proves the lock and recovery invariants around them.

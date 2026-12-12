@@ -113,6 +113,12 @@ fn every_connection_is_wal_persistent_without_close_checkpoint() {
         .query_row("PRAGMA query_only", [], |r| r.get(0))
         .expect("query_only");
     assert_eq!(query_only, 1);
+    // No checkpoint inside COMMIT (it would run under the epoch gate): the writer checkpoints between writes.
+    let autocheckpoint: i64 = writer
+        .conn()
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .expect("wal_autocheckpoint");
+    assert_eq!(autocheckpoint, 0);
     drop(reader);
     drop(writer);
     assert_eq!(counters.open.load(std::sync::atomic::Ordering::SeqCst), 0);
