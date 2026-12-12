@@ -291,6 +291,27 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.textContent).toContain("Main Bot Memory");
   });
 
+  it("moves the open file into a newly chosen browse scope", async () => {
+    const { container } = await renderMemoryPage("memory");
+    expect(container.textContent).toContain("User Preferences");
+    const scopeTrigger = container.querySelector<HTMLElement>('[aria-label="Files to browse"]');
+    await act(async () => {
+      scopeTrigger?.click();
+    });
+    await flush();
+    const botOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+      (option) => option.textContent?.trim() === "Bot: GOAT",
+    );
+    expect(botOption).not.toBeNull();
+    await act(async () => {
+      botOption?.click();
+    });
+    await flush(45);
+    expect(container.querySelector('[data-memory-file-item="USER.md"]')).toBeNull();
+    expect(container.textContent).toContain("bots/main/MEMORY.md");
+    expect(container.textContent).toContain("Main Bot Memory");
+  });
+
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     (window as { goat2Desktop?: { revealInFinder: (path: string) => Promise<void> } }).goat2Desktop = {

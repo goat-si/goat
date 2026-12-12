@@ -75,6 +75,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [folderFeedback, setFolderFeedback] = useState<string | null>(null);
 
   const [overviewScope, setOverviewScope] = useState<MemoryOverviewScopeFilter>("all");
+  const lastOverviewScopeRef = useRef(overviewScope);
   const [files, setFiles] = useState<readonly MemoryFileEntry[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
@@ -178,6 +179,8 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
   useEffect(() => {
     if (!statusReady || statusUpdatedAt === null) return;
+    const scopeChanged = lastOverviewScopeRef.current !== overviewScope;
+    lastOverviewScopeRef.current = overviewScope;
     const seq = ++filesReqSeq.current;
     setFilesLoading(true);
     setFilesError(null);
@@ -193,7 +196,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       const selectable = visible.length > 0 ? visible : outcome.value;
       const currentPath = selectedPathRef.current;
       const nextSelected =
-        currentPath !== null && outcome.value.some((entry) => entry.path === currentPath)
+        !scopeChanged && currentPath !== null && outcome.value.some((entry) => entry.path === currentPath)
           ? currentPath
           : chooseInitialFile(selectable, currentPath);
       if (nextSelected !== selectedPathRef.current) setSelectedPath(nextSelected);
