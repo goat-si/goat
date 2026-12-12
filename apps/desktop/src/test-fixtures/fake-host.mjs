@@ -1,13 +1,17 @@
 // Fake goat2-host for hostSupervisor tests. Behaviour comes from env:
-//   GOAT2_HOST_PORT   port for GET /health (and the start line)
+//   GOAT2_HOST_PORT   port for GET /health; 0 binds a free port, and the start line and host.json carry the bound one
 //   FAKE_HOST_PIDS    file the host appends "<role> <pid>" lines to
-//   FAKE_HOST_MODE    comma list: crash-after-ready, crash-first-after-ready (only the first host
-//                     started with this pids file crashes), exit-clean-after-ready, exit-now,
-//                     exit-clean, ignore-term, grandchild
+//   FAKE_HOST_MODE    comma list: crash-on-request, exit-clean-on-request, exit-now, exit-clean, ignore-term,
+//                     grandchild
+//   mode crash-on-request / exit-clean-on-request  exit with code 1 / 0 once FAKE_HOST_EXIT_DIR/<pid> exists: the test
+//                     writes it for the exact host it saw ready, so a replacement host never exits on its own
+//   mode grandchild   start an agent in the host's group that ignores SIGTERM; the agent appends "agent <pid>" itself
+//                     once its handler is installed, so a test that waited for that line knows SIGTERM is ignored
 //   FAKE_HOST_ANNOUNCE_DELAY_MS  print the start line this late (slow host start)
 //   FAKE_HOST_HEALTH_STATUS      status /health answers with (default 200)
 //   FAKE_HOST_HEALTH_DELAY_MS    /health answers 503 until this long after start
 //   FAKE_HOST_HEALTH_UNTIL_MS    /health answers 200 only until this long after start, then 503
+//   FAKE_HOST_HEALTH_GATE        /health answers 503 until this file exists (the test opens it)
 //   mode health-redirect         /health answers 302 to /ok, which answers 200
 //   mode no-announce             never print the start line
 //   mode already-running         exit 75 at once (goat2-host: another host serves the data dir)
@@ -48,8 +52,9 @@
 //   FAKE_HOST_LIFECYCLE_LOG   append a line for every lifecycle status request
 //   FAKE_HOST_ENV_LOG         write the allocator variables this host received (JSON) to this file
 //   FAKE_HOST_ENGINE=1        start an engine in its own process group that ignores SIGTERM (as goat2-host starts
-//                             codex), log "engine <pid>" and record it in host.json engineGroups with its leader
-//                             identity; the clean stop paths (SIGTERM, stop-if-owned) end it before host.json goes
+//                             codex), record it in host.json engineGroups with its leader identity (the engine logs
+//                             "engine <pid>" itself once its SIGTERM handler is installed); the clean stop paths
+//                             (SIGTERM, stop-if-owned) end it before host.json goes
 //   FAKE_HOST_STOP_HANGS=1    stop-if-owned answers 200 and then never exits (a shutdown still running when the
 //                             app's grace ends)
 import { execFileSync, spawn } from "node:child_process";
@@ -58,14 +63,16 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 
 const modes = new Set((process.env.FAKE_HOST_MODE ?? "").split(",").filter(Boolean));
-const port = Number(process.env.GOAT2_HOST_PORT);
-const firstHost =
-  !process.env.FAKE_HOST_PIDS ||
-  !existsSync(process.env.FAKE_HOST_PIDS) ||
-  !readFileSync(process.env.FAKE_HOST_PIDS, "utf8").includes("host ");
+/** The port /health listens on: GOAT2_HOST_PORT, or the one the system picked for 0 once listening. */
+let port = Number(process.env.GOAT2_HOST_PORT ?? 0);
 const record = (role, pid) => {
   if (process.env.FAKE_HOST_PIDS) appendFileSync(process.env.FAKE_HOST_PIDS, `${role} ${pid}\n`);
 };
+/** A child that ignores SIGTERM and appends "<role> <pid>" to FAKE_HOST_PIDS only after its handler is installed. */
+const sigtermIgnoringChild = (role) => [
+  "-e",
+  `process.on('SIGTERM', () => {}); if (process.env.FAKE_HOST_PIDS) require('node:fs').appendFileSync(process.env.FAKE_HOST_PIDS, '${role} ' + process.pid + '\\n'); setInterval(() => {}, 1000);`,
+];
 record("host", process.pid);
 if (process.env.FAKE_HOST_ENV_LOG) {
   const names = ["MallocSpaceEfficient", "MallocNanoZone", "GOAT2_HOST_MALLOC_ENV"];
@@ -89,9 +96,8 @@ const identityOf = (pid) =>
   execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim();
 let engine = null;
 if (process.env.FAKE_HOST_ENGINE === "1") {
-  engine = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore", detached: true });
+  engine = spawn(process.execPath, sigtermIgnoringChild("engine"), { stdio: "ignore", detached: true });
   engine.unref();
-  record("engine", engine.pid);
 }
 const endEngine = () => {
   try {
@@ -125,8 +131,7 @@ else if (hostJson)
   });
 if (modes.has("grandchild")) {
   // Stands in for a codex app-server the host started: same group, ignores SIGTERM.
-  const agent = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" });
-  record("agent", agent.pid);
+  spawn(process.execPath, sigtermIgnoringChild("agent"), { stdio: "ignore" });
 }
 const startedAt = Date.now();
 let stopping = false;
@@ -233,7 +238,8 @@ const server = createServer((req, res) => {
   if (req.url !== "/health") return void res.writeHead(404).end();
   if (modes.has("health-redirect")) return void res.writeHead(302, { location: "/ok" }).end();
   const age = Date.now() - startedAt;
-  const status = age < healthDelay || age >= healthUntil ? 503 : healthStatus;
+  const gated = process.env.FAKE_HOST_HEALTH_GATE !== undefined && !existsSync(process.env.FAKE_HOST_HEALTH_GATE);
+  const status = gated || age < healthDelay || age >= healthUntil ? 503 : healthStatus;
   if (status === 200 && hostJson) {
     res.writeHead(200, { "content-type": "application/json" });
     const answered = modes.has("health-other-instance") ? "someone-else" : instance;
@@ -254,6 +260,7 @@ const server = createServer((req, res) => {
   res.writeHead(status).end();
 });
 server.listen(port, "127.0.0.1", () => {
+  port = server.address().port;
   console.log("booting");
   if (hostJson && process.env.FAKE_HOST_NO_RECORD !== "1") {
     const legacy = process.env.FAKE_HOST_LEGACY === "1";
@@ -295,7 +302,12 @@ server.listen(port, "127.0.0.1", () => {
   }
   const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));
   if (!modes.has("no-announce")) setTimeout(announce, Number(process.env.FAKE_HOST_ANNOUNCE_DELAY_MS ?? 0));
-  if (modes.has("crash-after-ready")) setTimeout(() => process.exit(1), 300);
-  if (modes.has("crash-first-after-ready") && firstHost) setTimeout(() => process.exit(1), 300);
-  if (modes.has("exit-clean-after-ready")) setTimeout(() => process.exit(0), 300);
+  const exitCode = modes.has("crash-on-request") ? 1 : modes.has("exit-clean-on-request") ? 0 : null;
+  if (exitCode !== null) {
+    if (!process.env.FAKE_HOST_EXIT_DIR) throw new Error("crash-on-request and exit-clean-on-request need FAKE_HOST_EXIT_DIR");
+    const request = join(process.env.FAKE_HOST_EXIT_DIR, String(process.pid));
+    setInterval(() => {
+      if (existsSync(request)) process.exit(exitCode);
+    }, 10);
+  }
 });

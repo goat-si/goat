@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   HostSupervisor,
@@ -26,17 +25,6 @@ const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.
 const supervisors: HostSupervisor[] = [];
 after(() => Promise.all(supervisors.map((supervisor) => supervisor.stop())).then(() => undefined));
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
-    });
-  });
-}
-
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -58,6 +46,27 @@ async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
 function survivesFirstKill(): (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => Promise<boolean> {
   let calls = 0;
   return (pgid, graceMs, killWaitMs, options) => (++calls === 1 ? Promise.resolve(false) : killGroup(pgid, graceMs, killWaitMs, options));
+}
+
+/**
+ * killGroup whose calls wait until the test releases them, so "nothing happens while the group is still being ended"
+ * holds for as long as the test looks, whatever the load (optionally the first call reports a surviving group without
+ * touching it, as survivesFirstKill). Call it before harness(): its release runs before the harness stops the supervisor.
+ */
+function heldKills(t: TestContext, options: { readonly firstSurvives?: boolean } = {}) {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const kill = async (pgid: number, graceMs: number, killWaitMs?: number, killOptions?: KillGroupOptions): Promise<boolean> => {
+    calls += 1;
+    if (options.firstSurvives === true && calls === 1) return false;
+    await released;
+    return killGroup(pgid, graceMs, killWaitMs, killOptions);
+  };
+  t.after(() => release());
+  return { kill, release: () => release(), calls: () => calls };
 }
 
 /**
@@ -90,17 +99,20 @@ test("POSIX: the group is still signalled after its leader exited (its agents ke
   assert.deepEqual(ops.sent, ["SIGTERM", "SIGKILL"]);
 });
 
-test("the supervisor tells killGroup whether the host's exit was seen: after a crash yes, at quit of a live host no", async () => {
+test("the supervisor tells killGroup whether the host's exit was seen: after a crash yes, at quit of a live host no", async (t) => {
   const calls: Array<{ readonly pgid: number; readonly leaderExited: boolean | undefined }> = [];
   const recording = (pgid: number, graceMs: number, killWaitMs?: number, options?: KillGroupOptions) => {
     calls.push({ pgid, leaderExited: options?.leaderExited?.() });
     return killGroup(pgid, graceMs, killWaitMs, options);
   };
-  const h = await harness("crash-first-after-ready", { killGroup: recording });
+  const h = await harness(t, "crash-on-request", { killGroup: recording });
   h.supervisor.start();
+  await h.reached("ready");
+  const [crashed] = h.pids("host");
+  h.exit(crashed);
   await until(() => h.pids("host").length === 2);
   await h.reached("ready");
-  const [crashed, live] = h.pids("host");
+  const [, live] = h.pids("host");
   await h.supervisor.stop();
   assert.deepEqual(calls, [
     { pgid: crashed, leaderExited: true },
@@ -110,20 +122,21 @@ test("the supervisor tells killGroup whether the host's exit was seen: after a c
 
 
 async function harness(
+  t: TestContext,
   mode: string,
   extra: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {},
   fakeEnv: Record<string, string> = {},
 ) {
-  const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), "goat2-desktop-test-"));
   const pidsFile = join(dir, "pids");
   const states: HostState[] = [];
-  const env = cleanHostTestEnv({ ...fakeEnv, GOAT2_HOST_PORT: String(port), FAKE_HOST_PIDS: pidsFile, FAKE_HOST_MODE: mode });
+  // Port 0: each fake host binds a free port itself and announces it (no probe port another process could take first).
+  const env = cleanHostTestEnv({ ...fakeEnv, GOAT2_HOST_PORT: "0", FAKE_HOST_PIDS: pidsFile, FAKE_HOST_EXIT_DIR: dir, FAKE_HOST_MODE: mode });
   const supervisor = new HostSupervisor({
     command: process.execPath,
     args: [FAKE_HOST],
     env,
-    healthUrl: (announce) => `http://127.0.0.1:${announce.port ?? port}/health`,
+    healthUrl: (announce) => `http://127.0.0.1:${announce.port}/health`,
     healthIntervalMs: 20,
     stopGraceMs: 300,
     restartDelayMs: () => 50,
@@ -131,20 +144,30 @@ async function harness(
     ...extra,
   });
   supervisors.push(supervisor);
+  // Per test, also when it fails: its hosts stop and its files go (no group is killed from a recorded pid).
+  t.after(async () => {
+    await supervisor.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const pids = (role: string) =>
     existsSync(pidsFile)
       ? readFileSync(pidsFile, "utf8").trim().split("\n").filter((line) => line.startsWith(role + " ")).map((line) => Number(line.split(" ")[1]))
       : [];
   const phases = () => states.map((state) => state.phase);
   const reached = (phase: HostPhase) => until(() => supervisor.state.phase === phase);
-  return { supervisor, pids, phases, reached, port, states, env };
+  /** Asks the fake host with this pid to exit (crash-on-request: code 1, exit-clean-on-request: code 0). */
+  const exit = (pid: number | undefined) => {
+    assert.ok(pid !== undefined, "no host to ask to exit");
+    writeFileSync(join(dir, String(pid)), "");
+  };
+  return { supervisor, pids, phases, reached, states, env, exit };
 }
 
-test("only the spawned host gets the macOS allocator settings; the shared env other launchers read stays as it is", async () => {
+test("only the spawned host gets the macOS allocator settings; the shared env other launchers read stays as it is", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "goat2-desktop-test-"));
   try {
     const envLog = join(dir, "env.json");
-    const h = await harness("", { prepareSpawnEnv: (env) => applyHostMallocEnv(env, "darwin") }, { FAKE_HOST_ENV_LOG: envLog });
+    const h = await harness(t, "", { prepareSpawnEnv: (env) => applyHostMallocEnv(env, "darwin") }, { FAKE_HOST_ENV_LOG: envLog });
     const before = { ...h.env };
     h.supervisor.start();
     await h.reached("ready");
@@ -172,12 +195,14 @@ test("start line: only a JSON object with wsUrl counts", () => {
   });
 });
 
-test("ready after /health, start line recorded, stop kills the whole group including an agent that ignores SIGTERM", async () => {
-  const h = await harness("grandchild,ignore-term");
+test("ready after /health, start line recorded, stop kills the whole group including an agent that ignores SIGTERM", async (t) => {
+  const h = await harness(t, "grandchild,ignore-term");
   h.supervisor.start();
   await h.reached("ready");
   await until(() => h.supervisor.state.announce !== null);
-  assert.equal(h.supervisor.state.announce?.wsUrl, `ws://127.0.0.1:${h.port}/ws`);
+  const announced = h.supervisor.state.announce;
+  assert.ok(announced !== null && typeof announced.port === "number" && announced.port > 0, "the start line carries the bound port");
+  assert.equal(announced.wsUrl, `ws://127.0.0.1:${announced.port}/ws`);
   await until(() => h.pids("agent").length === 1);
   const [host] = h.pids("host");
   const [agent] = h.pids("agent");
@@ -190,12 +215,16 @@ test("ready after /health, start line recorded, stop kills the whole group inclu
   assert.deepEqual(h.phases().slice(-2), ["stopping", "stopped"]);
 });
 
-test("a crashed host's leftover agents are killed, then the host restarts", async () => {
-  const h = await harness("grandchild,crash-after-ready");
+test("a crashed host's leftover agents are killed, then the host restarts", async (t) => {
+  const h = await harness(t, "grandchild,crash-on-request");
   h.supervisor.start();
-  await until(() => h.pids("host").length === 2);
-  const [firstHost, secondHost] = h.pids("host");
+  await h.reached("ready");
+  await until(() => h.pids("agent").length === 1);
+  const [firstHost] = h.pids("host");
   const [firstAgent] = h.pids("agent");
+  h.exit(firstHost);
+  await until(() => h.pids("host").length === 2);
+  const [, secondHost] = h.pids("host");
   assert.ok(firstHost !== undefined && secondHost !== undefined && firstAgent !== undefined);
   assert.notEqual(firstHost, secondHost);
   assert.equal(alive(firstAgent), false, "orphaned agent from the crashed host still running");
@@ -207,8 +236,8 @@ test("a crashed host's leftover agents are killed, then the host restarts", asyn
   for (const agent of h.pids("agent")) assert.equal(alive(agent), false);
 });
 
-test("a host that keeps dying pauses in crash-loop after v1's 5 restarts, and start() leaves the pause", async () => {
-  const h = await harness("exit-now");
+test("a host that keeps dying pauses in crash-loop after v1's 5 restarts, and start() leaves the pause", async (t) => {
+  const h = await harness(t, "exit-now");
   h.supervisor.start();
   await h.reached("crash-loop");
   assert.equal(h.pids("host").length, 6, "first start + 5 restarts");
@@ -220,26 +249,35 @@ test("a host that keeps dying pauses in crash-loop after v1's 5 restarts, and st
   await h.supervisor.stop();
 });
 
-test("stop() during the restart wait does not start another host", async () => {
-  const h = await harness("exit-now", { restartDelayMs: () => 300 });
+test("stop() during the restart wait does not start another host", async (t) => {
+  // The wait is long enough that the test sees "restarting" before it ends, and short enough that a restart timer
+  // stop() left running would start a host inside the settle below.
+  const h = await harness(t, "exit-now", { restartDelayMs: () => 1_000 });
   h.supervisor.start();
   await h.reached("restarting");
   await h.supervisor.stop();
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
   assert.equal(h.pids("host").length, 1);
   assert.equal(h.supervisor.state.phase, "stopped");
 });
 
-test("start() while a crashed host's group is being cleaned does not start a second host", async () => {
-  // The agent ignores SIGTERM, so cleanup of the crashed group takes the full grace period.
-  const h = await harness("grandchild,crash-first-after-ready", { stopGraceMs: 600 });
+test("start() while a crashed host's group is being cleaned does not start a second host", async (t) => {
+  // The crashed group's cleanup waits until the test releases it, so the starts below land while it runs.
+  const held = heldKills(t);
+  const h = await harness(t, "grandchild,crash-on-request", { killGroup: held.kill });
   h.supervisor.start();
-  await until(() => h.supervisor.state.lastExit === "code=1");
+  await h.reached("ready");
+  await until(() => h.pids("agent").length === 1);
+  h.exit(h.pids("host")[0]);
+  await until(() => h.supervisor.state.lastExit === "code=1" && held.calls() >= 1);
   h.supervisor.start();
   h.supervisor.start();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(h.pids("host").length, 1, "a host started while the crashed group was still being cleaned");
+  held.release();
   await until(() => h.pids("host").length === 2);
-  // Outlast the crashed group's cleanup (600 ms grace) plus the 50 ms restart delay.
-  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  // Outlast the 50 ms restart delay: a manual start that raced recovery would add a host now.
+  await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(h.pids("host").length, 2, "manual start raced recovery into an extra host");
   await h.supervisor.stop();
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
@@ -258,8 +296,8 @@ test("a missing binary is a crash, not a thrown error", async () => {
   await supervisor.stop();
 });
 
-test("a host that exits 0 before it was ever ready (the empty stub) is not restarted", async () => {
-  const h = await harness("exit-clean");
+test("a host that exits 0 before it was ever ready (the empty stub) is not restarted", async (t) => {
+  const h = await harness(t, "exit-clean");
   h.supervisor.start();
   await h.reached("exited");
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -272,9 +310,11 @@ test("a host that exits 0 before it was ever ready (the empty stub) is not resta
   await h.supervisor.stop();
 });
 
-test("a host that was ready and then exits 0 is still restarted", async () => {
-  const h = await harness("exit-clean-after-ready");
+test("a host that was ready and then exits 0 is still restarted", async (t) => {
+  const h = await harness(t, "exit-clean-on-request");
   h.supervisor.start();
+  await h.reached("ready");
+  h.exit(h.pids("host")[0]);
   await until(() => h.pids("host").length === 2);
   assert.equal(h.states.find((state) => state.lastExit === "code=0")?.phase, "restarting");
   await h.supervisor.stop();
@@ -282,17 +322,17 @@ test("a host that was ready and then exits 0 is still restarted", async () => {
 
 const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("ready needs both signals: /health 200 without a start line stays starting", async () => {
-  const h = await harness("no-announce");
+test("ready needs both signals: /health 200 without a start line stays starting", async (t) => {
+  const h = await harness(t, "no-announce");
   h.supervisor.start();
   await settle(600);
   assert.equal(h.supervisor.state.phase, "starting");
   await h.supervisor.stop();
 });
 
-test("ready needs both signals: a start line with /health 503 or 204 stays starting", async () => {
+test("ready needs both signals: a start line with /health 503 or 204 stays starting", async (t) => {
   for (const status of ["503", "204"]) {
-    const h = await harness("", {}, { FAKE_HOST_HEALTH_STATUS: status });
+    const h = await harness(t, "", {}, { FAKE_HOST_HEALTH_STATUS: status });
     h.supervisor.start();
     await until(() => h.supervisor.state.announce !== null);
     await settle(400);
@@ -301,32 +341,40 @@ test("ready needs both signals: a start line with /health 503 or 204 stays start
   }
 });
 
-test("ready comes with whichever signal arrives last, in either order", async () => {
-  const healthFirst = await harness("", {}, { FAKE_HOST_ANNOUNCE_DELAY_MS: "400" });
+test("ready comes with whichever signal arrives last, in either order", async (t) => {
+  const healthFirst = await harness(t, "", {}, { FAKE_HOST_ANNOUNCE_DELAY_MS: "400" });
   healthFirst.supervisor.start();
   await healthFirst.reached("ready");
   assert.notEqual(healthFirst.states.find((state) => state.phase === "ready")?.announce ?? null, null);
   await healthFirst.supervisor.stop();
 
-  const announceFirst = await harness("", {}, { FAKE_HOST_HEALTH_DELAY_MS: "400" });
+  // /health answers 503 until the test opens its gate, so the start line surely comes first.
+  const gateDir = mkdtempSync(join(tmpdir(), "goat2-desktop-gate-"));
+  t.after(() => rmSync(gateDir, { recursive: true, force: true }));
+  const healthOpen = join(gateDir, "health-open");
+  const announceFirst = await harness(t, "", {}, { FAKE_HOST_HEALTH_GATE: healthOpen });
   announceFirst.supervisor.start();
   await until(() => announceFirst.supervisor.state.announce !== null);
+  await settle(100);
   assert.equal(announceFirst.supervisor.state.phase, "starting");
+  writeFileSync(healthOpen, "");
   await announceFirst.reached("ready");
   await announceFirst.supervisor.stop();
 });
 
-test("a host that announced but never passed /health and exits 0 is not restarted", async () => {
-  const h = await harness("exit-clean-after-ready", {}, { FAKE_HOST_HEALTH_STATUS: "503" });
+test("a host that announced but never passed /health and exits 0 is not restarted", async (t) => {
+  const h = await harness(t, "exit-clean-on-request", {}, { FAKE_HOST_HEALTH_STATUS: "503" });
   h.supervisor.start();
+  await until(() => h.supervisor.state.announce !== null);
+  h.exit(h.pids("host")[0]);
   await h.reached("exited");
   await settle(300);
   assert.equal(h.pids("host").length, 1);
   await h.supervisor.stop();
 });
 
-test("restart() replaces the host and its whole group, and is not a crash", async () => {
-  const h = await harness("grandchild,ignore-term");
+test("restart() replaces the host and its whole group, and is not a crash", async (t) => {
+  const h = await harness(t, "grandchild,ignore-term");
   h.supervisor.start();
   await h.reached("ready");
   await until(() => h.pids("agent").length === 1);
@@ -343,9 +391,10 @@ test("restart() replaces the host and its whole group, and is not a crash", asyn
   await h.supervisor.stop();
 });
 
-test("start() during restart() waits for the old group and starts exactly one new host", async () => {
-  // The agent ignores SIGTERM, so ending the old group takes the full grace period.
-  const h = await harness("grandchild,ignore-term", { stopGraceMs: 600 });
+test("start() during restart() waits for the old group and starts exactly one new host", async (t) => {
+  // Ending the old group waits until the test releases it, so the start below lands while it runs.
+  const held = heldKills(t);
+  const h = await harness(t, "grandchild,ignore-term", { killGroup: held.kill });
   h.supervisor.start();
   await h.reached("ready");
   await until(() => h.pids("agent").length === 1);
@@ -353,10 +402,12 @@ test("start() during restart() waits for the old group and starts exactly one ne
   const [oldAgent] = h.pids("agent");
   assert.ok(oldHost !== undefined && oldAgent !== undefined);
   const restarting = h.supervisor.restart();
+  await until(() => held.calls() >= 1);
   // Menu "Start Host" pressed while the old group is still being ended.
   h.supervisor.start();
   await settle(100);
   assert.equal(h.pids("host").length, 1, "start() spawned a host before the old group was gone");
+  held.release();
   await restarting;
   await h.reached("ready");
   assert.equal(alive(oldHost), false);
@@ -367,8 +418,10 @@ test("start() during restart() waits for the old group and starts exactly one ne
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-test("restart() holds the replacement while the old group survives SIGKILL, then starts exactly one", async () => {
-  const h = await harness("grandchild,ignore-term", { killGroup: survivesFirstKill(), stuckRetryMs: 150 });
+test("restart() holds the replacement while the old group survives SIGKILL, then starts exactly one", async (t) => {
+  // The first kill reports a survivor; the retries wait until the test releases them.
+  const held = heldKills(t, { firstSurvives: true });
+  const h = await harness(t, "grandchild,ignore-term", { killGroup: held.kill, stuckRetryMs: 50 });
   h.supervisor.start();
   await h.reached("ready");
   await until(() => h.pids("agent").length === 1);
@@ -378,9 +431,11 @@ test("restart() holds the replacement while the old group survives SIGKILL, then
   await h.reached("stuck");
   assert.equal(h.supervisor.state.stuckGroup, oldHost);
   h.supervisor.start();
+  await until(() => held.calls() >= 2);
   await settle(100);
   assert.equal(h.pids("host").length, 1, "a replacement started while the old group was still alive");
   assert.equal(alive(oldHost), true);
+  held.release();
   await restarting;
   await h.reached("ready");
   assert.equal(alive(oldHost), false);
@@ -391,16 +446,23 @@ test("restart() holds the replacement while the old group survives SIGKILL, then
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-test("crash recovery holds the restart while the crashed group survives SIGKILL", async () => {
-  const h = await harness("grandchild,crash-first-after-ready", { killGroup: survivesFirstKill(), stuckRetryMs: 300 });
+test("crash recovery holds the restart while the crashed group survives SIGKILL", async (t) => {
+  // The first kill reports a survivor; the retries wait until the test releases them.
+  const held = heldKills(t, { firstSurvives: true });
+  const h = await harness(t, "grandchild,crash-on-request", { killGroup: held.kill, stuckRetryMs: 50 });
   h.supervisor.start();
+  await h.reached("ready");
+  await until(() => h.pids("agent").length === 1);
+  h.exit(h.pids("host")[0]);
   await h.reached("stuck");
   const [agent] = h.pids("agent");
   assert.ok(agent !== undefined);
   assert.equal(alive(agent), true);
   h.supervisor.start();
+  await until(() => held.calls() >= 2);
   await settle(150);
   assert.equal(h.pids("host").length, 1, "recovery or start() spawned beside a surviving group");
+  held.release();
   await until(() => h.pids("host").length === 2);
   assert.equal(alive(agent), false);
   await h.reached("ready");
@@ -408,26 +470,34 @@ test("crash recovery holds the restart while the crashed group survives SIGKILL"
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-test("stop() returns when the host itself survives SIGKILL and never reports its exit", async () => {
-  const h = await harness("grandchild,ignore-term", { killGroup: survivesFirstKill() });
+test("stop() returns when the host itself survives SIGKILL and never reports its exit", async (t) => {
+  // killWaitMs 500: stop() waits that long for the survivor's exit, far inside the bound below.
+  const h = await harness(t, "grandchild,ignore-term", { killGroup: survivesFirstKill(), killWaitMs: 500 });
   h.supervisor.start();
   await h.reached("ready");
   const [host] = h.pids("host");
   assert.ok(host !== undefined);
+  // The simulated survivor: this test's own host, never signalled (survivesFirstKill) and never reaped, so its pid is
+  // still its own; end its group after the test, also when the test fails.
+  t.after(() => {
+    if (alive(host)) process.kill(-host, "SIGKILL");
+  });
   const started = Date.now();
   await h.supervisor.stop();
   assert.ok(Date.now() - started < 4_000, "stop() waited for the exit of a host that survived SIGKILL");
   assert.equal(h.supervisor.state.phase, "stopped");
-  // The simulated survivor is still alive; end it so the test leaves nothing behind.
-  process.kill(-host, "SIGKILL");
 });
 
-test("stop() while an old group is stuck returns without waiting out the retry interval", async () => {
-  const h = await harness("grandchild,ignore-term", { killGroup: survivesFirstKill(), stuckRetryMs: 60_000 });
+test("stop() while an old group is stuck returns without waiting out the retry interval", async (t) => {
+  const h = await harness(t, "grandchild,ignore-term", { killGroup: survivesFirstKill(), stuckRetryMs: 60_000, killWaitMs: 500 });
   h.supervisor.start();
   await h.reached("ready");
   const [oldHost] = h.pids("host");
   assert.ok(oldHost !== undefined);
+  // The simulated survivor (as above): end its group after the test, also when the test fails.
+  t.after(() => {
+    if (alive(oldHost)) process.kill(-oldHost, "SIGKILL");
+  });
   void h.supervisor.restart();
   await h.reached("stuck");
   const started = Date.now();
@@ -435,22 +505,27 @@ test("stop() while an old group is stuck returns without waiting out the retry i
   assert.ok(Date.now() - started < 3_000, "stop() waited for the stuck-group retry");
   assert.equal(h.supervisor.state.phase, "stopped");
   assert.equal(h.pids("host").length, 1);
-  // The simulated survivor is still alive; end it so the test leaves nothing behind.
-  process.kill(-oldHost, "SIGKILL");
 });
 
-test("restart() during a stuck crash cleanup keeps showing the stuck state", async () => {
-  const h = await harness("grandchild,crash-first-after-ready", { killGroup: survivesFirstKill(), stuckRetryMs: 400 });
+test("restart() during a stuck crash cleanup keeps showing the stuck state", async (t) => {
+  // The first kill reports a survivor; the retries wait until the test releases them.
+  const held = heldKills(t, { firstSurvives: true });
+  const h = await harness(t, "grandchild,crash-on-request", { killGroup: held.kill, stuckRetryMs: 50 });
   h.supervisor.start();
+  await h.reached("ready");
+  await until(() => h.pids("agent").length === 1);
+  h.exit(h.pids("host")[0]);
   await h.reached("stuck");
   const stuckGroup = h.supervisor.state.stuckGroup;
   assert.notEqual(stuckGroup, null);
   const restarting = h.supervisor.restart();
   assert.equal(h.supervisor.state.phase, "stuck", "Restart Host hid the group that will not exit");
   assert.equal(h.supervisor.state.stuckGroup, stuckGroup);
+  await until(() => held.calls() >= 2);
   await settle(150);
   assert.equal(h.supervisor.state.phase, "stuck");
   assert.equal(h.pids("host").length, 1);
+  held.release();
   await restarting;
   await h.reached("ready");
   assert.equal(h.supervisor.state.stuckGroup, null);
@@ -460,8 +535,8 @@ test("restart() during a stuck crash cleanup keeps showing the stuck state", asy
   for (const pid of [...h.pids("host"), ...h.pids("agent")]) assert.equal(alive(pid), false);
 });
 
-test("stop() during restart() ends the old group and starts nothing", async () => {
-  const h = await harness("grandchild,ignore-term");
+test("stop() during restart() ends the old group and starts nothing", async (t) => {
+  const h = await harness(t, "grandchild,ignore-term");
   h.supervisor.start();
   await h.reached("ready");
   await until(() => h.pids("agent").length === 1);
@@ -476,8 +551,8 @@ test("stop() during restart() ends the old group and starts nothing", async () =
   assert.equal(h.supervisor.state.phase, "stopped");
 });
 
-test("a /health redirect to a 200 page is not ready", async () => {
-  const h = await harness("health-redirect");
+test("a /health redirect to a 200 page is not ready", async (t) => {
+  const h = await harness(t, "health-redirect");
   h.supervisor.start();
   await until(() => h.supervisor.state.announce !== null);
   await settle(400);
@@ -485,9 +560,9 @@ test("a /health redirect to a 200 page is not ready", async () => {
   await h.supervisor.stop();
 });
 
-test("a /health 200 seen before the start line is not carried over", async () => {
+test("a /health 200 seen before the start line is not carried over", async (t) => {
   // 200 for the first 150 ms, 503 after; the start line comes at 400 ms.
-  const h = await harness("", {}, { FAKE_HOST_HEALTH_UNTIL_MS: "150", FAKE_HOST_ANNOUNCE_DELAY_MS: "400" });
+  const h = await harness(t, "", {}, { FAKE_HOST_HEALTH_UNTIL_MS: "150", FAKE_HOST_ANNOUNCE_DELAY_MS: "400" });
   h.supervisor.start();
   await until(() => h.supervisor.state.announce !== null);
   await settle(400);
@@ -596,9 +671,9 @@ after(() => {
   }
 });
 
-async function engineHarness(mode: string, fakeEnv: Record<string, string> = {}) {
+async function engineHarness(t: TestContext, mode: string, fakeEnv: Record<string, string> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "goat2-desktop-engine-"));
-  const h = await harness(mode, { dataDir }, { GOAT2_DATA_DIR: dataDir, FAKE_HOST_ENGINE: "1", ...fakeEnv });
+  const h = await harness(t, mode, { dataDir }, { GOAT2_DATA_DIR: dataDir, FAKE_HOST_ENGINE: "1", ...fakeEnv });
   const engines = () => {
     const pids = h.pids("engine");
     for (const pid of pids) if (!enginePids.includes(pid)) enginePids.push(pid);
@@ -607,8 +682,8 @@ async function engineHarness(mode: string, fakeEnv: Record<string, string> = {})
   return { ...h, dataDir, engines };
 }
 
-test("quit after a host shutdown that ran out of grace also ends the engine groups host.json recorded", { skip: process.platform === "win32" }, async () => {
-  const h = await engineHarness("ignore-term", { FAKE_HOST_STOP_HANGS: "1" });
+test("quit after a host shutdown that ran out of grace also ends the engine groups host.json recorded", { skip: process.platform === "win32" }, async (t) => {
+  const h = await engineHarness(t, "ignore-term", { FAKE_HOST_STOP_HANGS: "1" });
   try {
     h.supervisor.start();
     await h.reached("ready");
@@ -626,13 +701,16 @@ test("quit after a host shutdown that ran out of grace also ends the engine grou
   }
 });
 
-test("a crashed host's recorded engine groups are ended before the next host starts", { skip: process.platform === "win32" }, async () => {
-  const h = await engineHarness("crash-first-after-ready");
+test("a crashed host's recorded engine groups are ended before the next host starts", { skip: process.platform === "win32" }, async (t) => {
+  const h = await engineHarness(t, "crash-on-request");
   try {
     h.supervisor.start();
-    await until(() => h.pids("host").length === 2);
+    await h.reached("ready");
+    await until(() => h.engines().length === 1);
     const [firstEngine] = h.engines();
     assert.ok(firstEngine !== undefined);
+    h.exit(h.pids("host")[0]);
+    await until(() => h.pids("host").length === 2);
     assert.equal(groupAlive(firstEngine), false, "crashed host's engine group still running after recovery");
     await h.reached("ready");
     await h.supervisor.stop();
