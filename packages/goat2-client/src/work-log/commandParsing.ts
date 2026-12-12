@@ -221,10 +221,45 @@ export const COMMAND_WRAPPER_FLAGS: Record<CommandWrapper, ReadonlySet<string>> 
   sudo: new Set(["-A", "--askpass", "-b", "--background", "-E", "-H", "-i", "-n", "-S"]),
 };
 
+/**
+ * Where a token being built stands against /^(?:[A-Za-z]:|\.{1,2})(?:\\[^\s]*)?$/u (a Windows or relative path whose
+ * backslashes are separators), one appended UTF-16 unit at a time: "dot", "prefix" and "tail" match.
+ */
+type WindowsPathState = "empty" | "letter" | "dot" | "prefix" | "tail" | "no";
+
+function nextWindowsPathState(state: WindowsPathState, unit: string): WindowsPathState {
+  switch (state) {
+    case "empty":
+      return /^[A-Za-z]$/u.test(unit) ? "letter" : unit === "." ? "dot" : "no";
+    case "letter":
+      return unit === ":" ? "prefix" : "no";
+    case "dot":
+      return unit === "." ? "prefix" : unit === "\\" ? "tail" : "no";
+    case "prefix":
+      return unit === "\\" ? "tail" : "no";
+    case "tail":
+      return /\s/u.test(unit) ? "no" : "tail";
+    case "no":
+      return "no";
+  }
+}
+
 export function tokenizeShellCommand(command: string): string[] | null {
   const input = command.trim();
   const tokens: string[] = [];
-  let current = "";
+  // The token being built: its parts, joined once when it ends, and whether it still reads as a Windows path.
+  let current: string[] = [];
+  let pathState: WindowsPathState = "empty";
+  const append = (text: string): void => {
+    current.push(text);
+    for (let unit = 0; unit < text.length; unit += 1) pathState = nextWindowsPathState(pathState, text[unit] as string);
+  };
+  const readsAsWindowsPath = (): boolean => pathState === "dot" || pathState === "prefix" || pathState === "tail";
+  const endToken = (): void => {
+    tokens.push(current.join(""));
+    current = [];
+    pathState = "empty";
+  };
   let quote: '"' | "'" | null = null;
   let escaping = false;
   let inBackticks = false;
@@ -235,14 +270,14 @@ export function tokenizeShellCommand(command: string): string[] | null {
   for (let index = 0; index < input.length; index += 1) {
     const character = (input[index] as string);
     if (escaping) {
-      current += character;
+      append(character);
       escaping = false;
       tokenStarted = true;
       continue;
     }
     if (character === "\\" && quote !== "'") {
       const nextCharacter = input[index + 1];
-      const isWindowsPath = quote === null && /^(?:[A-Za-z]:|\.{1,2})(?:\\[^\s]*)?$/u.test(current);
+      const isWindowsPath = quote === null && readsAsWindowsPath();
       if (
         (quote === '"' || isWindowsPath) &&
         nextCharacter !== undefined &&
@@ -252,7 +287,7 @@ export function tokenizeShellCommand(command: string): string[] | null {
         nextCharacter !== "`" &&
         nextCharacter !== "\n"
       ) {
-        current += character;
+        append(character);
         tokenStarted = true;
         continue;
       }
@@ -261,7 +296,7 @@ export function tokenizeShellCommand(command: string): string[] | null {
       continue;
     }
     if (inBackticks) {
-      current += character;
+      append(character);
       if (character === "`") inBackticks = false;
       tokenStarted = true;
       continue;
@@ -270,51 +305,51 @@ export function tokenizeShellCommand(command: string): string[] | null {
       if (character === quote) {
         quote = null;
       } else {
-        current += character;
+        append(character);
       }
       tokenStarted = true;
       continue;
     }
     if (character === "`") {
-      current += character;
+      append(character);
       inBackticks = true;
       tokenStarted = true;
       continue;
     }
     if (character === "$" && input[index + 1] === "{") {
-      current += "${";
+      append("${");
       parameterExpansionDepth += 1;
       tokenStarted = true;
       index += 1;
       continue;
     }
     if (character === "{" && parameterExpansionDepth > 0) {
-      current += character;
+      append(character);
       parameterExpansionDepth += 1;
       tokenStarted = true;
       continue;
     }
     if (character === "}" && parameterExpansionDepth > 0) {
-      current += character;
+      append(character);
       parameterExpansionDepth -= 1;
       tokenStarted = true;
       continue;
     }
     if (character === "$" && input[index + 1] === "(") {
-      current += "$(";
+      append("$(");
       substitutionDepth += 1;
       tokenStarted = true;
       index += 1;
       continue;
     }
     if (character === "(") {
-      current += character;
+      append(character);
       substitutionDepth += 1;
       tokenStarted = true;
       continue;
     }
     if (character === ")" && substitutionDepth > 0) {
-      current += character;
+      append(character);
       substitutionDepth -= 1;
       tokenStarted = true;
       continue;
@@ -326,18 +361,17 @@ export function tokenizeShellCommand(command: string): string[] | null {
     }
     if (/\s/u.test(character)) {
       if (substitutionDepth > 0 || parameterExpansionDepth > 0) {
-        current += character;
+        append(character);
         tokenStarted = true;
         continue;
       }
       if (tokenStarted) {
-        tokens.push(current);
-        current = "";
+        endToken();
         tokenStarted = false;
       }
       continue;
     }
-    current += character;
+    append(character);
     tokenStarted = true;
   }
 
@@ -350,7 +384,7 @@ export function tokenizeShellCommand(command: string): string[] | null {
   ) {
     return null;
   }
-  if (tokenStarted) tokens.push(current);
+  if (tokenStarted) endToken();
   return tokens;
 }
 
@@ -380,14 +414,15 @@ function commandWithoutShellComments(
   end: number,
   comments: ReadonlyArray<ShellCommentRange>,
 ): string {
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const comment of comments) {
     if (comment.start >= end) break;
-    result += command.slice(cursor, comment.start);
+    parts.push(command.slice(cursor, comment.start));
     cursor = Math.min(comment.end, end);
   }
-  return result + command.slice(cursor, end);
+  parts.push(command.slice(cursor, end));
+  return parts.join("");
 }
 
 function readHeredocDelimiter(
@@ -398,13 +433,13 @@ function readHeredocDelimiter(
   let index = start;
   while (command[index] === " " || command[index] === "\t") index += 1;
 
-  let delimiter = "";
+  const parts: string[] = [];
   let quote: '"' | "'" | null = null;
   let escaping = false;
   for (; index < command.length; index += 1) {
     const character = (command[index] as string);
     if (escaping) {
-      delimiter += character;
+      parts.push(character);
       escaping = false;
       continue;
     }
@@ -414,7 +449,7 @@ function readHeredocDelimiter(
     }
     if (quote !== null) {
       if (character === quote) quote = null;
-      else delimiter += character;
+      else parts.push(character);
       continue;
     }
     if (character === '"' || character === "'") {
@@ -422,9 +457,10 @@ function readHeredocDelimiter(
       continue;
     }
     if (/\s/u.test(character) || ";&|<>()".includes(character)) break;
-    delimiter += character;
+    parts.push(character);
   }
 
+  const delimiter = parts.join("");
   if (!delimiter || quote !== null || escaping) return null;
   return { heredoc: { delimiter, stripTabs }, end: index };
 }
@@ -630,14 +666,14 @@ export function commandWithoutLeadingShellComments(command: string): string | nu
 }
 
 export function withoutShellLineContinuations(command: string): string {
-  let normalizedCommand = "";
+  const parts: string[] = [];
   let quote: '"' | "'" | null = null;
   let escaping = false;
 
   for (let index = 0; index < command.length; index += 1) {
     const character = (command[index] as string);
     if (escaping) {
-      normalizedCommand += character;
+      parts.push(character);
       escaping = false;
       continue;
     }
@@ -650,7 +686,7 @@ export function withoutShellLineContinuations(command: string): string {
         index += 2;
         continue;
       }
-      normalizedCommand += character;
+      parts.push(character);
       escaping = true;
       continue;
     }
@@ -659,9 +695,9 @@ export function withoutShellLineContinuations(command: string): string {
     } else if (character === '"' || character === "'") {
       quote = character;
     }
-    normalizedCommand += character;
+    parts.push(character);
   }
 
-  return normalizedCommand;
+  return parts.join("");
 }
 

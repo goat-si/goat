@@ -13,6 +13,8 @@ use goat2_contracts::{
 };
 use rusqlite::{Connection, Row, params};
 
+use super::auth::{canonicalize_persisted_slack_bot_bindings, canonicalize_slack_channel_ids};
+
 /// Non-secret persisted Slack connection record stored in `slack_connections`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedSlackConnection {
@@ -245,8 +247,9 @@ fn row_to_record(row: &Row<'_>) -> Result<PersistedSlackConnection, SlackConfigS
     let auth_mode: SlackAuthMode = serde_json::from_str(&auth_mode_raw)?;
     let unlinked_runtime_mode_ceiling: RuntimeMode = serde_json::from_str(&ceiling_raw)?;
     let channel_scope: SlackChannelScope = serde_json::from_str(&scope_raw)?;
-    let allowed_channel_ids: Vec<String> = serde_json::from_str(&allowed_raw)?;
-    let bot_bindings: Vec<SlackBotBinding> = serde_json::from_str(&bindings_raw)?;
+    let allowed_channel_ids = canonicalize_slack_channel_ids(serde_json::from_str(&allowed_raw)?);
+    let bot_bindings =
+        canonicalize_persisted_slack_bot_bindings(serde_json::from_str(&bindings_raw)?);
     let last_delivery_error: Option<SlackDeliveryError> = delivery_error_raw
         .as_deref()
         .map(serde_json::from_str)

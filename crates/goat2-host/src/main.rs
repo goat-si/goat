@@ -43,6 +43,12 @@ fn main() {
         }
     }
 
+    // `goat2-host --claude-orphan-reaper <root> <owner> <group>`: the host's Claude reaper (#5694), which waits for
+    // its host to exit and then ends the processes of that host's Claude launches.
+    if let Some(code) = goat2_engine_claude::process::orphans::maybe_run_reaper_from_args() {
+        std::process::exit(code);
+    }
+
     // Capture the Desktop passkey bridge socket & per-session bearer token into process-local
     // memory and immediately scrub them from the process environment before any exec, thread, or
     // Tokio runtime spawn so child engines/terminals can never inherit them.
@@ -199,6 +205,8 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = goat2_host::service::updater::cleanup_stale_old_binary(&exe);
     }
+    // A serving host starts its Claude reaper with its first Claude launch (#5694); only this binary can, never a test.
+    goat2_engine_claude::process::orphans::enable_reaper();
     // Desktop prepares this environment; all changes here precede runtime threads.
     if std::env::var("GOAT2_SHELL_PROBE").as_deref() != Ok("0")
         && std::env::var("GOAT2_SHELL_ENV").as_deref() != Ok("desktop")

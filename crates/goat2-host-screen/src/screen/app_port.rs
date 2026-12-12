@@ -508,6 +508,15 @@ impl AppAvailabilityDiagnostic {
             }
         }
     }
+
+    /// What Settings > OS Permissions shows from this snapshot when the permission answer has no diagnostic of its own
+    /// (#5726): the message of an unavailable `screen.app()`, never a check still pending. The Settings read takes the
+    /// check's answer itself, so its rows have answered (or say they are still checking) while this snapshot may
+    /// have started the next check and read it as pending.
+    pub fn settings_diagnostic(self) -> Option<String> {
+        let pending = self.code == "computer_use_permission_pending";
+        (!self.available && !pending && !self.message.is_empty()).then_some(self.message)
+    }
 }
 
 /// Live computer-use activity and safety state exposed to the desktop shell and lifecycle routes.

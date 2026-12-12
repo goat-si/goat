@@ -4,7 +4,7 @@
 // entitlement + same-account `login.Assertion` + host list at `https://auth.trygoat.ai/v1/web/session/exchange`.
 // Zero localStorage or query-string secret persistence; sessionStorage holds only a one-shot, tab-scoped
 // "sign-in started" expiry marker (no code, key or token) that binds the `#web_auth` return to this tab.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { fromBase64Url, toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
 import type { Random } from "@goat2/pen-protocol/client/runtime";
@@ -180,6 +180,23 @@ export function extractAndScrubWebAuthFragment(
   return code;
 }
 
+/**
+ * The return origin as the URL parser serializes it, when the two differ only in letter case
+ * ("https://NIGHTLY.app.trygoat.ai" -> "https://nightly.app.trygoat.ai", #5587): DNS names ignore case, the auth
+ * service's allowlist does not. Anything else (a path, userinfo, a default port, IDN, a value that does not parse) goes
+ * unchanged, so the service keeps judging it; nothing is rewritten into an allowed origin.
+ */
+export function canonicalReturnOrigin(returnOrigin: string): string {
+  // Printable ASCII only: toLowerCase also folds Unicode (the Kelvin sign becomes "k"), which is more than case.
+  if (!/^[\x21-\x7e]+$/.test(returnOrigin)) return returnOrigin;
+  try {
+    const { origin } = new URL(returnOrigin);
+    return origin !== "null" && origin.toLowerCase() === returnOrigin.toLowerCase() ? origin : returnOrigin;
+  } catch {
+    return returnOrigin;
+  }
+}
+
 export function buildHostedWebOAuthStartUrl(
   provider: HostedAuthProvider,
   returnOrigin: string,
@@ -187,7 +204,7 @@ export function buildHostedWebOAuthStartUrl(
 ): string {
   const base = authOrigin.replace(/\/+$/, "");
   const prompt = provider === "google" ? "&prompt=select_account" : "";
-  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(returnOrigin)}${prompt}`;
+  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(canonicalReturnOrigin(returnOrigin))}${prompt}`;
 }
 
 export function parseHostedSessionExchangePayload(
@@ -601,8 +618,11 @@ export function subscribeHostedAuth(listener: () => void): () => void {
   };
 }
 
-export function useHostedAuthStore(): HostedAuthSnapshot {
-  return useSyncExternalStore(subscribeHostedAuth, getHostedAuthSnapshot, getHostedAuthSnapshot);
+const HOSTED_AUTH_STORE: SnapshotSource<HostedAuthSnapshot> = { subscribe: subscribeHostedAuth, getSnapshot: getHostedAuthSnapshot };
+
+/** The part of the hosted auth snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useHostedAuthStore<T>(selector: (snapshot: HostedAuthSnapshot) => T): T {
+  return useSelectedSnapshot(HOSTED_AUTH_STORE, selector);
 }
 
 /** Test-only store reset & dependency injection hook. */

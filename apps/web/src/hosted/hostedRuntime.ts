@@ -1,6 +1,6 @@
 // M6 Hosted Browser Workspace runtime profile, #fragment pairing-secret hygiene,
 // 5-step Host-First fallback state machine, and deterministic preview store (#363, #364).
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 
 export type RuntimeSurfaceProfile = "desktop-electron" | "web-desktop" | "web-mobile-lite";
 export type HostedConnectionPath = "local" | "lan" | "tailnet" | "relay_e2ee" | "reconnecting" | "offline";
@@ -510,8 +510,11 @@ export function getHostedWorkspaceSnapshot(): HostedWorkspaceSnapshot {
   return hostedState;
 }
 
-export function useHostedWorkspaceStore(): HostedWorkspaceSnapshot {
-  return useSyncExternalStore(subscribeHosted, getHostedWorkspaceSnapshot, getHostedWorkspaceSnapshot);
+const HOSTED_WORKSPACE_STORE: SnapshotSource<HostedWorkspaceSnapshot> = { subscribe: subscribeHosted, getSnapshot: getHostedWorkspaceSnapshot };
+
+/** The part of the hosted workspace snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useHostedWorkspaceStore<T>(selector: (snapshot: HostedWorkspaceSnapshot) => T): T {
+  return useSelectedSnapshot(HOSTED_WORKSPACE_STORE, selector);
 }
 
 export function __resetHostedWorkspaceStoreForTests(snapshot?: HostedWorkspaceSnapshot): void {

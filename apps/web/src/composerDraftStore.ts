@@ -257,6 +257,8 @@ useComposerDraftStore.getState = (): Goat2DraftStoreState => store.getState();
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;
   file: File;
+  uploadedAttachmentId?: string;
+  uploadEnvironmentId?: EnvironmentId;
 }
 
 export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previewUrl"> {

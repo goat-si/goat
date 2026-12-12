@@ -28,6 +28,7 @@ vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
 }));
+vi.mock("./penDirectAddrs", () => ({ forgetPenDirectAddrsForEnvironment: vi.fn() }));
 
 import {
   CATALOG_METADATA_KEY,
@@ -39,6 +40,8 @@ import {
   shardedCredentialKey,
 } from "./catalog-store";
 import * as ConnectionStorage from "./storage";
+import { forgetPenDirectAddrsForEnvironment } from "./penDirectAddrs";
+import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX } from "./penMachines";
 import { createMemoryKvBackend, resetHotShellStoreForTests } from "../persistence/hot-shell-store";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 
@@ -78,6 +81,45 @@ function makeRegistration(environmentId: EnvironmentId, token = `token-${environ
 }
 
 describe("mobile connection catalog storage (sharded Keychain + fast local metadata)", () => {
+  it.effect("restores a complete Pen machine after reinstall and respects a later removal", () =>
+    Effect.gen(function* () {
+      const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const phoneKeyRef = "goat.pen.key.fixture";
+      const environmentId = EnvironmentId.make("env-pen");
+      const memory = makeStorage({
+        [MACHINE_INDEX_KEY]: JSON.stringify([nodeId]),
+        [MACHINE_KEY_PREFIX + nodeId]: JSON.stringify({
+          nodeId, phoneKeyRef, environmentId, label: "Paired Mac", pairedAt: 1,
+          noisePub: "pub", relays: ["wss://relay.example"],
+        }),
+        "goat.pen.pairings": JSON.stringify([nodeId]),
+        [`goat.pen.pairing.${nodeId}`]: "{}",
+      });
+      const localStore = createMemoryKvBackend();
+      const recordExistsDuringAddressCleanup = vi.fn();
+      vi.mocked(forgetPenDirectAddrsForEnvironment).mockImplementationOnce(async (id) => {
+        recordExistsDuringAddressCleanup(id, memory.values.has(MACHINE_KEY_PREFIX + nodeId));
+      });
+      const layer = ConnectionStorage.makeLayer({ localStore }).pipe(
+        Layer.provide(Layer.succeed(MobileSecureStorage.MobileSecureStorage, memory.storage)),
+      );
+      yield* Effect.gen(function* () {
+        const targets = yield* Persistence.ConnectionTargetStore;
+        expect(yield* targets.list).toEqual([
+          expect.objectContaining({ _tag: "Goat2PenConnectionTarget", nodeId, environmentId, phoneKeyRef, label: "Paired Mac" }),
+        ]);
+        const registrations = yield* Persistence.ConnectionRegistrationStore;
+        yield* registrations.remove(environmentId);
+      }).pipe(Effect.provide(layer));
+      const reloaded = yield* make({ localStore: createMemoryKvBackend() }).pipe(
+        Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage),
+      );
+      expect((yield* reloaded.read).targets).toEqual([]);
+      expect(recordExistsDuringAddressCleanup).toHaveBeenCalledExactlyOnceWith(environmentId, true);
+      expect(memory.deleted).toEqual([`goat.pen.pairing.${nodeId}`, MACHINE_KEY_PREFIX + nodeId]);
+    }),
+  );
+
   beforeEach(() => {
     resetHotShellStoreForTests();
   });

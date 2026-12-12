@@ -58,26 +58,28 @@ export function validateNonce(nonce: string): boolean {
 }
 
 export function sanitizeProfileLabel(raw: string, instanceId: string): string {
-  let cleaned = "";
+  const parts: string[] = [];
+  let length = 0;
   for (const ch of raw.trim()) {
     const code = ch.codePointAt(0);
     if (code !== undefined && code >= 0x20 && code !== 0x7f) {
-      cleaned += ch;
-      if (cleaned.length >= 64) break;
+      parts.push(ch);
+      length += ch.length;
+      if (length >= 64) break;
     }
   }
-  if (cleaned.length === 0) {
+  if (length === 0) {
     return `Profile ${instanceId.slice(0, 6)}`;
   }
-  return cleaned;
+  return parts.join("");
 }
 
 export function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    parts.push(String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000))));
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 export function base64UrlDecode(encoded: string): Uint8Array {
@@ -114,11 +116,11 @@ export function generateNonce(): string {
 export function generateInstanceId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  let hex = "";
+  const parts: string[] = [];
   for (const byte of bytes) {
-    hex += byte.toString(16).padStart(2, "0");
+    parts.push(byte.toString(16).padStart(2, "0"));
   }
-  return hex;
+  return parts.join("");
 }
 
 export function buildHmacMessage(ctx: HmacContext, role: HmacRole): string {

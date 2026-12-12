@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "This folder overlaps the memory data folder.",
   "settings.memory.v3.errorSymlink": "Choose a folder that is not a symbolic link.",
   "settings.memory.v3.errorUnknown": "This source no longer exists.",
+  "settings.memory.v3.errorUnreadable": "GOAT can't read this folder. Its indexed files are kept; check the folder's permissions, then refresh.",
   "settings.memory.v3.external": "External Sources",
   "settings.memory.v3.fileCount": "{count} files",
   "settings.memory.v3.journal": "Daily notes",

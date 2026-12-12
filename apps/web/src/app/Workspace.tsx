@@ -6,6 +6,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openPaletteProject } from "../surfaces.shell.ts";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
@@ -59,10 +60,8 @@ import { DevImportOfferBanner } from "../onboarding/DevImportOfferBanner.tsx";
 import { FirstRunIdentityGate } from "../onboarding/FirstRunIdentityGate.tsx";
 import { CloudAuthGate, shouldShowCloudAuthGate } from "../auth/CloudAuthGate.tsx";
 import { useCloudAccountStore, type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
-import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin, resolveRuntimeSurfaceProfile, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
-import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
-import { HostedTempSessionBanner } from "../hosted/HostedTempSessionBanner.tsx";
 
 const FAKE_TEMP_SESSION_NOW_MS = Date.now();
 const FAKE_TEMP_SESSION_EXPIRES_AT_MS = FAKE_TEMP_SESSION_NOW_MS + 2 * 60 * 60 * 1000;
@@ -70,7 +69,7 @@ import { CodeJoinGate } from "../onboarding/CodeJoinGate.tsx";
 import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
-import { hostedAuthGateSnapshot, hostedFullScreenOverlayFor } from "./hostedGate.tsx";
+import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
 import { BotChatRoute, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
@@ -315,22 +314,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   ) : demo ? (
     <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
   ) : null;
-  const hostedSnap = useHostedWorkspaceStore();
-  const canSignOutHosted = isHostedBrowserOrigin() && hostedSnap.fakeScene === null;
+  // The workspace reads only the hosted gate fields; host lists, paths and lite threads re-render the hosted parts that show them.
+  const hostedSnap = useHostedWorkspaceStore(useShallow((snapshot) => ({ active: snapshot.active, gate: snapshot.gate, mobileView: snapshot.mobileView })));
   const renderTopBar = (title: ReactNode, actions: ReactNode = stamp, showBell = false) => {
-    const mergedActions = hostedSnap.active ? (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-        <HostedUpdatePill />
-        <HostedHostSwitcher hosts={hostedSnap.hosts} activeNodeId={hostedSnap.activeNodeId} />
-        <HostedConnectionPill
-          path={hostedSnap.path}
-          relayHost={hostedSnap.relayHost}
-          activeNodeId={hostedSnap.activeNodeId}
-          {...(canSignOutHosted ? { onSignOut: () => signOutHostedAuth() } : {})}
-        />
-        {actions}
-      </div>
-    ) : actions;
+    const mergedActions = hostedSnap.active ? <HostedTopBarActions actions={actions} /> : actions;
     return (
       <TopBar
         lights={lights}
@@ -833,17 +820,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const isHostedQrFake = scene === "hosted-qr";
   const isHostedTempFake = scene === "hosted-temp-session";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;
-  const hostedAuthSnap = useHostedAuthStore();
+  const hostedAuthSnap = useHostedAuthStore(useShallow((snapshot) => ({ status: snapshot.status, error: snapshot.error })));
   const hostedAuthGateSnap: CloudAccountStoreSnapshot | null = hostedAuthGateSnapshot(
     isHostedLive || isHostedQrFake,
-    isHostedQrFake ? { status: "unauthenticated", session: null, activeNodeId: null, error: null } : hostedAuthSnap,
+    isHostedQrFake ? { status: "unauthenticated", error: null } : hostedAuthSnap,
   );
   const hostedTempSessionExpiresAt =
-    hostedAuthSnap.session?.mode === "temporary_web_session" && typeof hostedAuthSnap.session.sessionExpiresAtMs === "number"
-      ? hostedAuthSnap.session.sessionExpiresAtMs
-      : isHostedTempFake
-        ? FAKE_TEMP_SESSION_EXPIRES_AT_MS
-        : null;
+    useHostedAuthStore((snapshot) =>
+      snapshot.session?.mode === "temporary_web_session" && typeof snapshot.session.sessionExpiresAtMs === "number"
+        ? snapshot.session.sessionExpiresAtMs
+        : null) ?? (isHostedTempFake ? FAKE_TEMP_SESSION_EXPIRES_AT_MS : null);
   const hostedAuthBlocking = hostedAuthGateSnap !== null;
   const hostedTierGated = isHostedLive && hostedAuthSnap.status === "tier_gated";
   const authGateEligible = !isHostedLive && ((!client.getSnapshot().demo && !scene) || isForcedAuthGate);
@@ -866,8 +852,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     hostedSnap.gate === "ready" &&
     (scene === "hosted-mobile-lite" ||
       (scene !== "hosted-workspace" && runtimeProfile === "web-mobile-lite" && hostedSnap.mobileView === "lite"));
-  const hostedFullScreenOverlay: ReactNode = hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, hostedSnap, isHostedLive, setAuthGateDismissed, showHostedMobileHandoff, showHostedMobileLite });
-  const workspaceBlocked = authGateBlocking || hostedFullScreenOverlay !== null;
+  const hostedOverlayKind = hostedFullScreenOverlayKind({ hostedTierGated, active: hostedSnap.active, gate: hostedSnap.gate, showHostedMobileHandoff, showHostedMobileLite });
+  const workspaceBlocked = authGateBlocking || hostedOverlayKind !== null;
   const helpDialogs = useHelpDialogsState();
   const shortcutsHelpOpen = useShortcutsHelpOpen();
   const activeReportThreadId =
@@ -908,19 +894,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           </V1Boundary>
         ) : null}
         {hostedTempSessionExpiresAt !== null ? (
-          <HostedTempSessionBanner
-            expiresAtMs={hostedTempSessionExpiresAt}
-            nowMs={hostedAuthSnap.nowMs ?? FAKE_TEMP_SESSION_NOW_MS}
-            onEndSession={() => signOutHostedAuth()}
-          />
+          <HostedTempSessionCountdown expiresAtMs={hostedTempSessionExpiresAt} fallbackNowMs={FAKE_TEMP_SESSION_NOW_MS} />
         ) : null}
-        {hostedSnap.active && hostedSnap.gate === "ready" ? (
-          <PrimaryHubOfflineBanner
-            hosts={hostedSnap.hosts}
-            activeNodeId={hostedSnap.activeNodeId}
-            retrying={hostedSnap.retrying}
-          />
-        ) : null}
+        {hostedSnap.active && hostedSnap.gate === "ready" ? <HostedPrimaryHubOfflineBanner /> : null}
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"
             ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></RootErrorBoundary>
@@ -961,9 +937,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>
       {!scene && !isHostedLive ? <CodeJoinDock /> : null}
       {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
-      {!authGateBlocking && hostedFullScreenOverlay ? (
+      {!authGateBlocking && hostedOverlayKind !== null ? (
         <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
-          {hostedFullScreenOverlay}
+          <HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} />
         </div>
       ) : null}
       {hostedAuthGateSnap ? (

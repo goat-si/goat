@@ -60,19 +60,19 @@ function collapseStringConcat(input: EvalTok[]): { readonly tokens: EvalTok[]; r
   while (idx < input.length) {
     const cur = input[idx] as EvalTok;
     if (cur.kind === "str") {
-      let combined = cur.value;
+      const combined = [cur.value];
       idx += 1;
       while (idx + 1 < input.length && input[idx]?.kind === "plus") {
         const rhs = input[idx + 1];
         if (rhs?.kind === "str") {
-          combined += rhs.value;
+          combined.push(rhs.value);
           idx += 2;
           changed = true;
         } else {
           break;
         }
       }
-      out.push({ kind: "str", value: combined });
+      out.push({ kind: "str", value: combined.join("") });
     } else {
       out.push(cur);
       idx += 1;
@@ -99,19 +99,19 @@ function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; 
       }
       if (!hasNested && j < input.length && input[j]?.kind === "tmplEnd") {
         let constant = true;
-        let combined = "";
+        const combined: string[] = [];
         let k = i + 1;
         while (k < j) {
           const tok = input[k] as EvalTok;
           if (tok.kind === "str") {
-            combined += tok.value;
+            combined.push(tok.value);
             k += 1;
           } else if (tok.kind === "tmplExprStart") {
             k += 1;
             if (k < j && input[k]?.kind === "tmplExprEnd") {
               k += 1;
             } else if (k + 1 < j && input[k]?.kind === "str" && input[k + 1]?.kind === "tmplExprEnd") {
-              combined += (input[k] as { readonly kind: "str"; readonly value: string }).value;
+              combined.push((input[k] as { readonly kind: "str"; readonly value: string }).value);
               k += 2;
             } else {
               constant = false;
@@ -123,7 +123,7 @@ function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; 
           }
         }
         if (constant) {
-          out.push({ kind: "str", value: combined });
+          out.push({ kind: "str", value: combined.join("") });
           changed = true;
           i = j + 1;
           continue;
@@ -236,17 +236,17 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
   // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
   let lineStart = true;
 
+  // A template chunk is the source text up to its substitution start or closing backtick (escape pairs kept as written).
   const scanTemplateChunk = (): void => {
-    let buf = "";
+    const start = i;
     while (i < len) {
       const ch = expression[i] as string;
       if (ch === "\\" && i + 1 < len) {
-        buf += ch + (expression[i + 1] as string);
         i += 2;
         continue;
       }
       if (ch === "$" && expression[i + 1] === "{") {
-        raw.push({ kind: "str", value: decodeJsEscapes(buf) });
+        raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i)) });
         raw.push({ kind: "tmplExprStart" });
         templateBraceStack.push(braceDepth);
         braceDepth += 1;
@@ -255,13 +255,12 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
       }
       i += 1;
       if (ch === "`") {
-        raw.push({ kind: "str", value: decodeJsEscapes(buf) });
+        raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i - 1)) });
         raw.push({ kind: "tmplEnd" });
         return;
       }
-      buf += ch;
     }
-    raw.push({ kind: "str", value: decodeJsEscapes(buf) });
+    raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, i)) });
     raw.push({ kind: "tmplEnd" });
   };
 
@@ -366,19 +365,22 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     if (ch === "'" || ch === '"') {
       const quote = ch;
       i += 1;
-      let buf = "";
+      // The literal's source text up to its closing quote (escape pairs kept as written), or to the end when unclosed.
+      const start = i;
+      let end = -1;
       while (i < len) {
         const c = expression[i] as string;
         if (c === "\\" && i + 1 < len) {
-          buf += c + (expression[i + 1] as string);
           i += 2;
           continue;
         }
         i += 1;
-        if (c === quote) break;
-        buf += c;
+        if (c === quote) {
+          end = i - 1;
+          break;
+        }
       }
-      raw.push({ kind: "str", value: decodeJsEscapes(buf) });
+      raw.push({ kind: "str", value: decodeJsEscapes(expression.slice(start, end === -1 ? i : end)) });
       continue;
     }
     if (ch === "`") {
@@ -412,33 +414,26 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
       continue;
     }
     if (isIdentStart(ch) || ch === "\\") {
-      let buf = "";
+      // The identifier's source text, \u and \x escapes (with their braces) kept as written: one slice.
+      const start = i;
       while (i < len) {
         const c = expression[i] as string;
         if (c === "\\" && i + 1 < len && (expression[i + 1] === "u" || expression[i + 1] === "x")) {
-          buf += c + (expression[i + 1] as string);
           i += 2;
           if (i < len && expression[i] === "{") {
-            while (i < len && expression[i] !== "}") {
-              buf += expression[i] as string;
-              i += 1;
-            }
-            if (i < len) {
-              buf += "}";
-              i += 1;
-            }
+            while (i < len && expression[i] !== "}") i += 1;
+            if (i < len) i += 1;
           }
           continue;
         }
         if (isIdentPart(c)) {
-          buf += c;
           i += 1;
         } else {
           break;
         }
       }
-      if (buf.length > 0) {
-        raw.push({ kind: "ident", value: decodeJsEscapes(buf) });
+      if (i > start) {
+        raw.push({ kind: "ident", value: decodeJsEscapes(expression.slice(start, i)) });
       } else {
         i += 1;
         raw.push({ kind: "other" });

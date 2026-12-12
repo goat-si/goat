@@ -38,7 +38,7 @@ fn tree_contains(dir: &std::path::Path, needle: &str) -> bool {
 }
 
 fn settings_of(host: &goat2_host::core::Host) -> HostSettings {
-    WsHost::watch_settings(host).unwrap().borrow().clone()
+    WsHost::watch_settings(host).borrow().clone()
 }
 
 fn write_skill(data_dir: &std::path::Path, folder: &str) {

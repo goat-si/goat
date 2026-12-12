@@ -8,18 +8,9 @@ pub(super) fn relay_key(url: &str) -> String {
 }
 
 impl PenLinks {
-    /// The relays in lost no longer have an uplink (the node's snapshot shows them connecting, replaced or gone): every
-    /// member whose card link currently runs through one of them is detached and attached again at once (cards and
-    /// cursor kept), and its pooled multiplexed stream closed, so it redials over a live relay or a direct path
-    /// instead of sitting on a dead one until the silence timeout. Links on other relays or direct are untouched.
-    /// Returns the retired members' Pen node ids.
-    pub fn retire_links_on_lost_relays(self: &Arc<Self>, lost: &[String]) -> Vec<String> {
-        let lost: HashSet<String> = lost.iter().map(|u| relay_key(u)).collect();
-        if lost.is_empty() {
-            return Vec::new();
-        }
-        let on_lost: Vec<String> = self
-            .relay_counters
+    /// The members whose card link's recorded path is one of the `lost` relays.
+    fn links_on_relays(&self, lost: &HashSet<String>) -> Vec<String> {
+        self.relay_counters
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
@@ -30,9 +21,31 @@ impl PenLinks {
                         .is_some_and(|u| lost.contains(&relay_key(u)))
             })
             .map(|(node, _)| node.clone())
-            .collect();
-        if on_lost.is_empty() {
+            .collect()
+    }
+
+    /// The relays in lost no longer have an uplink (the node's snapshot shows them connecting, replaced or gone): every
+    /// member whose card link currently runs through one of them is detached and attached again at once (cards and
+    /// cursor kept), and its pooled multiplexed stream closed, so it redials over a live relay or a direct path
+    /// instead of sitting on a dead one until the silence timeout. Links on other relays or direct are untouched.
+    /// Returns the retired members' Pen node ids.
+    pub fn retire_links_on_lost_relays(self: &Arc<Self>, lost: &[String]) -> Vec<String> {
+        let lost: HashSet<String> = lost.iter().map(|u| relay_key(u)).collect();
+        if lost.is_empty() {
             return Vec::new();
+        }
+        // A first read without the lock only skips the lock when nothing runs on a lost relay.
+        if self.links_on_relays(&lost).is_empty() {
+            return Vec::new();
+        }
+        #[cfg(test)]
+        if let Some(hook) = self
+            .retire_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            hook();
         }
         let mut retired: Vec<String> = Vec::new();
         {
@@ -43,6 +56,9 @@ impl PenLinks {
             if self.stopped.load(Ordering::SeqCst) {
                 return Vec::new();
             }
+            // Read again under the lock (P15-9, A-Gate R1): a direct candidate that committed since the first read
+            // recorded its path under this lock, and its promoted link is not on the lost relay any more.
+            let on_lost = self.links_on_relays(&lost);
             let mut to_detach: Vec<String> = Vec::new();
             {
                 let mut held = self.members.lock().unwrap_or_else(|p| p.into_inner());

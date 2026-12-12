@@ -9,8 +9,9 @@ import { Outbox } from "../outbox.ts";
 import type { CardWatcherEntry } from "../snapshotCache.ts";
 import type { HostClientOptions, HostClientPlatform, HostClientTransport, HostTimer } from "./platform.ts";
 import type { TimerPort } from "../ports.ts";
+import { VcsReadGates } from "../vcsReadGate.ts";
 import type { CommandBody, CommandResult, FrameOf } from "../wire.ts";
-import type { ClientFrame, HostFrame, HostSettings, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, HostSettings, HostSettingsReadIssue, ServerProviderEntry, StorageCleanupRun, ThreadCard, ThreadId, UsageLedgerSnapshot } from "@goat2/contracts-rs";
 import type { AgentCursorSnapshot, ClientAppearanceSettings, KeybindingEntry, SignInChangeKind, GitActionProgressEvent, MachineInterest, MachineRef } from "@goat2/contracts-rs";
 import { MachineInterestCoordinator } from "../machineInterest.ts";
 import { RemoteThreadRecovery } from "../remoteThreadRecovery.ts";
@@ -52,7 +53,10 @@ export abstract class HostClientState {
   protected pending = new Map<string, (r: CommandResult) => void>();
   /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame, an error naming it, or timeout. */
   protected vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void; timer: HostTimer }>();
+  /** Keeps diff reads within each serving machine's busy limit (#5672, vcsReadGate.ts). */
+  protected readonly vcsReads = new VcsReadGates();
   protected agentPages = new Map<string, { resolve: ((page: FrameOf<HostFrame, "page">) => void) | null; reject: ((error: Error) => void) | null; timer?: HostTimer }>();
+  protected threadFinds = new Map<string, { resolve: (frame: FrameOf<HostFrame, "thread_find_matches">) => void; reject: (error: Error & { code?: string }) => void; timer: HostTimer }>();
   protected subCounter = 0;
   /** Thread subscriptions sent with a cursor whose thread_caught_up has not come yet (G28: their kept lines are checked
    * against the host's replay rule there). */
@@ -200,6 +204,8 @@ export abstract class HostClientState {
   protected lastClientPresence: Omit<FrameOf<ClientFrame, "set_client_presence">, "type" | "seq"> | null = null;
   /** Whether the connected host injects external MCP servers into engine sessions (W4-3 Slice 2). */
   protected lastExternalMcpInjectionEnabled = false;
+  /** What of the connected host's settings file was not read (#5720), or null when it read whole. */
+  protected lastSettingsReadIssue: HostSettingsReadIssue | null = null;
   readonly outbox: Outbox;
   protected outboxSending = false;
   protected outboxLastSendEnd = 0;

@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "このフォルダーはメモリーデータフォルダーと重なっています。",
   "settings.memory.v3.errorSymlink": "シンボリック リンクではないフォルダーを選択してください。",
   "settings.memory.v3.errorUnknown": "このソースはもう存在しません。",
+  "settings.memory.v3.errorUnreadable": "GOAT がこのフォルダーを読み取れません。インデックス済みのファイルは保持されます。フォルダーの権限を確認してから更新してください。",
   "settings.memory.v3.external": "外部ソース",
   "settings.memory.v3.fileCount": "{count} ファイル",
   "settings.memory.v3.journal": "日次メモ",

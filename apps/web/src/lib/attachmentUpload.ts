@@ -9,10 +9,12 @@ export type PersistedAttachmentVerification = { status: "verified" } | { status:
 
 export async function verifyPersistedAttachmentUpload<A, E>(input: {
   registry: AtomRegistry.AtomRegistry;
-  createAssetUrl: (query: { environmentId: EnvironmentId; input: { resource: { _tag: "attachment"; attachmentId: string } } }) => Atom.Atom<AsyncResult.AsyncResult<A, E>>;
+  createAssetUrl: (query: { environmentId: EnvironmentId; input: { resource: { _tag: "attachment"; attachmentId: string }; threadId?: string | null } }) => Atom.Atom<AsyncResult.AsyncResult<A, E>>;
   environmentId: EnvironmentId; attachmentId: string;
+  /** Thread-owned uploads are verified against that thread; unbound draft uploads omit it. */
+  threadId?: string;
 }): Promise<PersistedAttachmentVerification> {
-  const result = await executeAtomQuery(input.registry, input.createAssetUrl({ environmentId: input.environmentId, input: { resource: { _tag: "attachment", attachmentId: input.attachmentId } } }), { reportFailure: false, reportDefect: false, refresh: true });
+  const result = await executeAtomQuery(input.registry, input.createAssetUrl({ environmentId: input.environmentId, input: { resource: { _tag: "attachment", attachmentId: input.attachmentId }, ...(input.threadId !== undefined ? { threadId: input.threadId } : {}) } }), { reportFailure: false, reportDefect: false, refresh: true });
   if (result._tag === "Success") return { status: "verified" };
   const error = squashAtomCommandFailure(result);
   return typeof error === "object" && error !== null && "_tag" in error && error._tag === "AssetAttachmentNotFoundError" ? { status: "missing" } : { status: "failed", error };

@@ -20,19 +20,22 @@ const PAGE_SLUG_MAX_BYTES = 120;
  */
 export function buildMemoryPageSlug(rawName: string): string | null {
   const nfc = rawName.trim().replace(/\.md$/i, "").normalize("NFC");
-  let out = "";
+  const parts: string[] = [];
+  let byteLength = 0;
   let pendingDash = false;
   for (const ch of nfc) {
     if (/^[\p{Alphabetic}\p{N}_.-]$/u.test(ch)) {
-      const piece = pendingDash && out.length > 0 ? `-${ch}` : ch;
-      if (UTF8_ENCODER.encode(out + piece).byteLength > PAGE_SLUG_MAX_BYTES) break;
-      out += piece;
+      const piece = pendingDash && parts.length > 0 ? `-${ch}` : ch;
+      const pieceBytes = UTF8_ENCODER.encode(piece).byteLength;
+      if (byteLength + pieceBytes > PAGE_SLUG_MAX_BYTES) break;
+      parts.push(piece);
+      byteLength += pieceBytes;
       pendingDash = false;
     } else {
       pendingDash = true;
     }
   }
-  const slug = out.replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "");
+  const slug = parts.join("").replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "");
   if (slug.length === 0) return null;
   const stem = (slug.split(".")[0] ?? "").toUpperCase();
   return WINDOWS_RESERVED_STEMS.has(stem) ? `page-${slug}` : slug;

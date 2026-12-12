@@ -1,8 +1,10 @@
 # goat-pen-rs: the phone's Rust bridges
 
-This folder holds the native side of the phone's Rust code. None of it is linked into the app yet: there is
-deliberately no `expo-module.config.json` here, so Expo autolinking, Metro, Vitest, tsc and the iOS/Android builds
-ignore the folder until the slice that wires it in (P12-9) adds that file together with the Rust library build.
+This folder holds the native side of the phone's Rust code. Expo autolinks it (`GoatPenRsModule` and
+`GoatConversationCacheModule`) into every build whose Rust artifacts match the sources, and leaves it out of every other
+build (see "Linking" below). Linked or not, the default launch runs no Rust code: both Part 12 flags start on their safe
+values (`mobile.clientCore = "rn"`, `mobile.conversationCache = "off"`), and the modules build their engine or cache
+only on the first `attachSocket` or `start`.
 
 ## Client core FFI (Part 12 P12-8)
 
@@ -55,11 +57,8 @@ command and file-change output) as the change drainer, because that text no long
 (`state.streaming`, `state.toolOutput`) for items Rust owns, persisted cursor baselines included. JavaScript keeps the
 thread's structure and gets each item's committed text with its `item.completed` line.
 
-Linking (not done here: this module still has no `expo-module.config.json`): a podspec that builds and vendors the
-`release-mobile` staticlib with `s.dependency 'GoatPenNative'` (`GoatClientCoreSockets` implements goat-pen's
-`NativeFrameSink`), the Gradle project dependency on goat-pen under its autolinked name and the per-ABI `.so`, the
-generated bindings in both builds, an iOS and an Android app build, and the freeze-guard entries already listed for these
-functions.
+The pod depends on `GoatPenNative` and the Gradle project on `:goat-mobile-pen-native` (goat-pen's autolinked name), because
+`GoatClientCoreSockets` implements goat-pen's `NativeFrameSink`.
 
 Bindings are generated, never committed:
 
@@ -97,9 +96,65 @@ commits.
 - `GoatConversationCacheModule` (`start`, `loadBaseline`, `saveBaseline`, `removeScopes`, `listScopes`, `clear`,
   `status`): every call on the module's own serial queue. JS (`src/connection/conversation-cache.ts`) starts it only
   with the flag on; with the flag off `clear` deletes an earlier launch's files without opening SQLite.
-- Linking adds a dependency on goat-native-controls (`NativeSuspension`) to this module's podspec, next to GoatPenNative.
-  The library now carries SQLite (rusqlite `bundled`): the linking slice must check the app's final link for duplicate or
-  mixed `sqlite3_*` symbols against expo-sqlite's SQLite.
+- The podspec depends on goat-native-controls (`NativeSuspension`) next to GoatPenNative. The library carries its own SQLite
+  (rusqlite `bundled`); on iOS it is local to the prelinked object, so it neither clashes with nor binds to expo-sqlite's
+  (see "Linking").
+
+## Linking (iOS and Android builds)
+
+`scripts/build-goat-pen-rs.sh` builds the native artifacts from `crates/goat2-client-ffi` (`release-mobile`) and the
+bindings (`generate-bindings.sh`) in one run, checks them, and stamps them with the sources' fingerprint
+(`scripts/link-state.cjs`: the FFI crate and every workspace crate it depends on, the root manifests, the toolchain file and
+these scripts) and the hash of every file a build links. The bindings a build compiles are copied next to the library they
+were generated with (`ios/Vendor/GoatClientCore.swift`, `android/bindings/`), so running `generate-bindings.sh` or
+`check-host` later never pairs new bindings with an older library (UniFFI's checksum check would stop the app at the first
+Rust call). Output is git-ignored: `ios/Vendor/`, `android/src/main/jniLibs/`, `android/bindings/`, `generated/`.
+
+```sh
+apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh ios        # macOS + Xcode, Rust aarch64-apple-ios(-sim)
+apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android    # NDK 27.1.12297006 (the app's), four Android targets
+apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh check-host # any Apple silicon Mac: the iOS link steps on the host target
+```
+
+The Rust targets are owner installs (AGENTS.md section 9): `rustup target add --toolchain 1.95 aarch64-apple-ios
+aarch64-apple-ios-sim` on an iOS build Mac, `rustup target add --toolchain 1.95 aarch64-linux-android
+armv7-linux-androideabi i686-linux-android x86_64-linux-android` on the Android build machine.
+
+- iOS: `GoatClientCoreFFI.xcframework`, one static framework per slice (device arm64, simulator arm64), imported by the
+  generated Swift as `GoatClientCoreFFI`. Each slice is one object prelinked with `ld -r` from the staticlib, rooted on the
+  functions `GoatClientCoreFFI.h` declares, with an exported-symbols list of exactly those functions: Rust's std, its
+  compiler-builtins and the bundled SQLite become local symbols. That is required, not cosmetic: expo-sqlite (58) compiles
+  its own SQLite with its functions renamed `exsqlite3_*` but leaves `sqlite3_version`, `sqlite3_temp_directory` and
+  `sqlite3_data_directory` global, so the raw staticlib fails the app link with three duplicate symbols. After the prelink
+  the two SQLite copies cannot see each other, and they never open the same file. The build fails unless each slice
+  exports exactly those functions, leaves no UniFFI or SQLite symbol undefined, carries no LLVM bitcode and keeps
+  `MH_SUBSECTIONS_VIA_SYMBOLS` (Xcode can still dead-strip it). `check-host` runs the same prelink on the Mac's own target,
+  proves a Rust panic still unwinds into UniFFI's catch, and links the Swift 6 smoke test against the framework next to
+  expo-sqlite's SQLite with `-all_load` (and the raw staticlib as the failing control).
+- Android: `libgoat2_client_ffi.so` for `armeabi-v7a`, `arm64-v8a`, `x86` and `x86_64` (`GOAT_PEN_RS_ANDROID_ABIS` narrows it),
+  linked by the NDK's clang with `-z max-page-size=16384`; the build fails unless every 64-bit library has 16 KB
+  `PT_LOAD` alignment (`scripts/elf-page-align.cjs`, no NDK needed), exports the UniFFI functions and no `sqlite3_*`. JNA
+  5.17.0 brings a 16 KB-aligned `libjnidispatch.so`. Gradle's `verifyGoatPenRsNativeLibs` fails a build that packages an ABI
+  without its library.
+
+Whether a build links it (`plugins/withGoatPenRs.cjs`, at prebuild, and the release scripts):
+
+| Setting | Artifacts match the sources | Missing or stale |
+|---|---|---|
+| default (`GOAT_MOBILE_LINK_PEN_RS` unset or `auto`) | linked | left out of autolinking, with a warning naming the build command |
+| `GOAT_MOBILE_REQUIRE_PEN_RS=1` (or `GOAT_MOBILE_LINK_PEN_RS=1`) | linked | prebuild fails |
+| `GOAT_MOBILE_LINK_PEN_RS=0` | left out | left out |
+
+`GoatPenRs.podspec` never depends on the artifacts when CocoaPods evaluates it: autolinking evaluates every module's podspec
+before it applies an exclude (expo-widgets' `use_expo_modules_widgets!` for the widget extension does), so a build that leaves
+goat-pen-rs out still reads it. A build that does compile the pod without its artifacts fails in its script phase
+(`scripts/check-ios-artifacts.sh`, before compile).
+
+Left out, the app is the app as it was before this module was linked: `GoatPenRs` and `GoatConversationCache` are absent,
+JS keeps its own paths, and Settings > Storage shows no conversation cache switch. `scripts/mobile-testflight.ts` (TestFlight
+and `--simulator`) and `scripts/android-build.sh` (Android Beta) build the artifacts when the machine has the Rust targets,
+leave the module out in auto mode when it does not, and fail when a build that started fails or when strict mode cannot
+build. `android-build.sh` also checks every `.so` in the APKs for 16 KB pages and fails on `libgoat2_client_ffi.so`.
 
 ## Transport bridge (Part 9 P9-1)
 

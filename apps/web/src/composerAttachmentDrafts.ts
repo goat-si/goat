@@ -2,10 +2,20 @@
 // component the way the draft text does (composerDraftStore.ts). Leaving the screen unmounts the composer; the images, their
 // previews and their uploads stay until the person removes or sends them. GOAT 1 kept draft images in its module-level
 // draft store per thread (apps/web/src/composerDraftStore.ts ComposerThreadDraftState.images @ 916b5ccc1b2).
+// #5686: the same staged files are written to IndexedDB (structured-cloned File/Blob data, not expiring object URLs),
+// so a desktop quit and relaunch finds them with the persisted text draft. Persistence is best-effort and local to the
+// browser profile; removal and send write an empty draft, which deletes the record.
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
-import { releaseAttachmentUpload } from "./lib/attachmentUploadQueue";
+import { releaseDraftAttachment } from "./lib/attachmentUploadQueue";
+import {
+  clearDraftPersistence,
+  flushDraftPersistence,
+  hydrateDraft as hydratePersistedDraft,
+  resetDraftPersistenceForTests,
+  writeDraftPersistence,
+} from "./composerDraftIdb.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
@@ -37,6 +47,7 @@ const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, Readon
  */
 const sendingByClient = new Map<HostClient, Set<string>>();
 const listeners = new Set<() => void>();
+const knownClients = new Set<HostClient>();
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -48,8 +59,59 @@ export function composerAttachmentDraftKey(draftKey: string | null, threadId: st
   return JSON.stringify([draftKey, threadId, machineNodeId]);
 }
 
+const persistenceHost = {
+  drafts: draftsByClient,
+  clients: knownClients,
+  write: writeComposerAttachmentDraft,
+  adopt: adoptPersistedDraft,
+  remove: removePersistedDraft,
+};
+
+function persistDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+  writeDraftPersistence(persistenceHost, client, key, entries);
+}
+
+function ensureHeld(client: HostClient): { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void } {
+  let held = draftsByClient.get(client);
+  if (!held) {
+    held = { drafts: new Map(), uninstallHost: installTimelineHost(client) };
+    draftsByClient.set(client, held);
+  }
+  return held;
+}
+
+function removeHeldDraft(client: HostClient, key: string): boolean {
+  const held = draftsByClient.get(client);
+  if (!held || !held.drafts.delete(key)) return false;
+  if (held.drafts.size === 0) {
+    draftsByClient.delete(client);
+    held.uninstallHost();
+  }
+  return true;
+}
+
+function adoptPersistedDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+  ensureHeld(client).drafts.set(key, entries);
+  notify();
+}
+
+function removePersistedDraft(client: HostClient, key: string): boolean {
+  const removed = removeHeldDraft(client, key);
+  if (removed) notify();
+  return removed;
+}
+
+function hydrate(client: HostClient, key: string): void {
+  // An attachment added before the restart read returns could not have been a deliberate removal of the restored
+  // files: the persistence side merges it with them. An empty write is a clear/send and still wins outright.
+  void hydratePersistedDraft(persistenceHost, client, key);
+}
+
 export function readComposerAttachmentDraft(client: HostClient, key: string): ReadonlyArray<ComposerAttachmentDraftEntry> {
-  return draftsByClient.get(client)?.drafts.get(key) ?? EMPTY;
+  knownClients.add(client);
+  const entries = draftsByClient.get(client)?.drafts.get(key);
+  if (entries === undefined) hydrate(client, key);
+  return entries ?? EMPTY;
 }
 
 export function writeComposerAttachmentDraft(
@@ -57,22 +119,15 @@ export function writeComposerAttachmentDraft(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
-  let held = draftsByClient.get(client);
-  if (!held) {
-    if (entries.length === 0) return;
-    held = { drafts: new Map(), uninstallHost: installTimelineHost(client) };
-    draftsByClient.set(client, held);
-  }
-  const { drafts } = held;
+  knownClients.add(client);
+  let removed = false;
   if (entries.length === 0) {
-    if (!drafts.delete(key)) return;
-    if (drafts.size === 0) {
-      draftsByClient.delete(client);
-      held.uninstallHost();
-    }
+    removed = removeHeldDraft(client, key);
   } else {
-    drafts.set(key, entries);
+    ensureHeld(client).drafts.set(key, entries);
   }
+  persistDraft(client, key, entries);
+  if (entries.length === 0 && !removed) return;
   notify();
 }
 
@@ -104,19 +159,31 @@ export function subscribeComposerAttachmentDrafts(listener: () => void): () => v
   };
 }
 
-/** Tests: a test's staged uploads would otherwise keep running into the next test's host client. */
-export function __releaseComposerAttachmentDraftsForTests(): void {
-  for (const { drafts, uninstallHost } of draftsByClient.values()) {
-    uninstallHost();
-    for (const entries of drafts.values()) {
-      for (const entry of entries) {
-        releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
-        if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
-        else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+/**
+ * Tests: a test's staged uploads would otherwise keep running into the next test's host client. The one export also
+ * waits for persistence and can simulate process teardown (`releaseUploads: false`) without dropping the host's copy.
+ */
+export async function __releaseComposerAttachmentDraftsForTests(options?: {
+  readonly releaseUploads?: boolean;
+  readonly clearPersistence?: boolean;
+}): Promise<void> {
+  await flushDraftPersistence();
+  if (options?.releaseUploads !== false) {
+    for (const { drafts, uninstallHost } of draftsByClient.values()) {
+      uninstallHost();
+      for (const entries of drafts.values()) {
+        for (const entry of entries) {
+          releaseDraftAttachment(entry.attachment, GOAT2_ENVIRONMENT_ID);
+          if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+          else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+        }
       }
     }
   }
   draftsByClient.clear();
   sendingByClient.clear();
+  knownClients.clear();
+  resetDraftPersistenceForTests();
+  if (options?.clearPersistence !== false) await clearDraftPersistence();
   notify();
 }

@@ -104,8 +104,8 @@ interface Draft {
   required?: boolean;
   commit?: string;
   base?: string;
-  text?: string;
-  details: string[];
+  text?: string[];
+  details: string[][];
   earlier: boolean;
 }
 
@@ -139,13 +139,13 @@ function classify(line: string, earlier: boolean): Draft {
   m = /^The branch requires a rebase onto (.+)\.$/.exec(line);
   if (m) return { ...base, kind: "rebase", base: m[1] ?? "" };
   if (line.indexOf("It was removed from the merge queue without merging") === 0) {
-    return { ...base, kind: "queue_removed", text: line };
+    return { ...base, kind: "queue_removed", text: [line] };
   }
   m = /^(\d+) workflow runs? (?:is|are) awaiting approval\.$/.exec(line);
   if (m) return { ...base, kind: "approval", count: Number(m[1]) };
   m = /^No checks have reported(?: on ([0-9A-Za-z]+))? after (\d+) minutes?\./.exec(line);
   if (m) return { ...base, kind: "no_checks", count: Number(m[2]), ...(m[1] ? { commit: m[1] } : {}) };
-  return { ...base, kind: "other", text: line };
+  return { ...base, kind: "other", text: [line] };
 }
 
 /** Whether a "- ..." line inside a comment body is the host's next event rather than a list in the comment. */
@@ -160,8 +160,8 @@ function detail(raw: string): PrWatchDetail {
 }
 
 function finish(draft: Draft): PrWatchEvent {
-  let details = draft.details.map(detail);
-  let text = draft.text;
+  let details = draft.details.map((parts) => detail(parts.join("")));
+  let text = draft.text?.join("");
   if (draft.kind === "queue_removed" && text !== undefined) {
     const reason = QUEUE_REMOVED.exec(text.trim())?.[1]?.trim();
     details = reason ? [{ text: reason }] : [];
@@ -230,25 +230,25 @@ export function parsePrWatchWake(text: string): PrWatchWake | null {
     } else if (inComment && line.indexOf("  - ") === 0) {
       // Another comment only while the announced count is not reached; otherwise a list inside the body.
       if (COMMENT_START.test(line) && last.details.length < (last.count ?? Number.POSITIVE_INFINITY)) {
-        last.details.push(line.slice(4));
+        last.details.push([line.slice(4)]);
       } else {
-        last.details[lastDetail] += `\n${line}`;
+        last.details[lastDetail]?.push("\n", line);
       }
     } else if (inComment && line.indexOf("- ") === 0 && !isHostEvent(line.slice(2).trim())) {
-      last.details[lastDetail] += `\n${line}`;
+      last.details[lastDetail]?.push("\n", line);
     } else if (line.indexOf("  - ") === 0) {
       if (last === undefined) return null;
-      last.details.push(line.slice(4));
+      last.details.push([line.slice(4)]);
     } else if (line.indexOf("- ") === 0) {
       const event = line.slice(2).trim();
       if (event === EARLIER) item.earlier = true;
       else item.events.push(classify(event, item.earlier));
     } else if (last !== undefined && lastDetail >= 0) {
       // A comment body can run over several lines; its link follows its last line.
-      last.details[lastDetail] += `\n${line}`;
+      last.details[lastDetail]?.push("\n", line);
     } else if (last !== undefined && last.text !== undefined) {
       // A merge queue reason (or an unknown event) can run over several lines too.
-      last.text += `\n${line}`;
+      last.text.push("\n", line);
     } else if (line.trim() !== "") {
       return null;
     }

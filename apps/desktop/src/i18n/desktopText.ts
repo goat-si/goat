@@ -405,17 +405,17 @@ export function relocalizeDesktopText(value: string, ids: readonly DesktopTextId
   for (const id of ids) {
     const template = previous[id] ?? DESKTOP_TEXT_EN[id];
     const vars: string[] = [];
-    let pattern = "^";
+    const pattern = ["^"];
     let cursor = 0;
     for (const match of template.matchAll(/\{([A-Za-z0-9_]+)\}/g)) {
       const index = match.index ?? 0;
-      pattern += template.slice(cursor, index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      pattern += "([\\s\\S]*?)";
+      pattern.push(template.slice(cursor, index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+      pattern.push("([\\s\\S]*?)");
       vars.push(match[1] ?? "");
       cursor = index + match[0].length;
     }
-    pattern += template.slice(cursor).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$";
-    const found = new RegExp(pattern).exec(value);
+    pattern.push(template.slice(cursor).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "$");
+    const found = new RegExp(pattern.join("")).exec(value);
     if (!found) continue;
     const values: Record<string, string> = {};
     for (let i = 0; i < vars.length; i += 1) values[vars[i] ?? ""] = found[i + 1] ?? "";

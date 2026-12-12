@@ -74,7 +74,7 @@ fn key(dialer: &Arc<dyn PeerDialer>, machine: &MachineRef) -> Key {
 }
 
 /// The Pen node `machine`'s device is bound to now; a dialer that cannot say gets no spares.
-fn bound_node(dialer: &dyn PeerDialer, machine: &MachineRef) -> Option<String> {
+pub(super) fn bound_node(dialer: &dyn PeerDialer, machine: &MachineRef) -> Option<String> {
     dialer.resolve_ui_device(&machine.node_id)
 }
 

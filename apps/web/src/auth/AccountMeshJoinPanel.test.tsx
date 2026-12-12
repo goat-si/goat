@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseMeshJoinQrUri } from "@goat2/shared/qrApproval";
 import { setWebLocaleForTest } from "../i18n/index.ts";
-import { CloudAuthGate, shouldShowCloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
+import { CloudAuthGate, prefetchAccountMeshJoinPanel, shouldShowCloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
 import {
   __resetCloudAccountStoreForTests,
   buildFakeAccountSnapshot,
@@ -17,6 +17,9 @@ import {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const cleanups: Array<() => void> = [];
+
+// The gate loads the mesh join panel as its own chunk; with it fetched, a gate mounted mid-join shows it in its first render.
+beforeAll(() => prefetchAccountMeshJoinPanel(), 30_000);
 
 beforeEach(() => {
   __resetCloudAccountStoreForTests();

@@ -779,7 +779,7 @@ async fn a_request_item_completed_after_its_request_updates_the_list() {
 #[tokio::test]
 async fn the_attention_feed_serves_a_bots_question() {
     let t = setup().await;
-    let mut rx = t.host.watch_attention().expect("the host serves attention");
+    let mut rx = t.host.watch_attention();
     let id = bot(&t);
     say(&t, &id, "a-1", "go").await;
     eventually("running", || running(&t, &id)).await;

@@ -1,8 +1,13 @@
 //! Read-only thread subscriptions forwarded over authenticated, bound Pen peers.
 use super::peer_open::{CapableStream, OpenRefusal, open_capable};
+use super::remote_thread_promote::{
+    CATCH_UP_WAIT, Candidate, CandidateEvent, CatchingUp, MAX_BUFFERED_BYTES, MAX_BUFFERED_FRAMES,
+    Promoter, SessionBinding, adopt_epoch, drop_seen_lines, relayed,
+};
 use super::{Tx, WsHost, error, send, warm_thread};
 use crate::ws::peer::{
-    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_VIEW, PEER_THREAD_PATH,
+    MESH_CAP_UI_THREAD_CHILD_MACHINES, MESH_CAP_UI_THREAD_FIND, MESH_CAP_UI_THREAD_VIEW,
+    PEER_THREAD_PATH,
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, ItemId, MachineRef, ThreadCursor};
@@ -40,13 +45,26 @@ pub(super) async fn forward(
     frame: ClientFrame,
     mut resync: Option<mpsc::UnboundedReceiver<ItemId>>,
 ) {
-    let (sub, req, thread) = match &frame {
+    let (sub, req, thread, expected_reply) = match &frame {
         ClientFrame::SubscribeThread {
             sub_id, thread_id, ..
-        } => (Some(sub_id.clone()), None, thread_id.to_string()),
+        } => (Some(sub_id.clone()), None, thread_id.to_string(), None),
         ClientFrame::ReadPage {
             req_id, thread_id, ..
-        } => (None, Some(req_id.clone()), thread_id.to_string()),
+        } => (
+            None,
+            Some(req_id.clone()),
+            thread_id.to_string(),
+            Some("page"),
+        ),
+        ClientFrame::FindInThread {
+            req_id, thread_id, ..
+        } => (
+            None,
+            Some(req_id.clone()),
+            thread_id.to_string(),
+            Some("thread_find_matches"),
+        ),
         _ => return,
     };
     // A thread subscription is a person viewing the thread: the machines it started children on
@@ -64,7 +82,8 @@ pub(super) async fn forward(
     if let Some(cards) = host.remote_cards() {
         let thread_id = match &frame {
             ClientFrame::SubscribeThread { thread_id, .. }
-            | ClientFrame::ReadPage { thread_id, .. } => thread_id,
+            | ClientFrame::ReadPage { thread_id, .. }
+            | ClientFrame::FindInThread { thread_id, .. } => thread_id,
             _ => unreachable!(),
         };
         cards.pin_thread(&machine.node_id, thread_id.clone());
@@ -85,6 +104,7 @@ pub(super) async fn forward(
         sub: sub.as_deref(),
         req: req.as_deref(),
         thread: &thread,
+        expected_reply,
     };
     // Where a dropped subscription picks up again: the cursor it subscribed with, moved on by what the owner relayed.
     let mut resume = Resume::new(&frame);
@@ -93,6 +113,12 @@ pub(super) async fn forward(
     // A warm stream first (one round trip to the owner, warm_thread.rs). One that turns out dead before the owner
     // answered is replaced by a fresh stream.
     let mut spare = warm_thread::take(&dialer, &machine).await;
+    // P15-9: a subscription follows the machine's direct path (a page request is too short to move).
+    let mut promoter = if sub.is_some() {
+        Promoter::new(dialer.clone(), machine.clone())
+    } else {
+        None
+    };
     loop {
         let from_spare = spare.is_some();
         let redialing = redials > 0;
@@ -135,6 +161,7 @@ pub(super) async fn forward(
         match relay(
             &tx,
             opened,
+            &frame,
             &encoded,
             &want,
             &mut resync,
@@ -142,6 +169,7 @@ pub(super) async fn forward(
             view.as_deref(),
             &devices,
             &mut resume,
+            promoter.as_mut(),
         )
         .await
         {
@@ -263,6 +291,7 @@ struct Want<'a> {
     sub: Option<&'a str>,
     req: Option<&'a str>,
     thread: &'a str,
+    expected_reply: Option<&'static str>,
 }
 
 enum Relayed {
@@ -331,10 +360,100 @@ fn child_machines_answer(frame: &serde_json::Value) -> Vec<(MachineRef, String)>
         .unwrap_or_default()
 }
 
+/// Whether an owner frame belongs to this forward (the same rules for the running stream and a promotion candidate).
+fn valid_frame(kind: &str, value: &serde_json::Value, want: &Want<'_>) -> bool {
+    if kind == "error" {
+        value.get("subId").and_then(|v| v.as_str()) == want.sub
+            && value.get("reqId").and_then(|v| v.as_str()) == want.req
+    } else if want.req.is_some() {
+        Some(kind) == want.expected_reply
+            && value.get("reqId").and_then(|v| v.as_str()) == want.req
+            && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
+    } else {
+        matches!(
+            kind,
+            "thread_reset"
+                | "thread_event"
+                | "thread_event_batch"
+                | "thread_caught_up"
+                | "thread_usage"
+                | "text_append"
+                | "item_started"
+                | "agent_cursor"
+        ) && value.get("subId").and_then(|v| v.as_str()) == want.sub
+            && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
+    }
+}
+
+/// An owner message as text: a text frame, or a zstd frame from an owner this stream opted in with. None ends the
+/// stream (a close, an error, any other frame).
+async fn message_text(
+    message: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
+    compressed: bool,
+) -> Option<String> {
+    match message {
+        Some(Ok(Message::Text(text))) => Some(text.to_string()),
+        // Only an owner we opted in with sends binary; a frame over the cap or not zstd ends the stream.
+        Some(Ok(Message::Binary(bytes))) if compressed => {
+            crate::ws::peer::compression::decode_off_runtime(bytes.to_vec())
+                .await
+                .ok()
+        }
+        _ => None,
+    }
+}
+
+fn advertises_zstd(hello: &crate::remote_links::PeerHello) -> bool {
+    hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == crate::ws::peer::compression::PEER_WS_ZSTD)
+}
+
+/// Sends one valid owner frame to the viewer: the machine named, launches noted, the resume point moved. True when
+/// it ends the forward (a page, a terminal error, a missing thread).
+async fn deliver(
+    tx: &Tx,
+    mut value: serde_json::Value,
+    kind: &str,
+    want: &Want<'_>,
+    view: Option<&dyn crate::api::RemoteThreadView>,
+    resume: &mut Resume,
+    machine: &MachineRef,
+) -> bool {
+    // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
+    let terminal_error =
+        kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
+    let done = want.req.is_some()
+        || terminal_error
+        || (kind == "thread_reset"
+            && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
+    if kind != "error" {
+        value["machine"] = serde_json::to_value(machine).expect("machine serializes");
+    }
+    if let Some(view) = view {
+        for (machine, at) in launched_machines(&value) {
+            view.launched_on(&machine, &at);
+        }
+    }
+    resume.note(kind, &value);
+    // Backpressure the peer rather than dropping a replay or live frame silently.
+    tx.wait_drained().await;
+    send(&tx.unbounded(), value);
+    tx.burst_done();
+    done
+}
+
+/// Item ids resynced on the running stream that a promoted stream asks for again (their answers may have been on the
+/// stream it replaced).
+const RESYNCS_KEPT: usize = 32;
+
 #[allow(clippy::too_many_arguments)]
 async fn relay(
     tx: &Tx,
     opened: CapableStream,
+    frame: &ClientFrame,
     encoded: &str,
     want: &Want<'_>,
     resync: &mut Option<mpsc::UnboundedReceiver<ItemId>>,
@@ -342,21 +461,43 @@ async fn relay(
     view: Option<&dyn crate::api::RemoteThreadView>,
     devices: &[String],
     resume: &mut Resume,
+    mut promoter: Option<&mut Promoter>,
 ) -> Relayed {
+    let mut binding = SessionBinding::of(&opened);
     let CapableStream {
-        mut socket, hello, ..
+        mut socket,
+        hello,
+        mut path,
+        ..
     } = opened;
+    // Check peer capability on BOTH warm and cold streams before sending FindInThread so older
+    // peers get a clean remote_outdated error instead of an uncorrelated bad_frame.
+    if want.expected_reply == Some("thread_find_matches")
+        && !hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|c| c == MESH_CAP_UI_THREAD_FIND)
+    {
+        error(
+            &tx.unbounded(),
+            None,
+            want.req.map(str::to_owned),
+            "remote_outdated",
+            format!(
+                "{} runs an older GOAT 2; update it to search full thread history",
+                hello.machine.name
+            ),
+        );
+        return Relayed::Ended;
+    }
     let lost = |answered, caught_up| Relayed::Lost {
         answered,
         caught_up,
     };
     // Perf-R6d: an owner that advertises zstd on this stream sends large frames compressed once we
     // opt in, before the subscription so its replay is compressed too. An older owner gets nothing.
-    let compressed = hello
-        .hello
-        .capabilities
-        .iter()
-        .any(|c| c == crate::ws::peer::compression::PEER_WS_ZSTD);
+    let mut compressed = advertises_zstd(&hello);
     if compressed && !write(&mut socket, crate::ws::peer::compression::opt_in_message()).await {
         return lost(false, false);
     }
@@ -374,7 +515,11 @@ async fn relay(
             .iter()
             .any(|c| c == MESH_CAP_UI_THREAD_CHILD_MACHINES);
     let mut asked_children = false;
-    let actual_machine = hello.machine;
+    let mut children_answered = false;
+    let children_ask = || {
+        serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread, "devices": devices}).to_string()
+    };
+    let mut actual_machine = hello.machine;
     let deadline = tokio::time::sleep(if from_spare {
         SPARE_ANSWER_WAIT
     } else {
@@ -383,29 +528,153 @@ async fn relay(
     tokio::pin!(deadline);
     let mut answered = false;
     let mut got_first = false;
+    // P15-9: a direct candidate catching up beside this stream, and the items resynced on this stream lately.
+    let mut candidate = Candidate::Idle;
+    let mut resynced: std::collections::VecDeque<ItemId> = std::collections::VecDeque::new();
+    // After a move: the last line the replaced stream delivered, in its epoch. The new stream may send the lines the
+    // old one delivered while it caught up once more, live; they are dropped (no line twice).
+    let mut seen_floor: Option<(goat2_contracts::Epoch, u64)> = None;
     loop {
         tokio::select! {
             _ = &mut deadline => return lost(answered, got_first),
             // Resync requests wait in their channel until the owner answered: a spare that fails first leaves
-            // them for the fresh stream.
-            requested = async { match resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if answered && resync.is_some() => {
+            // them for the fresh stream, and a candidate catching up gets them once it is the stream.
+            requested = async { match resync { Some(rx) => rx.recv().await, None => std::future::pending().await } }, if answered && resync.is_some() && !candidate.catching_up() => {
                 let Some(item_id) = requested else { *resync = None; continue };
                 // Only a subscription has a resync channel; a request stream has nothing to resync.
                 let Some(sub_id) = want.sub else { continue };
+                if resynced.len() == RESYNCS_KEPT {
+                    resynced.pop_front();
+                }
+                resynced.push_back(item_id.clone());
                 let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
                 if !write(&mut socket, text).await { return lost(answered, got_first); }
             }
+            // P15-9: a caught-up subscription on a relay opens a direct candidate once the machine's card link is direct.
+            () = async { match promoter.as_deref_mut() { Some(p) => p.due().await, None => std::future::pending().await } },
+                if promoter.is_some() && candidate.is_idle() && want.sub.is_some() && got_first && resume.cursor.is_some() && relayed(path.as_ref()) => {
+                if let Some(p) = promoter.as_deref() {
+                    candidate = Candidate::Opening(p.open());
+                }
+            }
+            event = candidate.next_event(), if !candidate.is_idle() => {
+                let Some(p) = promoter.as_deref_mut() else { candidate = Candidate::Idle; continue };
+                match event {
+                    CandidateEvent::Opened(Some(mut stream)) => {
+                        let checked = binding.check(&stream, p.bound_node().as_deref());
+                        let resumed_at = resume.cursor.as_ref().map(|c| c.epoch.clone());
+                        let (Ok(()), Some(resumed_at)) = (checked, resumed_at) else {
+                            tracing::warn!(machine = %actual_machine.node_id, refusal = ?checked.err(), "a direct thread stream is not bound to this view's session: the relayed stream stays");
+                            candidate = Candidate::Idle;
+                            p.failed();
+                            continue;
+                        };
+                        let zstd = advertises_zstd(&stream.hello);
+                        let sent = match serde_json::to_string(&resume.frame(frame)) {
+                            Ok(text) => (!zstd || write(&mut stream.socket, crate::ws::peer::compression::opt_in_message()).await)
+                                && write(&mut stream.socket, text).await,
+                            Err(_) => false,
+                        };
+                        if sent {
+                            candidate = Candidate::CatchingUp(Box::new(CatchingUp {
+                                stream: *stream,
+                                compressed: zstd,
+                                buffered: Vec::new(),
+                                bytes: 0,
+                                resumed_at,
+                                until: tokio::time::Instant::now() + CATCH_UP_WAIT,
+                            }));
+                        } else {
+                            candidate = Candidate::Idle;
+                            p.failed();
+                        }
+                    }
+                    CandidateEvent::Opened(None) | CandidateEvent::TimedOut => {
+                        candidate = Candidate::Idle;
+                        p.failed();
+                    }
+                    CandidateEvent::Message(message) => {
+                        let Candidate::CatchingUp(c) = &mut candidate else { continue };
+                        let parsed = match message_text(message, c.compressed).await {
+                            Some(text) => serde_json::from_str::<serde_json::Value>(&text).ok().map(|v| (v, text.len())),
+                            None => None,
+                        };
+                        let Some((value, size)) = parsed else {
+                            candidate = Candidate::Idle;
+                            p.failed();
+                            continue;
+                        };
+                        let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                        if kind == "ping" {
+                            let at = value.get("at").and_then(|v| v.as_str()).unwrap_or("");
+                            if !write(&mut c.stream.socket, serde_json::json!({"type":"pong", "at":at}).to_string()).await {
+                                candidate = Candidate::Idle;
+                                p.failed();
+                            }
+                            continue;
+                        }
+                        // Before its catch-up a candidate may only replay this subscription: an error or a reset ends it.
+                        if kind == "error" || kind == "thread_reset" || !valid_frame(&kind, &value, want) {
+                            candidate = Candidate::Idle;
+                            p.failed();
+                            continue;
+                        }
+                        if kind != "thread_caught_up" {
+                            c.bytes = c.bytes.saturating_add(size);
+                            c.buffered.push(value);
+                            if c.buffered.len() > MAX_BUFFERED_FRAMES || c.bytes > MAX_BUFFERED_BYTES {
+                                candidate = Candidate::Idle;
+                                p.failed();
+                            }
+                            continue;
+                        }
+                        // The barrier: caught up in the epoch it resumed at, which this stream is still in, and the
+                        // device still bound to the candidate's node.
+                        let caught_up_in = value.pointer("/cursor/epoch").and_then(|v| v.as_str()).map(goat2_contracts::Epoch::from);
+                        let same_epoch = caught_up_in.is_some_and(|e| adopt_epoch(&c.resumed_at, &e, resume.cursor.as_ref().map(|r| &r.epoch)));
+                        if !same_epoch || p.bound_node().as_deref() != Some(c.stream.peer_node_id.as_str()) {
+                            candidate = Candidate::Idle;
+                            p.failed();
+                            continue;
+                        }
+                        let Candidate::CatchingUp(c) = std::mem::replace(&mut candidate, Candidate::Idle) else { continue };
+                        let CatchingUp { stream, compressed: zstd, mut buffered, .. } = *c;
+                        binding = SessionBinding::of(&stream);
+                        // The relayed stream ends here; everything after the last line it delivered comes on the new one.
+                        let last = resume.cursor.as_ref().map_or(0, |cursor| cursor.seq);
+                        socket = stream.socket;
+                        path = stream.path;
+                        compressed = zstd;
+                        actual_machine = stream.hello.machine;
+                        tracing::info!(machine = %actual_machine.node_id, "a relayed thread view moved onto a direct path");
+                        buffered.push(value);
+                        for mut owner_frame in buffered {
+                            if !drop_seen_lines(&mut owner_frame, last) {
+                                continue;
+                            }
+                            let kind = owner_frame.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                            if deliver(tx, owner_frame, &kind, want, view, resume, &actual_machine).await {
+                                return Relayed::Ended;
+                            }
+                        }
+                        seen_floor = resume.cursor.as_ref().map(|cursor| (cursor.epoch.clone(), cursor.seq.max(last)));
+                        p.adopted();
+                        deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(75));
+                        for item_id in resynced.iter() {
+                            let Some(sub_id) = want.sub else { break };
+                            let message = ClientFrame::ResyncItem { sub_id: sub_id.to_owned(), item_id: item_id.clone() };
+                            let Ok(text) = serde_json::to_string(&message) else { continue };
+                            if !write(&mut socket, text).await { return lost(answered, got_first); }
+                        }
+                        if asked_children && !children_answered && !write(&mut socket, children_ask()).await {
+                            return lost(answered, got_first);
+                        }
+                    }
+                }
+            }
             incoming = socket.next() => {
-                let text = match incoming {
-                    Some(Ok(Message::Text(text))) => text.to_string(),
-                    // Only an owner we opted in with sends binary; a frame over the cap or not zstd ends the stream.
-                    Some(Ok(Message::Binary(bytes))) if compressed => match crate::ws::peer::compression::decode_off_runtime(bytes.to_vec()).await {
-                        Ok(text) => text,
-                        Err(_) => return lost(answered, got_first),
-                    },
-                    _ => return lost(answered, got_first),
-                };
+                let Some(text) = message_text(incoming, compressed).await else { return lost(answered, got_first) };
                 let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else { return lost(answered, got_first) };
                 let kind = value.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
                 if kind == "ping" {
@@ -417,6 +686,7 @@ async fn relay(
                 if kind == "thread_child_machines" {
                     // Peer-only answer to our child_machines ask: never forwarded to the UI.
                     if !asked_children || value.get("subId").and_then(|v| v.as_str()) != want.sub || value.get("threadId").and_then(|v| v.as_str()) != Some(want.thread) { return lost(answered, got_first); }
+                    children_answered = true;
                     if let Some(view) = view {
                         for (machine, at) in child_machines_answer(&value) {
                             view.launched_on(&machine, &at);
@@ -424,37 +694,20 @@ async fn relay(
                     }
                     continue;
                 }
-                let valid = if kind == "error" {
-                    value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("reqId").and_then(|v| v.as_str()) == want.req
-                } else if want.req.is_some() {
-                    kind == "page" && value.get("reqId").and_then(|v| v.as_str()) == want.req && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
-                } else {
-                    matches!(kind.as_str(), "thread_reset" | "thread_event" | "thread_event_batch" | "thread_caught_up" | "thread_usage" | "text_append" | "item_started" | "agent_cursor")
-                        && value.get("subId").and_then(|v| v.as_str()) == want.sub && value.get("threadId").and_then(|v| v.as_str()) == Some(want.thread)
-                };
-                if !valid { return lost(answered, got_first); }
+                if !valid_frame(&kind, &value, want) { return lost(answered, got_first); }
                 answered = true;
-                // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
-                let terminal_error = kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
-                let done = want.req.is_some() || terminal_error || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
-                if kind != "error" { value["machine"] = serde_json::to_value(&actual_machine).expect("machine serializes"); }
-                if let Some(view) = view {
-                    for (machine, at) in launched_machines(&value) {
-                        view.launched_on(&machine, &at);
-                    }
-                }
-                resume.note(&kind, &value);
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));
-                // Backpressure the peer rather than dropping a replay or live frame silently.
-                tx.wait_drained().await;
-                send(&tx.unbounded(), value);
-                tx.burst_done();
-                if done { return Relayed::Ended; }
+                let floor = seen_floor.as_ref().filter(|(epoch, _)| resume.cursor.as_ref().is_some_and(|c| &c.epoch == epoch)).map(|(_, seen)| *seen);
+                match floor {
+                    None => seen_floor = None,
+                    Some(seen) if !drop_seen_lines(&mut value, seen) => continue,
+                    Some(_) => {}
+                }
+                if deliver(tx, value, &kind, want, view, resume, &actual_machine).await { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
-                    let ask = serde_json::json!({"type": "child_machines", "subId": want.sub, "threadId": want.thread, "devices": devices});
-                    if !write(&mut socket, ask.to_string()).await { return lost(answered, got_first); }
+                    if !write(&mut socket, children_ask()).await { return lost(answered, got_first); }
                 }
             }
         }

@@ -26,6 +26,8 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "설정이 중단되었거나 필요한 CLI가 없어요",
   "onboardingDiag.local_network_denied.guidance": "가까운 컴퓨터를 찾고 페어링할 수 있도록 시스템 설정에서 GOAT 로컬 네트워크 권한을 허용하세요.",
   "onboardingDiag.local_network_denied.title": "로컬 네트워크 권한이 꺼져 있어요",
+  "onboardingDiag.machine_unlisted.guidance": "이 컴퓨터에는 더 이상 이 휴대전화가 등록되어 있지 않습니다. Settings › Machines › Devices에서 다시 페어링하세요.",
+  "onboardingDiag.machine_unlisted.title": "컴퓨터에서 제거됨",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "새 메시에 합류하기 전에 설정 > 기기에서 기존 메시 연결을 먼저 해제하세요.",
   "onboardingDiag.non_solo_mesh_conflict.title": "이 기기는 이미 다른 메시에 연결되어 있어요",
   "onboardingDiag.offline.guidance": "Wi-Fi 또는 유선 네트워크에 다시 연결한 뒤 시도하세요.",

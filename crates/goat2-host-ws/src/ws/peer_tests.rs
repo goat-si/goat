@@ -67,6 +67,16 @@ struct ThreadPeerHost {
 
 #[async_trait::async_trait]
 impl WsHost for ThreadPeerHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.inner.as_ref()) }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.inner.as_ref()) }
+
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.inner.as_ref()) }
+
+    fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.inner.as_ref()) }
+
+    fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.inner.as_ref()) }
+
     fn thread_child_machines(&self, _thread_id: &ThreadId, devices: &[String]) -> Vec<Value> {
         devices
             .iter()
@@ -1569,6 +1579,16 @@ async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
 
     #[async_trait]
     impl WsHost for SlowColdUsageHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.inner.as_ref()) }
+
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.inner.as_ref()) }
+
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.inner.as_ref()) }
+
+        fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.inner.as_ref()) }
+
+        fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.inner.as_ref()) }
+
         fn ui_token(&self) -> String {
             self.inner.ui_token()
         }
@@ -1875,6 +1895,16 @@ async fn cold_peer_usage_answers_after_a_first_scan_slower_than_four_seconds() {
 
     #[async_trait]
     impl WsHost for SlowFirstScanHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_attention(self.inner.as_ref()) }
+
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> { WsHost::watch_host_status(self.inner.as_ref()) }
+
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> { WsHost::watch_settings(self.inner.as_ref()) }
+
+        fn watch_project_clones(&self) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> { WsHost::watch_project_clones(self.inner.as_ref()) }
+
+        fn watch_projects(&self) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> { WsHost::watch_projects(self.inner.as_ref()) }
+
         fn ui_token(&self) -> String {
             self.inner.ui_token()
         }

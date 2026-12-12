@@ -280,7 +280,7 @@ pub(super) async fn host_status(
         thread_groups,
     } = scope;
     let mut providers = host.watch_providers();
-    let mut settings = host.watch_settings();
+    let mut settings = Some(host.watch_settings());
     let mut lan = host.watch_lan_connections();
     let mut providers_open = true;
     type HostStatusSnapshot = (
@@ -457,6 +457,8 @@ pub(super) async fn host_status(
                         pool_brain: value.pool_brain.clone(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
+                        // Host-side single-thread Cmd+F scan (find_in_thread -> thread_find_matches).
+                        thread_find: true,
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                         pull_request_methods: if host.serves_forge() {
@@ -761,6 +763,30 @@ mod account_join_feed_tests {
 
     #[async_trait::async_trait]
     impl WsHost for ApprovalStubHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+
         fn ui_token(&self) -> String {
             "tok".into()
         }

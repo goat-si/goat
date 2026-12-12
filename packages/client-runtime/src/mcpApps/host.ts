@@ -498,13 +498,15 @@ function downloadName(uri: unknown, name: unknown): string {
       : typeof uri === "string"
         ? (uri.split(/[?#]/, 1)[0]?.split("/").findLast(Boolean) ?? "download")
         : "download";
-  let safe = "";
+  const parts: string[] = [];
+  let length = 0;
   for (const char of raw) {
     const next = /[\\/:*?"<>|]/.test(char) || char.charCodeAt(0) < 32 ? "-" : char;
-    if (safe.length + next.length > MAX_DOWNLOAD_NAME) break;
-    safe += next;
+    if (length + next.length > MAX_DOWNLOAD_NAME) break;
+    parts.push(next);
+    length += next.length;
   }
-  return safe || "download";
+  return parts.join("") || "download";
 }
 
 function readDownloads(contents: unknown): ReadonlyArray<McpAppDownload> | undefined {

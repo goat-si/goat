@@ -28,7 +28,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { AppText as Text } from "../../components/ui/AppText";
 import { environmentCatalog } from "../../connection/catalog";
 import type { PairingView } from "../../connection/penPairing";
-import { createMobilePenPairing } from "../../connection/penPairingPlatform";
+import { createMobilePenPairing, getMobilePenMachines } from "../../connection/penPairingPlatform";
 import { isPenPairingQrPayload } from "../../connection/penRelays";
 import { useSafeGT } from "../../i18n/safeGT";
 import { runWithFinally } from "../../lib/asyncFinally";
@@ -82,6 +82,7 @@ import {
   connectRouteIdentity,
   deriveCameraPermissionState,
   pairingScreenCopy,
+  pairingViewAfterAttempt,
   type ConnectionsNewRouteParams,
 } from "./connectionsNewRouteHelpers";
 
@@ -179,6 +180,7 @@ export function ConnectionsNewRouteScreen({
   const lastPenControllerRef = useRef<PenPairingController | null>(null);
   const pendingCancelRef = useRef<Promise<void>>(Promise.resolve());
   const penHeldLinkRef = useRef<string | null>(null);
+  const resumingPenRef = useRef(false);
 
   const [penPairingView, setPenPairingView] = useState<PairingView | null>(null);
   const [penPairingError, setPenPairingError] = useState<string | null>(null);
@@ -190,6 +192,7 @@ export function ConnectionsNewRouteScreen({
   const [qrApprovalRequest, setQrApprovalRequest] = useState<QrApprovalRequest | null>(null);
   const {
     penMachines,
+    pendingPenNodeIds,
     penMachinesLoading,
     penMachinesError,
     penRetryingIdentity,
@@ -201,6 +204,9 @@ export function ConnectionsNewRouteScreen({
     mountedRef,
     gt,
   });
+  const pendingPenNodeId = penPairingView?.tag === "pending-unresolved" ? penPairingView.nodeId : pendingPenNodeIds[0];
+  const displayedPenView =
+    penPairingView ?? (pendingPenNodeId && !penPairingError ? { tag: "pending-unresolved", nodeId: pendingPenNodeId } as const : null);
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
   const cameraPermissionState = deriveCameraPermissionState(cameraPermission);
@@ -221,12 +227,12 @@ export function ConnectionsNewRouteScreen({
       ? gt("This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing.")
       : networkPathNotice;
 
-  const cancelRunningPenController = (): Promise<void> => {
+  const cancelRunningPenController = (discardPending?: boolean): Promise<void> => {
     const activeController = penControllerRef.current;
     penControllerRef.current = null;
     if (activeController && typeof activeController.cancelActivePairing === "function") {
       const cancelling = activeController
-        .cancelActivePairing({ discardPending: true })
+        .cancelActivePairing({ discardPending: discardPending ?? !resumingPenRef.current })
         .catch(() => undefined);
       pendingCancelRef.current = pendingCancelRef.current.then(() => cancelling);
       return cancelling;
@@ -260,7 +266,7 @@ export function ConnectionsNewRouteScreen({
     onConfirmCancelPairing: () => {
       penAttemptRef.current += 1;
       penHeldLinkRef.current = null;
-      return cancelRunningPenController();
+      return cancelRunningPenController(true);
     },
   });
 
@@ -341,20 +347,20 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollToEnd?.({ animated: true });
   };
 
-  /** `pastedText`: the clipboard text exactly as Paste pairing link read it, cleared once that invite paired. */
-  const startPenPairing = async (payload: string, pastedText?: string) => {
-    const trimmed = payload.trim();
-    if (!trimmed) return;
-    const classified = classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
-    if (classified.kind === "pen-link" && classified.channelMismatch !== null) {
+  const startPenPairing = async (input: string | { readonly resumeNodeId: string }, pastedText?: string) => {
+    const resumeNodeId = typeof input === "string" ? undefined : input.resumeNodeId;
+    const trimmed = typeof input === "string" ? input.trim() : "";
+    if (!trimmed && !resumeNodeId) return;
+    const classified = resumeNodeId ? null : classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
+    if (classified?.kind === "pen-link" && classified.channelMismatch !== null) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setPenPairingView(null);
       setPenPairingError(formatPenChannelMismatch(classified.channelMismatch, gt));
       revealPairingCardAtTop();
       return;
     }
-    const normalizedPayload = classified.kind === "pen-link" ? classified.payload : trimmed;
-    const invite = penPairingInviteKey(normalizedPayload);
+    const normalizedPayload = classified?.kind === "pen-link" ? classified.payload : trimmed;
+    const invite = resumeNodeId ?? penPairingInviteKey(normalizedPayload);
     if (penHeldLinkRef.current === invite) {
       revealPairingCardAtTop();
       return;
@@ -401,16 +407,22 @@ export function ConnectionsNewRouteScreen({
       }
       penControllerRef.current = penController;
       lastPenControllerRef.current = penController;
+      resumingPenRef.current = resumeNodeId !== undefined;
 
-      const finalView = await penController.pair(normalizedPayload);
-      if (penControllerRef.current === penController) {
-        penControllerRef.current = null;
+      let finalView: PairingView | undefined;
+      if (resumeNodeId) finalView = await penController.resume(resumeNodeId);
+      else finalView = await penController.pair(normalizedPayload);
+      if (penControllerRef.current === penController) penControllerRef.current = null;
+      if (!finalView) {
+        release();
+        if (!isCurrent()) return;
+        setPenPairingView(null);
+        void refreshPenMachines();
+        return;
       }
       if (finalView.tag !== "paired") release();
       if (!isCurrent()) return;
-      if (finalView.tag !== "superseded") {
-        setPenPairingView(finalView);
-      }
+      if (finalView.tag !== "superseded") setPenPairingView(pairingViewAfterAttempt(finalView, resumeNodeId));
 
       if (finalView.tag === "paired") {
         setLastPairingCode(null);
@@ -431,12 +443,12 @@ export function ConnectionsNewRouteScreen({
         if (!isCurrent()) return;
         setPenIdentityState(outcome);
         await refreshPenMachines();
-      } else if (finalView.tag === "refused") {
-        setLastPairingCode(null);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      } else if (finalView.tag === "not-paired") {
-        setLastPairingCode(null);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      } else {
+        if (resumeNodeId) void refreshPenMachines();
+        if (["refused", "not-paired"].includes(finalView.tag)) {
+          setLastPairingCode(null);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        }
       }
     } catch (error) {
       release();
@@ -460,11 +472,13 @@ export function ConnectionsNewRouteScreen({
     setScanComplete(false);
     setScannerLocked(false);
     const lastController = lastPenControllerRef.current;
-    const cancelTask = cancelRunningPenController();
-    if (options?.discardStuck && lastController && typeof lastController.discardPending === "function") {
-      pendingCancelRef.current = cancelTask.then(() =>
-        lastController.discardPending().then(() => undefined, () => undefined),
-      );
+    const cancelTask = cancelRunningPenController(options?.discardStuck);
+    if (options?.discardStuck) {
+      pendingCancelRef.current = cancelTask.then(async () => {
+        const controller = penPairingView && lastController ? lastController : await getMobilePenMachines();
+        await controller.discardPending?.(displayedPenView?.tag === "pending-unresolved" ? displayedPenView.nodeId : undefined);
+        await refreshPenMachines();
+      }).catch(() => undefined);
     }
   };
 
@@ -858,9 +872,9 @@ export function ConnectionsNewRouteScreen({
           }}
         >
           <View collapsable={false} className="gap-6.5">
-            {penPairingView !== null || penPairingError !== null ? (
+            {displayedPenView !== null || penPairingError !== null ? (
               <PairingViewCard
-                view={penPairingView}
+                view={displayedPenView}
                 error={penPairingError}
                 identityState={penIdentityState}
                 codeInput={penCodeVerificationInput}
@@ -872,6 +886,8 @@ export function ConnectionsNewRouteScreen({
                 onScanAgain={handlePenScanAgain}
                 onCancelPairing={handlePenCancel}
                 onDiscardPending={handlePenDiscardPending}
+                onResume={pendingPenNodeId && displayedPenView?.tag === "pending-unresolved"
+                  ? () => void startPenPairing({ resumeNodeId: pendingPenNodeId }) : undefined}
                 onOpenSettings={() => void Linking.openSettings()}
                 onEnableNotifications={() => void handleEnableNotifications()}
                 onDone={handlePenDone}
@@ -922,7 +938,7 @@ export function ConnectionsNewRouteScreen({
             </View>
 
             <PairedPenMachinesSection
-              machines={penMachines}
+              machines={penMachines.filter((machine) => !pendingPenNodeIds.includes(machine.nodeId))}
               loading={penMachinesLoading}
               error={penMachinesError}
               retrying={penRetryingIdentity}

@@ -199,12 +199,13 @@ function markdownThreadFindText(
       let value = node.value ?? "";
       if (inlineSkills) {
         let cursor = 0;
-        let rendered = "";
+        const rendered: string[] = [];
         for (const { start, end, skill } of matchInlineSkills(value, skills)) {
-          rendered += value.slice(cursor, start) + formatProviderSkillDisplayName(skill);
+          rendered.push(value.slice(cursor, start), formatProviderSkillDisplayName(skill));
           cursor = end;
         }
-        value = rendered + value.slice(cursor);
+        rendered.push(value.slice(cursor));
+        value = rendered.join("");
       }
       text += inPre ? value : value.replace(/\r\n|\r|\n/g, " ");
     }

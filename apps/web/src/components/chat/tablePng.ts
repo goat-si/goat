@@ -359,21 +359,18 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
 
   const pushBrokenWord = (node: Text, offset: number, word: string, scope: Scope) => {
     graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    let run = "";
+    let runStart = 0;
     let runRect: DOMRect | null = null;
     for (const { segment, index } of graphemes.segment(word)) {
       range.setStart(node, offset + index);
       range.setEnd(node, offset + index + segment.length);
       const rect = range.getBoundingClientRect();
-      if (runRect && Math.abs(rect.top - runRect.top) < 1) {
-        run += segment;
-        continue;
-      }
-      if (runRect && run) pushText(run, runRect, scope);
-      run = segment;
+      if (runRect && Math.abs(rect.top - runRect.top) < 1) continue;
+      if (runRect && index > runStart) pushText(word.slice(runStart, index), runRect, scope);
+      runStart = index;
       runRect = rect;
     }
-    if (runRect && run) pushText(run, runRect, scope);
+    if (runRect && runStart < word.length) pushText(word.slice(runStart), runRect, scope);
   };
 
   const pushTruncated = (node: Text, start: number, end: number, scope: Scope, right: number) => {

@@ -22,7 +22,10 @@ use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+pub mod orphans;
 mod resolve;
+#[cfg(unix)]
+mod scan;
 mod text_busy;
 #[allow(unused_imports, reason = "the parent re-exports what resolve defines")]
 pub use resolve::*;
@@ -55,6 +58,9 @@ pub struct Launch {
     /// Optional unique per-CLI launch marker (`#49350` parity) written to [CLAUDE_CLI_MARKER_ENV]
     /// and swept on exit/shutdown to terminate jobs that detached from the CLI's process group.
     pub detached_marker: Option<String>,
+    /// The launch's record (#5694): with it, a sweep also finds the commands Claude started through the record's shell
+    /// prefix, and removes the record once none is left.
+    pub registry: Option<orphans::ProcessRegistry>,
     /// Memory limit placement (PERF-P1-07): agent sessions ask for their own scope, processes of
     /// a session for its scope; everything else stays where the host is (the default).
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
@@ -73,6 +79,7 @@ impl Launch {
             kill_grace: Duration::from_secs(2),
             memory_limit: Default::default(),
             detached_marker: None,
+            registry: None,
         }
     }
 
@@ -167,9 +174,9 @@ pub struct ChildProcess {
     kill_grace: Duration,
     reaped: Option<ExitStatus>,
     group_gone: bool,
-    /// Exact `GOAT2_CLAUDE_CLI_MARKER=<id>` entry injected into this child's environment.
+    /// This launch's marker and record, swept when the CLI ends.
     #[cfg(unix)]
-    detached_marker: Option<String>,
+    launch_record: Option<orphans::LaunchRecord>,
 }
 
 impl ChildProcess {
@@ -228,7 +235,10 @@ impl ChildProcess {
             command.env(CLAUDE_CLI_MARKER_ENV, marker);
         }
         #[cfg(unix)]
-        let detached_marker = marker.map(|marker| format!("{CLAUDE_CLI_MARKER_ENV}={marker}"));
+        let launch_record = marker.map(|marker| orphans::LaunchRecord {
+            marker: marker.to_owned(),
+            registry: launch.registry.clone(),
+        });
         goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
         #[cfg(unix)]
         command.process_group(0);
@@ -285,7 +295,7 @@ impl ChildProcess {
             reaped: None,
             group_gone: false,
             #[cfg(unix)]
-            detached_marker,
+            launch_record,
         })
     }
 
@@ -374,8 +384,8 @@ impl ChildProcess {
         self.signal_group(Signal::Kill);
         self.tree.kill(&mut self.child);
         #[cfg(unix)]
-        if let Some(marker) = self.detached_marker.clone() {
-            spawn_detached_kill(marker);
+        if let Some(record) = self.launch_record.clone() {
+            record.kill_in_background();
         }
     }
 
@@ -449,14 +459,13 @@ impl ChildProcess {
         if self.reaped.is_some() && !self.group_alive() {
             self.group_gone = true;
         }
-        // `#49350` parity: sweep any detached background jobs (`nohup`/`setsid`) that escaped the
-        // CLI's process group while still carrying this launch's unique marker.
+        // `#49350` parity: sweep any detached background jobs (`nohup`/`setsid`) and the commands Claude started
+        // in groups of their own (#5694) while they still carry this launch's unique marker.
         #[cfg(unix)]
-        if let Some(marker) = self.detached_marker.as_deref() {
-            if unix::sweep_detached_marked(marker).await {
-                signalled = true;
-            }
-            self.detached_marker = None;
+        if let Some(record) = self.launch_record.take()
+            && record.sweep().await
+        {
+            signalled = true;
         }
         ExitSummary {
             status: self.reaped,
@@ -483,24 +492,13 @@ impl ChildProcess {
     }
 }
 
-#[cfg(unix)]
-fn spawn_detached_kill(marker: String) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn_blocking(move || unix::kill_detached_marked_now(&marker));
-    } else {
-        let _ = std::thread::Builder::new()
-            .name("claude-detached-sweep".into())
-            .spawn(move || unix::kill_detached_marked_now(&marker));
-    }
-}
-
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
         self.group_gone = true;
         #[cfg(unix)]
-        if let Some(marker) = self.detached_marker.take() {
-            spawn_detached_kill(marker);
+        if let Some(record) = self.launch_record.take() {
+            record.kill_in_background();
         }
     }
 }

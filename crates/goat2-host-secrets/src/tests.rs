@@ -3499,3 +3499,82 @@ async fn app_secret_and_app_login_enforce_scope_refund_and_redacted_debug() {
     );
     assert!(native_login_h.store.values().is_empty());
 }
+
+#[tokio::test]
+async fn consume_provider_auth_secret_enforces_code_kind_and_restores_on_validation_error() {
+    let me = thread();
+
+    // Generic Secret request (e.g. API key): allowed when require_code_kind=false,
+    // refused when require_code_kind=true (remote Pen 2 boundary).
+    let secret_h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Secret),
+        ..Options::default()
+    });
+    secret_h
+        .answer(save("sk-live-secret-api-key-1234"))
+        .await
+        .unwrap();
+    let secret_ref = secret_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            secret_h
+                .service
+                .consume_provider_auth_secret_if(&secret_ref, &me, true, |v| Ok::<_, &str>(
+                    v.to_owned()
+                ))
+                .await
+        ),
+        Reason::AnswerMismatch
+    );
+    // Ref must remain intact after kind rejection so local callers can still use it.
+    assert_eq!(secret_h.store.values().len(), 1);
+    let local_val = secret_h
+        .service
+        .consume_provider_auth_secret_if(&secret_ref, &me, false, |v| Ok::<_, &str>(v.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(local_val, "sk-live-secret-api-key-1234");
+    assert!(secret_h.store.values().is_empty());
+
+    // Code request: accepted when require_code_kind=true; if validate fails, ref is restored.
+    let code_h = Harness::new(Options {
+        kind: Some(SecretRequestKind::Code),
+        ..Options::default()
+    });
+    code_h.answer(save("4/0A-oauth-code-value")).await.unwrap();
+    let code_ref = code_h.saved_ref().unwrap();
+    let err = code_h
+        .service
+        .consume_provider_auth_secret_if(&code_ref, &me, true, |_| Err::<String, &str>("bad_code"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UseError::Fill("bad_code")));
+    assert_eq!(code_h.store.values().len(), 1);
+    let ok_val = code_h
+        .service
+        .consume_provider_auth_secret_if(&code_ref, &me, true, |v| Ok::<_, &str>(v.to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(ok_val, "4/0A-oauth-code-value");
+    assert!(code_h.store.values().is_empty());
+
+    // Login / origin-bound refs are always refused for provider auth.
+    let login_h = Harness::new(login_options());
+    login_h
+        .answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let login_ref = login_h.saved_ref().unwrap();
+    assert_eq!(
+        use_reason(
+            login_h
+                .service
+                .consume_provider_auth_secret_if(&login_ref, &me, false, |v| Ok::<_, &str>(
+                    v.to_owned()
+                ))
+                .await
+        ),
+        Reason::LoginRef
+    );
+    assert_eq!(login_h.store.values().len(), 1);
+}

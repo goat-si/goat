@@ -802,7 +802,7 @@ export function sparklinePath(
   const offset = width - step * (values.length - 1);
   const y = (value: number) =>
     +(height - (Math.min(max, Math.max(0, value)) / max) * height).toFixed(2);
-  let path = "";
+  const parts: string[] = [];
   let open = false;
   values.forEach((value, index) => {
     if (value === null) {
@@ -810,12 +810,12 @@ export function sparklinePath(
       return;
     }
     const x = +(offset + step * index).toFixed(2);
-    path += (open ? "L" : "M") + x + " " + y(value);
+    parts.push((open ? "L" : "M") + x + " " + y(value));
     open = true;
   });
   if (values.length === 1 && values[0] !== null) {
     const level = y(values[0]!);
     return "M" + +(width - step).toFixed(2) + " " + level + "L" + width + " " + level;
   }
-  return path;
+  return parts.join("");
 }

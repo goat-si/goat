@@ -2,13 +2,14 @@
 // Reflects live account, provider, pairing/connection, notifications, and Computer Use state and
 // reconciles any interrupted onboarding checkpoint without trapping the user.
 import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   deriveOnboardingChecklist,
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
 } from "@goat2/client";
 import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.ts";
-import { useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
+import { type CloudAccountStoreSnapshot, useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
@@ -333,7 +334,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
   const webT = useWebT();
   const toggleRef = useRef<HTMLButtonElement>(null);
   const client = useOptionalHostClient();
-  const account = useCloudAccountStore();
+  const account = useCloudAccountStore(useShallow((snapshot: CloudAccountStoreSnapshot) => ({ data: snapshot.data, skippedLocal: snapshot.skippedLocal })));
   const providers = useProviderEntries();
   const providerFeed = useProviderFeed();
   const identity = useMachineIdentity();

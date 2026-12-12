@@ -1,5 +1,6 @@
 // Inline 60s Mobile QR Temporary Web Sign-In panel mounted inside CloudAuthGate on hosted web.
 // Strictly memory-only (driven by hostedQrAuth.ts external store, ZERO useEffect).
+import { useShallow } from "zustand/react/shallow";
 import { QRCodeSvg } from "../components/ui/qr-code.tsx";
 import {
   ALERT_BOX,
@@ -44,7 +45,15 @@ function displayOriginHost(origin: string | null): string {
 
 export function HostedQrLoginPanel({ onBack }: HostedQrLoginPanelProps) {
   const tr = useWebT();
-  const qr = useHostedQrLoginStore();
+  const qr = useHostedQrLoginStore(useShallow((snapshot) => ({
+    phase: snapshot.phase,
+    qrUri: snapshot.qrUri,
+    numberMatch: snapshot.numberMatch,
+    origin: snapshot.origin,
+    expiresAtMs: snapshot.expiresAtMs,
+    nowMs: snapshot.nowMs,
+    error: snapshot.error,
+  })));
 
   const expired = qr.phase === "expired" || (qr.expiresAtMs !== null && qr.nowMs >= qr.expiresAtMs);
   const needsRestart = qr.phase === "expired" || qr.phase === "denied" || qr.phase === "burned" || qr.phase === "error";

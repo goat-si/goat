@@ -4,11 +4,13 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
-import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
@@ -59,6 +61,15 @@ import {
   type CloudAuthProvider,
   type CloudEarlyAccessInfo,
 } from "./cloudAccountClient.ts";
+
+// The mesh join panel shows only while an account join runs, so it is its own chunk, off every first frame
+// (apps/web/scripts/check-entry-bundle.mjs). Starting a sign-in fetches it ahead of the join; a gate that opens on a join
+// already running fetches it on mount. A chunk that did not load says so in the panel's place, with a retry.
+const AccountMeshJoinPanel = deferredSurface(() => import("./AccountMeshJoinPanel.tsx").then((m) => m.AccountMeshJoinPanel), {
+  failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
+});
+/** Fetch the mesh join panel ahead of use. Never rejects: a failed fetch shows where the panel goes. */
+export const prefetchAccountMeshJoinPanel = (): Promise<void> => AccountMeshJoinPanel.preload().catch(() => undefined);
 
 function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null | undefined): WebTranslationKey {
   switch (tier) {
@@ -177,7 +188,7 @@ export function CloudAuthGate({
   const fleetFeed = useOptionalFleetFeed();
   const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
-  const hostedQrSnap = useHostedQrLoginStore();
+  const hostedQrPhase = useHostedQrLoginStore((snapshot) => snapshot.phase);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
 
@@ -191,6 +202,9 @@ export function CloudAuthGate({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffCode, setHandoffCode] = useState("");
   const [handoffSubmitting, setHandoffSubmitting] = useState(false);
+  // Issue 5660: the Enter that ends an IME composition in a code field never submits these forms.
+  const imeHandoffForm = useImeSafeFormProps();
+  const imeInviteForm = useImeSafeFormProps();
   const [handoffError, setHandoffError] = useState<string | null>(null);
   // The browser refused the sign-in tab: the waiting state says so and its link opens the page.
   const [tabBlocked, setTabBlocked] = useState(false);
@@ -216,6 +230,7 @@ export function CloudAuthGate({
   const handleStart = (provider: CloudAuthProvider) => {
     if (provider === "github" && !githubEnabled) return;
     if (provider === "google" && !googleEnabled) return;
+    void prefetchAccountMeshJoinPanel();
     if (onHostedSignIn) {
       onHostedSignIn(provider);
       return;
@@ -303,7 +318,7 @@ export function CloudAuthGate({
     ? onlineFleetMachineForPenNode(fleetFeed, data?.meshJoin?.approverNodeId ?? data?.meshJoin?.qrApproverNodeId ?? null)
     : null;
   const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
-  const hostedQrActive = hostedQrEligible && hostedQrSnap.phase !== "idle";
+  const hostedQrActive = hostedQrEligible && hostedQrPhase !== "idle";
 
   const bindDialogRef = (node: HTMLDivElement | null) => {
     dialogRef.current = node;
@@ -646,6 +661,7 @@ export function CloudAuthGate({
                     </button>
                     {handoffOpen ? (
                       <form
+                        {...imeHandoffForm}
                         data-auth-gate-handoff-panel=""
                         onSubmit={(e) => void handleSubmitHandoff(e)}
                         style={{ display: "flex", flexDirection: "column", gap: 8 }}
@@ -766,7 +782,7 @@ export function CloudAuthGate({
                   </button>
                 </>
               ) : (
-                <form onSubmit={(e) => void handleRedeem(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <form {...imeInviteForm} onSubmit={(e) => void handleRedeem(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   <label
                     htmlFor="cloud-auth-invite-input"
                     style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}

@@ -68,11 +68,11 @@ function codePointJsonEscapedLength(cp: number): number {
 function generateChunkId(): string {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
-  let hex = "";
+  const parts: string[] = [];
   for (const byte of bytes) {
-    hex += byte.toString(16).padStart(2, "0");
+    parts.push(byte.toString(16).padStart(2, "0"));
   }
-  return `chk_${hex}`;
+  return `chk_${parts.join("")}`;
 }
 
 /**
@@ -530,12 +530,12 @@ class JsonDuplicateKeyScanner {
       throw new FramingError("invalid_json", 'expected \'"\'');
     }
     this.pos += 1;
-    let out = "";
+    const parts: string[] = [];
     while (this.pos < this.text.length) {
       const ch = this.text.charCodeAt(this.pos);
       if (ch === 0x22) {
         this.pos += 1;
-        return out;
+        return parts.join("");
       }
       if (ch === 0x5c) {
         this.pos += 1;
@@ -546,28 +546,28 @@ class JsonDuplicateKeyScanner {
         this.pos += 1;
         switch (esc) {
           case 0x22:
-            out += '"';
+            parts.push('"');
             break;
           case 0x5c:
-            out += "\\";
+            parts.push("\\");
             break;
           case 0x2f:
-            out += "/";
+            parts.push("/");
             break;
           case 0x62:
-            out += "\b";
+            parts.push("\b");
             break;
           case 0x66:
-            out += "\f";
+            parts.push("\f");
             break;
           case 0x6e:
-            out += "\n";
+            parts.push("\n");
             break;
           case 0x72:
-            out += "\r";
+            parts.push("\r");
             break;
           case 0x74:
-            out += "\t";
+            parts.push("\t");
             break;
           case 0x75: {
             const code = this.parseHex4();
@@ -581,11 +581,11 @@ class JsonDuplicateKeyScanner {
                 throw new FramingError("invalid_json", "invalid low surrogate");
               }
               const scalar = 0x10000 + (((code - 0xd800) << 10) | (low - 0xdc00));
-              out += String.fromCodePoint(scalar);
+              parts.push(String.fromCodePoint(scalar));
             } else if (code >= 0xdc00 && code <= 0xdfff) {
               throw new FramingError("invalid_json", "unpaired low surrogate");
             } else {
-              out += String.fromCharCode(code);
+              parts.push(String.fromCharCode(code));
             }
             break;
           }
@@ -599,12 +599,12 @@ class JsonDuplicateKeyScanner {
         if (low < 0xdc00 || low > 0xdfff) {
           throw new FramingError("invalid_json", "unpaired literal high surrogate");
         }
-        out += this.text.slice(this.pos, this.pos + 2);
+        parts.push(this.text.slice(this.pos, this.pos + 2));
         this.pos += 2;
       } else if (ch >= 0xdc00 && ch <= 0xdfff) {
         throw new FramingError("invalid_json", "unpaired literal low surrogate");
       } else {
-        out += this.text.charAt(this.pos);
+        parts.push(this.text.charAt(this.pos));
         this.pos += 1;
       }
     }

@@ -58,6 +58,8 @@ type State = {
   readonly open: (session: AgentBrowserSession) => void;
   readonly updateUrl: (id: string, url: string | null, title?: string | null) => void;
   readonly close: (id: string, threadId?: string) => void;
+  /** Forgets a session whose tab stays open but is no longer the agent's (#5708 handoff); never marks it closed. */
+  readonly release: (runtimeTabId: string) => void;
 };
 
 export const useAgentBrowserSessions = create<State>()((set) => ({
@@ -142,5 +144,12 @@ export const useAgentBrowserSessions = create<State>()((set) => ({
         sessions,
         closedTabs: closedAdded ? trimClosedTabs(nextClosed) : state.closedTabs,
       };
+    }),
+  release: (runtimeTabId) =>
+    set((state) => {
+      if (!(runtimeTabId in state.sessions)) return state;
+      const sessions: Record<string, AgentBrowserSession> = { ...state.sessions };
+      delete sessions[runtimeTabId];
+      return { sessions };
     }),
 }));

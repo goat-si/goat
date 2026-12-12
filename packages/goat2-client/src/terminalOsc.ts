@@ -92,14 +92,15 @@ type ScanMode = "ground" | "escape" | "osc" | "osc_escape";
 
 export function createOscScanner(): OscScanner {
   let mode: ScanMode = "ground";
-  let payload = "";
+  // The OSC payload read so far, one entry per code unit, joined once when the sequence ends.
+  let payload: string[] = [];
   let overflow = false;
   const finish = (events: TerminalOscEvent[]) => {
     if (!overflow) {
-      const event = parsePayload(payload);
+      const event = parsePayload(payload.join(""));
       if (event) events.push(event);
     }
-    payload = "";
+    payload = [];
     overflow = false;
     mode = "ground";
   };
@@ -111,25 +112,25 @@ export function createOscScanner(): OscScanner {
         switch (mode) {
           case "ground":
             if (char === ESC) mode = "escape";
-            else if (char === "\x9d") { mode = "osc"; payload = ""; overflow = false; }
+            else if (char === "\x9d") { mode = "osc"; payload = []; overflow = false; }
             break;
           case "escape":
-            if (char === "]") { mode = "osc"; payload = ""; overflow = false; }
+            if (char === "]") { mode = "osc"; payload = []; overflow = false; }
             else mode = char === ESC ? "escape" : "ground";
             break;
           case "osc":
             if (char === BEL || char === "\x9c") finish(events);
             else if (char === ESC) mode = "osc_escape";
             else if (!overflow) {
-              payload += char;
-              if (payload.length > MAX_OSC_PAYLOAD) { overflow = true; payload = ""; }
+              payload.push(char);
+              if (payload.length > MAX_OSC_PAYLOAD) { overflow = true; payload = []; }
             }
             break;
           case "osc_escape":
             if (char === "\\") finish(events);
             else {
               // A new escape inside the payload ends this sequence unterminated: drop it and read the new one.
-              payload = "";
+              payload = [];
               overflow = false;
               mode = char === "]" ? "osc" : "ground";
             }
@@ -140,7 +141,7 @@ export function createOscScanner(): OscScanner {
     },
     reset() {
       mode = "ground";
-      payload = "";
+      payload = [];
       overflow = false;
     },
   };
@@ -158,13 +159,19 @@ export function stripAnsi(text: string): string {
       const parts = line.split("\r");
       let shown = "";
       for (const part of parts) {
-        let out = "";
+        // Kept characters (code points); a backspace removes the last UTF-16 unit, as out.slice(0, -1) did.
+        const kept: string[] = [];
         for (const char of part) {
-          if (char === "\b") { out = out.slice(0, -1); continue; }
+          if (char === "\b") {
+            const last = kept.pop();
+            if (last !== undefined && last.length > 1) kept.push(last.slice(0, -1));
+            continue;
+          }
           const code = char.charCodeAt(0);
           if ((code < 0x20 && char !== "\t") || (code >= 0x7f && code <= 0x9f)) continue;
-          out += char;
+          kept.push(char);
         }
+        const out = kept.join("");
         // A carriage return draws the next part over the start of the line.
         shown = out.length >= shown.length ? out : out + shown.slice(out.length);
       }

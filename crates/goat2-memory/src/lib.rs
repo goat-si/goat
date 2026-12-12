@@ -79,7 +79,7 @@ use crate::index::{IndexDoc, MemoryIndex};
 use crate::io::{
     atomic_remove, atomic_write, ensure_frontmatter_ulid, file_mtime_rfc3339, generate_ulid,
     has_git_dir, normalize_lf, now_ms, now_rfc3339, page_id_for_doc, parse_frontmatter,
-    revision_for, safe_read_to_string, sha256_hex, today_utc_date,
+    revision_for, safe_read_bytes, safe_read_to_string, sha256_hex, today_utc_date,
 };
 use crate::lww::{LwwDecision, LwwRecord, resolve_lww};
 use crate::paths::{

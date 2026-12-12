@@ -2,7 +2,7 @@
 // Memory-only reactive external store (zero React useEffect hooks): surfaces the running commit/channel
 // on `nightly.app.trygoat.ai` / `app.trygoat.ai` and checks `/version.json` with `cache: "no-store"` so
 // a stale Cloudflare Pages deploy or long-lived browser tab never goes unnoticed.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { isHostedBrowserOrigin } from "./hostedRuntime.ts";
 
 export type HostedChannel = "nightly" | "production";
@@ -287,8 +287,11 @@ export function getHostedVersionSnapshot(): HostedVersionSnapshot {
   return state;
 }
 
-export function useHostedVersionStore(): HostedVersionSnapshot {
-  return useSyncExternalStore(subscribeHostedVersion, getHostedVersionSnapshot, getHostedVersionSnapshot);
+const HOSTED_VERSION_STORE: SnapshotSource<HostedVersionSnapshot> = { subscribe: subscribeHostedVersion, getSnapshot: getHostedVersionSnapshot };
+
+/** The part of the hosted version snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useHostedVersionStore<T>(selector: (snapshot: HostedVersionSnapshot) => T): T {
+  return useSelectedSnapshot(HOSTED_VERSION_STORE, selector);
 }
 
 /** Resets the hosted version store to a clean baseline (also used on module initialization and tests). */

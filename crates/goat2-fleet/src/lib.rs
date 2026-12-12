@@ -5,6 +5,7 @@
 
 pub mod admission;
 pub mod auto_update;
+pub mod availability;
 pub mod decommission;
 pub mod desktop_app;
 pub mod identity;
@@ -139,6 +140,8 @@ pub fn host_sample(
         pressure,
         admission,
         folders_not_responding: Vec::new(),
+        // Filled by the host from its own availability log (availability.rs).
+        availability: None,
     })
 }
 

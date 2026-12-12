@@ -64,12 +64,11 @@ export function FleetControlBand({
   runtimeOverride,
 }: FleetControlBandProps) {
   const tr = useWebT();
-  const liveAccount = useCloudAccountStore();
+  const liveAccountData = useCloudAccountStore((snapshot) => snapshot.data);
   const liveRuntime = useFleetRuntimeStatus();
-  const acct = accountOverride ?? liveAccount;
   const runtime = runtimeOverride ?? liveRuntime;
 
-  const accountData = acct.data;
+  const accountData = accountOverride ? accountOverride.data : liveAccountData;
   const tier = accountData?.earlyAccess?.tier ?? null;
   const isSignedIn = accountData?.authenticated === true && accountData.account !== null;
   const tierLabel =

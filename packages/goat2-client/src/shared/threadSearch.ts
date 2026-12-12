@@ -5,13 +5,13 @@ function foldThreadSearchCase(text: string): string {
   const lowered = foldCharacters(text.toLowerCase());
   if (lowered.length === text.length) return lowered;
 
-  let folded = "";
+  const parts: string[] = [];
   for (const character of text) {
     // Lowercasing İ adds a combining dot. Drop that expansion to preserve source offsets.
     const loweredCharacter = foldCharacters(character.toLowerCase()).replace("i\u0307", "i");
-    folded += loweredCharacter.length === character.length ? loweredCharacter : character;
+    parts.push(loweredCharacter.length === character.length ? loweredCharacter : character);
   }
-  return folded;
+  return parts.join("");
 }
 
 function scanThreadSearchOccurrences(text: string, query: string, offsets?: number[]): number {

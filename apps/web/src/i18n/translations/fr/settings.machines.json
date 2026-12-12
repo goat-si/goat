@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "Ajouter une machine",
+  "settings.machines.availability.alwaysOn": "Toujours allumé",
+  "settings.machines.availability.alwaysOnHint": "Allumé sans interruption ces 3 derniers jours",
+  "settings.machines.availability.learning": "En cours",
+  "settings.machines.availability.learningHint": "S'observe pendant ses 3 premiers jours",
+  "settings.machines.availability.sleeps": "Se met en veille",
+  "settings.machines.availability.sleepsHint": "Éteint ou en veille 20 minutes ou plus ces 3 derniers jours",
   "settings.machines.breadcrumbAria": "Navigation des machines",
   "settings.machines.card.load": "Charge",
   "settings.machines.card.memoryAvailable": "Mémoire disponible",

@@ -89,15 +89,15 @@ const ERROR_REASONS: Readonly<Record<string, string>> = {
 
 /** CDP urlPattern semantics: * spans anything, ? is one character, a backslash escapes the next one. */
 export function routeGlob(pattern: string): RegExp {
-  let source = "";
+  const source: string[] = [];
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i] as string;
-    if (ch === "\\" && i + 1 < pattern.length) source += (pattern[++i] as string).replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-    else if (ch === "*") source += ".*";
-    else if (ch === "?") source += ".";
-    else source += ch.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    if (ch === "\\" && i + 1 < pattern.length) source.push((pattern[++i] as string).replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+    else if (ch === "*") source.push(".*");
+    else if (ch === "?") source.push(".");
+    else source.push(ch.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
   }
-  return new RegExp("^" + source + "$", "s");
+  return new RegExp("^" + source.join("") + "$", "s");
 }
 
 /** The passkey blocklist module, loaded on first use (it stays out of the startup and subsystem chunks). */

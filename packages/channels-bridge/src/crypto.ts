@@ -21,14 +21,11 @@ export function utf8Decode(bytes: Uint8Array): string {
 }
 
 export function base64UrlEncode(bytes: Uint8Array): string {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    const byte = bytes[i];
-    if (byte !== undefined) {
-      binary += String.fromCharCode(byte);
-    }
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    parts.push(String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 0x8000))));
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 export function base64UrlDecode(input: string): Uint8Array | null {
@@ -55,12 +52,12 @@ export function base64UrlDecode(input: string): Uint8Array | null {
 }
 
 export function hexEncode(bytes: Uint8Array): string {
-  let out = "";
+  const out: string[] = [];
   for (let i = 0; i < bytes.length; i += 1) {
     const b = bytes[i] ?? 0;
-    out += b.toString(16).padStart(2, "0");
+    out.push(b.toString(16).padStart(2, "0"));
   }
-  return out;
+  return out.join("");
 }
 
 export function hexDecode(hex: string): Uint8Array | null {

@@ -8,15 +8,7 @@
     "goat2/store-selector-hygiene": [
       "error",
       {
-        "selectorlessHooks": [
-          "useCloudAccountManageStore",
-          "useCloudAccountStore",
-          "useHostedAuthStore",
-          "useHostedQrLoginStore",
-          "useHostedVersionStore",
-          "useHostedWorkspaceStore",
-          "useSnoozeSettingsStore"
-        ]
+        "selectorlessHooks": ["useCloudAccountStore"]
       }
     ],
     "goat2/ime-enter-guard": ["error", { "components": ["Input", "InputGroupInput", "Textarea"] }],
@@ -29,23 +21,13 @@
   "overrides": [
     {
       "files": [
-        "apps/web/src/sidebar/ThreadSidebarList.tsx",
-        "apps/web/src/timeline/ThreadFind.tsx",
-        "apps/web/src/timeline/ThreadStatusLineBanner.tsx"
+        "apps/web/src/uiStateStore.ts"
       ],
       "rules": {
         "goat2/store-selector-hygiene": [
           "warn",
           {
-            "selectorlessHooks": [
-              "useCloudAccountManageStore",
-              "useCloudAccountStore",
-              "useHostedAuthStore",
-              "useHostedQrLoginStore",
-              "useHostedVersionStore",
-              "useHostedWorkspaceStore",
-              "useSnoozeSettingsStore"
-            ]
+            "selectorlessHooks": ["useCloudAccountStore"]
           }
         ]
       }

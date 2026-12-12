@@ -460,8 +460,8 @@ impl WsHost for Host {
 
     fn watch_project_clones(
         &self,
-    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
-        Some(Host::watch_project_clones(self))
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        Host::watch_project_clones(self)
     }
     fn start_project_clone(
         &self,
@@ -476,10 +476,11 @@ impl WsHost for Host {
         Some(Host::cancel_project_clone(self, id).await)
     }
 
-    fn watch_settings(
-        &self,
-    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
-        Some(self.inner.settings.watch())
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+        self.inner.settings.watch()
+    }
+    fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
+        self.inner.settings.read_issue()
     }
 
     fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
@@ -604,8 +605,8 @@ impl WsHost for Host {
         self.inner.bot.inbox_feed().watch()
     }
 
-    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(crate::bot::alerts::watch(self))
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        crate::bot::alerts::watch(self)
     }
 
     fn attention_after(
@@ -652,8 +653,8 @@ impl WsHost for Host {
         Host::dev_import_status(self)
     }
 
-    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        Some(self.watch_admission())
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.watch_admission()
     }
 
     fn has_fleet_observers(&self) -> bool {

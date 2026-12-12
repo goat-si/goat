@@ -4,6 +4,7 @@
 // and reactive per-thread multi-PR caching.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useEffect, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { create } from "zustand";
@@ -167,7 +168,8 @@ export function usePullRequestLinking(_environmentId: EnvironmentId | null | und
     client ? () => client.getSnapshot().connection === "open" : READ_FALSE,
     READ_FALSE,
   );
-  const byThreadId = useLinkedPullRequestsStore((state) => state.byThreadId);
+  // isLinked answers for any thread a menu shows, so the hook depends on every thread's links.
+  const byThreadId = useLinkedPullRequestsStore(useShallow((state) => state.byThreadId));
 
   // ratchet-allow react-effect-hooks -- hydrates host-linked pull requests once per connected timeline thread
   useEffect(() => {

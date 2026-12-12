@@ -204,7 +204,8 @@ function applyCredentialRule(
   const edits: CredentialEdit[] = [];
   const wrap = rule.wrap ?? "";
   const format = { prefix: (rule.kind === "regex" ? rule.separator : "") + wrap, suffix: wrap };
-  let out = "";
+  const parts: string[] = [];
+  let outputLength = 0;
   let emitted = 0;
   for (const match of text.matchAll(regex)) {
     const end = match.index + match[0].length;
@@ -221,16 +222,20 @@ function applyCredentialRule(
       const value = text.slice(start, end);
       if (value === REPLACEMENT || value.toUpperCase() === "%5BREDACTED%5D") continue;
     }
-    out += text.slice(emitted, start);
-    const outputStart = out.length;
-    out += format.prefix + REPLACEMENT + format.suffix;
+    const before = text.slice(emitted, start);
+    parts.push(before);
+    outputLength += before.length;
+    const outputStart = outputLength;
+    const replacement = format.prefix + REPLACEMENT + format.suffix;
+    parts.push(replacement);
+    outputLength += replacement.length;
     if (cards.length) {
-      edits.push({ start, end, outputStart, outputEnd: out.length, format });
+      edits.push({ start, end, outputStart, outputEnd: outputLength, format });
     }
     emitted = end;
   }
   return {
-    text: emitted || out ? out + text.slice(emitted) : text,
+    text: parts.length ? parts.join("") + text.slice(emitted) : text,
     cards: edits.length ? projectCards(cards, edits) : cards,
   };
 }
@@ -300,13 +305,14 @@ function redactWith(text: string, first: CompiledRule[]): string {
     // A credential replacement can expose a new card boundary, e.g. after an AWS key.
     state.cards = mergeCardLists(state.cards, findCards(state.text, cardRules));
   }
-  let out = "";
+  const parts: string[] = [];
   let emitted = 0;
   for (const { start, end, format } of state.cards) {
-    out += state.text.slice(emitted, start) + (format?.prefix ?? "") + REPLACEMENT + (format?.suffix ?? "");
+    parts.push(state.text.slice(emitted, start), format?.prefix ?? "", REPLACEMENT, format?.suffix ?? "");
     emitted = end;
   }
-  return out + state.text.slice(emitted);
+  parts.push(state.text.slice(emitted));
+  return parts.join("");
 }
 
 /** Replaces every secret the ruleset recognises in `text` with the replacement marker. */

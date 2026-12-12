@@ -4,6 +4,13 @@ import { PreviewUrlNormalizationError } from "@goat2/shared/preview";
 import { toastManager } from "../ui/toast";
 import { reportPreviewAddressError } from "./previewAddressError";
 
+// reportPreviewAddressError calls gt-react's t() outside any rendered GTProvider. Run alone, nothing in the worker had
+// set up GT's runtime (Cannot read I18nConfig before it has been initialized), so t() gives back its English source text.
+vi.mock("gt-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("gt-react")>()),
+  t: (message: string) => message,
+}));
+
 afterEach(() => {
   vi.restoreAllMocks();
 });

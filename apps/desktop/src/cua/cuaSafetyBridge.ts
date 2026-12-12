@@ -527,25 +527,29 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       reconnectAttempt = 0;
       reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = "";
+      let buffer: string[] = [];
+      let bufferLength = 0;
       for (;;) {
         const chunk = await reader.read();
         if (disposed || generation !== streamGeneration) return;
         if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        if (buffer.length > MAX_LINE_BUFFER_CHARS) {
+        const decoded = decoder.decode(chunk.value, { stream: true });
+        buffer.push(decoded);
+        bufferLength += decoded.length;
+        if (bufferLength > MAX_LINE_BUFFER_CHARS) {
           log("cua-safety: events stream line exceeded buffer limit; reconnecting");
-          buffer = "";
+          buffer = [];
           break;
         }
-        let newlineIndex = buffer.indexOf("\n");
-        while (newlineIndex !== -1) {
-          applyLine(buffer.slice(0, newlineIndex));
-          buffer = buffer.slice(newlineIndex + 1);
-          newlineIndex = buffer.indexOf("\n");
+        if (decoded.includes("\n")) {
+          const lines = buffer.join("").split("\n");
+          const remainder = lines.pop() ?? "";
+          for (const line of lines) applyLine(line);
+          buffer = [remainder];
+          bufferLength = remainder.length;
         }
       }
-      if (!disposed && generation === streamGeneration) applyLine(buffer);
+      if (!disposed && generation === streamGeneration) applyLine(buffer.join(""));
       if (!disposed && generation === streamGeneration && !controller.signal.aborted) {
         clearActiveState();
         scheduleReconnect(generation);

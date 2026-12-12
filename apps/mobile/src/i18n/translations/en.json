@@ -79,7 +79,6 @@
   "0561eff52cab4b4a": "Sets the light appearance only",
   "056fc3f7e9a5bae9": "1 changed file",
   "0581d19024a65df2": "Saved from conversation · {title}",
-  "05863349d2cedc7c": "Opens your system browser with PKCE security. New phones require 1-click approval on Desktop. QR pairing below always works without an account.",
   "059139a26c0e1f0c": "Quarantined memories are excluded from search.",
   "059dc53fa1853942": "Approvals, questions and sign-in codes from every machine land here.",
   "05c7e2a892719724": "Trigger: {trigger}",
@@ -1231,6 +1230,7 @@
   "58d9d5d1c32a8a82": "Showing {machine}",
   "58f7fd349339faf4": "Inspect page",
   "59235647923be335": "Device options",
+  "5927c82cb11d03df": "Signing in with Apple…",
   "592e93956db40b67": "Answered: {answer}",
   "5930b4d730b901ae": "A person is in control",
   "5932a2bcc1c8dae1": "2. Choose Install to Workspace, then copy the Bot User OAuth Token (xoxb-) from OAuth & Permissions.",
@@ -2291,6 +2291,7 @@
   "a54e038eb849caee": "{label} · Automatic attempts: {attempts}",
   "a553be36e93303cd": "Ready",
   "a5898433f9ec13ae": "Could not save file.",
+  "a59706c257ff2c7e": "Sign-in could not be completed.",
   "a59f4fd74121d0a6": "Search packages",
   "a5adbce8d582ab68": "clear",
   "a5ca4c5bc0a897d7": "Waitlist",
@@ -3150,6 +3151,7 @@
   "e4520a444321e710": "Account ID",
   "e48e93f44d89ea86": "Updates",
   "e48eedfcbd24c5e9": "Open {name}. {subtitle}",
+  "e4b82dcabeafdbfe": "Resume pairing",
   "e4bc1643eb024e23": "Line {line}",
   "e4c6d18dc4f2912f": "{label} (default)",
   "e4c832c548ae52e7": "Authorized agent terminals",
@@ -3778,5 +3780,6 @@
   "5f680ffff1a0fb49": "Labs settings could not be read on this phone. Try again after restarting GOAT.",
   "138db1629c59a68a": "GOAT could not update its Labs settings when it started, so Labs features are off until the next start.",
   "b60ef0a6a84c7814": "Shows threads in the phone's own list view for smoother scrolling. Threads with content it cannot show yet keep the standard list.",
-  "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list."
+  "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list.",
+  "f06c85816552a6b0": "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."
 }

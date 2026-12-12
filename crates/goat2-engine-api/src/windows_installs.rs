@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 /// executable below it, in the order they are tried.
 const INSTALLED_CLIS: &[(&str, &str, &[&str])] = &[
     ("agy", "LOCALAPPDATA", &["agy", "bin", "agy.exe"]),
+    ("claude", "USERPROFILE", &[".local", "bin", "claude.exe"]),
     (
         "codex",
         "LOCALAPPDATA",

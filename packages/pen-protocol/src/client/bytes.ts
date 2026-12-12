@@ -75,9 +75,9 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 const HEX = "0123456789abcdef";
 
 export function toHex(bytes: Uint8Array): string {
-  let out = "";
-  for (const byte of bytes) out += (HEX[byte >> 4] ?? "") + (HEX[byte & 15] ?? "");
-  return out;
+  const parts: string[] = [];
+  for (const byte of bytes) parts.push((HEX[byte >> 4] ?? "") + (HEX[byte & 15] ?? ""));
+  return parts.join("");
 }
 
 export function fromHex(hex: string): Uint8Array {
@@ -97,18 +97,18 @@ export function toBase64(bytes: Uint8Array): string {
 
 /** base64url without padding (RFC 4648 section 5). */
 export function toBase64Url(bytes: Uint8Array): string {
-  let out = "";
+  const parts: string[] = [];
   for (let i = 0; i < bytes.length; i += 3) {
     const b0 = bytes[i] ?? 0;
     const b1 = bytes[i + 1] ?? 0;
     const b2 = bytes[i + 2] ?? 0;
     const left = bytes.length - i;
-    out += B64URL[b0 >> 2] ?? "";
-    out += B64URL[((b0 & 3) << 4) | (b1 >> 4)] ?? "";
-    if (left > 1) out += B64URL[((b1 & 15) << 2) | (b2 >> 6)] ?? "";
-    if (left > 2) out += B64URL[b2 & 63] ?? "";
+    parts.push(B64URL[b0 >> 2] ?? "");
+    parts.push(B64URL[((b0 & 3) << 4) | (b1 >> 4)] ?? "");
+    if (left > 1) parts.push(B64URL[((b1 & 15) << 2) | (b2 >> 6)] ?? "");
+    if (left > 2) parts.push(B64URL[b2 & 63] ?? "");
   }
-  return out;
+  return parts.join("");
 }
 
 /** Canonical unpadded base64url, or null: the text must re-encode to itself. */

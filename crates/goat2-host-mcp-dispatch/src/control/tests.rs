@@ -2657,7 +2657,7 @@ async fn machine_cordon_drain_placement_mcp_handlers_enforce_gate_wake_fleet_and
     );
 
     // 2. Inside FullAccess, machine.cordon executes and immediately wakes watch_host_status (fleet).
-    let mut fleet_watch = WsHost::watch_host_status(&host).expect("host status watch");
+    let mut fleet_watch = WsHost::watch_host_status(&host);
     let before_seq = *fleet_watch.borrow_and_update();
 
     let cordoned = ok_val(
@@ -3599,7 +3599,7 @@ async fn fleet_home_http_routes_enforce_gate_and_wake_fleet_watch() {
     cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
 
     // Watch host_status to prove POST /api/fleet/home wakes fleet subscribers immediately.
-    let mut watch = WsHost::watch_host_status(&host).expect("host status watch");
+    let mut watch = WsHost::watch_host_status(&host);
     let before_seq = *watch.borrow_and_update();
 
     let ok_resp = client

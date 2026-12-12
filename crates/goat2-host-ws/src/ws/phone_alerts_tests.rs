@@ -13,6 +13,30 @@ struct QuietHost {
 
 #[async_trait::async_trait]
 impl WsHost for QuietHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+        tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        tokio::sync::watch::channel(Vec::new()).1
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        Ok(tokio::sync::watch::channel(Vec::new()).1)
+    }
+
     fn ui_token(&self) -> String {
         "tok".into()
     }

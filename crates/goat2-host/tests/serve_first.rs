@@ -52,6 +52,82 @@ async fn a_healthy_start_reports_operational_on_health() {
     running.shutdown().await;
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_host_reopens_databases_in_long_data_dirs() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = goat2_engine_api::verbatim::plain_path(dir.path()).join("데이터 [QA]");
+    let parent = root.join("a".repeat(112));
+    let parent_len = parent.as_os_str().encode_wide().count();
+    // At 234 units the root and the card index fit, but the scheduled-task WAL does not.
+    for length in [234, 298] {
+        let data_dir = parent.join("b".repeat(length - parent_len - 1));
+        assert_eq!(data_dir.as_os_str().encode_wide().count(), length);
+        let first = goat2_host::server::start(cfg(&data_dir)).await.unwrap();
+        let generation = first.ready.generation;
+        assert_eq!(
+            health_after_recovery(&first).await["startup"]["phase"],
+            "operational"
+        );
+        for filename in ["cards.sqlite", "search.sqlite", "scheduled-tasks.sqlite"] {
+            assert!(data_dir.join(filename).is_file(), "missing {filename}");
+        }
+        first.shutdown().await;
+
+        let second = goat2_host::server::start(cfg(&data_dir)).await.unwrap();
+        assert_eq!(
+            health_after_recovery(&second).await["startup"]["phase"],
+            "operational"
+        );
+        assert_eq!(second.ready.generation, generation + 1);
+        second.shutdown().await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_service_keeps_its_registered_long_junction_path() {
+    use goat2_engine_api::process::scrub_host_runtime_env;
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    use goat2_host::config::HostOwner;
+    use goat2_host_service::host_process::service_host;
+    use std::os::windows::ffi::OsStrExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = goat2_engine_api::verbatim::plain_path(dir.path());
+    let target = root.join("target");
+    let junction = root.join("junction");
+    std::fs::create_dir(&target).unwrap();
+    let mut command = std::process::Command::new("cmd");
+    scrub_host_runtime_env(&mut command);
+    let linked = command
+        .no_console_window()
+        .args(["/D", "/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "mklink /J failed");
+
+    let tail = std::path::PathBuf::from("a".repeat(116)).join("b".repeat(130));
+    let registered = junction.join(&tail);
+    assert!(registered.as_os_str().encode_wide().count() > 260);
+    let mut config = cfg(&registered);
+    config.owner = HostOwner::Service;
+    let running = goat2_host::server::start(config).await.unwrap();
+    assert!(target.join(tail).join("cards.sqlite").is_file());
+    let status =
+        tokio::task::spawn_blocking(move || service_host(&registered, Duration::from_secs(3)))
+            .await
+            .unwrap();
+    assert_eq!(status["owner"], "service", "{status}");
+    assert_eq!(status["running"], true, "{status}");
+    running.shutdown().await;
+}
+
 /// P4-B (a) and (b): recovery fails (the bot profiles folder is a file, so the main bot cannot be
 /// made), yet the server is up: `/health` answers with the failure, the cards read, and a write is
 /// refused with the recovery error instead of running before recovery.

@@ -1,5 +1,6 @@
 import { AboutSettingsScreen, V1Boundary } from "../surfaces.ts";
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { isReadyDesktopUpdateStatus, useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import {
@@ -20,7 +21,13 @@ export function AboutSettingsMain() {
   const tr = useWebT();
   const updates = useDesktopUpdates();
   const hostedOrigin = isHostedBrowserOrigin();
-  const hostedVersion = useHostedVersionStore();
+  const hostedVersion = useHostedVersionStore(useShallow((snapshot) => ({
+    running: snapshot.running,
+    latest: snapshot.latest,
+    updateAvailable: snapshot.updateAvailable,
+    checking: snapshot.checking,
+    error: snapshot.error,
+  })));
   useSettingsV1Location(SETTINGS_ABOUT_PATH);
 
   if (hostedOrigin && hostedVersion.running !== null) {

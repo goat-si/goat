@@ -74,3 +74,6 @@ export function nodeItems(storage: SecureItems, indexKey: string, prefix: string
     },
   };
 }
+
+export const penPairingRecords = (storage: SecureItems) =>
+  nodeItems(storage, "goat.pen.pairings", "goat.pen.pairing.", "Pen pairing record");
