@@ -23,9 +23,9 @@ export interface LabsSwitchFeature {
 }
 
 export const LABS_NATIVE_FEEDS = [
-  // ThreadFeed: threadFeedNativeGate (module and view linked).
+  // ThreadFeed: threadFeedNativeGate (native/goatThreadFeedLinked: module and view).
   { flag: "mobile.feedThread", requires: "threadFeed" },
-  // GoatBotScreen: goatBotNativeFeedViewAvailable (view linked).
+  // GoatBotScreen: goatBotNativeFeedViewAvailable (native/goatThreadFeedView: view).
   { flag: "mobile.feedBot", requires: "botFeed" },
 ] as const satisfies ReadonlyArray<LabsSwitchFeature>;
 

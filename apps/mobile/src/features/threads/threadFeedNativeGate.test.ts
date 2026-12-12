@@ -10,7 +10,9 @@ vi.mock("../../perf/part12Flags", () => ({ part12Flags: () => ({ "mobile.feedThr
 /** A fresh module per case: the linked check is cached for the process. */
 async function gate() {
   vi.resetModules();
-  return import("./threadFeedNativeGate");
+  const { nativeThreadFeedEnabled } = await import("./threadFeedNativeGate");
+  const { goatThreadFeedLinked } = await import("../../native/goatThreadFeedLinked");
+  return { nativeThreadFeedEnabled, threadFeedNativeLinked: goatThreadFeedLinked };
 }
 
 beforeEach(() => {
