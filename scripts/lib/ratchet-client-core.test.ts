@@ -4,6 +4,7 @@ import * as NodePath from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CLIENT_CORE_RATCHET_IDS,
+  clientZoneSources,
   goat2ClientImportFindings,
   goat2ClientManifestFindings,
   isHostClientSource,
@@ -79,22 +80,22 @@ test('goat2-client-impure-imports flags every import outside contracts-rs and re
 test('goat2-client-impure-imports checks the manifest dependencies and the tsconfig lib', () => {
   const clean = goat2ClientManifestFindings(
     JSON.stringify({ dependencies: { '@goat2/contracts-rs': 'workspace:*' }, devDependencies: { typescript: 'catalog:', vitest: 'catalog:' } }),
-    JSON.stringify({ compilerOptions: { lib: ['ESNext'], types: [] } }),
+    JSON.stringify({ compilerOptions: { lib: ['ESNext'], types: [] }, include: ['src'] }),
   );
   assert.deepEqual(clean, []);
   const dirty = goat2ClientManifestFindings(
     JSON.stringify({ dependencies: { '@goat2/contracts-rs': 'workspace:*', react: 'catalog:' }, peerDependencies: { 'react-native': '*' } }),
-    JSON.stringify({ compilerOptions: { lib: ['ESNext', 'DOM'], types: ['node'] } }),
+    JSON.stringify({ compilerOptions: { lib: ['ESNext', 'DOM'], types: ['node'] }, include: ['src'] }),
   );
   assert.deepEqual(dirty.map((f) => f.detail), [
     'dependencies names react',
     'peerDependencies names react-native',
-    'tsconfig lib includes DOM',
+    'tsconfig lib includes dom',
     'tsconfig types is not empty',
   ]);
   assert.deepEqual(
     goat2ClientManifestFindings(JSON.stringify({}), JSON.stringify({ compilerOptions: { types: [] } })).map((f) => f.detail),
-    ['tsconfig lib is not set'],
+    ['tsconfig lib is not set', 'tsconfig include is not set'],
   );
 });
 
@@ -155,10 +156,28 @@ test('goat2-client-runtime-zone-impure-imports allows only Zone B packages, @goa
       [1, 'export * from react: Zone B has no barrels'],
       [2, 'imports @goat2/client/runtime/../../client-runtime/src/state/models'],
       [3, 'declares document: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
+      [4, 'declares URL: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
       [5, 'reads globalThis: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
       [6, 'reads globalThis: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
     ],
   );
+  // Production code never imports a test module, which may use vitest and node: (both zones); no amd-dependency directives.
+  assert.deepEqual(
+    lines(
+      'packages/goat2-client/runtime/state/z.ts',
+      '/// <amd-dependency path="react" />\nimport { fixture } from "./z.test.ts";\nimport { other } from "@goat2/client/runtime/state/vcsRef.test";\nimport { spec } from "../y.spec";',
+    ),
+    [
+      [1, 'amd-dependency directive'],
+      [2, 'imports test module ./z.test.ts'],
+      [3, 'imports test module @goat2/client/runtime/state/vcsRef.test'],
+      [4, 'imports test module ../y.spec'],
+    ],
+  );
+  assert.deepEqual(goat2ClientImportFindings('packages/goat2-client/src/shared/a.ts', 'import { b } from "./b.test.ts";').map((f) => f.detail), ['imports test module ./b.test.ts']);
+  assert.deepEqual(lines('packages/goat2-client/runtime/state/z.test.ts', 'import { helper } from "./helper.test.ts";'), []);
+  // A module declaration file declares module-scoped names, not globals.
+  assert.deepEqual(lines('packages/goat2-client/runtime/types.d.ts', 'export interface Row { readonly id: string }'), []);
   // Tests run in Node and may declare what they construct there (runtime/storageMigration.test.ts: DOMException).
   assert.deepEqual(
     lines('packages/goat2-client/runtime/y.test.ts', 'import { it } from "vitest";\ndeclare const DOMException: new (m: string, n: string) => Error;\nconst g = globalThis;'),
@@ -192,6 +211,7 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
       [7, 'declare global'],
       [8, 'imports react'],
       [8, 'declare module react'],
+      [9, 'declares URL: Zone B reads only the globals of packages/goat2-client/runtime/webGlobals.d.ts'],
     ],
   );
   // Only runtime/webGlobals.d.ts adds globals to the zone's program: allowlisted names with their listed members.
@@ -212,6 +232,11 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
         'interface File extends Blob { readonly name: string }',
         'declare var TextEncoder: any;',
         'interface URLSearchParams { [Symbol.iterator](): IterableIterator<[string, string]>; [Symbol.asyncIterator](): unknown }',
+      'declare class URL { static canParse(url: string): boolean; constructor(url: string); href: string }',
+      'declare namespace URL { function canParse(url: string): boolean }',
+      'declare enum TextEncoder { A }',
+      'type AbortSignal = { aborted: boolean; any: unknown };',
+      'declare function URL(input: string): string;',
       ].join('\n'),
     ),
     [
@@ -225,6 +250,11 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
       [11, 'declares File extending another type'],
       [12, 'declares TextEncoder without a member list'],
       [13, 'declares URLSearchParams.[Symbol.asyncIterator], not on the allowlist'],
+      [14, 'declares URL as a class: runtime/webGlobals.d.ts takes interfaces, var constructors and the atob and btoa functions'],
+      [15, 'declares URL as a namespace: runtime/webGlobals.d.ts takes interfaces, var constructors and the atob and btoa functions'],
+      [16, 'declares TextEncoder as an enum: runtime/webGlobals.d.ts takes interfaces, var constructors and the atob and btoa functions'],
+      [17, 'declares AbortSignal as a type alias: runtime/webGlobals.d.ts takes interfaces, var constructors and the atob and btoa functions'],
+      [18, 'declares URL as a function: runtime/webGlobals.d.ts takes interfaces, var constructors and the atob and btoa functions'],
     ],
   );
   assert.deepEqual(lines('packages/goat2-client/runtime/script.ts', 'var localStorage = {};\nfunction fetch() {}'), [
@@ -261,13 +291,31 @@ test('goat2-client-runtime-zone-impure-imports checks runtime/tsconfig.json and 
       'export ./runtime targets ./runtime/index.ts: Zone B is reachable only through ./runtime/*',
       'export ./runtime/* targets ./runtime/*.js: Zone B is reachable only through ./runtime/*',
       'export ./home targets ./runtime/goatBot/home.ts: Zone B is reachable only through ./runtime/*',
-      'tsconfig lib includes DOM.Iterable',
-      'tsconfig lib includes WebWorker',
+      'tsconfig lib includes dom.iterable',
+      'tsconfig lib includes webworker',
       'tsconfig types is not empty',
       'tsconfig include ../src leaves packages/goat2-client/runtime/',
     ],
   );
-  assert.deepEqual(details(pkg(runtimeExport), JSON.stringify({ compilerOptions: {} })), ['tsconfig lib is not set', 'tsconfig types is not empty']);
+  assert.deepEqual(details(pkg(runtimeExport), JSON.stringify({ compilerOptions: {}, include: ['.'] })), ['tsconfig lib is not set', 'tsconfig types is not empty']);
+  // Options inherited through extends count: TypeScript resolves the chain.
+  const inherited = new Map([
+    ['/virtual/base.json', JSON.stringify({ compilerOptions: { paths: { '@goat2/contracts': ['./dom.ts'] }, jsx: 'react-jsx', jsxImportSource: 'react', lib: ['ESNext', 'DOM'] } })],
+  ]);
+  assert.deepEqual(
+    runtimeZoneManifestFindings(
+      pkg(runtimeExport),
+      JSON.stringify({ extends: '/virtual/base.json', compilerOptions: { types: [] }, include: ['.'] }),
+      true,
+      inherited,
+    ).map((f) => f.detail),
+    ['tsconfig lib includes dom', 'tsconfig sets paths', 'tsconfig sets jsx', 'tsconfig sets jsxImportSource'],
+  );
+  assert.deepEqual(
+    details(pkg(runtimeExport), JSON.stringify({ extends: './missing.json', compilerOptions: { lib: ['ESNext'], types: [] }, include: ['.'] })).map((d) => d.replace(/'.*missing\.json'/u, "'missing.json'")),
+    ["tsconfig error: Cannot read file 'missing.json'."],
+  );
+  assert.deepEqual(details(pkg(runtimeExport), JSON.stringify({ compilerOptions: { lib: ['ESNext'], types: [] } })), ['tsconfig include is not set']);
   // Options that remap an allowed specifier or inject an import the scanner never sees.
   assert.deepEqual(
     details(
@@ -275,8 +323,9 @@ test('goat2-client-runtime-zone-impure-imports checks runtime/tsconfig.json and 
       JSON.stringify({
         compilerOptions: {
           lib: ['ESNext'], types: [], paths: { '@goat2/contracts': ['./dom.ts'] }, baseUrl: '.', typeRoots: ['./types'],
-          customConditions: ['react-native'], jsx: 'react-jsx', jsxImportSource: 'preact',
+          customConditions: ['react-native'], jsx: 'react-jsx', jsxImportSource: 'preact', moduleResolution: 'bundler', module: 'preserve',
         },
+        include: ['.'],
       }),
     ),
     ['tsconfig sets paths', 'tsconfig sets baseUrl', 'tsconfig sets typeRoots', 'tsconfig sets customConditions', 'tsconfig sets jsx', 'tsconfig sets jsxImportSource'],
@@ -344,6 +393,14 @@ test('goat2-client-impure-imports keeps src/ inside src/, without lib references
   );
   assert.deepEqual(
     goat2ClientManifestFindings(
+      JSON.stringify({ exports: { './frame': { browser: './src/../../client-runtime/src/device/frame.ts', import: './src/shared/path.ts' }, './runtime-notes': './src/runtimeNotes.ts' } }),
+      JSON.stringify({ compilerOptions: { lib: ['ESNext'], types: [] }, include: ['src'] }),
+    ).map((f) => f.detail),
+    ['export ./frame targets ./src/../../client-runtime/src/device/frame.ts: exports reach only ./src/ and ./runtime/'],
+  );
+  assert.deepEqual(runtimeZoneManifestFindings(JSON.stringify({ exports: { './runtime-notes': './src/runtimeNotes.ts' } }), null, false), []);
+  assert.deepEqual(
+    goat2ClientManifestFindings(
       JSON.stringify({ dependencies: { '@goat2/contracts-rs': 'workspace:*', '@goat2/contracts': 'workspace:*', effect: 'catalog:', '@goat2/shared': 'workspace:*' } }),
       JSON.stringify({ compilerOptions: { lib: ['ESNext', 'ES2022.Intl'], types: [] }, include: ['src', 'runtime'] }),
     ).map((f) => f.detail),
@@ -360,4 +417,10 @@ test('the repo measures every client-core ratchet', () => {
   assert.ok(files.every((file) => !file.includes('.test')));
   assert.deepEqual(measured['goat2-client-impure-imports'], []);
   assert.deepEqual(measured['goat2-client-runtime-zone-impure-imports'], []);
+  const scanned = clientZoneSources(repoRoot);
+  assert.ok(scanned.zoneA.includes('packages/goat2-client/src/index.ts'));
+  assert.ok(scanned.zoneA.includes('packages/goat2-client/src/shared/modelShortName.ts'));
+  assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/webGlobals.d.ts'));
+  assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/goatBot/home.ts'));
+  assert.ok(scanned.zoneB.includes('packages/goat2-client/runtime/storageMigration.test.ts'));
 });

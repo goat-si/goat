@@ -153,6 +153,33 @@ also applied the 57-file move to a scratch copy of the base and ran the gates. A
   tests) follows the forwarders, `./runtime/*` and the self-imports; module singletons (`threadUndo`,
   `viewedEnvironment`, `templateDraft`, `storageMigration`) keep one instance; the CI step passes actionlint 1.7.11.
 
+## Code review (C-Gate) round 1 (on b94aab46c5)
+
+Codex `anthropic/claude-opus-5-5` xhigh: PASS (no P0/P1); codex `xai/grok-4.7` xhigh: FAIL (five P1s, all scanner holes; the
+real tree measured 0 under the old scanner too). Fixed, each with a fixture that failed first:
+
+- `export * as` / `export type * as` in Zone A, and module-local declares in Zone B (grok P1, opus P2): fixed in
+  `563bc80f32` (A-Gate); Zone B production code now may not `declare` any non-exported top-level name, allowlisted
+  ones included, so a narrower local `URL` cannot add `URL.canParse`.
+- `runtime/webGlobals.d.ts` forms (grok P1, opus P3): classes, namespaces, enums, type aliases and functions other than
+  `atob`/`btoa` are findings for an allowlisted name, so the member pin cannot be bypassed.
+- Inherited tsconfig options (grok P1, opus P3): each zone tsconfig goes through `ts.parseJsonConfigFileContent`
+  (extends resolved); lib, types and the remapping options are checked on the effective options, a config error is a
+  finding, and the leaf must set its own include.
+- Export targets (grok P1): every target sits under `./src/` or `./runtime/` with no `.`/`..` segment; the
+  `./runtime` match is exact (`./runtime-notes` is not Zone B).
+- Production code importing a test module (grok P2) and `/// <amd-dependency>` (grok P3) are findings; a module `.d.ts`
+  no longer counts as a global script (opus P3); `clientZoneSources` lets the repo test show the scan read Zone A and
+  Zone B files (opus P3).
+- `client-packages.yml` also runs on `packages/goat2-client/**` (opus P2): the tests that stayed in client-runtime
+  reach the moved code through the forwarders.
+- `CREDITS.md` and `docs/PROVENANCE.md` rows that named a moved file as its GOAT 2 location point at the new path
+  (opus P3); rows citing GOAT 1 source paths at a pinned SHA stay.
+- Surface parity roots (grok P2): fixed in `563bc80f32`.
+- Not taken: closing `devDependencies` (grok P3; `types: []` keeps them out of the program, and tests may import only
+  `vitest` and `node:`); a separate tsconfig without tests (grok P3; one program keeps the tests typechecked under the
+  same no-DOM settings, and `document`, `fetch`, `process`, `Buffer` and `console` are measured absent from it).
+
 ## Verification (on the final head)
 
 `pnpm lint:oxlint`; `pnpm --filter @goat2/oxlint-plugin test`; `pnpm check:ratchets`;
