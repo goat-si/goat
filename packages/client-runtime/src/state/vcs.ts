@@ -138,7 +138,11 @@ export const makeCachedVcsRefsChanges = Effect.fn("CachedVcsRefsState.makeChange
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const environmentId = supervisor.target.environmentId;
-  const remoteThread = (input as { threadId?: string }).threadId?.startsWith("goat2-remote:") === true;
+  // Refs of another machine (a remote thread's, or a fleet machine's project before its first thread) never use this
+  // environment's refs cache: it is keyed by folder, and the same folder path on the paired host is another checkout.
+  const remoteThread =
+    (input as { threadId?: string }).threadId?.startsWith("goat2-remote:") === true ||
+    (input as { machine?: unknown }).machine !== undefined;
   const useCache = !remoteThread && canUseVcsRefsCache(input);
   const cached =
     useCache && persistedCacheReadable

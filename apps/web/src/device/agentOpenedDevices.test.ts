@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Adapted from v1 apps/web/src/components/preview/agentOpenedPreviews.test.ts @ 916b5ccc1b2 ("applyDeviceSnapshot"):
 // GOAT 2 has no mini player, so only the right-panel device tab is checked; the SSE cases drive the live seam store.
-import { scopedThreadKey, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   DeviceHostId,
   DeviceId,

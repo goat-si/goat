@@ -43,6 +43,7 @@ import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityCont
 import { useAgents } from "../agents/useAgents.ts";
 import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
+import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../composer/threadComposerBanners.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
@@ -221,10 +222,10 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         pasteChipId: chip.id,
         fileName: chip.fileName,
         text: chip.text,
-        contentHash: chip.contentHash,
       });
     },
     onReleasePasteUpload: uploads.removeByPasteChipId,
+    pasteUploadsAvailable: uploads.available,
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -491,6 +492,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       return;
     }
     const outgoingText = appendSnapShotContextToMessage(expanded, uploads.items);
+    const inlineRefusal = pastedTextInlineSendRefusal(polish.quoteOutgoing(outgoingText, expanded), snapshot.largePastes, uploadedPasteChipIds, locale); if (inlineRefusal) { setError(inlineRefusal); return; }
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
@@ -515,7 +517,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     // Text typed while the approval was being declined stays.
     if (expanded) composer.recordSent(expanded);
     composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-    if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+    if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
   };
   // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
   // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
@@ -949,7 +951,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
               onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
               onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
               {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: bot.card?.machine !== undefined }) } : {})}
-              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})}
+              {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: uploads.available, onRetryPasteUpload: uploads.retry } : {})}
             />
           }
           dropTargetKey={`bot:${bot.botId}`}

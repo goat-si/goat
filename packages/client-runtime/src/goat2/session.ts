@@ -99,7 +99,12 @@ import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { FleetInterestSession } from "@goat2/client/fleet-interest";
-import { followGoat2Fleet } from "./fleetFeed.ts";
+import {
+  followGoat2Fleet,
+  GOAT2_MACHINE_NEW_THREAD_OPTIONS_METHOD,
+  readGoat2MachineNewThreadOptions,
+  type Goat2MachineNewThreadOptionsInput,
+} from "./fleetFeed.ts";
 import { reconcileGoat2PhoneScopes } from "./phonePolicy.ts";
 import { registerGoat2ServerUpdateMethods } from "./serverUpdateMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
@@ -864,6 +869,8 @@ export const registerGoat2MachineMethods = () => ({
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
   [GOAT2_SET_MACHINE_INTEREST_METHOD]: (wire: Wire, input: unknown) =>
     setGoat2MachineInterest(wire, input as SetGoat2MachineInterestInput),
+  [GOAT2_MACHINE_NEW_THREAD_OPTIONS_METHOD]: (wire: Wire, input: unknown) =>
+    readGoat2MachineNewThreadOptions(wire, input as Goat2MachineNewThreadOptionsInput),
 });
 
 export const goat2Methods: Record<

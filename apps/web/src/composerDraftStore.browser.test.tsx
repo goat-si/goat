@@ -5,7 +5,7 @@ import { useRef } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useComposerDraftStore } from "./composerDraftStore";
 import type { ReviewCommentContext } from "./reviewCommentContext";

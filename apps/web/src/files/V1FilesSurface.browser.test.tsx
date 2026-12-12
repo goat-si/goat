@@ -10,7 +10,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import { V1Boundary } from "../V1Boundary";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

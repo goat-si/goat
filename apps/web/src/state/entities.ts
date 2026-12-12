@@ -541,6 +541,6 @@ export function useAssistantMessageText(
 // tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
 export function useQuietThreadVisibleTurnItems(
   _ref: ScopedThreadRef | null,
-): ReadonlyArray<import("~/runtime-overrides/client-runtime/state/shell.ts").ThreadStructureVisibleTurnItem> {
+): ReadonlyArray<import("@goat2/client-runtime/state/models").ThreadStructureVisibleTurnItem> {
   return [];
 }

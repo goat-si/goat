@@ -10,7 +10,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { devicePhysicalStopAllStreams, renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { useWebT } from "~/device/webI18n";
-import { resolveDeviceShape } from "~/runtime-overrides/client-runtime/device/shapeProfile.ts";
+import { resolveDeviceShape } from "~/features/phone";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
 import { DevicePhoneViewport, preloadPhoneViewer } from "./DevicePhoneViewport";

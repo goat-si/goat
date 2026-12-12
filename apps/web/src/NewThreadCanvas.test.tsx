@@ -15,7 +15,7 @@ import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadCanvas } from "./NewThreadCanvas";
 import { __resetNewThreadDraftForTests, GOAT2_NEW_THREAD_DRAFT_ID, setGoat2HostProjects } from "./newThreadDraft";
 import * as newThreadDraft from "./newThreadDraft";
-import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

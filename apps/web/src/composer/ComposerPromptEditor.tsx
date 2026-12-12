@@ -119,6 +119,10 @@ export interface ComposerPromptEditorProps {
   /** Upload items backing collapsed pasted-text `.txt` chips (for progress/retry UI in LargePasteStrip). */
   readonly pasteUploadItems?: ReadonlyArray<ComposerUploadItem> | undefined;
   readonly onRetryPasteUpload?: ((uploadId: string) => void) | undefined;
+  /** Whether chips upload here (false in side chats and while uploads are unavailable: chips are sent inline). */
+  readonly pasteUploadsAvailable?: boolean | undefined;
+  /** Swaps a chip for a revision edited in the pasted-text viewer (useThreadComposerState.replaceLargePaste). */
+  readonly onReplaceLargePaste?: ((id: string, next: LargePasteChip) => boolean) | undefined;
   /** Saved structured context records (e.g. `@tab` sidecars) used to rehydrate chips across draft restores. */
   readonly contextRecords?: ReadonlyArray<ComposerContextRecord>;
   readonly className?: string;
@@ -939,11 +943,13 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           <LargePasteStrip
             pastes={largePastes}
             uploadItems={pasteUploadItems}
+            uploadsAvailable={props.pasteUploadsAvailable === true}
             draftChars={value.length}
             disabled={disabled}
             onRemove={onRemoveLargePaste}
             {...(onExpandLargePaste ? { onExpandInline: onExpandLargePaste } : {})}
             {...(onRetryPasteUpload ? { onRetryUpload: onRetryPasteUpload } : {})}
+            {...(props.onReplaceLargePaste ? { onReplace: props.onReplaceLargePaste } : {})}
           />
         ) : null}
         <div className="relative w-full">

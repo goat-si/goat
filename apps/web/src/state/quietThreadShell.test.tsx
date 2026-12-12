@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";

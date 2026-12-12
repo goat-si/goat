@@ -539,7 +539,7 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/client-runtime/src/goatBot/diagnosticMessages.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/diagnosticMessages.ts`); `0c650cb43ac`
 - `packages/client-runtime/src/goatBot/diagnostics.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/goatBot/diagnostics.ts`); `0c650cb43ac`
 - `packages/client-runtime/src/goatBot/index.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/index.ts`); `30ac78a71e5`
-- `packages/client-runtime/src/goatBot/requiredResults.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/requiredResults.ts`); `30ac78a71e5`
+- `packages/goat2-client/runtime/goatBot/requiredResults.ts` — **identical** (GOAT 1: `packages/client-runtime/src/goatBot/requiredResults.ts`); `30ac78a71e5`
 - `packages/client-runtime/src/hubDevices.test.ts` — **identical** (GOAT 1: `packages/client-runtime/src/hubDevices.test.ts`); `08d7337b764`
 - `packages/client-runtime/src/hubDevices.ts` — **identical** (GOAT 1: `packages/client-runtime/src/hubDevices.ts`); `08d7337b764`
 - `packages/client-runtime/src/hubNodes.ts` — **identical** (GOAT 1: `packages/client-runtime/src/hubNodes.ts`); `08d7337b764`
@@ -561,7 +561,7 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/client-runtime/src/state/hubFleet.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/hubFleet.ts`); `08d7337b764`
 - `packages/client-runtime/src/state/hubLinkTraffic.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/hubLinkTraffic.ts`); `08d7337b764`
 - `packages/client-runtime/src/state/projectRemoval.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/projectRemoval.ts`); `08d7337b764`
-- `packages/client-runtime/src/state/turnMemoryProjection.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/turnMemoryProjection.ts`); `1a1e95213f4`
+- `packages/goat2-client/runtime/state/turnMemoryProjection.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/turnMemoryProjection.ts`); `1a1e95213f4`
 - `packages/client-runtime/src/webhookAddress.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/webhookAddress.ts`); `08d7337b764`
 - `packages/contracts/src/agentSessions.test.ts` — **identical** (GOAT 1: `packages/contracts/src/agentSessions.test.ts`); `5df177e595f`
 - `packages/contracts/src/agentSessions.ts` — **identical** (GOAT 1: `packages/contracts/src/agentSessions.ts`); `5df177e595f`

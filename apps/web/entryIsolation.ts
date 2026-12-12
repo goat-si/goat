@@ -83,6 +83,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // English the first frame never names (i18n/coreCatalog.ts): the lazy catalog groups and the whole-catalog module.
   /[\\/]src[\\/]i18n[\\/]groups[\\/]/,
   /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
+  // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
+  /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
   // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
   // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
   /[\\/]src[\\/]features[\\/]stage[\\/]/,

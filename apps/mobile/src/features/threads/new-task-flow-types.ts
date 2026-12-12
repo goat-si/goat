@@ -4,22 +4,44 @@ import type {
   ProviderInteractionMode,
   ProviderOptionSelection,
   RuntimeMode,
+  ServerConfig,
   ServerProvider,
+  ThreadId,
 } from "@goat2/contracts";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import type { VcsRef } from "@goat2/client-runtime/state/vcs";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
+import type { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTurn";
 import type {
   ComposerDraftInsertion,
   ComposerDraftWorkspaceSelection,
 } from "../../state/use-composer-drafts";
 import type { QueuedThreadMessage } from "../../state/thread-outbox";
 import type { HomeProjectScope } from "../home/homeThreadList";
+import type { NewTaskFleetMachine } from "./new-task-fleet-machines";
 import type { UnopenableRouteDraft } from "./use-new-task-route-flow";
 
 export type WorkspaceMode = "local" | "worktree";
+
+/** A machine New Thread can run on: a paired one, or (fleet) a machine of a paired host's fleet. */
+export interface NewTaskEnvironmentOption {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly fleet?: NewTaskFleetMachine;
+}
+
+/** chooseProject: no single project there carries the draft's; the draft stays until one of its projects is picked. */
+export type NewTaskFleetSwitchOutcome = "switched" | "chooseProject" | "failed";
+
+/** A new thread on a fleet machine, started at once through the paired host that relays the machine. */
+export interface NewTaskFleetThreadStart {
+  readonly transportEnvironmentId: EnvironmentId;
+  readonly machineLabel: string;
+  readonly threadId: ThreadId;
+  readonly input: ReturnType<typeof buildProjectThreadStartTurnInput>;
+}
 
 export type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
@@ -52,10 +74,7 @@ export type NewTaskFlowContextValue = {
   readonly interactionMode: ProviderInteractionMode;
   readonly planModeEnabled: boolean;
   readonly expandedProvider: string | null;
-  readonly environments: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly environmentLabel: string;
-  }>;
+  readonly environments: ReadonlyArray<NewTaskEnvironmentOption>;
   readonly selectedProject: EnvironmentProject | null;
   readonly isScratchDraft: boolean;
   readonly modelOptions: ReadonlyArray<ModelOption>;
@@ -69,6 +88,12 @@ export type NewTaskFlowContextValue = {
   readonly getSelectedProjectKey: () => string | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
+  readonly switchToFleetMachine: (environmentId: EnvironmentId) => Promise<NewTaskFleetSwitchOutcome>;
+  /** The fleet machine the new thread runs on, or null on a paired machine. */
+  readonly fleetTarget: NewTaskFleetMachine | null;
+  /** The config the new thread's models come from (a fleet machine's providers on its relaying host's config). */
+  readonly environmentServerConfig: ServerConfig | null;
+  readonly buildFleetThreadStart: (metadata: TurnCommandMetadata) => NewTaskFleetThreadStart | null;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (
     key: string | null,

@@ -1,7 +1,7 @@
 import type { DraftId } from "~/composerDraftStore";
 import { composerDraftHasUserContent, useComposerDraftStore } from "~/composerDraftStore";
 import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@goat2/contracts";
-import { scopedProjectKey, scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
 import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
 import { ChevronDownIcon, FolderPlusIcon, MessageSquareDashedIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";

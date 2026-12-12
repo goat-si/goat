@@ -26,10 +26,10 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
   | Label | Effect on Draft PR | Effect on Ready PR |
   |---|---|---|
   | `ci:run` | Run normal scoped `Fast TypeScript checks` + `Fast Rust check` | No-op (already runs) |
-  | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)` on touched crates (`--lib` for `goat2-host`) | Adds `PR Rust tests (opt-in)` |
+  | `ci:rust-test` | Run **only** `PR Rust tests (opt-in)`: one job per `lane=full` Rust test shard that holds a touched crate (`core`, `engines`, `host-crates`, `host-lib` for `goat2-host` sources, `host-it-<i>-of-3` for changed `goat2-host` integration tests; `smoke` for `Cargo.lock`/CI-only changes), each testing only its touched crates | Adds `PR Rust tests (opt-in)` |
   | `ci:rust-full` | Run `--workspace` `Fast Rust check` + `PR Rust clippy (opt-in)` | Widens `Fast Rust check` to `--workspace` + adds Clippy |
-  | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` | Adds `PR Web & Desktop (opt-in)` |
-  | `ci:mobile` | Run **only** `PR Mobile (opt-in)` | Adds `PR Mobile (opt-in)` |
+  | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` (four parallel jobs: `build-desktop`, web unit Vitest shards `unit-1-of-3`..`unit-3-of-3`) | Adds `PR Web & Desktop (opt-in)` |
+  | `ci:mobile` | Run **only** `PR Mobile (opt-in)` (two parallel Vitest shards; the first typechecks) | Adds `PR Mobile (opt-in)` |
   | `ci:pen` | Run **only** `PR Pen (Go) (opt-in)` | Adds `PR Pen (Go) (opt-in)` |
   | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`, `mobile`, `pen`) |
 
