@@ -40,6 +40,7 @@ const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, Readon
  */
 const sendingByClient = new Map<HostClient, Set<string>>();
 const listeners = new Set<() => void>();
+const knownClients = new Set<HostClient>();
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -54,7 +55,13 @@ export function composerAttachmentDraftKey(draftKey: string | null, threadId: st
 let persistencePromise: Promise<typeof import("./composerDraftIdb.ts")> | undefined;
 const persistence = () => persistencePromise ??= import("./composerDraftIdb.ts");
 
-const persistenceHost = { drafts: draftsByClient, write: writeComposerAttachmentDraft };
+const persistenceHost = {
+  drafts: draftsByClient,
+  clients: knownClients,
+  write: writeComposerAttachmentDraft,
+  adopt: adoptPersistedDraft,
+  remove: removePersistedDraft,
+};
 
 function withPersistence(run: (module: Awaited<ReturnType<typeof persistence>>) => void): void {
   void persistence().then(run).catch(() => {});
@@ -83,6 +90,17 @@ function removeHeldDraft(client: HostClient, key: string): boolean {
   return true;
 }
 
+function adoptPersistedDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+  ensureHeld(client).drafts.set(key, entries);
+  notify();
+}
+
+function removePersistedDraft(client: HostClient, key: string): boolean {
+  const removed = removeHeldDraft(client, key);
+  if (removed) notify();
+  return removed;
+}
+
 function hydrate(client: HostClient, key: string): void {
   // An attachment added before the restart read returns could not have been a deliberate removal of the restored
   // files: the persistence side merges it with them. An empty write is a clear/send and still wins outright.
@@ -90,6 +108,7 @@ function hydrate(client: HostClient, key: string): void {
 }
 
 export function readComposerAttachmentDraft(client: HostClient, key: string): ReadonlyArray<ComposerAttachmentDraftEntry> {
+  knownClients.add(client);
   const entries = draftsByClient.get(client)?.drafts.get(key);
   if (entries === undefined) hydrate(client, key);
   return entries ?? EMPTY;
@@ -100,6 +119,7 @@ export function writeComposerAttachmentDraft(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
+  knownClients.add(client);
   persistDraft(client, key, entries);
   if (entries.length === 0) {
     if (!removeHeldDraft(client, key)) return;
@@ -161,6 +181,7 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   }
   draftsByClient.clear();
   sendingByClient.clear();
+  knownClients.clear();
   persistenceModule.resetDraftPersistenceForTests();
   if (options?.clearPersistence !== false) await persistenceModule.clearDraftPersistence();
   notify();

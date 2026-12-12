@@ -181,7 +181,10 @@ async function readComposerAttachmentDraftPersistence(
 
 type PersistenceHost = {
   readonly drafts: Map<HostClient, { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>> }>;
+  readonly clients: ReadonlySet<HostClient>;
   readonly write: (client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>) => void;
+  readonly adopt: (client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>) => void;
+  readonly remove: (client: HostClient, key: string) => boolean;
 };
 
 function synchronizeReadyUploads(host: PersistenceHost): void {
@@ -249,6 +252,7 @@ export async function hydrateDraft(
   key: string,
 ): Promise<void> {
   observeReadyUploads(host);
+  writeChannel(host);
   let started = hydrationStarted.get(client);
   if (!started) {
     started = new Set();
@@ -270,7 +274,77 @@ type PendingWrite = {
 };
 
 const pendingWrites = new Map<string, PendingWrite>();
+const localWriteRevision = new Map<string, number>();
 let writeChain: Promise<void> = Promise.resolve();
+let writeClock = 0;
+
+function nextWriteRevision(): number {
+  writeClock = Math.max(writeClock + 1, Date.now());
+  return writeClock;
+}
+
+const WRITE_CHANNEL = "goat2-composer-attachment-drafts";
+const writerId = Math.random().toString(36).slice(2, 12);
+
+type DraftWriteMessage = {
+  readonly type: "write";
+  readonly environmentId: string;
+  readonly key: string;
+  readonly updatedAt: number;
+  readonly writer: string;
+};
+
+let channel: BroadcastChannel | null | undefined;
+let channelHost: PersistenceHost | undefined;
+
+function writeMessage(value: unknown): DraftWriteMessage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const raw = value as Partial<DraftWriteMessage>;
+  return raw.type === "write" &&
+    typeof raw.environmentId === "string" &&
+    typeof raw.key === "string" &&
+    typeof raw.updatedAt === "number" &&
+    Number.isFinite(raw.updatedAt) &&
+    typeof raw.writer === "string"
+    ? raw as DraftWriteMessage
+    : null;
+}
+
+function writeChannel(host: PersistenceHost): BroadcastChannel | null {
+  channelHost = host;
+  if (typeof BroadcastChannel === "undefined") return null;
+  if (channel === undefined) {
+    try {
+      channel = new BroadcastChannel(WRITE_CHANNEL);
+      channel.onmessage = (event) => {
+        const message = writeMessage(event.data);
+        if (message !== null && message.writer !== writerId && channelHost !== undefined) {
+          void adoptRemoteWrite(channelHost, message);
+        }
+      };
+    } catch {
+      channel = null;
+    }
+  }
+  return channel;
+}
+
+function broadcastWrites(batch: ReadonlyArray<readonly [string, PendingWrite]>): void {
+  if (channel == null) return;
+  for (const [key, write] of batch) {
+    try {
+      channel.postMessage({
+        type: "write",
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        key,
+        updatedAt: write.updatedAt,
+        writer: writerId,
+      } satisfies DraftWriteMessage);
+    } catch {
+      // Cross-window adoption is best-effort, like the persistence it announces.
+    }
+  }
+}
 
 async function drainPersistenceWrites(): Promise<void> {
   while (pendingWrites.size > 0) {
@@ -298,8 +372,37 @@ async function drainPersistenceWrites(): Promise<void> {
     } catch {
       tx.abort();
     }
-    await done;
+    if (await done) broadcastWrites(batch);
   }
+}
+
+function revokeEntryPreview(entry: ComposerAttachmentDraftEntry): void {
+  if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
+  else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+}
+
+/** Another window on this browser profile committed a draft. Adopt it unless this window wrote a newer revision meanwhile. */
+async function adoptRemoteWrite(host: PersistenceHost, message: DraftWriteMessage): Promise<void> {
+  if (message.environmentId !== GOAT2_ENVIRONMENT_ID) return;
+  const newerLocalWrite = () => (localWriteRevision.get(message.key) ?? 0) > message.updatedAt;
+  if (newerLocalWrite()) return;
+  const record = await readPersistedDraft(message.key);
+  if (record === undefined || newerLocalWrite()) return;
+  const entries = record === null ? [] : reviveEntries(record);
+  for (const client of host.clients) {
+    const held = host.drafts.get(client);
+    const observesKey = held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
+    if (!observesKey) continue;
+    const previous = held?.drafts.get(message.key) ?? [];
+    if (entries.length === 0) {
+      if (!host.remove(client, message.key)) continue;
+    } else {
+      host.adopt(client, message.key, entries);
+      restartRecoveredUploads(message.key, entries);
+    }
+    for (const entry of previous) revokeEntryPreview(entry);
+  }
+  localWriteRevision.set(message.key, message.updatedAt);
 }
 
 export function writeDraftPersistence(
@@ -309,8 +412,11 @@ export function writeDraftPersistence(
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
   observeReadyUploads(host);
+  writeChannel(host);
   noteComposerAttachmentDraftWrite(client, key, entries);
-  pendingWrites.set(key, { entries, updatedAt: Date.now() });
+  const updatedAt = nextWriteRevision();
+  localWriteRevision.set(key, updatedAt);
+  pendingWrites.set(key, { entries, updatedAt });
   writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
 }
 
@@ -322,6 +428,7 @@ export async function flushDraftPersistence(): Promise<void> {
 export function resetDraftPersistenceForTests(): void {
   hydrationStarted = new WeakMap();
   clearsSinceHydration = new WeakMap();
+  localWriteRevision.clear();
 }
 
 function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThreadTarget } {
