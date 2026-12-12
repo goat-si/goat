@@ -52,10 +52,32 @@ Send pipeline audit, inferred by reading code at the baseline:
   is tied to the viewer element with a React 19 ref callback cleanup, so closing terminates it. Rows are fixed-height
   monospace lines with a scaled track (VirtualTablePreview pattern). Search runs in the worker (time-sliced, one
   generation at a time, first match posted at once); visible rows compute their own highlights.
-- Inline edit is per line (double-click or Enter on a row, Enter commits, Shift+Enter inserts a line break, Escape
-  cancels). Each committed edit becomes a revision chip with id `paste-rev-<cyrb53>` and swaps in place in composer
-  state (`replaceLargePaste`), which releases the old upload and uploads the revision. Undo/redo history lives with the
-  open viewer (bounded by total chars) and ends when it closes.
+- Rows: a line longer than 1,000 UTF-16 units continues on the next fixed-height rows, cut between code points (A-gate
+  P1: a cap that hid the rest of a 5 MB one-line body). Line numbers show on a line's first row, `↳` on the rows that
+  continue it. A body of short lines (the usual paste) gets one row per line and no extra index.
+- Inline edit is per row (double-click or Enter on the list, Enter commits, Shift+Enter inserts a line break, Escape
+  cancels; a short line is one row, so this is a line edit). Each committed edit becomes a revision chip with id
+  `paste-rev-<cyrb53>` and swaps in place in composer state (`replaceLargePaste`), which releases the old upload and
+  uploads the revision. Undo/redo history lives with the open viewer (bounded at 32M chars) and ends when it closes. A
+  search re-run after an edit, undo or redo keeps the view where it is; only a typed query scrolls to its first match.
+- Paste uploads are idempotent per chip id and no longer deduplicated by content hash: chips are already unique by
+  content in their draft, and a hash match on another chip's entry left a chip with no upload and no badge (A-gate P2).
+- Copy copies the worker's current body whatever document is showing (never dropped behind an edit), and a clipboard
+  write that finishes after the viewer closed starts no timer (A-gate P2). Send to main from a side chat checks the
+  inline limit too (A-gate P2).
+- The viewer file is in `apps/web/v1-lift-manifest.json` `seam`: Tailwind scans only manifest files
+  (`apps/web/postcss.config.js`), and `node apps/web/scripts/check-web-flat.mjs` named the viewer's missing utilities.
+- Deliberate difference from GOAT 1 (pinned `916b5ccc1b2`, `apps/web/src/components/chat/useComposerAttachmentIntake.ts`
+  as cited by the A-gate): GOAT 1 checks attachment slots and staging size before folding a paste and toasts at once;
+  here the chip is made and a chip whose upload cannot be staged says "Sent inline" or "Too large to send inline" on
+  the chip right away, and the send refuses with the reason. Not lifted: the inline fallback replaces GOAT 1's block.
+
+## PABCD record
+- P: this entry (plan, audit evidence, decisions above), class C3.
+- A: independent A-gate on `41e5670357fa..70fc62532e` (Codex `gpt-6.1-terra` xhigh, read-only): REQUEST_CHANGES,
+  1 P1 (rows cut at 4,096 chars) and 4 P2 (Send to main limit, content-hash dedup, copy during edit, timer after
+  close). All five fixed in `70143c7c12` with tests.
+- B: commits `6c275aa412` .. `70143c7c12` on `feat/p15-2-txt-chip-viewer`.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
