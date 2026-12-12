@@ -158,6 +158,8 @@ pub struct SlotAuthStatus {
     pub has_auth_file: bool,
     pub account_label: Option<String>,
     pub account_email: Option<String>,
+    /// The slot's `auth.json` holds an xAI account sign-in (issuer `https://auth.x.ai`, OIDC).
+    pub xai_signed_in: bool,
 }
 
 /// Independent status for both persisted slots at once (zero re-login on switch).
@@ -317,6 +319,24 @@ impl GrokSlotStore {
         Ok(record)
     }
 
+    /// Atomically write the slot's isolated `auth.json` (mode `0600`) with credentials GOAT 2's own
+    /// sign-in obtained. Refuses a symlinked file or ancestor, so nothing lands outside the slot.
+    pub fn save_slot_auth_file(
+        &self,
+        slot: GrokAuthSlot,
+        instance_id: &str,
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        let _ = self.ensure_slot_home(slot, instance_id)?;
+        let path = self.slot_auth_path(slot, instance_id);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::other(
+                "Grok auth slot artifact must not be a symlink",
+            ));
+        }
+        write_private_atomic(&path, bytes)
+    }
+
     /// Remove persisted sign-in artifacts for ONE slot only (leaving the other slot intact).
     /// Refuses to follow symlinks on ANY ancestor (`auth_root`, `slot_root`, `slot_home`) or file.
     pub fn clear_slot(&self, slot: GrokAuthSlot, instance_id: &str) -> std::io::Result<()> {
@@ -370,6 +390,7 @@ impl GrokSlotStore {
             None
         };
         let has_auth_file = auth_file_info.is_some();
+        let xai_signed_in = auth_file_info.as_ref().is_some_and(|i| i.xai_signed_in);
         let signed_in =
             record.as_ref().is_some_and(|rec| rec.signed_in) || auth_file_info.is_some();
         let account_email = record
@@ -389,6 +410,7 @@ impl GrokSlotStore {
             has_auth_file,
             account_label,
             account_email,
+            xai_signed_in,
         }
     }
 
@@ -404,6 +426,7 @@ impl GrokSlotStore {
 #[derive(Debug, Clone)]
 struct IsolatedAuthSummary {
     email: Option<String>,
+    xai_signed_in: bool,
 }
 
 /// Strictly read-only, non-secret presence check on GOAT 2's own isolated `auth.json`.
@@ -450,7 +473,20 @@ fn read_isolated_auth_file_summary(path: &Path) -> Option<IsolatedAuthSummary> {
                     .map(str::to_owned)
             })
         });
-    Some(IsolatedAuthSummary { email })
+    let xai_signed_in = obj
+        .get(&super::grok_xai_oauth::xai_auth_key())
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|entry| {
+            entry.get("auth_mode").and_then(serde_json::Value::as_str) == Some("oidc")
+                && entry
+                    .get("key")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|key| !key.trim().is_empty())
+        });
+    Some(IsolatedAuthSummary {
+        email,
+        xai_signed_in,
+    })
 }
 
 /// Returns true if an environment variable name must be scrubbed for zero-collision Grok isolation.
