@@ -193,13 +193,29 @@ pub async fn recheck_active_volume_issues() {
     let check = tokio::task::spawn_blocking(move || {
         entries
             .into_iter()
-            .filter_map(|(key, path)| inspect_state_path(&path, is_macos).is_none().then_some(key))
+            .filter_map(|(key, path)| {
+                (!recorded_path_still_blocked(&path, is_macos)).then_some(key)
+            })
             .collect::<Vec<String>>()
     });
     if let Ok(Ok(cleared_keys)) = tokio::time::timeout(FS_PROBE_TIMEOUT, check).await {
         for key in cleared_keys {
             clear_volume_issue(&key);
         }
+    }
+}
+
+/// Whether a recorded issue's path is still blocked. Codex can name the sqlite file it failed to open, and
+/// [inspect_state_path] expects a folder: an existing file counts as open again once its folder passes that check
+/// and the file itself opens (a denial on the file alone stays).
+fn recorded_path_still_blocked(path: &Path, is_macos: bool) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            path.parent()
+                .is_some_and(|folder| inspect_state_path(folder, is_macos).is_some())
+                || std::fs::File::open(path).is_err()
+        }
+        _ => inspect_state_path(path, is_macos).is_some(),
     }
 }
 
@@ -570,9 +586,17 @@ fn extract_path_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 fn extract_volumes_path(text: &str) -> Option<&str> {
     let idx = text.find("/Volumes/")?;
     let rest = &text[idx..];
-    let end = rest
-        .find(|c: char| c.is_whitespace() || matches!(c, ':' | ';' | '"' | '\'' | ')' | ','))
-        .unwrap_or(rest.len());
+    // Volume names have spaces ("/Volumes/Samsung T7"): a quoted path runs to its closing quote, any other to the
+    // delimiters extract_path_after stops at, never to the first space.
+    let quote = text[..idx]
+        .chars()
+        .next_back()
+        .filter(|c| matches!(c, '"' | '\''));
+    let end = match quote {
+        Some(quote) => rest.find(quote),
+        None => rest.find(['\n', '\r', ':', ';', '"', '\'', ')', ',']),
+    }
+    .unwrap_or(rest.len());
     let candidate = rest[..end].trim();
     (candidate.len() > "/Volumes/".len()).then_some(candidate)
 }
@@ -786,6 +810,7 @@ sqlite_home = "/tmp/ignored"
 
     #[test]
     fn record_and_clear_volume_issue_notifies_watchers() {
+        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         clear_all_volume_issues_for_tests();
         let rx = watch_changes();
         let issue = StateVolumeIssue {
@@ -808,6 +833,103 @@ sqlite_home = "/tmp/ignored"
             !active_after
                 .iter()
                 .any(|e| e.path == "/Volumes/TestSSD/codex-sqlite")
+        );
+    }
+
+    /// The issue registry is one per process: tests that record into it or recheck it run one at a time.
+    static REGISTRY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn keeps_a_volume_name_with_spaces_whole() {
+        // #5635: the path ran to the first space, "/Volumes/Samsung", a volume that does not exist.
+        let stderr = "Error: failed to open /Volumes/Samsung T7/codex/state.sqlite: Operation not permitted\n";
+        let issue = classify_stderr_issue_for_os(stderr, true).expect("classified");
+        assert_eq!(issue.kind, StateVolumeKind::PermissionDenied);
+        assert_eq!(issue.path, "/Volumes/Samsung T7/codex/state.sqlite");
+        assert!(
+            issue
+                .message
+                .contains("/Volumes/Samsung T7/codex/state.sqlite"),
+            "{}",
+            issue.message
+        );
+        assert_eq!(
+            macos_volume_root(Path::new(&issue.path)),
+            Some(PathBuf::from("/Volumes/Samsung T7"))
+        );
+        // A path at the end of its line keeps every word of the volume name too.
+        let at_end =
+            "Operation not permitted (os error 1) while opening /Volumes/External SSD/codex\n";
+        let issue = classify_stderr_issue_for_os(at_end, true).expect("classified");
+        assert_eq!(issue.path, "/Volumes/External SSD/codex");
+        // A quoted path runs to its closing quote, colons and all.
+        let quoted = "Error: open \"/Volumes/My Drive/codex/state.sqlite\" failed: Operation not permitted\n";
+        let issue = classify_stderr_issue_for_os(quoted, true).expect("classified");
+        assert_eq!(issue.path, "/Volumes/My Drive/codex/state.sqlite");
+    }
+
+    #[tokio::test]
+    async fn recheck_clears_an_issue_recorded_on_a_state_file_once_its_folder_opens() {
+        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // Codex names the sqlite file it failed to open; once its folder opens again the issue goes.
+        let dir = std::env::temp_dir().join(format!("goat2-5635-recheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("state folder");
+        let file = dir.join("state.sqlite");
+        std::fs::write(&file, b"").expect("state file");
+        let key = "codex-test-5635-recheck";
+        let path = file.display().to_string();
+        record_volume_issue(
+            key,
+            &StateVolumeIssue {
+                kind: StateVolumeKind::PermissionDenied,
+                path: path.clone(),
+                message: "blocked".to_owned(),
+                likely_macos_permission: true,
+            },
+        );
+        assert!(active_volume_issues().iter().any(|e| e.path == path));
+        recheck_active_volume_issues().await;
+        let still = active_volume_issues().iter().any(|e| e.path == path);
+        clear_volume_issue(key);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !still,
+            "a readable state file's issue must clear on recheck"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recheck_keeps_an_issue_on_a_state_file_that_still_refuses_to_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // The folder opens but the file itself does not: the issue stays.
+        let dir = std::env::temp_dir().join(format!("goat2-5635-denied-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("state folder");
+        let file = dir.join("state.sqlite");
+        std::fs::write(&file, b"").expect("state file");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        // Root opens anything: the case only exists for a normal user.
+        let denied = std::fs::File::open(&file).is_err();
+        let key = "codex-test-5635-denied";
+        let path = file.display().to_string();
+        record_volume_issue(
+            key,
+            &StateVolumeIssue {
+                kind: StateVolumeKind::PermissionDenied,
+                path: path.clone(),
+                message: "blocked".to_owned(),
+                likely_macos_permission: true,
+            },
+        );
+        recheck_active_volume_issues().await;
+        let still = active_volume_issues().iter().any(|e| e.path == path);
+        clear_volume_issue(key);
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            still, denied,
+            "a file that still refuses to open keeps its issue"
         );
     }
 }
