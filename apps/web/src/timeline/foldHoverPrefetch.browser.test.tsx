@@ -23,13 +23,18 @@ import type { Transport } from '../host/transport'
 import { UiStore } from '../ui-state/uiState'
 import { frames } from '../perf/mainThreadProbe'
 import { quiet, until } from '../perf/ownerLoadProbe'
+import { HOVER_PREFETCH_DELAY_MS } from '../lib/hoverPrefetch'
 
 vi.setConfig({ testTimeout: 90_000 })
 
 type Sent = { readonly frame: Parameters<Transport['send']>[0]; readonly at: number }
 let unmount: (() => void) | undefined
 afterEach(() => { unmount?.(); unmount = undefined; Reflect.deleteProperty(navigator, 'connection') })
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * The window a hover load must not happen in: twice the hover delay, armed after the hover itself (so after the hover's
+ * own timer), so a load it allowed would have been sent before this resolves. Proves an absence: nothing to wait for.
+ */
+const noLoadWindow = () => new Promise((resolve) => setTimeout(resolve, HOVER_PREFETCH_DELAY_MS * 2)) // discipline-allow: test-fixed-sleep a negative check outlasting the 120 ms hover timer it races
 
 async function mountLongThread() {
   await page.viewport(1440, 900)
@@ -50,7 +55,7 @@ async function mountLongThread() {
         return (frame: Sent['frame']) => {
           sent.push({ frame, at: performance.now() })
           // A host that cannot read the page answers with an error for its reqId.
-          if (failReadPages && frame.type === 'read_page') setTimeout(() => emit({ type: 'error', reqId: frame.reqId, code: 'store_error', message: 'store unavailable' }), 0)
+          if (failReadPages && frame.type === 'read_page') queueMicrotask(() => emit({ type: 'error', reqId: frame.reqId, code: 'store_error', message: 'store unavailable' }))
           else target.send(frame)
         }
       }
@@ -97,7 +102,7 @@ it('a pointer that leaves before 120 ms loads nothing', async () => {
   const t = await mountLongThread()
   await userEvent.hover(t.button)
   await userEvent.unhover(t.button)
-  await sleep(400)
+  await noLoadWindow()
   expect(t.foldPages()).toHaveLength(0)
   expect(t.isFolded()).toBe(true)
 })
@@ -124,7 +129,7 @@ it('120 ms of hover loads the folded turn once, keeps it closed, and the click o
   // Hovering again (the turn is loaded now) sends nothing more.
   await userEvent.unhover(t.button)
   await userEvent.hover(t.button)
-  await sleep(400)
+  await noLoadWindow()
   expect(t.foldPages()).toHaveLength(1)
   const sentBeforeClick = t.sent.filter((s) => s.frame.type === 'read_page').length
   await userEvent.click(t.button)
@@ -140,7 +145,7 @@ it('Save-Data, a cellular link and 3G skip the hover load; a fast link does it',
   for (const connection of [{ saveData: true, effectiveType: '4g' }, { type: 'cellular', effectiveType: '4g' }, { effectiveType: '3g' }]) {
     Object.defineProperty(navigator, 'connection', { configurable: true, get: () => connection })
     await userEvent.hover(t.button)
-    await sleep(400)
+    await noLoadWindow()
     await userEvent.unhover(t.button)
     expect(t.foldPages(), JSON.stringify(connection)).toHaveLength(0)
     expect(t.isFolded()).toBe(true)
@@ -154,7 +159,7 @@ it('an unmount before 120 ms leaves no timer behind', async () => {
   const t = await mountLongThread()
   await userEvent.hover(t.button)
   t.unmountNow()
-  await sleep(400)
+  await noLoadWindow()
   expect(t.foldPages()).toHaveLength(0)
 })
 
@@ -178,7 +183,7 @@ it('a failed hover load says so on the closed row, and one click opens the turn 
   // A failed turn is not loaded again on hover; the click retries it.
   await userEvent.unhover(t.button)
   await userEvent.hover(t.button)
-  await sleep(400)
+  await noLoadWindow()
   expect(t.foldPages()).toHaveLength(1)
   t.failReadPages(false)
   await userEvent.click(t.button)
