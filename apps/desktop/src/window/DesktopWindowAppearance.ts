@@ -1,4 +1,5 @@
 import type * as Electron from "electron";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const TITLEBAR_HEIGHT = 40;
 // Matches --workspace-topbar-height in apps/web/src/index.css. Native macOS
@@ -16,8 +17,83 @@ type WindowTitleBarOptions = Pick<
   "titleBarOverlay" | "titleBarStyle" | "trafficLightPosition"
 >;
 
-export function getInitialWindowBackgroundColor(shouldUseDarkColors: boolean): string {
-  return shouldUseDarkColors ? "#171717" : "#ffffff";
+// --goat2-bg in apps/web/src/app.css (html, body background): the colour the page paints before any palette.
+export const DEFAULT_DARK_WINDOW_BACKGROUND = "#0E1117";
+export const DEFAULT_LIGHT_WINDOW_BACKGROUND = "#F5F5F5";
+
+/** The page's last palette background (did-change-theme-color) and whether the OS was dark when it was reported. */
+export interface KeptWindowBackground {
+  readonly color: string;
+  readonly dark: boolean;
+}
+
+/**
+ * The window's colour before the page paints: the kept palette background while the OS look is the one it was kept
+ * under (a "follow the system" theme may paint the other half now), else GOAT 2's own background.
+ */
+export function getInitialWindowBackgroundColor(
+  shouldUseDarkColors: boolean,
+  kept: KeptWindowBackground | null = null,
+): string {
+  const color = kept && kept.dark === shouldUseDarkColors ? normalizeWindowBackground(kept.color) : null;
+  return color ?? (shouldUseDarkColors ? DEFAULT_DARK_WINDOW_BACKGROUND : DEFAULT_LIGHT_WINDOW_BACKGROUND);
+}
+
+/** A #rrggbb colour (how Electron reports a page theme colour), lowercased; anything else is null. */
+export function normalizeWindowBackground(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(value) ? value : null;
+}
+
+export function readWindowBackground(file: string): KeptWindowBackground | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof raw !== "object" || raw === null) return null;
+    const { backgroundColor, dark } = raw as Record<string, unknown>;
+    const color = normalizeWindowBackground(backgroundColor);
+    return color && typeof dark === "boolean" ? { color, dark } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps the page's background in a small file beside window-state.json. */
+export function writeWindowBackground(file: string, kept: KeptWindowBackground): void {
+  const temporary = `${file}.tmp`;
+  writeFileSync(temporary, JSON.stringify({ backgroundColor: kept.color, dark: kept.dark }));
+  renameSync(temporary, file);
+}
+
+interface ThemeColorSource {
+  on(event: "did-change-theme-color", listener: (event: unknown, color: string | null) => void): unknown;
+}
+
+/**
+ * Follows the page's <meta name="theme-color"> (apps/web/src/appearanceThemeImport.ts: the painted background, the
+ * default look's included; untouched in safe mode) and keeps it for the next window. Writes only on a change. A null
+ * colour is ignored: Electron reports one at every navigation and reload, before the page sets its colour again, and a
+ * page that crashes or starts in safe mode then must not make the next window forget the kept colour.
+ */
+export function rememberWindowBackground(
+  contents: ThemeColorSource,
+  file: string,
+  isDark: () => boolean,
+  log: (line: string) => void = () => {},
+): void {
+  let last = readWindowBackground(file);
+  contents.on("did-change-theme-color", (_event, raw) => {
+    const color = normalizeWindowBackground(raw);
+    if (color === null) return;
+    const next = { color, dark: isDark() };
+    if (next.color === last?.color && next.dark === last.dark) return;
+    try {
+      writeWindowBackground(file, next);
+      last = next;
+    } catch (error) {
+      log(`window background: could not save ${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
 }
 
 export function getWindowTitleBarOptions(

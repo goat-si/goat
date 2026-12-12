@@ -148,6 +148,7 @@ fn config() -> SshHostPrepareConfig {
         health_wait_timeout: Duration::from_millis(200),
         health_poll_interval: Duration::from_millis(10),
         install_script_source: Some("#!/bin/sh\necho posix-installer\n".into()),
+        release_feed_tag: crate::ssh::host_prepare::no_release_feed_in_tests,
     }
 }
 
@@ -890,4 +891,49 @@ fn the_windows_identity_read_sets_the_data_dirs_pen_home() {
         .find("$env:GOAT2_PEN_HOME=Join-Path (Join-Path $HOME '.goat2') 'pen'")
         .expect(&s);
     assert!(set < s.find("identity --json").unwrap(), "{s}");
+}
+
+fn nightly_feed_tag(
+    _feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async { Ok("goat2-v0.1.0-nightly.20261212.2".to_owned()) })
+}
+
+/// Live Nightly report 2026-12-12: a Windows host joined from the Nightly feed without a version gets the repository's
+/// releases base and the tag the feed names, as a POSIX host does (host_prepare/run.rs).
+#[tokio::test]
+async fn nightly_host_feed_without_a_version_pins_its_tag_on_windows() {
+    let remote = Remote::default();
+    remote.answer(1, "", CMD_ERROR);
+    remote.ok(&windows_probe("AMD64", "", "", "no"));
+    remote.stage();
+    remote.ok(&format!("Installed\r\n{SERVICE_RUNNING_CONFIRMATION}\r\n"));
+    remote.ok(""); // cleanup
+    remote.ok("HTTP_STATUS=0\r\n");
+    remote.ok("HTTP_STATUS=200\r\nVERSION=0.1.0-nightly.20261212.2\r\n");
+    remote.ok(&diag());
+    let req = SshHostPrepareRequest {
+        base_url: Some(
+            "https://raw.githubusercontent.com/goat-si/goat2-releases/main/feeds/host-nightly.json"
+                .into(),
+        ),
+        ..request()
+    };
+    let cfg = SshHostPrepareConfig {
+        release_feed_tag: nightly_feed_tag,
+        ..config()
+    };
+    let res = prepare_host_with_config(&remote, &req, &cfg).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    let calls = remote.calls();
+    let install = script(&calls[3]);
+    assert!(
+        install.contains("-BaseUrl 'https://github.com/goat-si/goat2-releases/releases/download'"),
+        "{install}"
+    );
+    assert!(
+        install.contains("-Version 'goat2-v0.1.0-nightly.20261212.2'"),
+        "{install}"
+    );
+    assert!(!install.contains(".json"), "{install}");
 }

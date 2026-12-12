@@ -1172,6 +1172,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-client-core"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "serde_json",
+]
+
+[[package]]
 name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [

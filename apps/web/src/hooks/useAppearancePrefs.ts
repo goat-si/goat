@@ -36,6 +36,7 @@ import {
   __resetThemePaletteForTests,
   applyThemePaletteToDom,
 } from "../appearanceThemeImport.ts";
+import { ENVIRONMENT_THEME_STORAGE_KEY } from "../appearanceBootCache.ts";
 import { getClientSettings, subscribeClientSettings, updateClientSettings } from "./useSettings.ts";
 import {
   getRenderedAppearance,
@@ -213,7 +214,8 @@ function handleStorageEvent(event: StorageEvent): void {
   }
   if (
     event.key === ACTIVE_THEME_PALETTE_STORAGE_KEY ||
-    event.key === CUSTOM_THEMES_STORAGE_KEY
+    event.key === CUSTOM_THEMES_STORAGE_KEY ||
+    event.key === ENVIRONMENT_THEME_STORAGE_KEY
   ) {
     reloadAppearancePaletteFromStorage();
   }

@@ -18,6 +18,8 @@ import {
 } from "../../../../lib/mobileTheme";
 import { getMobileUniwindThemeName } from "../../../../lib/mobileThemeRuntime";
 import { cn } from "../../../../lib/cn";
+import { SettingsSection } from "../../components/SettingsSection";
+import { SettingsSwitchRow } from "../../components/SettingsSwitchRow";
 import { useAppearancePreferences } from "../AppearancePreferencesProvider";
 
 const APPEARANCE_MODE_IDS: ReadonlyArray<MobileThemeMode> = ["system", "light", "dark"];
@@ -313,6 +315,8 @@ export function ThemeAppearanceSection() {
     themeIds,
     themeMode,
     systemColorsAvailable,
+    syncHostTheme = true,
+    setSyncHostTheme,
     hostAppearance = null,
     hostAppearanceAction,
   } = useAppearancePreferences();
@@ -362,6 +366,17 @@ export function ThemeAppearanceSection() {
           ))}
         </View>
       </View>
+
+      <SettingsSection title={gt("Computer theme")}>
+        <SettingsSwitchRow
+          disabled={!isReady}
+          icon="desktopcomputer"
+          label={gt("Sync computer theme")}
+          onValueChange={setSyncHostTheme}
+          subtitle={gt("Use custom colors and layout set on your connected computer.")}
+          value={syncHostTheme}
+        />
+      </SettingsSection>
 
       {hostCustomized ? (
         <View className="gap-2">

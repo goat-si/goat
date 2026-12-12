@@ -24,6 +24,7 @@ export * from "./faceHead.ts";
 export * from "./botNotes.ts";
 export * from "./diagnostics.ts";
 export * from "./botArtifacts.ts";
+export * from "./artifactCalls.ts";
 export * from "./fileReads.ts";
 export * from "./retry.ts";
 export * from "./requiredResults.ts";

@@ -257,3 +257,23 @@ pub(super) async fn fetch_bounded_text(
         }
     }
 }
+
+/// The release a host feed names now (its `tag`, as [crate::update::release_source::version_from] reads it for the
+/// fleet updater), for SSH host prepare to pin when it was given the feed and no version (live Nightly report
+/// 2026-12-12). The feed is read only for that tag: the installer builds every download URL itself.
+pub(crate) async fn current_host_feed_tag(
+    feed: &url::Url,
+    timeout: Duration,
+) -> Result<String, String> {
+    let (status, body) = super::live_backend_feed::fetch_feed(feed, timeout)
+        .await
+        .map_err(|e| e.to_string())?;
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
+    }
+    crate::update::release_source::version_from(
+        crate::update::release_source::VersionDocument::HostFeed,
+        &body,
+    )
+    .ok_or_else(|| "the feed names no valid release tag".to_owned())
+}

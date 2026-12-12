@@ -5,6 +5,7 @@ import { goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import { encodeRemoteMachineThreadId } from "@goat2/client";
 
 const home = EnvironmentId.make("bot-home");
+const chat = ThreadId.make("bot-chat");
 
 describe("goatBotMarkdownLinkTarget", () => {
   it("opens web pages and threads of the shown history", () => {
@@ -20,13 +21,34 @@ describe("goatBotMarkdownLinkTarget", () => {
 
   it.each([
     "intent://example/#Intent;scheme=test;end",
-    "file:///etc/passwd",
     "javascript:alert(1)",
-    "C:/repo/secret.txt",
+    "JavaScript:alert(document.cookie)",
+    "data:text/html,<script>alert(1)</script>",
+    "vbscript:msgbox(1)",
     "mailto:someone@example.com",
     "custom-app://open",
   ])("opens nothing for %j", (href) => {
-    expect(goatBotMarkdownLinkTarget(href, home, [])).toBeNull();
+    expect(goatBotMarkdownLinkTarget(href, home, [], chat)).toBeNull();
+  });
+
+  it.each([
+    ["file:///repo/src/app.ts#L10-L20", "/repo/src/app.ts", 10],
+    ["/repo/docs/plan.md", "/repo/docs/plan.md", undefined],
+    ["src/app.ts#L3", "src/app.ts", 3],
+    ["docs/guide.md:42", "docs/guide.md", 42],
+  ] as const)("opens %j in the conversation's file viewer", (href, path, line) => {
+    expect(goatBotMarkdownLinkTarget(href, home, [], chat)).toEqual({
+      kind: "file",
+      environmentId: home,
+      threadId: chat,
+      path,
+      ...(line === undefined ? {} : { line }),
+    });
+  });
+
+  it("opens no file without the conversation it belongs to", () => {
+    expect(goatBotMarkdownLinkTarget("/repo/src/app.ts", home, [])).toBeNull();
+    expect(goatBotMarkdownLinkTarget("/repo/src/app.ts", null, [], chat)).toBeNull();
   });
 
   it("opens no thread when the shown history has no environment", () => {

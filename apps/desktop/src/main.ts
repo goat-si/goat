@@ -80,6 +80,8 @@ import {
 import {
   getInitialWindowBackgroundColor,
   getWindowTitleBarOptions,
+  readWindowBackground,
+  rememberWindowBackground,
   syncMacosWindowButtons,
 } from "./window/DesktopWindowAppearance.ts";
 import {
@@ -241,6 +243,7 @@ const baseApplicationUrl =
 // `--safe-mode`: start with the default look (no custom theme or layout) before any custom style loads.
 const applicationUrl = isSafeModeLaunch(process.argv) ? withSafeAppearance(baseApplicationUrl) : baseApplicationUrl;
 const windowStateFile = join(app.getPath("userData"), "window-state.json");
+const windowBackgroundFile = join(app.getPath("userData"), "window-background.json"); // the page's theme colour, kept
 const logsDir = join(DATA_DIR, "logs");
 mkdirSync(logsDir, { recursive: true });
 // <dataDir>/logs has a 100 MB budget (owner 2026-11-29, PRD perf.md). This file sets the app's share:
@@ -587,12 +590,13 @@ function createWindow(): BrowserWindow {
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
     // Windows/Linux take the window icon from here (macOS uses the bundle's goat2.icns); assets/goat2.
     ...(process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? { icon: join(HERE, "..", "icon.png") } : {}),
-    backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+    backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors, isSafeModeLaunch(process.argv) ? null : readWindowBackground(windowBackgroundFile)),
     title: windowTitle(supervisor.state, { displayName: DISPLAY_NAME, versionLabel }),
     ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),
     webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
   appWindows.add(win);
+  rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
   afterFirstPaint.arm();
   attachDevToolsCloseShortcut(win.webContents, process.platform);
