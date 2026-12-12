@@ -184,8 +184,10 @@ export function buildWindowsNsisScript(params: {
   const tempHelperCopy = "$TEMP\\goat2-uninstall-close-helper.ps1";
   const helperTarget = (mode: "scan" | "close" | "protocol"): string =>
     mode === "protocol" ? tempHelperCopy : `$INSTDIR\\${WINDOWS_UNINSTALL_CLOSE_SCRIPT}`;
+  // The uninstaller is a 32-bit NSIS process. On x64 Windows plain powershell.exe resolves through SysWOW64, whose
+  // 32-bit process objects cannot read the executable path of the 64-bit app/host; SysNative names the native one.
   const helperCommand = (proof: string, mode: "scan" | "close" | "protocol"): string =>
-    `  nsExec::ExecToStack 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${helperTarget(mode)}" "$INSTDIR" "${proof}" ${mode} ${scheme} "${tempHelperCopy}"'`;
+    `  nsExec::ExecToStack '"$1" -NoProfile -ExecutionPolicy Bypass -File "${helperTarget(mode)}" "$INSTDIR" "${proof}" ${mode} ${scheme} "${tempHelperCopy}"'`;
   const defaultInstallDir = `$LOCALAPPDATA\\Programs\\${appName}`;
   const registryLines = (displayVersion: string): string[] => [
     `  CreateShortcut "$SMPROGRAMS\\${appName}.lnk" "$INSTDIR\\${exeName}"`,
@@ -471,6 +473,10 @@ export function buildWindowsNsisScript(params: {
     "  StrCmp $0 $INSTDIR goat2_un_ownercheck_done 0",
     '  StrCpy $2 "guest"',
     "goat2_un_ownercheck_done:",
+    '  StrCpy $1 "$WINDIR\\SysNative\\WindowsPowerShell\\v1.0\\powershell.exe"',
+    '  IfFileExists "$1" goat2_un_powershell_ready',
+    '  StrCpy $1 "powershell.exe"',
+    "goat2_un_powershell_ready:",
     `  Delete "${scanProof}"`,
     `  Delete "${tempHelperCopy}"`,
     helperCommand(scanProof, "scan"),

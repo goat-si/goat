@@ -228,6 +228,7 @@ function run(
     let out = value
       .replaceAll("$INSTDIR", instdir)
       .replaceAll("$TEMP", TEMP)
+      .replaceAll("$WINDIR", "C:\\Windows")
       .replaceAll("$SMPROGRAMS", START)
       .replaceAll("$LOCALAPPDATA", LOCALAPPDATA);
     for (const [name, v] of vars) out = out.replaceAll(name, v);
@@ -323,7 +324,7 @@ function run(
           break;
         case "nsExec::ExecToStack": {
           const expanded = expand(line);
-          const match = /^nsExec::ExecToStack 'powershell\.exe -NoProfile -ExecutionPolicy Bypass -File "([^"]+)" "([^"]+)" "([^"]+)" (scan|close|protocol) ([\w-]+) "([^"]+)"'$/u.exec(expanded);
+          const match = /^nsExec::ExecToStack '"?powershell\.exe"? -NoProfile -ExecutionPolicy Bypass -File "([^"]+)" "([^"]+)" "([^"]+)" (scan|close|protocol) ([\w-]+) "([^"]+)"'$/u.exec(expanded);
           assert.ok(match, "only the generated uninstall helper invocation is modelled: " + line);
           const [, helper, installDir, proof, mode, scheme, helperCopy] = match;
           assert.equal(installDir, instdir);
@@ -946,6 +947,11 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.folders.get(DEFAULT_DIR)?.has("resources\\app.asar"), true);
     assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
     assert.equal(disk.shortcut, true);
+  });
+
+  it("the uninstaller chooses the native x64 PowerShell through SysNative when it exists", () => {
+    assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u);
+    assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
   });
 
   it("uninstall removes only the channel protocol command that points at this install", () => {
