@@ -115,7 +115,7 @@ fn a_stuck_thread_folder_does_not_stop_unrelated_requests() {
     };
 
     // host_status names folders that stop answering (the watch Host::start runs).
-    let mut status = crate::api::WsHost::watch_host_status(&host).unwrap();
+    let mut status = crate::api::WsHost::watch_host_status(&host);
     status.borrow_and_update();
     {
         let _guard = rt.enter();

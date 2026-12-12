@@ -495,8 +495,8 @@ async fn start_inner(
         host.start_real_server_services()?;
     }
     cua_desk.attach(&host);
-    if let (Some(engine), Some(rx)) = (&cua_engine, crate::api::WsHost::watch_settings(&host)) {
-        engine.attach_settings(rx);
+    if let Some(engine) = &cua_engine {
+        engine.attach_settings(crate::api::WsHost::watch_settings(&host));
     }
     if let Some((stopped_flag, signal)) = fake_preview_cua_stop
         && let Some(mut rx) = crate::api::WsHost::watch_computer_use_state(&host)

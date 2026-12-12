@@ -1597,12 +1597,7 @@ async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
     );
 
     // Verify HostSettings persistence and skill.list reflection.
-    let settings = env
-        .host
-        .watch_settings()
-        .expect("settings watch")
-        .borrow()
-        .clone();
+    let settings = env.host.watch_settings().borrow().clone();
     assert_eq!(settings.disabled_global_skills, vec!["goat:demo-skill"]);
     assert_eq!(settings.disabled_built_in_skills, vec!["browser"]);
 
@@ -1886,7 +1881,6 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     assert!(
         env.host
             .watch_settings()
-            .expect("settings watch")
             .borrow()
             .disabled_built_in_skills
             .is_empty()

@@ -172,44 +172,30 @@ pub(super) async fn dispatch_rest(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeFleet { sub_id } => {
             subs.remove(&sub_id);
-            match app.host.watch_host_status() {
-                Some(rx) => {
-                    let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
-                    let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
-                }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-            }
+            let rx = app.host.watch_host_status();
+            let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
+            let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeFleetSummary { sub_id } => {
             subs.remove(&sub_id);
-            match app.host.watch_host_status() {
-                Some(rx) => {
-                    let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
-                    let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
-                }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-            }
+            let rx = app.host.watch_host_status();
+            let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
+            let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_summary(host,rx,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeFleetUsage { sub_id } => {
             subs.remove(&sub_id);
-            match app.host.watch_host_status().filter(|_| app.host.serves_fleet_usage()) {
-                Some(rx) => {
-                    let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
-                    let providers=app.host.watch_providers();
-                    let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
-                }
-                None => error(&tx,Some(sub_id),None,"not_available","this feed is not available on this host"),
-            }
+            if app.host.serves_fleet_usage() {
+                let rx = app.host.watch_host_status();
+                let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let _obs=app.host.register_fleet_observer();
+                let providers=app.host.watch_providers();
+                let policy=push_policy.clone(); let handle=tokio::spawn(async move { let _obs=_obs; fleet_usage(host,rx,providers,tx,id,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            } else { error(&tx,Some(sub_id),None,"not_available","this feed is not available on this host"); }
         }
         ClientFrame::SubscribeHostStatus { sub_id } => {
             subs.remove(&sub_id);
-            match app.host.watch_host_status() {
-                Some(rx) => {
-                    let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
-                    let policy=push_policy.clone(); let scope = super::super::feeds_status::StatusScope { push: app.options.push, local: phone.is_none(), thread_groups: app.options.orchestration.is_some() }; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,scope,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
-                }
-                None => error(&tx,Some(sub_id),None,"not_available",Unshipped::Feed.message()),
-            }
+            let rx = app.host.watch_host_status();
+            let host=app.host.clone(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone();
+            let policy=push_policy.clone(); let scope = super::super::feeds_status::StatusScope { push: app.options.push, local: phone.is_none(), thread_groups: app.options.orchestration.is_some() }; let handle=tokio::spawn(async move { host_status(host,rx,tx,id,scope,policy).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeArtifacts { sub_id, machine } => {
             subs.remove(&sub_id);

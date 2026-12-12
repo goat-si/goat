@@ -223,7 +223,7 @@ async fn host_status_carries_the_brain_only_with_the_switch_on() {
         "m-b",
         NOW,
     );
-    let mut watch = <Host as WsHost>::watch_host_status(&host).unwrap();
+    let mut watch = <Host as WsHost>::watch_host_status(&host);
     watch.borrow_and_update();
     assert!(set_brain(&host, status.clone()), "a new view is a change");
     assert!(

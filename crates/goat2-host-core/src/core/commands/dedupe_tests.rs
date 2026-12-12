@@ -2686,7 +2686,7 @@ async fn df411_update_settings_persists_and_broadcasts_cua_strict_input_guards()
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    let watch_rx = host.watch_settings().expect("settings watch");
+    let watch_rx = host.watch_settings();
     assert!(host.inner.settings.get().cua_strict_input_guards);
     assert!(watch_rx.borrow().cua_strict_input_guards);
 
@@ -2726,7 +2726,7 @@ async fn update_settings_persists_and_broadcasts_final_confirm_default_false() {
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    let watch_rx = host.watch_settings().expect("settings watch");
+    let watch_rx = host.watch_settings();
     assert!(!host.inner.settings.get().final_confirm);
     assert!(!watch_rx.borrow().final_confirm);
 
@@ -2769,7 +2769,7 @@ async fn p6a4_update_settings_persists_agent_browser_access_and_policy_follows()
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    let watch_rx = host.watch_settings().expect("settings watch");
+    let watch_rx = host.watch_settings();
     let policy = SettingsBrowserPolicy::new(watch_rx.clone());
     assert!(host.inner.settings.get().enable_agent_browser_access);
     assert!(policy.browser_policy().allows_agents());
