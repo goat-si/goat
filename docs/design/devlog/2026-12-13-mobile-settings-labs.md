@@ -102,3 +102,39 @@ coordinator's local simulator lane (`thr_9e715430`) runs it before merge.
    `GoatThreadFeed` module only, while the adapter renders through `requireNativeView`, which needs the view config
    (a missing one warns and renders an unknown host component). The shared linked check requires both the module and
    the view config, red test first; Labs uses the same check.
+
+Round 2 (same reviewer, continued): PASS, no new P0/P1.
+
+## Decisions (B)
+
+- The page lives under Settings > App > Labs (`bolt.circle`, the icon the Thread behavior page's Beta switch uses;
+  `colorClassCoverage.test.ts` bans `sparkles`). Route `SettingsLabs` (`settings/labs`) is a GOAT page in
+  `goat-settings-screens.ts`.
+- Row text is the feature's description plus one status line: "Active now.", "Applies on next launch.", "Turns off on
+  next launch." or "Not included in this build."; a feature that is off now and next shows no status. Rows the build
+  cannot run render as a disabled `ListRowLayout` with no switch.
+- `labs/labsRecord.ts` is the single writer for Settings: one listener set, `useLabsRecord()` per surface, and a
+  process-scoped "lifted" marker (resume / reset) that the notice reads. `ConversationCacheSection` moved onto it.
+- Frontend layers (`pnpm check:frontend`): Settings may not import thread or GOAT Bot internals, so the linked checks
+  live in `apps/mobile/src/native/goatThreadFeedView.ts` (view) and `native/goatThreadFeedLinked.ts` (module and view,
+  cached); `threads/threadFeedNativeGate.ts`, `goat-bot/goatBotNativeFeedView.ts` and `settings/labs` all call them.
+- Korean names the page 실험실; the other locales keep Labs.
+
+## Native feed audit (brief item 2), at `8829770dfd`
+
+Read: `ThreadFeed.tsx`, `ThreadFeedNativeAdapter.tsx`, `threadFeedNativeRowMapper.ts`, `GoatBotScreen.tsx`,
+`GoatBotNativeFeed.tsx`, `goatBotNativeRowMapper.ts`, `modules/goat-thread-feed/src`, `ThreadDetailScreen.tsx` list
+handle users, `@legendapp/list/keyboard`, `expo-modules-core` `requireNativeView`, `@react-native/babel-preset` 0.88.
+
+- Fixed (red first): the thread gate checked the module only; `requireNativeView` needs the view config, and a
+  missing one renders an unknown host component, a blank feed. Now module and view (`threadFeedNativeGate.test.ts`
+  "keeps the RN feed when the module is registered without its view" failed before, passes after).
+- No crash trap found on the other paths: the flag is frozen per process, so `ThreadFeed` never changes hook order;
+  every adapter fallback goes through `onFallback` to the RN list; the only list calls made while the native feed shows
+  are `scrollToEnd` and `getState().isAtEnd` (`ThreadDetailScreen` overlay repin, `useKeyboardScrollToEnd`), which
+  the native handle answers; `useKeyboardChatComposerInset` never calls the list. GOAT Bot loads its native feed with
+  `lazy(import())` like its media preview and checks the view before choosing it. Private class fields in
+  `GoatBotNativeFeed.tsx` are lowered by the preset's private-methods transform (`preserveClassPrivate` is opt-in).
+  `hermesRuntimeSafety.test.ts` walks the whole graph (the Labs page included) for APIs Hermes lacks.
+- P3, not fixed: `ThreadFeed` hands `ref` to both the adapter and the RN list it shows while a thread loads; during
+  that placeholder the adapter's `resetEndFollow` (a no-op until the native view mounts) wins over the RN list's.
