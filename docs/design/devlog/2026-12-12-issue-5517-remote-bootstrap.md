@@ -68,7 +68,20 @@ Baseline: `origin/goat2` at `c8b181537517` (2026-12-12).
 | `fix/5517-remote-bootstrap` | #5517 fix thread | all four bugs | see the PR (2026-12-12) |
 
 ## Verification Proofs
-Recorded in the PR description with the commands and results on its head.
+Observed on macOS arm64 (2026-12-12), branch `fix/5517-remote-bootstrap`:
+- RED at `46602f76d7` with only the fix lines reverted (tests kept): 4 failed in goat2-host-service (incl.
+  "File name too long (os error 63)" and "ssh command on 'macmini' timed out after 100ms"), 2 in goat2-host-cli, 2 in
+  goat2-host-mesh, 2 in goat2-host-core. GREEN with the fix.
+- `cargo test --locked --no-fail-fast` on goat2-host-service (631 passed), goat2-host-engines (188), goat2-host-mesh
+  (286; `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` skipped: it also hangs on `7df4a53066`),
+  goat2-host-ports (239), goat2-host-core (809 passed; `scheduled_tasks::cadence_tests::ticker_loop_backs_off...`
+  failed once under full-suite load, 5/5 passed alone), goat2-host-cli (90 passed;
+  `config_keys_lists_all_31_settings_offline` fails the same on `7df4a53066`: 53 keys, test expects 50).
+- `cargo clippy --locked --all-targets -- -D warnings` on the six crates: exit 0. `cargo fmt --all --check`: ok.
+- `cargo test --locked -p goat2-host --test remote_panels --test remote_provider_flows --test remote_settings --test
+  remote_settings_mcp`: 34 + 6 + 14 + 8 passed.
+  `node scripts/check-discipline.ts origin/goat2`: 0 findings. `pnpm check:ratchets`: exit 0.
+- NOT RUN: a live ssh.host_add, launchd service install and Pen 2 join against a real second Mac.
 
 ## Open Gaps
 - The reporter's headless Mac was not available here: the fix bounds the first list whatever the hanging check is,
