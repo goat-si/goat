@@ -131,6 +131,26 @@ it("lets go of an upload whose chip left the draft while the composer was offlin
   expect(view.uploaded).toEqual([]);
 });
 
+// A chip removed, put inline, replaced or stashed while a send waits (dock.beforeSend, startThread) may still be named
+// by that send: its upload is let go only once the send settles.
+it("lets go of an upload removed, inlined, replaced or stashed during a send only once the send settles", () => {
+  const view = mount({ threadId: "t-held-local", available: true });
+  act(() => view.state().handleLargePaste("one\n".repeat(40)));
+  act(() => view.state().handleLargePaste("two\n".repeat(40)));
+  act(() => view.state().handleLargePaste("three\n".repeat(40)));
+  const [first, second, third] = view.state().largePastes;
+  view.render(true, true);
+  act(() => view.state().removeLargePaste(first!.id));
+  const revision = { ...createLargePasteChip("two edited\n".repeat(40), { id: "paste-rev-two" }), fileName: second!.fileName };
+  act(() => { view.state().replaceLargePaste(second!.id, revision); });
+  act(() => { view.state().expandLargePaste(third!.id); });
+  expect(view.released).toEqual([]);
+  expect(view.uploaded).toEqual([first!.id, second!.id, third!.id, revision.id]);
+  view.render(true, false);
+  expect([...view.released].sort()).toEqual([first!.id, second!.id, third!.id].sort());
+  expect(view.staged.read()).toEqual([revision.id]);
+});
+
 it("never asks or releases twice for chips pasted, replaced and sent here", () => {
   const view = mount({ threadId: "t-local", available: true });
   act(() => view.state().handleLargePaste("one\n".repeat(40)));

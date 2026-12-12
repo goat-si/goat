@@ -165,6 +165,10 @@ export function useThreadComposerState(input: {
   const timelineRef = useRef(timelinePrompts);
   const onPasteUploadRef = useRef(onPasteUpload);
   const onReleasePasteUploadRef = useRef(onReleasePasteUpload);
+  // A send in flight may name a staged upload: a chip removed, put inline, replaced or stashed meanwhile keeps its upload
+  // until the send settles, when the reconciliation below lets it go (#5628).
+  const deferReleases = pasteUploadsHeld && pasteUploadChipIds !== undefined && sideChatDraft === null;
+  const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
     draftRef.current = draft;
@@ -174,7 +178,11 @@ export function useThreadComposerState(input: {
     timelineRef.current = timelinePrompts;
     onPasteUploadRef.current = onPasteUpload;
     onReleasePasteUploadRef.current = onReleasePasteUpload;
+    deferReleasesRef.current = deferReleases;
   });
+  const releasePasteUpload = (chipId: string) => {
+    if (!deferReleasesRef.current) onReleasePasteUploadRef.current?.(chipId);
+  };
   // Locals for the persisted draft's functions, so React Compiler keys the callbacks below on the same values as
   // their dependency lists (it cannot preserve memoization keyed on member expressions).
   const {
@@ -266,7 +274,7 @@ export function useThreadComposerState(input: {
   };
 
   const removeLargePaste = (chipId: string) => {
-    onReleasePasteUploadRef.current?.(chipId);
+    releasePasteUpload(chipId);
     if (sideChatDraft) {
       setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
     } else {
@@ -280,14 +288,14 @@ export function useThreadComposerState(input: {
       if (!chip) return;
       const unwrapped = unwrapLargePasteIntoText(draftRef.current, chip);
       if (!unwrapped.ok) return;
-      onReleasePasteUploadRef.current?.(chipId);
+      releasePasteUpload(chipId);
       sideChatDraft.setDraft(unwrapped.text);
       setSidePastes((prev) => prev.filter((item) => item.id !== chipId));
       return;
     }
     const expanded = expandPersistedLargePaste(chipId);
     if (expanded !== null) {
-      onReleasePasteUploadRef.current?.(chipId);
+      releasePasteUpload(chipId);
     }
   };
 
@@ -310,7 +318,7 @@ export function useThreadComposerState(input: {
     pastesRef.current = nextPastes;
     setHistoryCursor(null);
     // The old revision's upload was never sent: release it, then upload the new revision under its own chip id.
-    onReleasePasteUploadRef.current?.(chipId);
+    releasePasteUpload(chipId);
     if (sideChatDraft) {
       setSidePastes(nextPastes);
     } else {
@@ -536,7 +544,7 @@ export function useThreadComposerState(input: {
     const result = stashPromptAction({ prompt: text, largePastes: pastes });
     if (!result.written) return false;
     for (const paste of pastes) {
-      onReleasePasteUploadRef.current?.(paste.id);
+      releasePasteUpload(paste.id);
     }
     setHistoryCursor(null);
     setDraftWithPastes("", []);
@@ -554,7 +562,7 @@ export function useThreadComposerState(input: {
     );
     if (!result.written || !result.entry) return;
     for (const paste of currentPastes) {
-      onReleasePasteUploadRef.current?.(paste.id);
+      releasePasteUpload(paste.id);
     }
     setHistoryCursor(null);
     setDraftWithPastes(result.entry.prompt, result.entry.largePastes);
