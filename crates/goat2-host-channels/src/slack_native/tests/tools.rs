@@ -555,6 +555,23 @@ async fn channel_tools_validate_and_page() {
         .await;
     assert_eq!(channels["channels"][0]["kind"], "public");
     assert_eq!(channels["truncated"], false);
+    // A direct message whose partner's name cannot be resolved stays in a filtered list, marked.
+    h.mock.answer(
+        "conversations.list",
+        Answer::json(json!({"ok":true,"channels":[{"id":"D0B","is_im":true,"user":"U0GHOST"}]})),
+    );
+    h.mock
+        .answer("users.list", Answer::json(json!({"ok":true,"members":[]})));
+    h.mock.answer(
+        "users.info",
+        Answer::json(json!({"ok":false,"error":"user_not_found"})),
+    );
+    let channels = h
+        .ok("slack/channels_list", leased(json!({"query":"alex"})))
+        .await;
+    assert_eq!(channels["channels"][0]["id"], "D0B");
+    assert_eq!(channels["channels"][0]["userNameUnresolved"], true);
+    assert_eq!(channels["partial"], true);
     assert!(
         h.req("slack/channels_list", leased(json!({"types":"bad"})))
             .await

@@ -473,12 +473,19 @@ pub fn pick_connections<'r>(
             )
         });
     }
-    let hinted = own
-        .into_iter()
-        .chain(lineage.iter().map(String::as_str))
-        .find_map(find);
-    if let Some(c) = hinted {
-        return Ok(vec![c]);
+    // The nearest known workspace is the one meant; when it is down nothing switches workspace
+    // silently, so a child of one workspace never posts through another.
+    if let Some(known) = own.or(lineage.first().map(String::as_str)) {
+        return find(known).map(|c| vec![c]).ok_or_else(|| {
+            SlackToolError::new(
+                SlackToolErrorKind::Unavailable,
+                "slack_connection_unavailable",
+                format!(
+                    "The Slack connection {known} this conversation belongs to is not running. Pass connectionId to use another one: {}.",
+                    candidates()
+                ),
+            )
+        });
     }
     match running.len() {
         0 => Err(SlackToolError::not_connected()),

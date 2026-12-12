@@ -293,9 +293,30 @@ async fn a_read_that_would_show_a_channel_to_outsiders_is_refused_unsent() {
             ],
             "slack_disclosure_refused",
         ),
-        // Too many members to check.
+        // Too many members to check, or an answer that does not prove the member list.
         (
             vec![Ok(json!({"memberIds": ["U0OWNER01"], "truncated": true}))],
+            "slack_disclosure_unverifiable",
+        ),
+        (
+            vec![Ok(json!({"memberIds": ["U0OWNER01"]}))],
+            "slack_disclosure_unverifiable",
+        ),
+        (
+            vec![Ok(json!({"truncated": false}))],
+            "slack_disclosure_unverifiable",
+        ),
+        (
+            vec![
+                members(&["U0OWNER01"]),
+                Ok(json!({"memberIds": [], "truncated": false})),
+            ],
+            "slack_disclosure_unverifiable",
+        ),
+        (
+            vec![Ok(
+                json!({"memberIds": ["U0OWNER01", 7], "truncated": false}),
+            )],
             "slack_disclosure_unverifiable",
         ),
     ];
@@ -626,11 +647,29 @@ fn connection_choice_never_guesses_between_workspaces() {
         ids(pick_connections(&two, "slack.send", None, Some("slack-a"), &[], names).unwrap()),
         ["slack-a"]
     );
-    let lineage = ["gone".to_owned(), "slack-b".to_owned()];
+    let lineage = ["slack-b".to_owned(), "slack-a".to_owned()];
     assert_eq!(
         ids(pick_connections(&two, "slack.send", None, None, &lineage, names).unwrap()),
         ["slack-b"]
     );
+    // The conversation's own or nearest workspace is down: refused, never another workspace.
+    for (own, lineage) in [
+        (Some("slack-gone"), vec![]),
+        (None, vec!["slack-gone".to_owned(), "slack-a".to_owned()]),
+    ] {
+        for path in ["slack.send", "slack.channels_list"] {
+            let err = pick_connections(&two, path, None, own, &lineage, names).unwrap_err();
+            assert_eq!(err.code, "slack_connection_unavailable", "{path}");
+            assert!(err.message.contains("slack-gone"));
+        }
+        assert_eq!(
+            ids(
+                pick_connections(&two, "slack.send", Some("slack-a"), own, &lineage, names)
+                    .unwrap()
+            ),
+            ["slack-a"]
+        );
+    }
     let err = pick_connections(&two, "slack.send", Some("slack-z"), None, &[], names).unwrap_err();
     assert_eq!(err.code, "slack_connection_unknown");
     let err = pick_connections(&[], "slack.send", None, None, &[], names).unwrap_err();

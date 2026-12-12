@@ -781,7 +781,7 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
         .filter(|c| c.get("is_im") == Some(&Value::Bool(true)))
         .filter_map(|c| text_field(Some(c), "user"))
         .collect();
-    let (users, _) = if dm_ids.is_empty() {
+    let (users, partial) = if dm_ids.is_empty() {
         (Vec::new(), false)
     } else {
         resolve_users(ctx, &dm_ids).await?
@@ -821,12 +821,17 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
                     .or_else(|| u.get("name"))
             })
             .and_then(Value::as_str);
-        if query.as_ref().is_some_and(|q| {
-            ![Some(name), topic, purpose, user_name]
-                .into_iter()
-                .flatten()
-                .any(|s| s.to_lowercase().contains(q))
-        }) {
+        // A direct message whose partner's name did not resolve stays in a filtered list (marked
+        // unresolved) rather than vanishing from it.
+        let unresolved = kind == "dm" && user_name.is_none();
+        if !unresolved
+            && query.as_ref().is_some_and(|q| {
+                ![Some(name), topic, purpose, user_name]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.to_lowercase().contains(q))
+            })
+        {
             continue;
         }
         if channels.len() == max {
@@ -845,11 +850,15 @@ async fn channels_list(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Valu
                 .opt("userId", user_id)
                 .opt("userName", user_name)
                 .opt("numMembers", c.get("num_members").and_then(Value::as_u64))
+                .opt("userNameUnresolved", unresolved.then_some(true))
                 .into_map(),
         ));
     }
-    Ok(Body::new()
+    let mut out = Body::new()
         .put("channels", channels)
-        .put("truncated", truncated)
-        .into_map())
+        .put("truncated", truncated);
+    if partial {
+        out = out.put("partial", true);
+    }
+    Ok(out.into_map())
 }

@@ -613,6 +613,8 @@ impl Exec<'_, '_> {
         Ok(untrusted("slack.search", &found))
     }
 
+    /// The members of `channel`, only from a complete, well-formed answer: anything else cannot
+    /// prove who would see the answer.
     async fn member_ids(&self, channel: &str) -> Result<HashSet<String>, SlackToolError> {
         let got = self
             .ask(
@@ -621,19 +623,16 @@ impl Exec<'_, '_> {
                 READ_TIMEOUT,
             )
             .await?;
-        if got["truncated"] == true {
-            return Err(SlackToolError::refused(
-                "slack_disclosure_unverifiable",
-                format!("{channel} has too many members to check who would see the answer."),
-            ));
-        }
-        Ok(got["memberIds"]
-            .as_array()
-            .into_iter()
+        let ids: Option<HashSet<String>> = (got["truncated"] == false)
+            .then(|| got["memberIds"].as_array())
             .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect())
+            .and_then(|ids| ids.iter().map(|v| v.as_str().map(str::to_owned)).collect());
+        ids.filter(|ids| !ids.is_empty()).ok_or_else(|| {
+            SlackToolError::refused(
+                "slack_disclosure_unverifiable",
+                format!("Slack did not list every member of {channel}, so who would see the answer is unknown."),
+            )
+        })
     }
 
     /// An external caller reads another channel only when the person asking is in it and everyone

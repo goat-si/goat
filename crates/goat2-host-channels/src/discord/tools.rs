@@ -402,13 +402,19 @@ impl<'a> DiscordToolRuntime<'a> {
                             SendOutcome::Delivered { message_id } => ids.push(message_id),
                             outcome => {
                                 if !ids.is_empty() {
+                                    // The failed part itself may have posted when its answer was lost.
+                                    let unknown = matches!(outcome, SendOutcome::Ambiguous { .. });
                                     let mut e = DiscordToolError::new(
                                         DiscordToolErrorKind::Failed,
                                         "discord_partial_send",
-                                        "Some chunks were posted; do not retry.",
+                                        if unknown {
+                                            "Some parts were posted and the next one may have been; read discord.history before sending the rest, never resend the whole message."
+                                        } else {
+                                            "Some parts were posted; send only the rest, never the whole message again."
+                                        },
                                     );
                                     e.details = Some(
-                                        json!({"partial":true,"postedChunks":ids.len(),"totalChunks":chunks.len(),"messageIds":ids,"channelId":channel}),
+                                        json!({"partial":true,"postedChunks":ids.len(),"totalChunks":chunks.len(),"messageIds":ids,"channelId":channel,"uncertainChunk":unknown.then_some(ids.len() + 1)}),
                                     );
                                     return Err(e);
                                 }

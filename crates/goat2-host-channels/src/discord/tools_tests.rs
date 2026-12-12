@@ -182,7 +182,11 @@ async fn partial_and_unknown_never_retry_and_mentions_are_explicit() {
         .unwrap_err();
     assert_eq!(e.code, "discord_partial_send");
     assert!(!e.retryable);
-    assert_eq!(e.details.unwrap()["messageIds"], json!(["first"]));
+    let details = e.details.unwrap();
+    assert_eq!(details["messageIds"], json!(["first"]));
+    // The second part's answer was lost: it may have posted, and the receipt says so.
+    assert_eq!(details["uncertainChunk"], 2);
+    assert!(e.message.contains("discord.history"), "{}", e.message);
     let sends = f.sends.lock().unwrap().clone();
     assert_eq!(sends.len(), 2);
     assert_eq!(sends[0].1, vec!["123"]);
