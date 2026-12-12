@@ -1,21 +1,2 @@
-import type { ServerProvider } from "@goat2/contracts";
-
-type CatalogSource = Pick<
-  ServerProvider,
-  "catalogDigest" | "installed" | "version" | "installedVersion" | "workspaceRescannedAt"
->;
-
-export function providerWorkspaceRefreshKey(
-  provider: CatalogSource | undefined,
-  reply?: CatalogSource,
-): string | undefined {
-  if (provider === undefined) return undefined;
-  const { installed, version, installedVersion } = reply ?? provider;
-  return JSON.stringify({
-    catalogDigest: reply?.catalogDigest ?? provider.catalogDigest,
-    installed,
-    version,
-    installedVersion,
-    workspaceRescannedAt: provider.workspaceRescannedAt,
-  });
-}
+// Moved to @goat2/client (Part 13 P13-3): the web imports it from there; the package's callers keep this path.
+export * from "@goat2/client/provider-workspace-refresh-key";
