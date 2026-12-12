@@ -765,6 +765,9 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               {snap.status === "signing_in" && !appleSigningIn ? gt("Opening browser…") : gt("Continue with Google")}
             </Text>
           </Pressable>
+          <Text className="text-xs leading-relaxed text-foreground-muted">
+            {gt("Opens your system browser with PKCE security. New phones require 1-click approval on Desktop. QR pairing below always works without an account.")}
+          </Text>
           <MobileAppleSignInButton
             disabled={Boolean(props.disabled) || snap.status === "signing_in"}
             onPress={() => void handleAppleSignIn()}
@@ -774,9 +777,6 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
               {gt("Signing in with Apple…")}
             </Text>
           ) : null}
-          <Text className="text-xs leading-relaxed text-foreground-muted">
-            {gt("New phones require 1-click approval on Desktop. QR pairing below always works without an account.")}
-          </Text>
         </View>
       )}
 
