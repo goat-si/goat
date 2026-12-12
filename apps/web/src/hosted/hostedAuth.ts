@@ -180,6 +180,21 @@ export function extractAndScrubWebAuthFragment(
   return code;
 }
 
+/**
+ * The return origin as the URL parser serializes it, when the two differ only in letter case
+ * ("https://NIGHTLY.app.trygoat.ai" -> "https://nightly.app.trygoat.ai", #5587): DNS names ignore case, the auth
+ * service's allowlist does not. Anything else (a path, userinfo, a default port, IDN, a value that does not parse) goes
+ * unchanged, so the service keeps judging it; nothing is rewritten into an allowed origin.
+ */
+export function canonicalReturnOrigin(returnOrigin: string): string {
+  try {
+    const { origin } = new URL(returnOrigin);
+    return origin !== "null" && origin.toLowerCase() === returnOrigin.toLowerCase() ? origin : returnOrigin;
+  } catch {
+    return returnOrigin;
+  }
+}
+
 export function buildHostedWebOAuthStartUrl(
   provider: HostedAuthProvider,
   returnOrigin: string,
@@ -187,7 +202,7 @@ export function buildHostedWebOAuthStartUrl(
 ): string {
   const base = authOrigin.replace(/\/+$/, "");
   const prompt = provider === "google" ? "&prompt=select_account" : "";
-  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(returnOrigin)}${prompt}`;
+  return `${base}/v1/oauth/${provider}/web-start?return_to=${encodeURIComponent(canonicalReturnOrigin(returnOrigin))}${prompt}`;
 }
 
 export function parseHostedSessionExchangePayload(
