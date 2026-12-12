@@ -624,8 +624,10 @@ test("a host that does not answer but stops on stdin EOF ends, and its group is 
   supervisor.start();
   await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
   const pid = supervisor.state.pid!;
-  const pids = readFileSync(join(dir, "app-pids"), "utf8");
-  const agent = Number(pids.split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
+  // The agent writes its line once its SIGTERM handler is installed (fake-host.mjs): wait for it.
+  const agentLine = () => readFileSync(join(dir, "app-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "));
+  await until(() => agentLine() !== undefined);
+  const agent = Number(agentLine()!.split(" ")[1]);
   await supervisor.stop();
   assert.equal(alive(pid), false);
   assert.equal(alive(agent), false, "what the host left in its group is cleaned up");
