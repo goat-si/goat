@@ -18,6 +18,7 @@ export interface PairingViewCardProps {
   readonly codeInput?: string;
   /** Preserves the 6-digit SAS code while `checking` runs after a network switch or pause. */
   readonly lastPairingCode?: string | null;
+  readonly confirmedMachine?: string | null;
   /** Live network-change or offline hint shown while pairing is active. */
   readonly networkNotice?: string | null;
   readonly isOffline?: boolean;
@@ -222,7 +223,9 @@ export function PairingViewCard(props: PairingViewCardProps) {
               {formattedCode}
             </Text>
             <Text className="text-sm leading-normal text-foreground-muted">
-              {gt("Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.")}
+              {props.confirmedMachine
+                ? gt("Confirm this 6-digit code matches machine {machine}, then approve in GOAT Desktop.", { machine: props.confirmedMachine })
+                : gt("Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.")}
             </Text>
           </View>
           {networkNotice ? (

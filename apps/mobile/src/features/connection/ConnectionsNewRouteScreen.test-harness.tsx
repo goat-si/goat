@@ -83,6 +83,15 @@ vi.mock("../agent-awareness/notificationPermissions", () => ({
 vi.mock("../../lib/runtime", () => ({
   runtime: { runPromise: vi.fn(async () => ({ type: "denied", canAskAgain: false })) },
 }));
+vi.mock("../../connection/penRelays", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../connection/penRelays")>()),
+  loadPenRelays: async () => [],
+  decodeMobilePenPairQr: (payload: string) => ({
+    nodeId: "machine-fixture",
+    direct: [payload.endsWith("second") ? "192.168.1.20:47021" : "192.168.1.10:47021"],
+    secret: new Uint8Array(32),
+  }),
+}));
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
@@ -422,6 +431,11 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
       await act(async () =>
         container.querySelector<HTMLButtonElement>('button[aria-label="Submit"]')?.click(),
       );
+    },
+    async press(label: string) {
+      const target = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      if (!target) throw new Error(`Missing ${label} button`);
+      await act(async () => target.click());
     },
     unmount() {
       act(() => root.render(<ErrorProbe />));

@@ -589,13 +589,12 @@ it("does not request camera permission on mount and requests it only when tappin
   expect(harness.requestCameraPermission).toHaveBeenCalledOnce();
 });
 
-it("honors params.pen from goat2://pair?pen=<payload> in production, dials into the 6-digit SAS code card, and avoids duplicate dials on re-render", async () => {
+it("shows the invited machine before dialing and repeats it next to the SAS code", async () => {
   let emitView: ((view: { tag: string; [key: string]: unknown }) => void) | undefined;
   const pairDeferred = Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>();
   const pairFn = vi.fn(() => pairDeferred.promise);
   const identifiedFn = vi.fn(async () => "completed" as const);
 
-  // Set up createMobilePenPairing before setup() mounts with params.pen so the deep-link effect dials immediately.
   using screen = setup({ intent: "add-server" }, false);
   harness.createMobilePenPairing.mockImplementationOnce(
     async (show: (view: { tag: string; [key: string]: unknown }) => void) => {
@@ -611,6 +610,9 @@ it("honors params.pen from goat2://pair?pen=<payload> in production, dials into 
     await Promise.resolve();
   });
 
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  expect(screen.container.textContent).toContain("Unverified machine · 192.168.1.10:47021");
+  await screen.press("Continue pairing");
   expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
   expect(pairFn).toHaveBeenCalledWith(`goat2://pair?pen=${penToken}`);
   expect(harness.connect).not.toHaveBeenCalled();
@@ -624,9 +626,10 @@ it("honors params.pen from goat2://pair?pen=<payload> in production, dials into 
 
   act(() => emitView?.({ tag: "code", code: "619402" }));
   expect(screen.container.textContent).toContain("619 402");
+  expect(screen.container.textContent).toContain("matches machine 192.168.1.10:47021");
 });
 
-it("dials params.pen from goat2-dev://pair?pen=<payload> as a dev link in the development build", async () => {
+it("dials a development link after confirmation and identifies a replacement link separately", async () => {
   const pairFn = vi.fn(() => Promise.withResolvers<{ tag: "paired"; deviceId: string | null }>().promise);
   using screen = setup({ intent: "add-server" }, false, "development");
   harness.createMobilePenPairing.mockImplementationOnce(async () => ({ pair: pairFn, identified: vi.fn(async () => "completed" as const) }));
@@ -640,8 +643,14 @@ it("dials params.pen from goat2-dev://pair?pen=<payload> as a dev link in the de
   });
 
   expect(screen.container.textContent).not.toContain("Pairing failed");
+  await screen.press("Cancel");
+  expect(harness.createMobilePenPairing).not.toHaveBeenCalled();
+  const replacement = penToken + "second";
+  await act(async () => screen.rerender({ intent: "add-server", pen: replacement }));
+  expect(screen.container.textContent).toContain("Unverified machine · 192.168.1.20:47021");
+  await screen.press("Continue pairing");
   expect(harness.createMobilePenPairing).toHaveBeenCalledOnce();
-  expect(pairFn).toHaveBeenCalledWith(`goat2-dev://pair?pen=${penToken}`);
+  expect(pairFn).toHaveBeenCalledWith(`goat2-dev://pair?pen=${replacement}`);
 });
 
 it("shows a calm error without dialing when params.pen is malformed", async () => {
@@ -784,6 +793,7 @@ it("renders PairingViewCard above PairingScanCard for goat2://pair?pen= deep lin
     await Promise.resolve();
     await Promise.resolve();
   });
+  await screen.press("Continue pairing");
   act(() => emitView?.({ tag: "code", code: "619402" }));
 
   const text = screen.container.textContent ?? "";
