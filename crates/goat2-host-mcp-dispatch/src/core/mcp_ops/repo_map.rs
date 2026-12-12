@@ -42,31 +42,31 @@ impl McpSurface {
         let guard_dir = data_dir.clone();
         let checked = tokio::task::spawn_blocking(move || {
             if !crate::files::file_io::known_workspace(&root, &known) {
-                return Err(err(
+                return Err(Box::new(err(
                     ErrorCode::PermissionDenied,
                     "workspace_path_outside_root",
                     "Unknown workspace",
-                ));
+                )));
             }
-            let private = private_data(&guard_dir).map_err(|refusal| *refusal)?;
+            let private = private_data(&guard_dir)?;
             let Ok(root_real) = std::fs::canonicalize(&root) else {
-                return Err(agent_path_refusal(AgentPathError::Invalid));
+                return Err(Box::new(agent_path_refusal(AgentPathError::Invalid)));
             };
             // A workspace holding the data folder (or inside it, other than a managed worktree) is
             // never mapped.
             if private.contains(&root_real, &root_real) {
-                return Err(err(
+                return Err(Box::new(err(
                     ErrorCode::FailedPrecondition,
                     "workspace_contains_host_data",
                     "The repository map is not available in GOAT's data folder; pick a narrower workspace",
-                ));
+                )));
             }
             Ok((root_real, private))
         })
         .await;
         let (root_real, private) = match checked {
             Ok(Ok(checked)) => checked,
-            Ok(Err(refusal)) => return refusal,
+            Ok(Err(refusal)) => return *refusal,
             Err(_) => return internal("Repository map failed"),
         };
         let request = RepoMapRequest {
