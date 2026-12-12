@@ -63,6 +63,8 @@ struct Fake {
     code_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// Signalled when an authorization-code exchange reaches the token endpoint.
     code_entered: tokio::sync::Notify,
+    /// Signalled when a refresh reaches the token endpoint.
+    refresh_entered: tokio::sync::Notify,
 }
 
 type S = Arc<Fake>;
@@ -241,6 +243,7 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
         }
         Some("refresh_token") => {
             s.refreshes.fetch_add(1, Ordering::SeqCst);
+            s.refresh_entered.notify_one();
             // Slow enough that concurrent callers overlap.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             if s.refresh_refused.load(Ordering::SeqCst)

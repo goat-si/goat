@@ -1,7 +1,7 @@
 //! #5560 wiring: a started host signs out the stored MCP OAuth record of a server its settings no longer list (here
 //! removed while the host was down), through the reconcile [Host::start] runs at start and after each settings change.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_contracts::McpOAuthClientKind;
 use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, McpOAuthTokenStore, TokenEndpointAuth};
@@ -60,16 +60,17 @@ async fn a_started_host_signs_out_the_record_of_a_removed_mcp_server() {
         StallRecorder::open(dir.path()).unwrap(),
     )
     .unwrap();
-    assert!(host.mcp_oauth().is_some(), "the broker opened");
+    let mut changes = host.mcp_oauth().expect("the broker opened").watch_changes();
+    changes.borrow_and_update();
     host.start(&[]).await.unwrap();
 
     let tokens = McpOAuthTokenStore::open(dir.path()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
     while tokens.load("gone").unwrap().is_some() {
-        assert!(
-            Instant::now() < deadline,
-            "the started host kept the OAuth record of a server its settings no longer list"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::time::timeout(Duration::from_secs(10), changes.changed())
+            .await
+            .expect(
+                "the started host kept the OAuth record of a server its settings no longer list",
+            )
+            .unwrap();
     }
 }

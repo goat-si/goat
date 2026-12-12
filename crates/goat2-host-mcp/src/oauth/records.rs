@@ -45,12 +45,13 @@ impl McpOAuthBroker {
         self.store
             .remove(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
-        self.note_change();
         tracing::info!(
             server,
             "MCP OAuth record of a removed or retargeted server signed out"
         );
         self.revoke_upstream(&rec).await;
+        // Announced once the revocation was sent, as a sign-out announces once it is done.
+        self.note_change();
         Ok(true)
     }
 

@@ -2,7 +2,7 @@
 //! revoked at the authorization server (RFC 7009) and the sealed record is deleted. A sign-in never replaces an old
 //! record unrevoked, and a sign-in already started at the new URL is never ended by the cleanup.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use goat2_host_secrets::mcp_oauth_store::McpOAuthRecord;
 
@@ -42,12 +42,12 @@ fn revocations(s: &S) -> usize {
     s.revocations.load(Ordering::SeqCst)
 }
 
-async fn until(what: &str, cond: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !cond() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+/// Waits for the broker's next sign-in state change (bounded, so a change that never comes fails the test).
+async fn next_change(changes: &mut tokio::sync::watch::Receiver<u64>, what: &str) {
+    tokio::time::timeout(Duration::from_secs(10), changes.changed())
+        .await
+        .unwrap_or_else(|_| panic!("no sign-in change: {what}"))
+        .unwrap();
 }
 
 #[tokio::test]
@@ -136,10 +136,9 @@ async fn a_refresh_racing_a_url_change_leaves_no_record_behind() {
         let broker = e.broker.clone();
         tokio::spawn(async move { broker.refresh("fake", &current).await })
     };
-    until("the refresh reaches the token endpoint", || {
-        e.fake.refreshes.load(Ordering::SeqCst) == 1
-    })
-    .await;
+    tokio::time::timeout(Duration::from_secs(10), e.fake.refresh_entered.notified())
+        .await
+        .expect("the refresh reaches the token endpoint");
     set_server(&e, true, "https://elsewhere.example/mcp".into());
     // Waits for the refresh's lock, then finds the record it saved for the old URL.
     assert_eq!(e.broker.reconcile_records().await, 1);
@@ -152,10 +151,14 @@ async fn a_refresh_racing_a_url_change_leaves_no_record_behind() {
 async fn the_settings_watcher_signs_out_a_removed_server() {
     let e = env().await;
     signed_in(&e).await;
+    let mut changes = e.broker.watch_changes();
+    changes.borrow_and_update();
     let task = e.broker.spawn_record_reconcile();
     remove_server(&e);
-    until("the watcher deletes the record", || record_of(&e).is_none()).await;
-    until("both tokens revoked", || revocations(&e.fake) == 2).await;
+    while record_of(&e).is_some() {
+        next_change(&mut changes, "the watcher signs the removed server out").await;
+    }
+    assert_eq!(revocations(&e.fake), 2);
     task.abort();
 }
 
