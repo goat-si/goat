@@ -559,16 +559,19 @@ describe("DeviceAuthModal management", () => {
     }) as typeof fetch;
     const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
     await act(async () => root.render(<V1Boundary><AppAtomRegistryProvider><DeviceAuthModal open onOpenChange={() => {}} environmentId={ENV_ID} state={sampleState()} canConfigure /></AppAtomRegistryProvider></V1Boundary>));
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain(
-        "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.",
-      ),
-    );
-    answer = () => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 });
-    await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Refresh")!.click());
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Device service unavailable"));
-    expect(document.body.textContent).not.toContain("usbmuxd");
-    act(() => root.unmount()); container.remove();
+    try {
+      await vi.waitFor(() =>
+        expect(document.body.textContent).toContain(
+          "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.",
+        ),
+      );
+      answer = () => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 });
+      await act(async () => [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Refresh")!.click());
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Device service unavailable"));
+      expect(document.body.textContent).not.toContain("usbmuxd");
+    } finally {
+      act(() => root.unmount()); container.remove();
+    }
   });
 
   it("refreshes periodically without overlap and stops on tab change or close", async () => {
