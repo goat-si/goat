@@ -1,0 +1,15 @@
+{
+  "stageMode.actions": "Действия",
+  "stageMode.appLock": "AppLock",
+  "stageMode.appLockOffHint": "Только просмотр: ваши клики и клавиши не останавливают агента",
+  "stageMode.appLockOnHint": "Ваш клик или нажатие клавиши ставит агента на паузу",
+  "stageMode.bootedByYou": "Запущено вами — GOAT не выключит",
+  "stageMode.empty": "Сейчас нет живой поверхности",
+  "stageMode.noActions": "Пока нет действий",
+  "stageMode.plan": "План",
+  "stageMode.railLabel": "План и действия",
+  "stageMode.region": "Сцена",
+  "stageMode.surfaces": "Живые поверхности",
+  "stageMode.yielding": "Ставим агента на паузу…",
+  "stageMode.yourDevice": "Ваше устройство — GOAT не выключит"
+}

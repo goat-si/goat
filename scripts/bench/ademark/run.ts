@@ -8,6 +8,12 @@
 //     [--merge]
 //   node scripts/bench/ademark/run.ts --mode host-boot --dry-run [--runs 3] [--out <run.json>]
 //   node scripts/bench/ademark/run.ts --mode diff --before <run.json> --after <run.json> [diff.ts options]
+//   node scripts/bench/ademark/run.ts --mode app --app <packaged app> --sha <40 hex> [--scenario first-word] [--runs 7]
+//     [--app-b <packaged app> --sha-b <40 hex> --out-b <run.json>] [--idle-ms 60000] [--sample-ms 60000]
+//     [--soak-minutes 60] [--engine fake|codex] [--seed-data-dir <dir>] [--timeout-ms <n>] [--drop-caches]
+//     [--official] [--machine <machines.json id>] [--out <run.json>] [--gate]
+//   node scripts/bench/ademark/run.ts --mode app --dry-run [--ab] [--scenario first-word] [--runs 2] [--out <run.json>]
+//   node scripts/bench/ademark/run.ts --mode gate --run <v2 run.json> [--compare <B run.json>] [gate.ts options]
 //
 // preflight exits 0 when the machine is ready and 1 when it is not. host-boot runs the host the way the desktop app
 // does (apps/desktop/src/hostSupervisor.ts): it times spawn -> the JSON start line on stdout (H1) and spawn -> the
@@ -18,6 +24,11 @@
 // requires --drop-caches and refuses on a failure. --dry-run boots fake-host.ts instead of a goat2-host build, so the
 // whole path can be checked without a build or a packaged app; its numbers are never a baseline. Zero dependencies
 // beyond Node.
+//
+// app (schema v2, Part 14): launches the packaged desktop app with no debugger, reads the hrtime marks it writes in
+// bench mode and writes one v2 run per build (app.ts, marks.ts, schema-v2.ts); two builds run interleaved ABAB with
+// --runs samples each. --official needs a machine registered as official in machines.json, a clean preflight and
+// --drop-caches; anything else is a trend run. gate judges a v2 run against the Part 14 budgets (gate.ts).
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -26,7 +37,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { runDiffCli } from "./diff.ts";
+import { type AppBuild, FAKE_APP, resolveAppTarget, runApp } from "./app.ts";
 import { readTreeFootprint } from "./footprint.ts";
+import { formatAbComparison, formatGateMarkdown, gateRun, runGateCli } from "./gate.ts";
+import { matchMachine, readMachineRegistry, resolveBenchMode } from "./machines.ts";
+import { SCENARIOS } from "./marks.ts";
+import { DRY_RUN_SHA_V2 } from "./schema-v2.ts";
 import {
   type BenchRun,
   DRY_RUN_SHA,
@@ -512,6 +528,8 @@ async function main(argv: readonly string[]): Promise<number> {
   const mode = modeAt >= 0 ? argv[modeAt + 1] : undefined;
   const rest = modeAt >= 0 ? [...argv.slice(0, modeAt), ...argv.slice(modeAt + 2)] : [...argv];
   if (mode === "diff") return runDiffCli(rest, (t) => process.stdout.write(t), (t) => process.stderr.write(t));
+  if (mode === "gate") return runGateCli(rest, (t) => process.stdout.write(t), (t) => process.stderr.write(t));
+  if (mode === "app") return await appMode(rest);
   if (mode === "preflight") {
     const flags = parseFlags(rest, [...PREFLIGHT_FLAGS, "--json"], []);
     const report = await runPreflight(
@@ -584,7 +602,101 @@ async function main(argv: readonly string[]): Promise<number> {
     else process.stdout.write(json);
     return 0;
   }
-  throw new Error("--mode must be preflight, host-boot or diff");
+  throw new Error("--mode must be preflight, host-boot, diff, app or gate");
+}
+
+const SHA_FLAG_RE = /^[0-9a-f]{40}$/u;
+
+async function appMode(rest: readonly string[]): Promise<number> {
+  const flags = parseFlags(
+    rest,
+    [
+      ...PREFLIGHT_FLAGS, "--app", "--app-b", "--sha", "--sha-b", "--scenario", "--runs", "--idle-ms", "--sample-ms",
+      "--soak-minutes", "--engine", "--seed-data-dir", "--timeout-ms", "--machine", "--out", "--out-b",
+    ],
+    ["--official", "--drop-caches", "--dry-run", "--ab", "--gate"],
+  );
+  const dryRun = flags.switches.has("--dry-run");
+  const official = flags.switches.has("--official");
+  if (dryRun) {
+    for (const flag of ["--app", "--app-b", "--sha", "--sha-b", "--engine", "--seed-data-dir"]) {
+      if (flags.values.has(flag)) throw new Error("--dry-run runs fake-app.ts and takes no " + flag);
+    }
+    for (const flag of ["--official", "--drop-caches"]) {
+      if (flags.switches.has(flag)) throw new Error("--dry-run cannot be combined with " + flag + ": its numbers are not a baseline");
+    }
+  } else if (flags.switches.has("--ab")) {
+    throw new Error("--ab is the dry-run spelling of an ABAB capture; real builds pass --app-b and --sha-b");
+  }
+  const scenario = flags.values.get("--scenario") ?? "first-word";
+  if (!SCENARIOS.includes(scenario)) throw new Error("--scenario must be one of " + SCENARIOS.join(", "));
+  const builds: AppBuild[] = [];
+  const two = dryRun ? flags.switches.has("--ab") : flags.values.has("--app-b");
+  if (dryRun) {
+    builds.push({ label: two ? "A" : null, target: FAKE_APP, sha: DRY_RUN_SHA_V2 });
+    if (two) builds.push({ label: "B", target: FAKE_APP, sha: DRY_RUN_SHA_V2 });
+  } else {
+    const app = flags.values.get("--app");
+    const sha = flags.values.get("--sha");
+    if (app === undefined || sha === undefined || !SHA_FLAG_RE.test(sha)) throw new Error("app mode needs --app and --sha <40 hex> (or --dry-run)");
+    builds.push({ label: two ? "A" : null, target: resolveAppTarget(app), sha });
+    if (two) {
+      const appB = flags.values.get("--app-b") as string;
+      const shaB = flags.values.get("--sha-b");
+      if (shaB === undefined || !SHA_FLAG_RE.test(shaB)) throw new Error("--app-b needs --sha-b <40 hex>");
+      builds.push({ label: "B", target: resolveAppTarget(appB), sha: shaB });
+    }
+  }
+  if (two && (flags.values.get("--out") === undefined || flags.values.get("--out-b") === undefined)) {
+    throw new Error("an ABAB capture writes two runs: pass --out and --out-b");
+  }
+  const runs = positive(flags, "--runs", dryRun ? 2 : 7);
+  if (!Number.isInteger(runs)) throw new Error("--runs must be a whole number");
+  const idleMs = positive(flags, "--idle-ms", dryRun ? 100 : 60_000);
+  if (official && idleMs !== 60_000) throw new Error("--official measures A5b and A6 over the Part 14 60 s idle window: drop --idle-ms");
+  const soak = scenario === "soak";
+  const sampleMs = soak ? positive(flags, "--sample-ms", dryRun ? 20 : 60_000) : null;
+  const soakMs = soak ? positive(flags, "--soak-minutes", dryRun ? 0.005 : 60) * 60_000 : null;
+  const engine = flags.values.get("--engine") ?? (dryRun ? null : "fake");
+  if (engine !== null && engine !== "fake" && engine !== "codex") throw new Error("--engine must be fake or codex");
+  const timeoutMs = positive(flags, "--timeout-ms", (soakMs ?? idleMs) + 120_000);
+  const seed = flags.values.get("--seed-data-dir");
+  const machine = machineProfile();
+  const registered = matchMachine(readMachineRegistry(), machine);
+  const asked = flags.values.get("--machine");
+  if (asked !== undefined && registered?.id !== asked) {
+    throw new Error("--machine " + asked + ": this machine matches " + (registered === null ? "no registered machine" : registered.id));
+  }
+  const benchMode = resolveBenchMode(registered, official);
+  const dropCaches = flags.switches.has("--drop-caches");
+  if (official) {
+    if (!dropCaches) throw new Error("--official needs --drop-caches: every official cold launch starts with a cold file cache");
+    const report = await runPreflight(resolve(flags.values.get("--path") ?? "."), limitsFrom(flags), positive(flags, "--cpu-window-ms", 5000));
+    printPreflight(report);
+    if (!report.ready) {
+      process.stderr.write("app: --official refused, the machine is not clean (see preflight above)\n");
+      return 1;
+    }
+  }
+  if (dryRun) process.stderr.write("app: dry run with fake-app.ts, the numbers check the harness and are not a baseline\n");
+  const results = await runApp({
+    builds, runs, scenario, idleMs, sampleMs, soakMs, engine, timeoutMs, seedDataDir: seed === undefined ? null : resolve(seed),
+    mode: benchMode, machineId: registered?.id ?? null, machine,
+    ...(dropCaches ? { beforeCold: dropFileCaches } : {}),
+    log: (line) => process.stderr.write(line + "\n"),
+  });
+  const outs = [flags.values.get("--out"), flags.values.get("--out-b")];
+  results.forEach((run, i) => {
+    const json = JSON.stringify(run, null, 2) + "\n";
+    const out = outs[i];
+    if (out !== undefined) writeFileSync(out, json);
+    else process.stdout.write(json);
+  });
+  if (!flags.switches.has("--gate")) return 0;
+  const reports = results.map(gateRun);
+  if (results.length === 2) process.stderr.write(formatAbComparison(results[0] as never, results[1] as never) + "\n");
+  for (const report of reports) process.stderr.write(formatGateMarkdown(report) + "\n");
+  return reports.every((r) => r.pass) ? 0 : 1;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

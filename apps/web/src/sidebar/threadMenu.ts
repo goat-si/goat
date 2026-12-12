@@ -9,7 +9,7 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // project here it shows under (remoteCardGroupOf), copies a link naming its machine, and keeps Project settings
 // disabled: Settings > Projects edits this machine's projects only (settingsScope.tsx SETTINGS_DEVICE_ONLY_PATHS).
 import { EnvironmentId, ProjectId, type ContextMenuItem, type SnoozePresetSetting } from "@goat2/contracts";
-import { formatThreadLink } from "~/runtime-overrides/shared/threadLinks.ts";
+import { formatThreadLink } from "~/lib/threadLinks.ts";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { threadRuntimeCanArchive, type EnvironmentThreadShell } from "@goat2/client-runtime/state/models";

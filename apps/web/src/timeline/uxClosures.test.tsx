@@ -13,7 +13,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { projectEnvironment } from "../state/projects.ts";
 import { MarkdownFileLink } from "../components/chat/MarkdownFileLink.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
-import { parseThreadLinkHref } from "../runtime-overrides/shared/threadLinks.ts";
+import { parseThreadLinkHref } from "../lib/threadLinks.ts";
 import { MarkdownThreadLink } from "../components/chat/MarkdownThreadLink.tsx";
 import { setGoat2Navigator } from "../npm-shims/tanstack-react-router.tsx";
 

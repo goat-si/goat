@@ -1,7 +1,7 @@
 import { useWebT } from "../i18n/index";
 import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat2/contracts";
-import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { resolvePathLinkTarget } from "../pathLinkTarget";
 import { formatDiffCount } from "@goat2/client/diff-count";
 import type { PullRequestChangeBreakdown } from "@goat2/contracts";

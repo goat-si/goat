@@ -2,7 +2,7 @@
 // and strict 2-line selectable rows (blue needs-you dot, title, relative age, kind tag, 1-line summary).
 import { useRef } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { orderDecisionQueue, type DecisionItem } from "../runtime-overrides/client-runtime/state/decisionInbox";
+import { orderDecisionQueue, type DecisionItem } from "../lib/decisionInboxAtoms";
 import { SearchIcon, XIcon } from "../components/solar";
 import { useOptionalHostNow } from "../host/HostProvider.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";

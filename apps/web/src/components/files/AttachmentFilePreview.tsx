@@ -1,8 +1,8 @@
 import { filePreviewDelimiter } from "@goat2/shared/delimitedPreview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
-import { formatAttachmentSize } from "~/runtime-overrides/client-runtime/state/attachments.ts";
+import { formatAttachmentSize } from "~/lib/attachmentUpload.ts";
 import { readFilePreviewResponse } from "@goat2/client-runtime/file-preview";
-import { settlePromise } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { settlePromise } from "~/lib/atomCommands.ts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import {

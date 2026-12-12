@@ -55,10 +55,13 @@ pub struct MediaCallerContext {
 }
 
 /// Query parameters for the loopback channel OAuth callback (`GET /api/channels/oauth/callback`).
-/// `Debug` redacts `state` and `handoff`.
+/// `Debug` redacts `state`, `state_ref` and `handoff`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChannelOAuthCallbackQuery {
     pub state: Option<String>,
+    /// The channels bridge's transaction reference (its signed outer state's `jti`), which the bridge sends in
+    /// place of the host's own `state` so the raw host state never appears in a browser-visible URL.
+    pub state_ref: Option<String>,
     pub handoff: Option<String>,
     pub platform: Option<String>,
     pub error: Option<String>,
@@ -68,6 +71,7 @@ impl std::fmt::Debug for ChannelOAuthCallbackQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChannelOAuthCallbackQuery")
             .field("state", &self.state.as_ref().map(|_| "<redacted>"))
+            .field("state_ref", &self.state_ref.as_ref().map(|_| "<redacted>"))
             .field("handoff", &self.handoff.as_ref().map(|_| "<redacted>"))
             .field("platform", &self.platform)
             .field("error", &self.error)
@@ -79,6 +83,8 @@ impl std::fmt::Debug for ChannelOAuthCallbackQuery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelOAuthCallbackError {
     Disabled,
+    /// The provider reported an error for a transaction this host started (checked before the error is believed).
+    Denied,
     InvalidRequest(String),
     InvalidState,
     Upstream(String),

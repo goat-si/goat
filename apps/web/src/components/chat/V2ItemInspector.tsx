@@ -30,7 +30,7 @@ import { useRenderedAppearance } from "../../hooks/useTheme";
 import type { DiffPanelSourceItem, OpenTurnDiff } from "../../diffPanelStore";
 import { cn } from "../../lib/utils";
 import { resolveDiffThemeName } from "../../lib/diffRendering";
-import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { getSyntaxHighlighterPromise, useSyntaxHighlighterLease } from "../../lib/syntaxHighlighting";
 import { useTurnItemDetail } from "../../state/queries";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
@@ -98,6 +98,7 @@ function SyntaxTokens({
   readonly language: "json" | "typescript";
 }) {
   const resolvedTheme = useRenderedAppearance();
+  useSyntaxHighlighterLease();
   const highlighter = use(getSyntaxHighlighterPromise(language));
   const { tokens } = highlighter.codeToTokens(text, {
     lang: language,

@@ -93,4 +93,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // OrchestrationBoardHost.tsx load them on demand). Named here so they stay guarded apart from the slot pattern above.
   /[\\/]src[\\/]features[\\/]orchestration[\\/]/,
   /[\\/]src[\\/]orchestration[\\/](ThreadGroupSections|sectionMenu|OrchestrationBoard)\.tsx?$/,
+  // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
+  // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
+  /[\\/]src[\\/]features[\\/]stage[\\/]/,
+  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
 ];

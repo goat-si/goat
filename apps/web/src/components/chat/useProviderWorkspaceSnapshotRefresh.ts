@@ -4,7 +4,7 @@ import {
   createProviderWorkspaceSnapshotRefreshAtomFamily,
   isProviderWorkspaceSnapshotScanning,
   type ProviderWorkspaceSnapshotRefreshState,
-} from "~/runtime-overrides/client-runtime/providerSkills.ts";
+} from "~/lib/providerSkills.ts";
 import { Atom } from "effect/reactivity";
 
 import { serverEnvironment } from "../../state/server";

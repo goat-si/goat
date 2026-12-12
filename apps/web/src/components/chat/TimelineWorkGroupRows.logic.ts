@@ -1,4 +1,4 @@
-import { toServerClock } from "~/runtime-overrides/client-runtime/clock.ts";
+import { toServerClock } from "~/lib/clock.ts";
 import type { EnvironmentId } from "@goat2/contracts";
 import { formatDuration } from "@goat2/shared/orchestrationTiming";
 
