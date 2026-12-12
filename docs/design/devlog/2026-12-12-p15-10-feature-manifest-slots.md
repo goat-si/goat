@@ -11,7 +11,7 @@ compiled in, and `load()` is a static `import()` the bundler splits into its own
 
 ## Baseline & Audit Evidence
 
-Baseline: origin/goat2 at 7b0ec1c730 (2026-12-12). Merged forward once (no rebase) to origin/goat2 c7b8b1fd6d (2026-12-13),
+Baseline: origin/goat2 at 7b0ec1c730 (2026-12-12). Merged forward (no rebase) to origin/goat2 c7b8b1fd6d (2026-12-13),
 which brought P14-4b (lazy English groups, entry budget lowered to 8,118,000 / 2,460,000) and the IME Enter guard.
 
 Observed (commands run on the baseline):
@@ -174,9 +174,24 @@ the registration test, the e2e module paths, `v1-lift-manifest.json` (sorted) an
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_p15_10_feature_slots | P15-10 lane | this slice | merged forward to origin/goat2 c7b8b1fd6d at dd1bc748f0 (2026-12-13) |
+| goat2_p15_10_feature_slots | P15-10 lane | this slice, PR #5581 | origin/goat2 merged in at dd1bc748f0 (c7b8b1fd6d), eeb447aa51 (81a7d7b4f5, P13-2) and ca6a0114e8 (a99696f0cc, sharded opt-in CI) (2026-12-13) |
 
 ## Verification Proofs
+
+On ca6a0114e8 (origin/goat2 a99696f0cc merged in, slot features in src/slot-features/, 2026-12-13):
+
+- `node apps/web/scripts/check-entry-bundle.mjs`: entry JS 8,041,256 B raw / 2,437,217 B gzip; the same command on origin/goat2
+  a99696f0cc gives 8,059,638 / 2,442,268 (delta -18,382 raw, -5,051 gzip; budget 8,118,000 / 2,460,000). First frame (threads)
+  9,402,443 vs 9,420,902 raw. Feature chunks (gzip / budget): bot-inspector 23,317 / 26,000, mcp-app 7,589 / 8,500, media-studio
+  16,686 / 18,500. Passed.
+- `pnpm check:ratchets` exit 0 (core-imports-feature 0/0, feature-imports-core-internal 0/0, codegen ok with 3 features);
+  `pnpm check:frontend --changed origin/goat2` ok, 0 new, 0 added to the allowlist, 0 config loosenings;
+  `node scripts/check-discipline.ts` 0; `node scripts/check-surface-parity.ts` 0; `pnpm check:i18n` 9 languages, 0 missing;
+  `pnpm --filter @goat2/features test` 13/13; node --test codegen, ratchet and check-entry-bundle suites 22/22.
+- `pnpm -r --workspace-concurrency 4 typecheck` exit 0 (apps/mobile included); `pnpm --filter @goat2/web build` exit 0;
+  `cargo fmt --all --check` and `cargo check --workspace --all-targets --locked` exit 0.
+- Web unit suite (`vitest run --project unit` in apps/web): 1,106 files, 7,462 passed, 1 skipped (not added by this slice).
+- Evidence: `e2e/feature-slots.spec.ts` 4/4 and `McpAppSlot.browser.test.tsx` 2/2 (Chromium, light and dark), uploaded to the PR.
 
 On dd1bc748f0 (origin/goat2 c7b8b1fd6d merged in, 2026-12-13):
 
@@ -213,8 +228,9 @@ Before the merge, on the working tree after 82ea431179:
 - Evidence: `apps/web/e2e/feature-slots.spec.ts` 4/4 (bot inspector and Media Studio, light and dark, fetched through the slot host
   and each feature's module); `McpAppSlot.browser.test.tsx` 2/2 (MCP app through the slot, light and dark).
 
-NOT RUN locally: the full web browser suite (only the slot browser test above), cargo clippy, cargo test --workspace and the mobile
-suites; the PR's ci:rust-test, ci:rust-full, ci:web and ci:mobile jobs cover them.
+NOT RUN locally: the full web browser suite (only the slot browser test above), cargo clippy and cargo test --workspace (the PR's
+ci:rust-test, ci:rust-full and ci:web jobs cover them), and the mobile suites (no apps/mobile file changes; ci:mobile was dropped
+at the coordinator's request; apps/mobile typechecks against the changed @goat2/client and contracts-rs types).
 
 ## Open Gaps
 
