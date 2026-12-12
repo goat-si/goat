@@ -161,16 +161,26 @@ async fn talk_to_main(host: &Host, text: &str) {
 }
 
 async fn talk_to(host: &Host, main: &BotProfile, text: &str) {
-    let finished = log(host, main)
-        .iter()
-        .filter(|e| matches!(e, LogEvent::RunFinished(_)))
-        .count();
+    talk_on(host, &main.session_thread_id, text).await;
+}
+
+/// A person's message on one chat of a bot (its session thread or a chat tab), answered.
+async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
+    let finished = || {
+        host.store()
+            .read_after(thread, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|l| matches!(l.event, LogEvent::RunFinished(_)))
+            .count()
+    };
+    let before = finished();
     host.command(ClientFrame::SendInput {
         machine: None,
         context_records: None,
         req_id: "r".into(),
         client_request_id: format!("talk-{text}"),
-        thread_id: main.session_thread_id.clone(),
+        thread_id: thread.clone(),
         text: text.into(),
         mode: goat2_contracts::InputMode::Followup,
         attachments: None,
@@ -179,14 +189,7 @@ async fn talk_to(host: &Host, main: &BotProfile, text: &str) {
     })
     .await
     .unwrap();
-    eventually("the bot answered", || {
-        log(host, main)
-            .iter()
-            .filter(|e| matches!(e, LogEvent::RunFinished(_)))
-            .count()
-            > finished
-    })
-    .await;
+    eventually("the bot answered", || finished() > before).await;
 }
 
 async fn create_member(host: &Host, name: &str) -> BotProfile {
@@ -284,6 +287,58 @@ async fn case_a_empty_local_main_is_removed_and_start_creates_no_other() {
     // Start does not make a new local main while the Pool main is elsewhere.
     let host = restart(host, dir.path()).await;
     assert!(main_of(&host).is_none());
+    host.shutdown().await;
+}
+
+/// A main bot that talked only in a chat tab (its session thread is empty) is not empty: it is
+/// archived whole with the tab, never deleted with it.
+#[tokio::test]
+async fn case_b_a_main_bot_that_talked_only_in_a_chat_tab_is_archived_with_the_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = founded_record();
+    let host = open_host(dir.path()).await;
+    let main = main_of(&host).unwrap();
+    let opened = host
+        .command(ClientFrame::BotChatTab {
+            req_id: "r-tab".into(),
+            client_request_id: "c-tab".into(),
+            bot_id: main.bot_id.clone(),
+            action: goat2_contracts::BotChatTabAction::Open {
+                title: None,
+                model_selection: None,
+            },
+        })
+        .await
+        .expect("open a chat tab");
+    let tab = opened.thread_id.expect("the tab's thread");
+    talk_on(&host, &tab, "said only in the second tab").await;
+    assert!(
+        log(&host, &main)
+            .iter()
+            .all(|e| !matches!(e, LogEvent::InputAccepted(_))),
+        "the session thread itself holds no message"
+    );
+
+    let report = reconcile(&host, &*record, &ctx("m-b", "studio"))
+        .await
+        .unwrap();
+    assert_eq!(
+        report.local_main,
+        LocalMain::Archived {
+            bot_id: main.bot_id.clone(),
+            name: "GOAT archive (studio)".into()
+        }
+    );
+    let archived = host.bot(&main.bot_id).expect("archived, not deleted");
+    assert!(archived.owns_chat(&tab));
+    let tab_log: Vec<LogEvent> = host
+        .store()
+        .read_after(&tab, 0)
+        .expect("the tab's thread is kept")
+        .into_iter()
+        .map(|l| l.event)
+        .collect();
+    assert!(said(&tab_log, "said only in the second tab"));
     host.shutdown().await;
 }
 

@@ -250,6 +250,11 @@ pub async fn claim_before_emit(
         return Ok(ClaimDecision::PoolNotPrimary(format!("{refused:?}")));
     }
 
+    // Decided right after the gate above and before the claim is written, as the gate decided: a
+    // join that enrolls this machine meanwhile cannot turn a claim made outside the Pool into a
+    // failed replication that leaves the firing claimed and unsent.
+    let replicate = pool_brain::in_pool_now(host).await;
+
     let data_dir = host.options().data_dir.clone();
     let path = claim_file_path(&data_dir, bot_id);
     let mut log = read_claim_log(&path)?;
@@ -297,7 +302,7 @@ pub async fn claim_before_emit(
 
     // In a Pool, replicate the claim under our live brain fence to a quorum of Pool desktops
     // BEFORE emitting any user-visible output (fail-closed on partition/replication error).
-    if pool_brain::in_pool_now(host).await {
+    if replicate {
         if let Err(why) =
             pool_sync::replicate_proactive_claims_quorum(host, &pool_sync::MeshLink(host.clone()))
                 .await

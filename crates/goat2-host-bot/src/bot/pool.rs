@@ -8,8 +8,9 @@
 //! machine whose control record is off does nothing here (no file, no change).
 //!
 //! On the machine that lost the claim:
-//! - A main bot with no conversation (no message, run or item in its thread; also no notes, no
-//!   instructions and no scheduled task, or it would not be empty) is removed (case A).
+//! - A main bot with no conversation (no message, run or item in any of its chats, its session
+//!   thread and every chat tab; also no notes, no instructions and no scheduled task, or it would
+//!   not be empty) is removed (case A).
 //! - Any other main bot becomes an archived member bot `<name> archive (<machine>)` with its
 //!   conversation and notes kept, and a one-line notice in its thread says where it went (case B).
 //! - While the Pool has a main elsewhere, start creates no local main bot.
@@ -51,7 +52,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, BotProfile, BotRole, LogEvent, NotificationSource, NotifyKind, UserNotified,
+    BotId, BotProfile, BotRole, LogEvent, NotificationSource, NotifyKind, ThreadId, UserNotified,
 };
 use goat2_control::ControlNode;
 use goat2_control::state::{Command, Response};
@@ -564,23 +565,41 @@ pub(crate) fn archive_notice(name: &str) -> String {
     )
 }
 
-/// A main bot with nothing of the person's in it: its thread holds no input, run, item, request
-/// or notice (only creation, settings and provider changes), and it has no notes, instructions or
-/// scheduled task. Anything unreadable counts as not empty.
+/// A main bot with nothing of the person's in it: none of its chats (its session thread and every
+/// chat tab, open or closed, all of which [super::commands::delete_bot] removes) holds an input,
+/// run, item, request or notice (only creation, settings and provider changes), and it has no
+/// notes, instructions or scheduled task on any of its chats. Anything unreadable or missing
+/// counts as not empty, so such a bot is archived, never deleted.
 async fn is_empty_main(host: &Host, bot: &BotProfile) -> Result<bool, String> {
     if bot.instructions.is_some() || has_notes(&host.options().data_dir, &bot.bot_id) {
         return Ok(false);
     }
-    let thread = bot.session_thread_id.clone();
+    let chats: Vec<ThreadId> = std::iter::once(bot.session_thread_id.clone())
+        .chain(bot.chat_tabs.iter().map(|t| t.thread_id.clone()))
+        .collect();
     let bound = host
         .scheduled_tasks()
         .list_tasks(None)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .any(|t| t.bound_thread_id.as_deref() == Some(thread.as_str()));
+        .any(|t| {
+            t.bound_thread_id
+                .as_deref()
+                .is_some_and(|b| chats.iter().any(|c| c.as_str() == b))
+        });
     if bound {
         return Ok(false);
     }
+    for chat in chats {
+        if !is_empty_chat(host, chat).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// One chat of a main bot with nothing of the person's in it ([is_empty_main]).
+async fn is_empty_chat(host: &Host, thread: ThreadId) -> Result<bool, String> {
     if host.store().card(&thread).is_none() {
         return Ok(false);
     }

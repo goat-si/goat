@@ -582,12 +582,21 @@ pub async fn in_pool_now(host: &Host) -> bool {
 /// [`output_allowed`] lets its writes through ungated. An unreadable journal is not standalone.
 fn standalone(host: &Host) -> bool {
     host.control_plane().state() == crate::control_plane::ControlPlaneState::Disabled
-        && read_journal(&host.options().data_dir).is_ok_and(|j| !(j.enrolled || j.main.is_some()))
+        && never_enrolled(host)
 }
 
-/// What the last [`output_allowed`] of `thread` decided (see [`set_permit`]). With none
-/// recorded (no gated tool ran on the thread since start), a [`standalone`] machine is not gated,
-/// as the gate itself would decide; anywhere else the write still needs a check first.
+/// This machine's join journal is readable and never enrolled or named a main. The join writes
+/// it before its first Pool entry, so a machine that has it set may be in a Pool.
+fn never_enrolled(host: &Host) -> bool {
+    read_journal(&host.options().data_dir).is_ok_and(|j| !(j.enrolled || j.main.is_some()))
+}
+
+/// What the last [`output_allowed`] of `thread` decided (see [`set_permit`]). A "not gated" decision
+/// holds only while the journal still says this machine never enrolled: one recorded before the
+/// join enrolled (the control plane not installed yet, a record of one machine) no longer lets a
+/// write through. With none recorded (no gated tool ran on the thread since start), a
+/// [`standalone`] machine is not gated, as the gate itself would decide; anywhere else the write
+/// still needs a check first.
 fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>> {
     let recorded = host
         .bot_services()
@@ -596,7 +605,11 @@ fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(thread)
         .copied();
-    recorded.or_else(|| standalone(host).then_some(None))
+    match recorded {
+        Some(Some(permit)) => Some(Some(permit)),
+        Some(None) => never_enrolled(host).then_some(None),
+        None => standalone(host).then_some(None),
+    }
 }
 
 /// Records what [`output_allowed`] decided for the write on `thread` now: `Some(None)` not

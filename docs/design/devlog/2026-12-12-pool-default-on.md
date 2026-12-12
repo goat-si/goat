@@ -65,6 +65,11 @@ Inferred from code (paths at the baseline):
 - With no recorded gate decision, the three later gate checks treat a machine with no control
   record and a journal that never enrolled or named a main as not gated, which is what
   `output_allowed` decides for it. Anywhere else they still refuse.
+- With no control record the Pool keeps no timer: the join task (`pool::join_loop`) and the
+  brain keeper (`pool_brain::keep_loop`) end once the installed control plane is `Disabled`
+  (the slot is set once at server start and a disabled handle never becomes active), after the
+  keeper clears the held brain and kicks the replica sync once. Without this every desktop would
+  wake twice every 5 s for good once the switch is on.
 - The headless claim race and the mixed-build window are reported, not redesigned here: both sit in
   the claim and fence rules (C4). Workarounds below.
 
@@ -86,6 +91,8 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
     GOAT2_POOL leaves the Pool on"), and `the_host_claims_its_main_bot_once_its_control_plane_is_installed`.
   - no gate fallback: `a_desktop_without_a_control_record_works_as_before_with_the_pool_on` FAILED
     with `Err(Unconfirmed("no brain check preceded this write"))`.
+  - no early end on `Disabled`: `the_pool_tasks_end_on_a_machine_without_a_control_record` FAILED
+    (`the join ends without a control record: Elapsed(())` after 10 s).
   - old checkpoint condition: the same test FAILED with
     `PoolNotPrimary("pool_not_joined: missing local machine or main bot")` instead of `Claimed`.
 - `cargo test -p goat2-control -p goat2-host-bot`: goat2-control 107 lib + 23 failover + 3 hardening

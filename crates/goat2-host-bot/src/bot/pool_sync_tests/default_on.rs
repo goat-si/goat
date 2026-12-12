@@ -180,6 +180,40 @@ async fn the_pool_tasks_end_on_a_machine_without_a_control_record() {
     d.host.shutdown().await;
 }
 
+/// A "not gated" decision recorded before this machine enrolled (no control plane installed yet,
+/// or a record of one machine) no longer lets a write through once the join journal says it
+/// enrolled: the next write needs a brain check.
+#[tokio::test]
+async fn a_not_gated_decision_from_before_the_join_enrolled_does_not_outlive_it() {
+    let shared = Arc::new(Shared::default());
+    let d = upgraded_desk("m-solo", &shared).await;
+    let thread = the_main_bot(&d.host).session_thread_id;
+    assert_eq!(pool_brain::output_allowed(&d.host, &thread).await, Ok(()));
+    assert_eq!(pool_brain::output_still_valid(&d.host, &thread), Ok(()));
+    write_journal(
+        d.dir.path(),
+        &JoinJournal {
+            machine: Some("m-solo".into()),
+            enrolled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        pool_brain::output_still_valid(&d.host, &thread),
+        Err(pool_brain::BrainRefusal::Unconfirmed(_))
+    ));
+    assert!(matches!(
+        pool_brain::output_permit(&d.host, &thread),
+        Err(pool_brain::BrainRefusal::Unconfirmed(_))
+    ));
+    assert!(matches!(
+        pool_brain::dispatch_fence(&d.host, &thread),
+        Err(pool_brain::BrainRefusal::Unconfirmed(_))
+    ));
+    d.host.shutdown().await;
+}
+
 /// In a Pool the main bot's write still needs a brain check first: the fallback above is only
 /// for a machine outside every Pool.
 #[tokio::test]
