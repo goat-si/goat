@@ -183,6 +183,44 @@ fn a_thread_delete_failure_during_forced_delete_answers_project_operation() {
     assert!(projects.get(&pid("p1"), false).is_some());
 }
 
+/// #5682: opening a folder that does not exist answers not_found / workspace_root_not_found (the
+/// assets reason for the same fact), so the palette's Create & Add fallback can fire; a root that
+/// exists but is a file stays project_operation.
+#[test]
+fn open_project_folder_on_a_missing_root_answers_workspace_root_not_found() {
+    use super::frames::ProjectFrame;
+    struct NoThreads;
+    impl ProjectThreads for NoThreads {
+        fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
+            Ok(vec![])
+        }
+        fn delete_thread(&self, _: &ThreadId) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let env = env();
+    let projects = env.open();
+    let missing = env.repos.join("missing");
+    let frame = json!({"type":"open_project_folder","reqId":"r","clientRequestId":"kl","workspaceRoot":missing.to_string_lossy()});
+    let err = ProjectFrame::decode(&frame)
+        .unwrap()
+        .unwrap()
+        .run(&projects, &NoThreads)
+        .unwrap_err();
+    assert_eq!(err.code, goat2_contracts::AgentSurfaceErrorCode::NotFound);
+    assert_eq!(err.reason, "workspace_root_not_found");
+
+    let file_root = env.repos.join("a-file");
+    std::fs::write(&file_root, b"x").unwrap();
+    let frame = json!({"type":"open_project_folder","reqId":"r","clientRequestId":"kl","workspaceRoot":file_root.to_string_lossy()});
+    let err = ProjectFrame::decode(&frame)
+        .unwrap()
+        .unwrap()
+        .run(&projects, &NoThreads)
+        .unwrap_err();
+    assert_eq!(err.reason, "project_operation");
+}
+
 #[test]
 fn script_selectors_output_tail_bounds_and_restart_recovery_match_v1() {
     use super::scripts::{
