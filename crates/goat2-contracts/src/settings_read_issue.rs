@@ -29,4 +29,3 @@ pub struct HostSettingsReadIssue {
     #[ts(optional, as = "Option<Vec<String>>")]
     pub mcp_servers: Vec<String>,
 }
-

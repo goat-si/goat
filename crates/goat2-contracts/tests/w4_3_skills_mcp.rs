@@ -292,13 +292,14 @@ fn host_frame_settings_read_issue_is_optional_and_forward_compatible() {
             "settings": serde_json::to_value(HostSettings::default()).unwrap()
         })
     };
-    let issue_of = |frame: serde_json::Value| match serde_json::from_value::<HostFrame>(frame).unwrap() {
-        HostFrame::Settings {
-            settings_read_issue,
-            ..
-        } => settings_read_issue,
-        other => panic!("unexpected frame: {other:?}"),
-    };
+    let issue_of =
+        |frame: serde_json::Value| match serde_json::from_value::<HostFrame>(frame).unwrap() {
+            HostFrame::Settings {
+                settings_read_issue,
+                ..
+            } => settings_read_issue,
+            other => panic!("unexpected frame: {other:?}"),
+        };
     assert_eq!(issue_of(base()), None);
 
     let mut known = base();
