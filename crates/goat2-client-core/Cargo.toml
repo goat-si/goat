@@ -1,0 +1,21 @@
+[package]
+name = "goat2-client-core"
+version = "0.0.0"
+description = "GOAT 2 client projection core: the pure, deterministic UTF-16 text_append reducer shared with packages/goat2-client/src/threadSync.ts."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# No runtime dependencies: the crate is plain data and pure functions, ready for a later UniFFI wrapper (P12-8).
+[dependencies]
+
+[dev-dependencies]
+# Pins the local COMMAND_OUTPUT_TAIL_UTF16 mirror to the contract limit (tests only).
+goat2-contracts.workspace = true
+serde_json.workspace = true
+
+# Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+same_layer_deps = ["goat2-contracts"]
