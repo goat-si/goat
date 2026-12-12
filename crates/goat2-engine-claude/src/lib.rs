@@ -20,6 +20,7 @@ pub mod skills;
 pub mod text_generation;
 pub mod usage;
 pub mod util;
+mod windows_cwd;
 pub mod windows_program;
 
 pub use capabilities::claude_capabilities;

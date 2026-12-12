@@ -171,6 +171,9 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
         "CLAUDE_CONFIG_DIR".to_owned(),
         home.to_string_lossy().into_owned(),
     ));
+    // Stable private junctions for bracketed project paths on Windows PowerShell 5.1 (#5627).
+    // The driver creates the root only when such a project starts.
+    options.windows_cwd_link_root = Some(data_dir.join("claude-cwd-links"));
     // Claude reads attachments itself: the driver only needs the saved file's path.
     let blobs_root = threads.clone();
     options.attachments = Some(Arc::new(move |thread_id, attachment| {
@@ -234,6 +237,14 @@ mod tests {
             ))
         );
         assert!(!home.exists(), "the factory alone does not touch the disk");
+        assert_eq!(
+            factory.options.windows_cwd_link_root,
+            Some(dir.path().join("claude-cwd-links"))
+        );
+        assert!(
+            !dir.path().join("claude-cwd-links").exists(),
+            "the factory alone does not touch the disk"
+        );
         assert_eq!(
             super::claude_factory(dir.path(), None)
                 .options

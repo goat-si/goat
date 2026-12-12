@@ -28,6 +28,9 @@ pub struct ClaudeEngineOptions {
     /// v1 `CLAUDE_GOAT_MCP_TOOL_TIMEOUT_MS` (65 minutes): GOAT's wait tools block up to an hour.
     pub mcp_tool_timeout_ms: u64,
     pub attachments: Option<AttachmentResolver>,
+    /// Private root of the stable working-directory junctions used for a bracketed Windows
+    /// project when PowerShell 7 is not on Claude's PATH (#5627). None keeps the pre-fix cwd.
+    pub windows_cwd_link_root: Option<PathBuf>,
     /// The thread's attachments folder, readable by Claude through `--add-dir` (v1 passes
     /// `attachmentsDir` after the cwd, ClaudeAdapterV2.ts:737-743).
     pub attachments_dir: Option<AttachmentsDir>,
@@ -62,6 +65,7 @@ impl Default for ClaudeEngineOptions {
             steer_ack_timeout: Duration::from_secs(10),
             mcp_tool_timeout_ms: 65 * 60 * 1000,
             attachments: None,
+            windows_cwd_link_root: None,
             attachments_dir: None,
             frame_hook: None,
             write_hook: None,

@@ -33,6 +33,7 @@ pub mod verbatim;
 pub mod windows_installs;
 #[cfg(windows)]
 pub mod windows_job;
+pub mod windows_junction;
 #[cfg(windows)]
 pub mod windows_process;
 

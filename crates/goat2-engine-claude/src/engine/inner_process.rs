@@ -290,8 +290,17 @@ impl Inner {
                 subagents = SubagentPolicy::Off;
             }
         }
+        let prepared_cwd = crate::windows_cwd::prepare(
+            self.options.windows_cwd_link_root.as_deref(),
+            &self.launch,
+            &self.cwd,
+        );
+        let launch_cwd = prepared_cwd
+            .as_deref()
+            .and_then(|cwd| cwd.to_str())
+            .unwrap_or(&self.cwd);
         let req = LaunchRequest {
-            cwd: &self.cwd,
+            cwd: launch_cwd,
             model,
             permission_mode,
             identity,

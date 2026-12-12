@@ -1420,6 +1420,7 @@ dependencies = [
  "tokio",
  "unicode-general-category",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -1437,6 +1438,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
