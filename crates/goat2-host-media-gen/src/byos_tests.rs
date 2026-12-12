@@ -1,7 +1,7 @@
 //! Deterministic offline tests for BYOS CLIs (`codex_cli`, `antigravity_cli`, `grok_cli`),
 //! pre-spawn security boundaries, inline Vault key CRUD, and provider ON/OFF preferences.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +42,8 @@ fn sample_png(transparent: bool) -> Vec<u8> {
     out
 }
 
+type MockExecStep = (CliCommandOutput, Option<(PathBuf, Vec<u8>)>);
+
 #[derive(Default)]
 struct MockCliState {
     installed: HashMap<String, PathBuf>,
@@ -53,6 +55,7 @@ struct MockCliState {
     codex_write_file: Option<(PathBuf, Vec<u8>)>,
     agy_exec_output: Option<CliCommandOutput>,
     agy_write_file: Option<(PathBuf, Vec<u8>)>,
+    agy_exec_queue: VecDeque<MockExecStep>,
     grok_exec_output: Option<CliCommandOutput>,
     grok_write_rel_file: Option<(String, Vec<u8>)>,
     grok_require_existing_rel_paths: Vec<String>,
@@ -149,6 +152,15 @@ impl ByosCliRunner for MockCliRunner {
             }));
         }
         if spec.program == "agy" {
+            if let Some((out, write_file)) = st.agy_exec_queue.pop_front() {
+                if let Some((path, bytes)) = write_file {
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(&path, bytes).unwrap();
+                }
+                return Ok(out);
+            }
             if let Some((path, bytes)) = st.agy_write_file.clone() {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).unwrap();
@@ -345,7 +357,8 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
 }
 
 #[tokio::test]
-async fn antigravity_cli_strips_acp_env_uses_plan_sandbox_and_never_falls_back_to_byok() {
+async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_never_falls_back_to_byok()
+ {
     let (_tmp, assets, data_dir) = make_assets_and_dir();
     let brain_dir = data_dir.join("agy_brain");
     let mut installed = HashMap::new();
@@ -414,16 +427,32 @@ async fn antigravity_cli_strips_acp_env_uses_plan_sandbox_and_never_falls_back_t
             .find(|s| s.program == "agy" && s.args.contains(&"-p".to_owned()))
             .expect("agy exec recorded");
         assert!(exec_spec.args.contains(&"--sandbox".to_owned()));
-        assert!(exec_spec.args.windows(2).any(|w| w == ["--mode", "plan"]));
         assert!(
-            !exec_spec
+            exec_spec
                 .args
-                .contains(&"--dangerously-skip-permissions".to_owned())
+                .windows(2)
+                .any(|w| w == ["--mode", "accept-edits"]),
+            "agy must use non-plan --mode accept-edits, got: {:?}",
+            exec_spec.args
+        );
+        assert!(
+            !exec_spec.args.windows(2).any(|w| w == ["--mode", "plan"]),
+            "agy must NEVER pass --mode plan (causes implementation_plan.md hijack)"
+        );
+        assert!(
+            exec_spec
+                .args
+                .contains(&"--disable-slash-commands".to_owned()),
+            "agy must pass --disable-slash-commands"
+        );
+        assert!(
+            exec_spec.args.windows(2).any(|w| w == ["--effort", "low"]),
+            "agy must pass --effort low to avoid thinking-token waste"
         );
         assert!(
             !exec_spec
                 .args
-                .contains(&"--disable-slash-commands".to_owned())
+                .contains(&"--dangerously-skip-permissions".to_owned())
         );
         let p_idx = exec_spec.args.iter().position(|a| a == "-p").unwrap();
         assert!(p_idx > 0, "flags must precede -p");
@@ -1029,4 +1058,354 @@ async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_t
         .find(|p| p.provider == "openai")
         .unwrap();
     assert!(!openai_still_off.enabled && !openai_still_off.ready);
+}
+
+#[tokio::test]
+async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let brain_dir = data_dir.join("agy_brain");
+    let conv_ok = "conv_retry_ok";
+    let generated_ok = brain_dir.join(conv_ok).join("generated_media.png");
+    let mut installed = HashMap::new();
+    installed.insert("agy".to_owned(), PathBuf::from("/usr/local/bin/agy"));
+
+    let mut queue = VecDeque::new();
+    // Attempt 1: transient 503 UNAVAILABLE via structured AGY_ERROR.
+    queue.push_back((
+        CliCommandOutput {
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: r#"AGY_ERROR: {"short_error":"503 no capacity for model","status":"UNAVAILABLE","retryable":true}"#.into(),
+        },
+        None,
+    ));
+    // Attempt 2: succeeds and writes generated raster image.
+    queue.push_back((
+        CliCommandOutput {
+            exit_code: Some(0),
+            stdout: json!({
+                "conversation_id": conv_ok,
+                "status": "SUCCESS",
+                "response": "Generated image.",
+            })
+            .to_string(),
+            stderr: String::new(),
+        },
+        Some((generated_ok, sample_png(false))),
+    ));
+
+    let runner = MockCliRunner::new(MockCliState {
+        installed,
+        agy_logged_in: true,
+        agy_exec_queue: queue,
+        ..Default::default()
+    });
+    let svc = MediaGenService::with_byos_runtime(
+        assets,
+        data_dir.clone(),
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime {
+            cli_runner: runner.clone(),
+            codex_home: None,
+            agy_brain_dir: Some(brain_dir),
+            enable_live_probes: true,
+        },
+    );
+
+    // 1. Transient 503 retries once and succeeds on attempt 2.
+    let res = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "minimal ripe yellow banana icon".into(),
+                provider: Some(MediaProviderChoice::AntigravityCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: Some("1:1".into()),
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("agy-503-retry-ok".into()),
+            },
+        )
+        .await
+        .expect("transient 503 should succeed on single retry");
+    assert_eq!(res.provider, "antigravity_cli");
+    assert_eq!(runner.exec_calls.load(Ordering::SeqCst), 2);
+
+    // 2. Exit-0 JSON response reporting upstream 503 UNAVAILABLE without producing an image
+    //    must surface 503 (never generic "without producing a raster image") and cap at 1 retry.
+    let before = runner.exec_calls.load(Ordering::SeqCst);
+    {
+        let mut st = runner.state.lock().await;
+        for _ in 0..2 {
+            st.agy_exec_queue.push_back((
+                CliCommandOutput {
+                    exit_code: Some(0),
+                    stdout: json!({
+                        "conversation_id": "conv_503_resp",
+                        "status": "SUCCESS",
+                        "response": "The image-generator subagent failed with HTTP 503 UNAVAILABLE (model overloaded).",
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                },
+                None,
+            ));
+        }
+    }
+    let err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "minimal studio mug".into(),
+                provider: Some(MediaProviderChoice::AntigravityCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("agy-503-response-err".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "provider_error");
+    let msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        msg.contains("503") || msg.contains("unavailable"),
+        "expected 503/unavailable error message, got: {err}"
+    );
+    assert_eq!(
+        runner.exec_calls.load(Ordering::SeqCst) - before,
+        2,
+        "must retry at most once on transient 503"
+    );
+
+    // 3. Non-503 quota errors (429 RESOURCE_EXHAUSTED) must NOT retry.
+    let before_429 = runner.exec_calls.load(Ordering::SeqCst);
+    {
+        let mut st = runner.state.lock().await;
+        st.agy_exec_queue.push_back((
+            CliCommandOutput {
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: r#"AGY_ERROR: {"short_error":"rate limited","status":"RESOURCE_EXHAUSTED","retryable":true}"#.into(),
+            },
+            None,
+        ));
+    }
+    let err_429 = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "minimal studio mug".into(),
+                provider: Some(MediaProviderChoice::AntigravityCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("agy-429-no-retry".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err_429.code(), "quota_exceeded");
+    assert_eq!(
+        runner.exec_calls.load(Ordering::SeqCst) - before_429,
+        1,
+        "429 quota error must not trigger transient-503 retry"
+    );
+}
+
+#[test]
+fn http_status_code_matcher_avoids_timestamps_uuids_and_decimals() {
+    use crate::byos::contains_http_status_code;
+
+    assert!(contains_http_status_code(
+        "http 429 too many requests",
+        "429"
+    ));
+    assert!(contains_http_status_code("status=503 unavailable", "503"));
+    assert!(contains_http_status_code("failed (503)", "503"));
+    assert!(contains_http_status_code("429", "429"));
+
+    assert!(!contains_http_status_code("1797039742912", "429"));
+    assert!(!contains_http_status_code("0429abcd-1429-4290-9429", "429"));
+    assert!(!contains_http_status_code("call-429-uuid", "429"));
+    assert!(!contains_http_status_code("elapsed 429ms", "429"));
+    assert!(!contains_http_status_code(
+        "duration_seconds: 12.503",
+        "503"
+    ));
+}
+
+#[tokio::test]
+async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_prompt_as_quota() {
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let mut installed = HashMap::new();
+    installed.insert("grok".to_owned(), PathBuf::from("/usr/local/bin/grok"));
+
+    // Real-world stream-json shape where timestamps, UUIDs, and token counts contain "429",
+    // and the echoed user prompt mentions "safety" and "quota", while image_gen returns "Error".
+    let stream_with_429_noise = [
+        json!({
+            "type": "system",
+            "subtype": "init",
+            "session_id": "0429abcd-1429-4290-9429-123456789429",
+            "model": "auto"
+        })
+        .to_string(),
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": "Generate a safety vest icon for a quota dashboard"}]
+            },
+            "session_id": "0429abcd-1429-4290-9429-123456789429"
+        })
+        .to_string(),
+        json!({
+            "type": "tool_call",
+            "subtype": "completed",
+            "call_id": "call-429f-9999",
+            "tool_call": {
+                "function": {
+                    "name": "image_gen",
+                    "result": {
+                        "error": [{"type": "content", "content": {"type": "text", "text": "Error"}}]
+                    }
+                },
+                "startedAtMs": "1797039742900",
+                "completedAtMs": "1797039742999"
+            },
+            "session_id": "0429abcd-1429-4290-9429-123456789429",
+            "timestamp_ms": 1797039742999_u64
+        })
+        .to_string(),
+        json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "duration_ms": 1429,
+            "result": "Image generation failed with a generic error from GenerateImage.",
+            "session_id": "0429abcd-1429-4290-9429-123456789429",
+            "usage": {"inputTokens": 24290, "outputTokens": 429, "reasoningTokens": 429}
+        })
+        .to_string(),
+    ]
+    .join("\n");
+
+    let runner = MockCliRunner::new(MockCliState {
+        installed,
+        grok_logged_in: true,
+        grok_exec_output: Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: stream_with_429_noise,
+            stderr: String::new(),
+        }),
+        ..Default::default()
+    });
+    let svc = MediaGenService::with_byos_runtime(
+        assets,
+        data_dir.clone(),
+        ProviderEndpoints::default(),
+        false,
+        ByosRuntime {
+            cli_runner: runner.clone(),
+            codex_home: None,
+            agy_brain_dir: None,
+            enable_live_probes: true,
+        },
+    );
+
+    // 1. Timestamps/UUIDs containing 429 and prompt words must NEVER trigger QuotaExceeded or SafetyBlocked.
+    let err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "Generate a safety vest icon for a quota dashboard".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: Some("1:1".into()),
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("grok-429-false-positive".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code(),
+        "provider_error",
+        "429 in timestamps/UUIDs must not misclassify as quota_exceeded; got: {err}"
+    );
+
+    // 2. Real Grok CLI usage-limit stderr ("You're out of usage") MUST classify as QuotaExceeded.
+    {
+        let mut st = runner.state.lock().await;
+        st.grok_exec_output = Some(CliCommandOutput {
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "Error: Increase limits for faster responses: You're out of usage. Switch to Auto, or ask your admin to increase your limit to continue.".into(),
+        });
+    }
+    let usage_err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "ceramic cup".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("grok-real-usage-limit".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(usage_err.code(), "quota_exceeded");
+
+    // 3. Real HTTP 429 in stderr MUST still classify as QuotaExceeded.
+    {
+        let mut st = runner.state.lock().await;
+        st.grok_exec_output = Some(CliCommandOutput {
+            exit_code: Some(1),
+            stdout: String::new(),
+            stderr: "Upstream request failed: HTTP 429 Too Many Requests".into(),
+        });
+    }
+    let http429_err = svc
+        .generate_image(
+            &thread_ctx(&data_dir, false, false),
+            &MediaGenerateImageArgs {
+                prompt: "ceramic cup".into(),
+                provider: Some(MediaProviderChoice::GrokCli),
+                model: None,
+                reference_images: Vec::new(),
+                aspect_ratio: None,
+                resolution: None,
+                transparent_background: None,
+                output_format: None,
+                output_path: None,
+                client_request_id: Some("grok-real-http-429".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(http429_err.code(), "quota_exceeded");
 }

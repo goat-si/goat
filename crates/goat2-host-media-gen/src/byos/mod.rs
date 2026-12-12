@@ -255,6 +255,29 @@ pub(crate) fn find_and_read_generated_image(
     Ok(Some((bytes, mime)))
 }
 
+/// Match a 3-digit HTTP status code (e.g. `"429"`, `"503"`) strictly as a standalone token
+/// so timestamps (`1797039742900`), decimals (`12.503`), durations (`429ms`), and UUIDs
+/// (`0429abcd-...`) never trigger false-positive error classifications.
+pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let is_token_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(code) {
+        let start = offset + rel;
+        let end = start + code.len();
+        let prev_ok = start == 0 || !is_token_char(bytes[start - 1]);
+        let next_ok = end == bytes.len() || !is_token_char(bytes[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        offset = start + code.len();
+    }
+    false
+}
+
 /// Resolve the user's home directory without relying on external crates.
 pub(crate) fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
