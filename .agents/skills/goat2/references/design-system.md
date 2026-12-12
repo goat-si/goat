@@ -17,8 +17,8 @@ derive from the specification; never invent local colors, radii, layouts or inte
    `--composer-float`, `--bottom-merge`). Zero raw hex, rgb or arbitrary pixel literals in view code.
 3. **Pure carbon Light and soft slate-charcoal Dark.**
    - Light: Shell `#F5F5F5` -> Sidebar `#FAFAFA` -> Main Well `#FFFFFF`, Code Well `#F7F7F8`, Bottom Merge `#FAFAFA`.
-   - Dark: Shell `#090C11` -> Sidebar `#090D13` -> Main Well `#0D1117`, Code Well `#161B22`, Composer `#161B22` +
-     `--composer-float`, Bottom Merge `#0D1117`.
+   - Dark: Shell `#0E1117` -> Sidebar `#11151C` -> Main Well `#171B22`, Code Well `#1F252F`, Composer `#1F252F` +
+     `--composer-float`, Popover `#272D38`, Bottom Merge `#171B22`.
 4. **Pane geometry and depth budget.**
    - Sidebar and Main Well both use dual `14px` left arcs: `border-top-left-radius: 14px;
      border-bottom-left-radius: 14px; border-top: 1px solid var(--well-rim); border-left: 1px solid var(--well-rim);`,

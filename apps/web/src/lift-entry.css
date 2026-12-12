@@ -635,10 +635,10 @@
 }
 
 [data-v1]:is(.dark, .dark *) {
-  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(22 22 24));
-  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(22 22 24));
-  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(17 17 19));
-  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(28 28 31));
+  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(32 32 35));
+  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(32 32 35));
+  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(27 27 30));
+  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(39 39 43));
   --v1-overlay-border: var(--goat2-overlay-border, rgb(255 255 255 / 10%));
   --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(255 255 255 / 10%));
   --v1-overlay-divider: var(--goat2-overlay-divider, rgb(255 255 255 / 7.5%));

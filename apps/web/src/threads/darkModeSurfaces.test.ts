@@ -35,14 +35,15 @@ describe("dark mode surface tokens", () => {
     expect(darkBlockMatch).not.toBeNull();
     const darkBlock = darkBlockMatch![1] ?? "";
 
-    // Soft slate-charcoal hierarchy (DESIGN.md: Shell #090C11 -> Sidebar #090D13 -> Well #0D1117, Composer #161B22, Popover #1C2128).
+    // Soft slate-charcoal hierarchy (DESIGN.md: Shell #0E1117 -> Sidebar #11151C -> Well #171B22, Composer #1F252F, Popover
+    // #272D38). Owner 2026-12-12: the #0D1117 well was too dark to read for long and barely lifted off the sidebar.
     for (const token of [
-      "--goat2-bg: #090C11;",
-      "--goat2-canvas: #0D1117;",
-      "--goat2-rail: #090C11;",
-      "--goat2-sidebar: #090D13;",
-      "--goat2-composer: #161B22;",
-      "--goat2-popover: #1C2128;",
+      "--goat2-bg: #0E1117;",
+      "--goat2-canvas: #171B22;",
+      "--goat2-rail: #0E1117;",
+      "--goat2-sidebar: #11151C;",
+      "--goat2-composer: #1F252F;",
+      "--goat2-popover: #272D38;",
       "--goat2-ink: #F1F2F4;",
       "--goat2-muted: #9EA3B0;",
     ]) {
@@ -55,6 +56,48 @@ describe("dark mode surface tokens", () => {
 
     // Never match v1's `[data-sidebar="menu-button"]` / `[data-sidebar="trigger"]` with an unscoped `[data-sidebar]` rule.
     expect(appCss).not.toMatch(/\[data-sidebar\](?!=)/);
+  });
+
+  it("keeps the lifted dark ladder in order with AA text on every surface, and the lifted v1 tokens on the same ladder", () => {
+    const appCss = readSrc("app.css");
+    const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    const token = (block: string, name: string) => {
+      const value = block.match(new RegExp(`${name}:\\s*(#[0-9A-Fa-f]{6});`))?.[1];
+      if (!value) throw new Error(`missing ${name}`);
+      return value.toLowerCase();
+    };
+    const channel = (value: number) => { const c = value / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    const luminance = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => channel(parseInt(hex.slice(i, i + 2), 16))) as [number, number, number];
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]; return (hi + 0.05) / (lo + 0.05); };
+
+    const ladder = ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-code-well", "--surface-popover", "--goat2-bot-bubble-user"].map((name) => [name, token(darkBlock, name)] as const);
+    for (let i = 1; i < ladder.length; i++) {
+      expect(luminance(ladder[i]![1]), `${ladder[i]![0]} above ${ladder[i - 1]![0]}`).toBeGreaterThan(luminance(ladder[i - 1]![1]));
+    }
+    const surfaces = ladder.slice(2);
+    for (const [name, surface] of surfaces) {
+      expect(contrast(token(darkBlock, "--fg-primary"), surface), `primary on ${name}`).toBeGreaterThanOrEqual(11);
+      expect(contrast(token(darkBlock, "--fg-secondary"), surface), `secondary on ${name}`).toBeGreaterThanOrEqual(8);
+      expect(contrast(token(darkBlock, "--fg-muted"), surface), `muted on ${name}`).toBeGreaterThanOrEqual(4.5);
+    }
+    // Faint text is the composer placeholder: AA on the canvas and on the composer fill.
+    for (const name of ["--surface-well", "--goat2-composer"]) {
+      expect(contrast(token(darkBlock, "--fg-faint"), token(darkBlock, name)), `faint on ${name}`).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // The lifted v1 stylesheet paints the timeline, cards, code and its sidebar from its own dark tokens: the same ladder.
+    const indexCss = readSrc("index.css");
+    const v1Dark = indexCss.slice(indexCss.indexOf("  @variant dark {\n    color-scheme: dark;"));
+    const v1Block = v1Dark.slice(0, v1Dark.indexOf("\n  }\n"));
+    expect(token(v1Block, "--background")).toBe(token(darkBlock, "--surface-well"));
+    expect(token(v1Block, "--code-background")).toBe(token(darkBlock, "--surface-code-well"));
+    expect(token(v1Block, "--goat-composer-fill")).toBe(token(darkBlock, "--goat2-composer"));
+    expect(token(v1Block, "--popover")).toBe(token(darkBlock, "--surface-popover"));
+    expect(token(v1Block, "--sidebar")).toBe(token(darkBlock, "--surface-sidebar"));
+    expect(token(v1Block, "--placeholder")).toBe(token(darkBlock, "--fg-faint"));
   });
 
   it("aligns thread sidebar [data-v1] boundaries with semantic sidebar tokens in lift-entry.css", () => {

@@ -206,10 +206,11 @@ function lightness(c: Rgba): number {
 }
 
 for (const [theme, min] of [
-  // Dark: on the slate canvas #0D1117 (#5285; Grok on pure black: user 1.7:1, bot surface 1.14:1 with a visible edge).
+  // Dark: on the slate canvas #171B22 (owner 2026-12-12 lifted it from #0D1117 of #5285; Grok on pure black: user
+  // 1.7:1, bot surface 1.14:1 with a visible edge).
   // The WCAG ratio adds 0.05 of flare to both sides, so lifting the canvas off black compresses every ratio: the
-  // owner-chosen #262C36 user bubble measures 1.35:1 on the canvas and 1.23:1 on the #161B22 bot bubble, and would be
-  // about 1.5:1 on black. The *Lift floors hold the perceived CIE L* steps (measured: dark 12.9 / 8.3, light 6.9 / 4.2)
+  // #2F3540 user bubble measures 1.40:1 on the canvas and 1.25:1 on the #1F252F bot bubble. The *Lift floors hold the
+  // perceived CIE L* steps (measured: dark 12.4 / 7.5, on #0D1117 it was 12.9 / 8.3; light 6.9 / 4.2)
   // so the user bubble stays a clear shape against both the canvas and the bot bubble.
   ["dark", { user: 1.3, userLift: 11, bot: 1.08, botEdge: 1.35, userVsBot: 1.2, userVsBotLift: 7 }],
   ["light", { user: 1.15, userLift: 6, bot: 1.04, botEdge: 1.28, userVsBot: 1.08, userVsBotLift: 3.5 }],
@@ -225,7 +226,8 @@ for (const [theme, min] of [
     const botBg = over(parse(botStyle.backgroundColor), canvas);
     const botEdge = over(parse(botStyle.borderTopColor), botBg);
     expect(canvas[3]).toBe(1);
-    expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(0.01);
+    // A dark canvas stays dark (#171B22 is 0.0108; the #0D1117 well it replaced was 0.0055) and the light one white.
+    expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(theme === "dark" ? 0.02 : 0.01);
     expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
     expect(Math.abs(lightness(userBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.userLift);
     expect(contrast(botBg, canvas)).toBeGreaterThanOrEqual(min.bot);

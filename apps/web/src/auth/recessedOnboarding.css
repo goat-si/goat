@@ -33,10 +33,10 @@ html.dark [data-hosted-tier-gated],
 html.dark [data-hosted-session-revoked],
 html.dark [data-hosted-mobile-handoff],
 html.dark [data-hosted-mobile-lite] {
-  --onb-shell: var(--surface-shell, #090C11);
-  --onb-well: var(--surface-well, #0D1117);
-  --onb-code-well: var(--surface-code-well, #161B22);
-  --onb-bevel-inner: var(--surface-bevel-inner, #161B22);
+  --onb-shell: var(--surface-shell, #0E1117);
+  --onb-well: var(--surface-well, #171B22);
+  --onb-code-well: var(--surface-code-well, #1F252F);
+  --onb-bevel-inner: var(--surface-bevel-inner, #1F252F);
   --onb-row-hover: var(--surface-row-hover, rgb(255 255 255 / 4.5%));
   --onb-border-subtle: var(--border-subtle, rgb(255 255 255 / 7.2%));
   --onb-border-bevel: var(--border-bevel-inner, rgb(255 255 255 / 9.5%));
@@ -47,7 +47,7 @@ html.dark [data-hosted-mobile-lite] {
   --onb-fg-on-primary: var(--fg-on-primary, #111215);
   --onb-fg-secondary: var(--fg-secondary, #CFD2DA);
   --onb-fg-muted: var(--fg-muted, #9EA3B0);
-  --onb-fg-faint: var(--fg-faint, #84848C);
+  --onb-fg-faint: var(--fg-faint, #8E919C);
   --onb-signal-needs: var(--signal-needs, #3B9EFF);
   --onb-keycap-hi: rgb(255 255 255 / 35%);
   --onb-keycap-hover: #FFFFFF;

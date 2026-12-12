@@ -1,5 +1,5 @@
 /* GOAT 2 Elevated Precision Surfaces for popups, dialogs, menus, selects, tooltips, toasts, and Command Palette.
-   Harmonizes Light Carbon (#FFFFFF / #FAFAFA / #F5F5F5) and slate Dark (#090C11 / #090D13 / #0D1117) without
+   Harmonizes Light Carbon (#FFFFFF / #FAFAFA / #F5F5F5) and slate Dark (#0E1117 / #11151C / #171B22) without
    legacy translucent frosted glass, 1px inner bevel pseudo-shadows, or heavy drop shadows. */
 
 :root {
@@ -27,10 +27,10 @@
 }
 
 html.dark {
-  --goat2-overlay-surface: #161618;
-  --goat2-overlay-surface-solid: #161618;
-  --goat2-overlay-dialog-surface: #111113;
-  --goat2-overlay-tooltip-surface: #1C1C1F;
+  --goat2-overlay-surface: #202023;
+  --goat2-overlay-surface-solid: #202023;
+  --goat2-overlay-dialog-surface: #1B1B1E;
+  --goat2-overlay-tooltip-surface: #27272B;
   --goat2-overlay-border: rgb(255 255 255 / 10%);
   --goat2-overlay-border-dialog: rgb(255 255 255 / 10%);
   --goat2-overlay-divider: rgb(255 255 255 / 7.5%);
