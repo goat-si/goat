@@ -6,8 +6,8 @@ export const THREAD_POPOUT_PATH_PREFIX = "/popout/thread/";
 const BAD_ID = /[\s\u0000-\u001f\u007f/\\?#]/u;
 
 /** The popped-out thread, or null when the address is not a popout's or names no usable thread. */
-export function parseThreadPopoutLocation(pathname: string, search: string): DesktopThreadPopoutRef | null {
-  if (!pathname.startsWith(THREAD_POPOUT_PATH_PREFIX)) return null;
+export function parseThreadPopoutLocation(pathname: string | undefined, search: string | undefined): DesktopThreadPopoutRef | null {
+  if (typeof pathname !== "string" || !pathname.startsWith(THREAD_POPOUT_PATH_PREFIX)) return null;
   const encoded = pathname.slice(THREAD_POPOUT_PATH_PREFIX.length);
   if (encoded.length === 0 || encoded.includes("/")) return null;
   let threadId: string;
@@ -17,6 +17,6 @@ export function parseThreadPopoutLocation(pathname: string, search: string): Des
     return null;
   }
   if (threadId === "" || threadId === "." || threadId === ".." || BAD_ID.test(threadId) || threadId.length > 256) return null;
-  const machine = new URLSearchParams(search).get("machine");
+  const machine = new URLSearchParams(search ?? "").get("machine");
   return { threadId, machineId: machine !== null && machine !== "" && !BAD_ID.test(machine) ? machine : null };
 }
