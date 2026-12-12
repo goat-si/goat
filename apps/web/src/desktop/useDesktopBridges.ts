@@ -442,7 +442,11 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
         if (event.kind === "settings") {
-          if (SETTINGS_DEEP_LINK_PATH_RE.test(event.path)) receive({ kind: "settings-link", path: event.path });
+          if (!SETTINGS_DEEP_LINK_PATH_RE.test(event.path)) return;
+          // Settings needs no cards: it opens at once, also while the host has not caught up (the place to fix a host
+          // that never does), and navigations queued before it would only move away from it.
+          pendingRef.current = [];
+          handle({ kind: "settings-link", path: event.path });
           return;
         }
         if (event.kind !== "thread") return;
