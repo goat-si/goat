@@ -70,7 +70,7 @@ round 3 PASS. The folds are the proofs listed below.
   2,460,000 B); `FIRST_FRAME_BUDGETS` gives each start state its own ceiling at its head plus about 1%, never above
   P14-4b's single 9,636,000 / 2,960,000 B ceiling (`threads with a terminal drawer` keeps exactly that one); a state
   without a ceiling fails (`firstFrameBudgetProblems`, node test). `SERIES_TARGET` is P14-5's goal, 5,000,000 B.
-- **Known cost: gzip of the first frame +0.39% to +0.63%.** Raw first-frame JS is lower than the base in every state, but
+- **Known cost: gzip of the first frame +0.43% to +0.66%.** Raw first-frame JS is lower than the base in every state, but
   splitting what used to be one entry file into the entry plus route-shared chunks costs per-file compression context
   (each chunk gzips alone; the route chunks now import a few hundred bindings from the entry). This was measured against
   the timing that matters for the first frame (below), which improves; the per-state ceilings lock the new numbers.
@@ -85,20 +85,23 @@ round 3 PASS. The folds are the proofs listed below.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/c7dbc1c6` | P14-5 lane | web entry diet PR 3, TS-only | from `a99696f0cc`, merged `origin/goat2` @ `e4d2a513d2`, tip `9aeef64dd3` (2026-12-13) |
+| `goat/c7dbc1c6` | P14-5 lane | web entry diet PR 3, TS-only | from `a99696f0cc`, merged `origin/goat2` @ `e4d2a513d2` and `39158532b9`; PR head in the PR (2026-12-13) |
 
 ## Verification Proofs
-Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine; base = `e4d2a513d2` sources, head =
-`9aeef64dd3`; raw / gzip B):
+Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine; base = `origin/goat2` @ `39158532b9`
+sources, head = `b10afb4bec`, this branch merged with that base; raw / gzip B):
 
 | Metric | Base | Head | Change |
 |---|---|---|---|
-| Entry JS | 8,050,796 / 2,439,296 | 4,832,843 / 1,414,589 | -40.0% / -42.0% |
-| First frame, bots | 8,360,110 / 2,544,992 | 8,357,046 / 2,561,086 | -0.04% / +0.63% |
-| First frame, bots with a split thread | 9,368,865 / 2,874,976 | 9,353,345 / 2,886,385 | -0.17% / +0.40% |
-| First frame, bots with a worker panel | 8,385,959 / 2,553,868 | 8,382,963 / 2,569,940 | -0.04% / +0.63% |
-| First frame, threads | 9,413,320 / 2,890,096 | 9,398,101 / 2,901,491 | -0.16% / +0.39% |
-| First frame, threads with a terminal drawer | 9,557,877 / 2,935,623 | 9,542,873 / 2,947,048 | -0.16% / +0.39% |
+| Entry JS | 8,060,384 / 2,442,568 | 4,841,294 / 1,417,856 | -39.9% / -42.0% |
+| First frame, bots | 8,369,709 / 2,547,854 | 8,366,689 / 2,564,551 | -0.04% / +0.66% |
+| First frame, bots with a split thread | 9,382,191 / 2,879,190 | 9,367,601 / 2,891,528 | -0.16% / +0.43% |
+| First frame, bots with a worker panel | 8,395,558 / 2,556,725 | 8,392,607 / 2,573,406 | -0.04% / +0.65% |
+| First frame, threads | 9,426,648 / 2,894,163 | 9,412,300 / 2,906,596 | -0.15% / +0.43% |
+| First frame, threads with a terminal drawer | 9,571,604 / 2,939,762 | 9,557,497 / 2,952,391 | -0.15% / +0.43% |
+
+On the first merge (base `e4d2a513d2`, head `9aeef64dd3`) the same rows were entry 8,050,796 / 2,439,296 -> 4,832,843 /
+1,414,589 B and first frames -0.04% to -0.17% raw, +0.39% to +0.63% gzip.
 
 Timing (a scratch Playwright harness, not committed: Chromium headless, prototype builds of base `e4d2a513d2` and head
 served by one local HTTP/1.1 static server on the same machine, a new browser context per run so caches are cold, 4x CPU
@@ -157,3 +160,39 @@ loads in 6 s on the base, 44 on the head): an existing bug, see Open Gaps.
 - Captures: Light and Dark, 1440x900, reduced motion, fixed clock, base and head prototype builds: bots start, a threads
   start with its open thread, Settings > General and a restored Space with a terminal pane: all 8 pairs are pixel
   identical (0 differing pixels), no console errors.
+- Gates on the branch: `pnpm -r typecheck` exit 0 (after the first merge; `apps/web` `tsc` exit 0 again after the
+  second); `pnpm check:ratchets` exit 0 (after moving the two new modules out of `src/components`, whose file count is a
+  countdown, and the `openExternal` allowance to `surfaces.shell.ts`); `pnpm check:frontend`, `pnpm check:parity`,
+  `pnpm check:i18n`, `node scripts/check-discipline.ts origin/goat2 HEAD`, `scripts/check-frontend-layers.py` and
+  `pnpm lint:oxlint` exit 0 (oxlint warnings only, none in changed files). `node apps/web/scripts/check-web-flat.mjs`
+  exits 1 on four Tailwind findings in files this branch does not touch (`NewFolderField.tsx`,
+  `ComposerSuggestionGhost.tsx`, `FleetMachineSshRecovery.tsx`, `ForgeListViewSwitch.tsx`); `origin/goat2`'s sources
+  give the same four. `pnpm --filter @goat2/web test` (unit and unit-compiled) on `b10afb4bec`: 1,177 files, 7,969 passed, 1 skipped.
+  `pnpm --filter @goat2/web test:browser`: 190 of 193 files, 969 of 972 tests; the three failures (`V1ThreadDetailsPopover`, `V1FilesSurface`, `V1ThreadRightPanel` browser tests, polls that timed out while the suite loaded the machine) pass 61/61 alone, twice. Before the second merge it was 933 of 934, the one failure (`remoteAddProject`) passing 3/3 alone.
+- C-gate (independent, read-only, on `8867e9b94a`): Codex `xai/grok-4.7` xhigh PASS (P0 0, P1 0, P3 3: a stale timing
+  sentence, the guard comment's pre-merge entry size, a leftover barrel mock); Codex `anthropic/claude-opus-5-5` xhigh
+  NEAR-PASS (P0 0, P1 0, P2 1: record the standard checks and NOT RUN lines; P3 7: the same comment and mock, blank-line
+  runs left by the moves, two comments naming `surfaces.ts` for the idle preload, `rail.tsx`'s type import, say that the
+  timing has no network throttling, say that CSS moved). All folded in `0784311edb` and this entry.
+
+NOT RUN: Rust, Go and mobile checks (no file under `crates/`, `pen/`, `packages/` or `apps/mobile/` changes); the
+`apps/web/e2e` Playwright specs (`lazy-production-audit.spec.ts` fails 54 of 98 on the base already, P14-4b; the 9-locale
+and lazy route coverage ran through the scratch harness above instead); a packaged desktop app or a deployed hosted
+origin (the prototype and hosted prototype builds stand in); network throttling over HTTP/2.
+
+## Open Gaps
+1. **A start route chunk that keeps failing reloads the page in a loop** (existing on `origin/goat2`, same on this
+   branch): serve `BotChat-*.js` as 503 and `?fake=2R-1` reloads 34 times in 6 s with an empty page, although the
+   `goat2:chunk-reload` guard key is set. Next: a lane on `components/LazyRouteBoundary.tsx` and `main.tsx`'s start route
+   path, with this repro as its RED test.
+2. **First-frame gzip +0.43% to +0.66%** (raw lower in every state, measured time lower): the cost of splitting the old
+   entry into the entry plus route-shared chunks. The next cuts that would pay it back are real first-frame cuts:
+   route chunks import the whole `surfaces.ts` barrel, so a bots first frame also parses exports only threads or
+   Settings use (a per-route barrel split, as `surfaces.threads.ts` did in P14-4b), the model picker's popup body (83 KB
+   rendered), and `rehype-raw` with `parse5` (285 KB rendered) only for Markdown that holds raw HTML.
+3. **English stays one core catalog** (663 KB rendered in the entry): domain files are fixed by key prefix, and entry
+   modules still name a few keys in each large non-critical domain (desktop update banners, the memory dream review,
+   `i18n/hostErrors.ts`, snooze presets, rail labels). Moving that entry code first, then the domains, is the next step.
+4. **Many chunk requests on a high-latency HTTP/1.1 link**: the head's first frame is 38 to 57 requests against 16 to 35.
+   Neither the desktop app (loopback) nor the hosted origin (HTTP/2) is such a link; a deployment that is would see it.
+5. Browser tests that poll layout (`V1ThreadDetailsPopover`, `V1FilesSurface`, `V1ThreadRightPanel`, `remoteAddProject`) timed out once each in a full browser suite under load and pass alone; not this branch's code.
