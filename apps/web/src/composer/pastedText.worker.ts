@@ -39,7 +39,7 @@ function runSearch(run: PastedTextSearchRun, fromRow: number, landed: boolean): 
   if (!landed) {
     const at = pastedTextSearchLanding(run, fromRow);
     const match = at === null ? null : run.match(at);
-    if (match) landing = { at, ...match };
+    if (at !== null && match) landing = { at, ...match };
   }
   reply({ type: "search", doc, generation: run.generation, count: run.count, done, capped: run.capped, landing });
   if (!done) searchTimer = setTimeout(() => runSearch(run, fromRow, landed || landing !== null), 0);
