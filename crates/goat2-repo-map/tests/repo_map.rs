@@ -593,6 +593,22 @@ fn pagerank_puts_the_most_used_file_first_and_focus_moves_it() {
     let order = file_order(&focused.map);
     assert_eq!(order[0], "src/rare.rs", "{}", focused.map);
 
+    // The members of a focus type come with it.
+    let mut by_type = request(dir.path());
+    by_type.focus_idents = vec!["CoreWidget".into()];
+    by_type.budget_tokens = Some(256);
+    let typed = m.map(&by_type, &allow()).unwrap();
+    assert!(
+        typed.map.starts_with(
+            "src/core.rs:
+  1 pub struct CoreWidget
+  2-6 impl CoreWidget
+    3-5 pub fn build() -> CoreWidget"
+        ),
+        "{}",
+        typed.map
+    );
+
     let mut by_file = request(dir.path());
     by_file.focus_files = vec!["src/focus_user.rs".into(), "../outside.rs".into()];
     let focused = m.map(&by_file, &allow()).unwrap();

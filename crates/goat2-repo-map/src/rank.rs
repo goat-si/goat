@@ -72,7 +72,8 @@ pub(crate) fn is_test_path(rel: &str) -> bool {
             part,
             "tests" | "test" | "__tests__" | "testdata" | "fixtures"
         )
-    }) || file.contains(".test.")
+    }) || matches!(file, "tests.rs" | "test.rs" | "conftest.py")
+        || file.contains(".test.")
         || file.contains(".spec.")
         || file.ends_with("_test.go")
         || file.ends_with("_tests.rs")
@@ -309,6 +310,13 @@ pub(crate) fn rank(
             };
             if is_focus(&def.name) {
                 score += 1.0;
+            } else if def
+                .parent
+                .and_then(|p| file.tags.defs.get(p as usize))
+                .is_some_and(|container| is_focus(&container.name))
+            {
+                // The members of a focus type (its impl, class or trait body) come with it.
+                score += 0.5;
             }
             if file.focus {
                 score += rank[i];
@@ -472,6 +480,7 @@ mod tests {
     fn test_files_rank_below_sources() {
         for rel in [
             "crates/a/tests/it.rs",
+            "src/search/tests.rs",
             "src/a_tests.rs",
             "web/a.test.ts",
             "pkg/a_test.go",

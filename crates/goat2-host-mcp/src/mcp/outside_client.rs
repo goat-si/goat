@@ -283,7 +283,9 @@ pub(crate) fn check_outside_client_policy(
         "host.diagnostics" | "storage.usage" => SCOPE_DIAGNOSTICS_READ,
         "memory.search" | "memory.read" | "memory.source" | "memory.status" => SCOPE_MEMORY_READ,
         "memory.edit" | "memory.remember" | "memory.forget" => SCOPE_MEMORY_WRITE,
-        "workspace.list" | "workspace.read" | "workspace.search" => SCOPE_FILESYSTEM_READ,
+        "workspace.list" | "workspace.read" | "workspace.search" | "repo.map" => {
+            SCOPE_FILESYSTEM_READ
+        }
         // Fail closed for any unknown or future tool not explicitly opened to outside clients.
         _ => return Err(outside_client_thread_required(path)),
     };

@@ -1398,6 +1398,7 @@ impl McpHost for Fake {
             "ssh.host_prepare" => "ssh.host_prepare",
             "ssh.host_add" => "ssh.host_add",
             "ssh.host_forget" => "ssh.host_forget",
+            "repo.map" => "repo.map",
             "docs.search" => "docs.search",
             "docs.read" => "docs.read",
             "environment.read" => "environment.read",
@@ -2396,6 +2397,10 @@ fn registry_examples_decode() {
                 "machine.color_set" => {
                     serde_json::from_value::<goat2_contracts::MachineColorSetInput>(a).map(|_| ())
                 }
+                "repo.map" => {
+                    serde_json::from_value::<goat2_host_ports::mcp::repo_map::RepoMapArgs>(a)
+                        .map(|_| ())
+                }
                 "docs.search" => serde_json::from_value::<docs::DocsSearchArgs>(a).map(|_| ()),
                 "docs.read" => serde_json::from_value::<docs::DocsReadArgs>(a).map(|_| ()),
                 "environment.read" => {
@@ -3114,6 +3119,20 @@ fn registry_schema_fields_match_structs() {
                 });
                 fields::<extra_dispatch::SshHostPrepareArgs>(&full);
             }
+            "repo.map" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "projectId": "project:example",
+                    "threadId": "thread:example",
+                    "path": "src",
+                    "budgetTokens": 2048,
+                    "focusFiles": ["src/main.rs"],
+                    "focusIdents": ["Engine"],
+                    "excludeUnranked": true,
+                    "maxFiles": 10
+                });
+                fields_host::<goat2_host_ports::mcp::repo_map::RepoMapArgs>(&full);
+            }
             "docs.search" => fields::<docs::DocsSearchArgs>(e),
             "docs.read" => {
                 let mut full = e.clone();
@@ -3478,6 +3497,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.host_forget"
                 | "docs.search"
                 | "docs.read"
+                | "repo.map"
                 | "environment.read"
                 | "environment.settings_schema"
                 | "bot.list"
