@@ -30,8 +30,8 @@ reports used nightly `41e5670357fa`. The Linux fix branch started at
   and the host core-behaviour target passed all 334 tests, including the
   active and idle usage-limit retry regression. Clippy and the ratchets passed.
 - The parallel host-core library run reported 12 worktree cleanup failures
-  where process checks kept the fixture worktrees. The full web run reported
-  failures in appearance review, palette scale, and project settings. Those
-  web files passed on a focused rerun.
+  where process checks kept the fixture worktrees. Full web runs initially
+  reported failures in unrelated files. At 12 workers with a 45-second
+  timeout, the full web suite passed 8,015 tests with one skipped.
 - NOT RUN: macOS desktop and a live Anthropic billing account. The Linux
   checks use loopback, fake-engine, and fake-host fixtures.
