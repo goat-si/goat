@@ -226,6 +226,8 @@ fn real_openssh_resolves_the_written_pin() {
 fn a_configured_identity_is_kept_without_forcing_identities_only() {
     let home = tempfile::tempdir().unwrap();
     let alias = "goat2-devbox-1a2b3c4d";
+    test_ssh_dir(home.path());
+    std::fs::write(home.path().join(".ssh/work_ed25519"), "key").unwrap();
     let with_identity = ResolvedSsh {
         identity_files: vec!["~/.ssh/work_ed25519".into()],
         ..resolved()
@@ -1084,4 +1086,77 @@ fn windows_the_ssh_preflight_uses_the_profile_never_home() {
         profile.display(),
         home.display()
     );
+}
+
+/// `ssh -G` lists every OpenSSH default identity when the person configured none. Written into the alias conf
+/// they become user-provided keys, and OpenSSH logs "no such identity" for each missing one on every connection
+/// (that line then led the installer's error). Only a key that exists, or whose .pub or -cert.pub does (an
+/// agent-held key), is written; a path ssh expands itself is kept as written.
+#[test]
+fn the_conf_names_only_identities_that_exist() {
+    let home = tempfile::tempdir().unwrap();
+    test_ssh_dir(home.path());
+    std::fs::write(home.path().join(".ssh/id_ed25519"), "key").unwrap();
+    std::fs::write(home.path().join(".ssh/agent_held.pub"), "pub").unwrap();
+    std::fs::write(home.path().join(".ssh/certified-cert.pub"), "cert").unwrap();
+    let absolute = home.path().join(".ssh/absolute_key");
+    std::fs::write(&absolute, "key").unwrap();
+    let absolute = absolute.to_string_lossy().into_owned();
+    let mut identity_files: Vec<String> = [
+        "~/.ssh/id_rsa",
+        "~/.ssh/id_ecdsa",
+        "~/.ssh/id_ecdsa_sk",
+        "~/.ssh/id_ed25519",
+        "~/.ssh/id_ed25519_sk",
+        "~/.ssh/id_mldsa44_ed25519",
+        "~/.ssh/agent_held",
+        "~/.ssh/certified",
+        "%d/.ssh/tokened",
+        "${KEYS}/env_key",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    identity_files.push(absolute.clone());
+    identity_files.push(
+        home.path()
+            .join(".ssh/absent")
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let with_defaults = ResolvedSsh {
+        identity_files,
+        ..resolved()
+    };
+    let conf = conf_text(home.path(), "goat2-devbox-1a2b3c4d", &with_defaults, &key());
+    let written: Vec<&str> = conf
+        .lines()
+        .filter_map(|l| l.strip_prefix("  IdentityFile "))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            "~/.ssh/id_ed25519",
+            "~/.ssh/agent_held",
+            "~/.ssh/certified",
+            "%d/.ssh/tokened",
+            "${KEYS}/env_key",
+            quote(&absolute).as_str(),
+        ],
+        "{conf}"
+    );
+}
+
+/// With none of the defaults on disk the conf names no identity, so ssh uses its own defaults without a word.
+#[test]
+fn missing_default_identities_leave_no_identity_line() {
+    let home = tempfile::tempdir().unwrap();
+    test_ssh_dir(home.path());
+    let only_defaults = ResolvedSsh {
+        identity_files: vec!["~/.ssh/id_rsa".into(), "~/.ssh/id_ed25519".into()],
+        identities_only: true,
+        ..resolved()
+    };
+    let conf = conf_text(home.path(), "goat2-devbox-1a2b3c4d", &only_defaults, &key());
+    assert!(!conf.contains("IdentityFile"), "{conf}");
+    assert!(conf.contains("  IdentitiesOnly yes\n"), "{conf}");
 }

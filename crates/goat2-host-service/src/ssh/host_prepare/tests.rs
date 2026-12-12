@@ -917,3 +917,132 @@ fn exit_255_transport_error_never_keeps_the_join_code() {
         "transport error kept the join code"
     );
 }
+
+/// The local ssh client's notices: a configured key file that is missing and the post-quantum warning OpenSSH 10.1+
+/// prints for an older server. They come first on every connection.
+const SSH_CLIENT_NOTICES: &str = "no such identity: /Users/dev/.ssh/id_rsa: No such file or directory\r\n\
+no such identity: /Users/dev/.ssh/id_ecdsa: No such file or directory\n\
+** WARNING: connection is not using a post-quantum key exchange algorithm.\n\
+** This session may be vulnerable to \"store now, decrypt later\" attacks.\n\
+** The server may need to be upgraded. See https://openssh.com/pq.html\n\
+Warning: Permanently added '10.0.0.5' (ED25519) to the list of known hosts.\n\
+Pseudo-terminal will not be allocated because stdin is not a terminal.\n";
+
+/// The installer's error names what failed on the host, never the local ssh client's notices.
+#[test]
+fn installer_failure_text_drops_ssh_client_notices() {
+    let out = SshExecOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: format!("{SSH_CLIENT_NOTICES}goat2 install: tar is required\n"),
+    };
+    assert_eq!(
+        format_exec_failure("remote installer", &out, None),
+        "remote installer failed (exit 1): goat2 install: tar is required"
+    );
+}
+
+/// When stderr holds only notices, the command's stdout is the diagnosis.
+#[test]
+fn notices_only_stderr_falls_back_to_stdout() {
+    let out = SshExecOutput {
+        exit_code: 1,
+        stdout: "goat2 install: no space left on device\n".into(),
+        stderr: SSH_CLIENT_NOTICES.into(),
+    };
+    assert_eq!(
+        format_exec_failure("remote installer", &out, None),
+        "remote installer failed (exit 1): goat2 install: no space left on device"
+    );
+}
+
+/// A remote line that only looks like a notice further in is kept.
+#[test]
+fn a_remote_line_mentioning_a_notice_is_kept() {
+    let out = SshExecOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: "installer: no such identity: build key\n".into(),
+    };
+    assert_eq!(
+        format_exec_failure("remote installer", &out, None),
+        "remote installer failed (exit 1): installer: no such identity: build key"
+    );
+}
+
+/// An ssh exit 255 (and scp) keeps its classification, with the notices gone from the detail.
+#[test]
+fn transport_failures_drop_ssh_client_notices() {
+    let stderr = format!("{SSH_CLIENT_NOTICES}jun@10.0.0.5: Permission denied (publickey).\n");
+    let Some(SshTransportError::AuthFailed(detail)) = classify_ssh_exec_failure(255, &stderr, None)
+    else {
+        panic!("not an auth failure");
+    };
+    assert!(
+        detail.ends_with(": jun@10.0.0.5: Permission denied (publickey)."),
+        "{detail}"
+    );
+    assert!(!detail.contains("no such identity"), "{detail}");
+    assert!(!detail.contains("post-quantum"), "{detail}");
+    let Some(SshTransportError::Unreachable(detail)) =
+        classify_ssh_exec_failure(255, SSH_CLIENT_NOTICES, None)
+    else {
+        panic!("not unreachable");
+    };
+    assert_eq!(detail, "ssh exited with status 255");
+    let SshTransportError::Io(detail) = classify_scp_failure(
+        1,
+        &format!("{SSH_CLIENT_NOTICES}scp: /tmp/x: Disk quota exceeded\n"),
+    ) else {
+        panic!("not an io error");
+    };
+    assert_eq!(
+        detail,
+        "scp exited with status 1: scp: /tmp/x: Disk quota exceeded"
+    );
+}
+
+/// A non-interactive SSH shell has no login PATH (macOS sshd: /usr/bin:/bin:/usr/sbin:/sbin), so the diagnosis
+/// looks where provider CLIs are installed: ~/.local/bin, ~/.bun/bin, /usr/local/bin and /opt/homebrew/bin.
+#[cfg(unix)]
+#[test]
+fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let cmd = build_provider_diagnosis_command();
+    assert!(
+        cmd.starts_with(
+            "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n"
+        ),
+        "{cmd}"
+    );
+    let home = tempfile::tempdir().unwrap();
+    let fake = |dir: &str, name: &str, version: &str| {
+        let dir = home.path().join(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cli = dir.join(name);
+        std::fs::write(&cli, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Every other CLI is found first in ~/.local/bin, so no real program on this machine runs.
+    for name in PROVIDER_CLIS.iter().filter(|n| **n != "ocx") {
+        fake(".local/bin", name, "fake 1.0.0");
+    }
+    fake(".bun/bin", "ocx", "ocx 9.9.9");
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&cmd)
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let diagnosed = parse_provider_diagnosis_output(&String::from_utf8_lossy(&out.stdout), None);
+    let ocx = diagnosed.iter().find(|d| d.provider == "ocx").unwrap();
+    assert!(ocx.installed && ocx.healthy, "{ocx:?}");
+    assert_eq!(ocx.version.as_deref(), Some("ocx 9.9.9"));
+}

@@ -485,6 +485,7 @@ struct HealthReading {
 mod checks;
 pub(crate) use checks::command_output_detail;
 pub(crate) use checks::command_output_text;
+pub(crate) use checks::is_ssh_client_notice;
 pub use checks::redact_sensitive;
 pub use checks::shell_quote;
 pub use checks::validate_ssh_host_alias;

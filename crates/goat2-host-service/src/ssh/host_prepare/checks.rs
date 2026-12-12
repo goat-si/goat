@@ -109,6 +109,37 @@ pub(super) fn shell_quote_remote_path(path: &str) -> String {
     }
 }
 
+/// Lines the local OpenSSH client writes to stderr by itself, around any remote command: a configured key file that
+/// is missing (user-provided identities only), the post-quantum key exchange warning (OpenSSH 10.1+ against an
+/// older server, every connection), a host key added to known_hosts, and no terminal for a command. Matched at the
+/// start of a line, as OpenSSH prints them, so a remote line that only mentions one is kept.
+const SSH_CLIENT_NOTICES: [&str; 6] = [
+    "no such identity: ",
+    "** WARNING: connection is not using a post-quantum key exchange algorithm.",
+    "** This session may be vulnerable to \"store now, decrypt later\" attacks.",
+    "** The server may need to be upgraded. See https://openssh.com/pq.html",
+    "Warning: Permanently added ",
+    "Pseudo-terminal will not be allocated because stdin is not a terminal.",
+];
+
+/// Whether a stderr line is one of [SSH_CLIENT_NOTICES]: never the reason a command failed.
+pub(crate) fn is_ssh_client_notice(line: &str) -> bool {
+    let line = line.trim_start();
+    SSH_CLIENT_NOTICES
+        .iter()
+        .any(|notice| line.starts_with(notice))
+}
+
+/// ssh's stderr without [SSH_CLIENT_NOTICES] lines, for the text an error keeps (classification still reads it
+/// whole).
+pub(crate) fn without_ssh_client_notices(stderr: &str) -> String {
+    stderr
+        .lines()
+        .filter(|line| !is_ssh_client_notice(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Redacts `join_code`, `--join` CLI arguments, PEM private key blocks, and standard
 /// credential/token patterns before storing diagnostic text in results or logs.
 pub fn redact_sensitive(text: &str, join_code: Option<&str>) -> String {

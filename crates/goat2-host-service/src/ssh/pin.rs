@@ -449,6 +449,29 @@ fn host_key_algorithms(algorithm: &str) -> String {
     }
 }
 
+/// Whether an identity file from `ssh -G` can sign in: the key, its `.pub` (a key held by an agent) or its
+/// `-cert.pub` exists. `ssh -G` lists every OpenSSH default identity when the person configured none; written into
+/// the alias conf, each missing one makes OpenSSH log "no such identity" on every connection, and leaving it out
+/// changes nothing (when none is left, ssh tries its defaults itself). A path ssh expands with `%` or `$` tokens,
+/// or a relative one, is kept as written.
+fn identity_may_exist(home: &Path, file: &str) -> bool {
+    let file = file.trim_matches('"');
+    if file.contains(['%', '$']) {
+        return true;
+    }
+    let path = match file.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if Path::new(file).is_absolute() => PathBuf::from(file),
+        None => return true,
+    };
+    let with_suffix = |suffix: &str| {
+        let mut name = path.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    path.exists() || with_suffix(".pub").exists() || with_suffix("-cert.pub").exists()
+}
+
 /// The `<alias>.conf` text: where to connect and how to sign in (from `ssh -G` of what the person picked, identity
 /// files included as resolved) and the pin.
 pub fn conf_text(home: &Path, alias: &str, resolved: &ResolvedSsh, key: &CollectedKey) -> String {
@@ -468,7 +491,11 @@ pub fn conf_text(home: &Path, alias: &str, resolved: &ResolvedSsh, key: &Collect
     if let Some(command) = &resolved.proxy_command {
         text.push_str(&format!("  ProxyCommand {command}\n"));
     }
-    for file in &resolved.identity_files {
+    for file in resolved
+        .identity_files
+        .iter()
+        .filter(|file| identity_may_exist(home, file))
+    {
         text.push_str(&format!("  IdentityFile {}\n", quote(file)));
     }
     if resolved.identities_only {
