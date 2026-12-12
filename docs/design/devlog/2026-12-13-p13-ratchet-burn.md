@@ -9,7 +9,7 @@ mobile production file changes in either PR).
 | Ratchet | Ceiling | Measured | Target |
 |---|---|---|---|
 | hot-map-subscriptions | 31 | 31 (29 apps/web, 2 apps/mobile) | 0 |
-| loop-string-concat | 217 | 217 (181 outside apps/mobile, 1 of them in runtime-overrides) | 37 planned, 41 reached (below) |
+| loop-string-concat | 217 | 217 (181 outside apps/mobile, 1 of them in runtime-overrides) | 37 planned, 40 reached (below) |
 | unwired-stub-placeholders | 35 | 35 (30 `Unshipped::*` uses in Rust, 5 literals) | 27, rest needs product or owner decisions (below) |
 
 ## Class
@@ -104,7 +104,7 @@ changes, so PR Evidence needs Chromium screenshots, not the simulator proof).
 | Ratchet | Before | After | Ceiling |
 |---|---|---|---|
 | hot-map-subscriptions | 31 | 0 (29 fixed, 2 reviewed exemptions) | 31 -> 0 |
-| loop-string-concat | 217 | 41 | 217 -> 41 |
+| loop-string-concat | 217 | 40 | 217 -> 40 |
 
 Red: with the ceilings lowered first, `pnpm check:ratchets` failed (`hot-map-subscriptions 29 / 0`, `loop-string-concat 170 / 37` mid-way,
 exit 1). Green: see Verification.
@@ -149,7 +149,11 @@ loop used to run as a regex over the whole token at every backslash. Equivalence
   300,000-character input 4.7x faster under V8 (852 ms vs 182 ms for 20 runs). Run once from a scratch script, not kept.
 - New characterization tests (written first, passing on base) for every changed function without one.
 
-Left (41): 36 in apps/mobile (out of this lane), 1 in `apps/web/src/runtime-overrides` (P13-3), 3 in
+After merging `goat2` at `44433b5eb3e` (P13-3 landed and moved the web's device stream to `apps/web/src/device/stream.ts`), its
+Android `sendText` got the same rewrite as `packages/client-runtime/src/device/stream.ts`, pinned for both copies by
+`stream.androidText.test.ts` (whole-character frames of at most 300 UTF-8 bytes, 64-frame cap; passes on base and after).
+
+Left (40): 36 in apps/mobile (out of this lane), 3 in
 `packages/browser-core/src/page-scripts` (Chromium page scripts whose byte-identical copies in
 `crates/goat2-host-screen/src/direct_cdp/js` are pinned by SHA-256 in `browserCore.test.ts`), 1 in
 `packages/browser-core/src/shared/secretForms.ts` (`_compileSkeletonForms`, a private path nothing calls, so no
@@ -180,6 +184,14 @@ Ceiling: 35 -> 27. Proof: `cargo test -p goat2-host-ports -p goat2-host-ws -p go
 WP1 and WP2 touch different keys of `scripts/ratchets.json` and separate devlog files (WP2 writes
 `2026-12-13-p13-unwired-wshost-feeds.md`), so each passes alone on `goat2` and either can land first; the second merges
 `goat2` once if the JSON hunk conflicts.
+
+## C-Gate
+
+Dual review on `88aad6b8054`/`261b6d99899`: Claude Opus 5.5 xhigh PASS, xAI Grok 4.7 xhigh PASS, no P0/P1. Opus re-ran two
+inline differentials (DeliverySession tail matching, markdown-clipboard trailing spaces: 300,000 cases each, 0 differences).
+P3s fixed forward: the context-reader check accepts only React's `use`/`useContext` of a const the file creates with
+React's `createContext`; the redaction edge test covers a card after a credential edit; the table PNG test asserts the drawn
+runs join back to the cell text (it fails when the last run is cut by one character).
 
 ## A-Gate
 
