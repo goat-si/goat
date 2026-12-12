@@ -44,6 +44,7 @@ export {
   acceptPhoneHello,
   createPhoneHandshake,
   parseInboundFrame,
+  parseInboundWireMessage,
   type InboundFrameParse,
   type InboundFrameRejection,
   type PhoneHandshake,

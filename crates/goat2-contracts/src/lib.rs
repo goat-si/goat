@@ -23,6 +23,7 @@ pub mod bot_channels;
 pub mod browse;
 pub mod capabilities;
 pub mod card;
+pub mod client_ws_dict;
 pub mod code_join;
 pub mod codegen;
 pub mod computer_use_permissions;
@@ -136,6 +137,11 @@ pub use bot_channels::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
+pub use client_ws_dict::{
+    CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_ID,
+    CLIENT_WS_ZSTD_DICT_MAX_BYTES, CLIENT_WS_ZSTD_DICT_PREFIX, CLIENT_WS_ZSTD_DICT_SHA256_16,
+    parse_dict_hash_token,
+};
 pub use code_join::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,

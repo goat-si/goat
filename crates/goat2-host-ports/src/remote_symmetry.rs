@@ -212,6 +212,11 @@ pub fn decode_surface_call(
             let d = decode::<WorkspaceSearchArgs>(a())?;
             (d.thread_id, d.project_id)
         }
+        "repo.map" => {
+            let d = decode::<crate::mcp::repo_map::RepoMapArgs>(a())?;
+            d.validate()?;
+            (d.thread_id, d.project_id)
+        }
         "pull_request.read" => (decode::<PullRequestReadArgs>(a())?.thread_id, None),
         "pull_request.checks" => (decode::<PullRequestChecksArgs>(a())?.thread_id, None),
         "pull_request.activity" => (decode::<PullRequestActivityArgs>(a())?.thread_id, None),

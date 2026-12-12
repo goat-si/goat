@@ -15,6 +15,8 @@ use goat2_host_testkit as _;
 
 #[path = "wire_budget/boot_shell.rs"]
 mod boot_shell;
+#[path = "wire_budget/client_ws_zstd.rs"]
+mod client_ws_zstd;
 #[path = "wire_budget/data.rs"]
 mod data;
 #[path = "wire_budget/fanout_terminal.rs"]

@@ -3,7 +3,8 @@
 // runs coding work, one collapsed line otherwise; its header only folds and unfolds, its rows open the coding thread.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -83,6 +84,9 @@ const finished = (c: ThreadCard): ThreadCard => {
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
+
+// The bots and threads screens are route chunks (app/workspaceRoutes.tsx); main.tsx loads them before the first render.
+beforeAll(() => preloadWorkspaceRoutes());
 
 beforeEach(() => {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });

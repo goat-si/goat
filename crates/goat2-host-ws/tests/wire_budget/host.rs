@@ -156,6 +156,9 @@ pub fn options() -> WsOptions {
         ping_interval: Duration::from_secs(24 * 3600),
         push: true,
         schema_binary: false,
+        // The shipped default (on): a client gets client_ws.zstd/1 only when it negotiates it, and
+        // these clients do not, so the rows measure JSON text frames.
+        client_ws_zstd: true,
         ..WsOptions::default()
     }
 }

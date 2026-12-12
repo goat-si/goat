@@ -1,5 +1,5 @@
 import { BUILT_IN_THEMES } from "~/runtime-overrides/shared/themePalettes.ts";
-import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "~/components/solar";
+import { MonitorIcon, PaletteIcon } from "~/components/solar";
 
 import { useCustomThemes } from "../hooks/useCustomThemes";
 import { useEnvironmentThemeDefinitions } from "../hooks/useEnvironmentTheme";
@@ -22,23 +22,10 @@ import {
   getThemeCardDefinition,
   ThemePreviewCircle,
 } from "./settings/ThemePreviewCircles";
-import { stackedThreadToast, toastManager } from "./ui/toast";
 
-export const APPEARANCE_OPTIONS = [
-  { mode: "system", label: "System", icon: MonitorIcon },
-  { mode: "light", label: "Light", icon: SunIcon },
-  { mode: "dark", label: "Dark", icon: MoonIcon },
-] as const;
+import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "./commandPaletteAppearance";
 
-export function notifyThemeSaveFailure(): void {
-  toastManager.add(
-    stackedThreadToast({
-      type: "error",
-      title: "Couldn't save theme selection",
-      description: "Try again.",
-    }),
-  );
-}
+export { APPEARANCE_OPTIONS, notifyThemeSaveFailure };
 
 // Reads its own source hooks so the compiler caches the cards on them. Taking the
 // sources as arguments would leave it hook-free, and the compiler would cache nothing.

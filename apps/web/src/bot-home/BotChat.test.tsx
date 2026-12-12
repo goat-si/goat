@@ -2,7 +2,7 @@
 import { createElement, act, Profiler, Suspense, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { WorkerPanel } from "./WorkerPanel.tsx";
 import { Face } from "./Face.tsx";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";

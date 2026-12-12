@@ -7,6 +7,7 @@ import '../index.css'
 import '../lift-entry.css'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { preloadWorkspaceRoutes } from '../app/workspaceRoutes.tsx'
 import { cdp, page, userEvent } from 'vitest/browser'
 import { V1I18n } from '~/surfaces.ts'
 import { App } from '../App'
@@ -94,6 +95,9 @@ let client: HostClient
 let root: Root
 let host: HTMLDivElement
 let openId = ''
+
+// As main.tsx: the bots and threads route chunks (app/workspaceRoutes.tsx) load before the first render.
+beforeAll(() => preloadWorkspaceRoutes())
 
 beforeAll(async () => {
   await page.viewport(1440, 900)

@@ -1,12 +1,15 @@
 import { CodeIcon, WorkflowIcon } from "~/components/solar";
-import { Suspense, use, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, use, useRef, useState, type ReactNode } from "react";
 
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
 import { findRevealRef, MarkdownFindContext } from "./markdownFindContext";
-import { MermaidDiagram } from "./MermaidDiagram";
+
+// P14-4a: the diagram renderer (and DOMPurify with it) is its own chunk. It already suspends inside the Suspense below
+// while pele loads, so its chunk shows the same invisible placeholder for that moment and nothing new.
+const MermaidDiagram = lazy(() => import("./MermaidDiagram").then((m) => ({ default: m.MermaidDiagram })));
 
 export function MarkdownMermaidCodeBlock({
   code,

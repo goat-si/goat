@@ -7,9 +7,12 @@ import "./lift-entry.css";
 import "./popup/popupPolish.css";
 import { initializeAppearance, preloadDeferredSurfaces, V1I18n, V1TooltipProvider } from "./surfaces.ts";
 import { App } from "./App.tsx";
+import { preloadHostedViews } from "./app/hostedGate.tsx";
+import { preloadWorkspaceRoute, preloadWorkspaceRoutes } from "./app/workspaceRoutes.tsx";
 import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
+import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { installMotionController } from "./motion/index.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
@@ -28,10 +31,27 @@ function rootElement(): HTMLElement {
 
 const rootEl = rootElement();
 const scene = new URLSearchParams(location.search).get("fake");
+/** How long the first render waits for its start route chunks before it renders with their placeholders. */
+const FIRST_FRAME_WAIT_MS = 3_000;
 
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
   if (scene === "12P-1") host.client.sendMessage({ botId: "reviewer", threadId: "t-reviewer" }, "#7712: if the list comes back empty, keep the previous list", "followup");
+  // P14-4a: the bots and threads screens are route chunks (app/workspaceRoutes.tsx), and the hosted full-screen views
+  // (app/hostedGate.tsx) are chunks a hosted page needs. The start mode's chunk loads before the first render, so the
+  // first commit draws the route itself; one that did not load renders anyway and the route boundary shows the error
+  // with its reload, and one still loading after FIRST_FRAME_WAIT_MS renders with its placeholder rather than keep the
+  // page blank. A hosted origin paints its sign-in gate first, so there both load behind the gate instead of holding the
+  // first paint; a hosted ?fake= scene draws its view at once, so it waits for it.
+  const hostedOrigin = isHostedBrowserOrigin() && !scene;
+  const loads = [preloadWorkspaceRoute(ui.get()), hostedOrigin || scene?.startsWith("hosted") ? preloadHostedViews() : null]
+    .filter((load) => load !== null)
+    .map((load) => load.catch(() => undefined));
+  if (hostedOrigin || loads.length === 0) render(host, ui);
+  else void Promise.race([Promise.all(loads), new Promise((resolve) => setTimeout(resolve, FIRST_FRAME_WAIT_MS))]).then(() => render(host, ui));
+}
+
+function render(host: HostContextValue, ui: UiStore) {
   createRoot(rootEl).render(
     <StrictMode>
       <RootErrorBoundary>
@@ -43,17 +63,22 @@ function mount(host: HostContextValue, sceneState: Partial<UiState>) {
       </RootErrorBoundary>
     </StrictMode>,
   );
-  // Deferred surfaces (Settings, Fleet, Inbox, the right panel) download after the first frame, not before it.
+  // Deferred surfaces (Settings, Fleet, Inbox, the right panel) download after the first frame, not before it; the
+  // other route shells right after that frame (or within a second in a background tab, where frames do not run), so a
+  // first mode switch rarely meets its placeholder.
   preloadDeferredSurfaces();
+  const preloadRoutes = () => { preloadWorkspaceRoutes().catch(() => undefined); };
+  requestAnimationFrame(() => setTimeout(preloadRoutes, 0));
+  setTimeout(preloadRoutes, 1_000);
 }
 
 if (new URLSearchParams(location.search).has("v1fixture")) {
   // CSS scoping / portal fixture for e2e/v1fixture.spec.ts: its own chunk, never part of the production entry.
   void import("./surfaces.ts").then(({ loadV1Fixture }) => loadV1Fixture()).then((V1Fixture) => createRoot(rootEl).render(<V1Fixture />));
 } else {
-  // A real host (desktop, ?host=, hosted, or none) renders in this task; the fake host for ?fake= scenes and the
-  // prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a ?fake= scene's UI state
-  // (scenes.ts, SB-05): both load in parallel.
+  // A real host (desktop, ?host=, hosted, or none) mounts in this task (mount awaits only its start route chunk); the
+  // fake host for ?fake= scenes and the prototype demo is a separate chunk (host/demoHost.ts) loaded first, and so is a
+  // ?fake= scene's UI state (scenes.ts, SB-05): both load in parallel.
   const host = createHostFromLocation();
   // An empty ?fake= names no scene (as before SB-05), so it needs no scene chunk.
   if (host && !scene) mount(host, {});

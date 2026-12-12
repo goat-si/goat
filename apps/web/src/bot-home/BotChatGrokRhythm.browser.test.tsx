@@ -9,7 +9,7 @@ import { page } from "vitest/browser";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";

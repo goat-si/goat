@@ -1,0 +1,173 @@
+[
+  {
+    "path": "repo.map",
+    "name": "goat_repo_map",
+    "summary": "Ranked symbol outline of a workspace: the files and signatures that matter most, within a token budget.",
+    "description": "Map a live workspace for orientation: its most referenced definitions (Rust, TypeScript/TSX/JS, Swift, Kotlin, Go, Python; Markdown headings and a keyword outline elsewhere), ranked by PageRank over cross-file references, as paths, line ranges and signatures (never values) within budgetTokens. Defaults to the calling thread's workspace; ignored files, .env, keys and .git are never read.",
+    "guide": "When to call: your first look at an unfamiliar repository or module, orientation in a thread's repository on another machine (host + threadId), and before several rounds of ls, rg or workspace.search. Pass focusFiles (the files you edit or read, workspace-relative) and focusIdents (the symbols the task names) to zoom in, and path to map one folder or file; keep budgetTokens at 2048 (256-8192) and raise it only for a wide survey. When not to call: you already know the file:line, the change is a small edit in one file, or you need a function body: read the file at the lines the map gives (workspace.read or your file tools). Calls are cheap after the first (cached by file mtime and size): map again after large changes rather than reading many files. Reading the answer: one 'path:' line per file, then '<line>[-<endLine>] <signature>' per symbol, members indented under their impl, class or trait; truncated means more ranked symbols than the budget holds; unmatchedFocusFiles lists focus entries that are not mapped source files; excludeUnranked drops files no other file references and maxFiles caps the files shown. With host, threadId (required) names a thread on that machine: the one this thread launched there, or any thread there for a full peer of the mesh; a worker member reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated. projectId is not taken with host: name a thread there.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": true,
+    "annotations": {
+      "title": "Map a repository",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "description": "Folder or file to map, workspace-relative or absolute inside the workspace (default: the whole workspace)."
+        },
+        "budgetTokens": {
+          "type": "integer",
+          "minimum": 256,
+          "maximum": 8192,
+          "default": 2048,
+          "description": "Token budget of the map (4 characters per token)."
+        },
+        "focusFiles": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "Files being edited or read: they and what they reference rank higher."
+        },
+        "focusIdents": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Symbol names the task mentions: their definitions and users rank higher."
+        },
+        "excludeUnranked": {
+          "type": "boolean",
+          "description": "Leave out files no other file references (default false)."
+        },
+        "maxFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Most files shown."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "map": {
+          "type": "string"
+        },
+        "tokens": {
+          "type": "integer"
+        },
+        "budgetTokens": {
+          "type": "integer"
+        },
+        "filesScanned": {
+          "type": "integer"
+        },
+        "filesWithSymbols": {
+          "type": "integer"
+        },
+        "filesShown": {
+          "type": "integer"
+        },
+        "symbolsShown": {
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "scanTruncated": {
+          "type": "boolean"
+        },
+        "unmatchedFocusFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cache": {
+          "type": "object",
+          "properties": {
+            "hits": {
+              "type": "integer"
+            },
+            "misses": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hits",
+            "misses"
+          ]
+        },
+        "elapsedMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "scope",
+        "map",
+        "tokens",
+        "budgetTokens",
+        "filesScanned",
+        "filesShown",
+        "symbolsShown",
+        "truncated"
+      ]
+    },
+    "examples": [
+      {
+        "title": "Orient in this thread's workspace",
+        "args": {
+          "budgetTokens": 2048
+        }
+      },
+      {
+        "title": "Zoom in on a task's files and symbols",
+        "args": {
+          "path": "crates/goat2-host-search",
+          "focusFiles": [
+            "crates/goat2-host-search/src/repo_map.rs"
+          ],
+          "focusIdents": [
+            "RepoMapService"
+          ],
+          "budgetTokens": 2048
+        }
+      },
+      {
+        "title": "Map a thread's repository on another machine",
+        "args": {
+          "host": "lidge",
+          "threadId": "thread:example",
+          "budgetTokens": 2048
+        }
+      }
+    ]
+  }
+]

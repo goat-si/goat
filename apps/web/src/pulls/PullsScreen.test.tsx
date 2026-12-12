@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type {
   Project,
   PullRequestDetail,
@@ -170,6 +171,9 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let activeClient: HostClient | null = null;
 let activeHost: FakeHost | null = null;
+
+// As main.tsx: the bots and threads route chunks (app/workspaceRoutes.tsx) load before the first render.
+beforeAll(() => preloadWorkspaceRoutes());
 
 beforeEach(() => {
   window.localStorage.clear();

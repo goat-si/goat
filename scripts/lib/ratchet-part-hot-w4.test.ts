@@ -119,6 +119,17 @@ test('v1-seam-pkg-v1-imports sees require, import-equals, import types, module m
   assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/HintTooltip.tsx', 'const v = <div />;\nimport("@goat2/shared");')?.line, 2);
 });
 
+test('v1-seam-pkg-v1-imports also counts relative paths that reach packages/shared or packages/client-runtime', () => {
+  const hit = (source: string) => v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', source)?.detail ?? null;
+  assert.equal(hit('import { a } from "../../../packages/shared/src/a";'), '../../../packages/shared/src/a');
+  assert.equal(hit('export * from "../../../packages/client-runtime/src/state/index.ts";'), '../../../packages/client-runtime/src/state/index.ts');
+  assert.equal(hit('import runtime from "../../../packages/client-runtime";'), '../../../packages/client-runtime');
+  assert.equal(hit('const s = () => import("../../../packages/shared/src/git.ts");'), '../../../packages/shared/src/git.ts');
+  assert.equal(hit('import { a } from "../../../packages/contracts/src/a";'), null);
+  assert.equal(hit('import { a } from "./shared/a";\nimport { b } from "../client-runtime/b";'), null);
+  assert.equal(v1SeamPkgV1ImportFinding('apps/web/src/surfaces.ts', 'export const a = 1;\nimport { b } from "../../../packages/shared/src/b";')?.line, 2);
+});
+
 test('v1-seam-pkg-v1-imports ignores import-looking comments and string contents', () => {
   const source = [
     '// import { a } from "@goat2/shared";',
@@ -174,3 +185,4 @@ test('v1-seam-pkg-v1-imports fails the check once the count exceeds its ceiling'
   assert.equal(status(findings, 2), 'pass');
   assert.equal(status(findings, 3), 'lowerable');
 });
+

@@ -62,6 +62,7 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "environment.read" => Some(check_decode::<super::environment::EnvironmentReadArgs>(
             args,
         )),
+        "repo.map" => Some(check_decode::<goat2_host_ports::mcp::repo_map::RepoMapArgs>(args)),
         // Remote update orchestration
         _ => None,
     }
@@ -140,7 +141,8 @@ pub async fn dispatch(
         | "ssh.host_forget"
         | "docs.search"
         | "docs.read"
-        | "environment.read" => {
+        | "environment.read"
+        | "repo.map" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }

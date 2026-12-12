@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ExpandedImageDialog } from "../components/chat/deferredExpandedImageDialog.ts";
 // P3-S thumbnails + MCP-5 UX-STATE-01: each completed screen cell's images land on the goat_screen_run row
 // that ran it (v1 ComputerUseCallApps present + screenRow @916b5ccc1b2), never on another row, never for a
 // failed cell; and ScreenCellThumbnails renders geometry-matched skeletons, inline error/retry tiles, and
@@ -149,6 +150,9 @@ describe("one-to-one association regressions", () => {
     expect(screenCellImagesByToolItem([first, call(3, "r1", 10, 13), latest]).get("dynamic_tool3")?.images[0]?.attachmentId).toBe("new");
   });
 });
+
+// The expanded image viewer is its own chunk (deferredExpandedImageDialog.ts); load it so a click opens it at once.
+beforeAll(() => ExpandedImageDialog.preload());
 
 describe("ScreenCellThumbnails UI states", () => {
   it.each(["failed", "deadline", "stopped", "resource_exhausted"])("labels %s thumbnails accessibly", (status) => {

@@ -36,4 +36,26 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
   // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.
   /[\\/]src[\\/]browser[\\/]Goat2BrowserHost\.tsx$/,
+  // P14-4a (devlog 2026-12-12-p14-4a-web-entry-bundle-diet). Route shells main.tsx loads for the start state before the
+  // first render (app/workspaceRoutes.tsx): the bots and threads screens and a bot's worker and split thread panes.
+  /[\\/]src[\\/]app[\\/]BotChat\.tsx$/,
+  /[\\/]src[\\/]threads[\\/]ThreadMode\.tsx$/,
+  /[\\/]src[\\/]threads[\\/]thread-mode[\\/]ThreadColumn\.tsx$/,
+  /[\\/]src[\\/]bot-home[\\/](SplitThreadPane|WorkerPanel)\.tsx$/,
+  // The hosted full-screen views (app/hostedGate.tsx; preloaded on the hosted origin).
+  /[\\/]src[\\/]hosted[\\/](AllHostsOfflineScreen|MobileLiteWorkspace|MobileHandoffBanner)\.tsx$/,
+  // The Mermaid renderer with DOMPurify (MarkdownMermaidCodeBlock.tsx lazy) and GOAT 1's VS Code theme converter with
+  // jsonc-parser (themeFileImport.ts, the import flow); heic-to converts HEIC attachments on demand.
+  /[\\/]src[\\/]components[\\/]chat[\\/]MermaidDiagram\.tsx$/,
+  /[\\/]node_modules[\\/]dompurify[\\/]/,
+  /[\\/]src[\\/]vscodeThemeImport\.ts$/,
+  /[\\/]node_modules[\\/]jsonc-parser[\\/]/,
+  /[\\/]node_modules[\\/]heic-to[\\/]/,
+  // The open palette's theme items (commandPaletteAppearance.ts keeps what the palette shell needs) and dialogs every
+  // workspace mounts closed (deferredDialog.ts).
+  /[\\/]src[\\/]components[\\/]CommandPaletteThemeItems\.tsx$/,
+  /[\\/]src[\\/]help[\\/](HelpDocsDialog|ReportProblemDialog)\.tsx$/,
+  /[\\/]src[\\/]KeyboardShortcutsDialog\.tsx$/,
+  /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
+  /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
 ];

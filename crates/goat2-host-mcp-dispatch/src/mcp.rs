@@ -25,6 +25,8 @@ pub mod remote_dispatch {
     #[cfg(test)]
     mod launch_recovery_tests;
     #[cfg(test)]
+    mod repo_map_surface_tests;
+    #[cfg(test)]
     mod surface_tests;
     #[cfg(test)]
     mod symmetry_tests;
