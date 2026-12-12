@@ -525,8 +525,17 @@ async fn run_listener_task(
     tokio::pin!(deadline);
 
     let claimed: Option<(TcpStream, String)> = loop {
-        if slot.phase() != SlotPhase::Armed || handled_requests >= MAX_TOTAL_REQUESTS {
-            break None;
+        match slot.phase() {
+            SlotPhase::Delivering => {
+                // A connection task already won the atomic claim and is delivering the stream
+                // over `claim_tx`; wait bounded by `deadline` instead of dropping it.
+                break tokio::select! {
+                    _ = &mut deadline => None,
+                    maybe_won = claim_rx.recv() => maybe_won,
+                };
+            }
+            SlotPhase::Armed if handled_requests < MAX_TOTAL_REQUESTS => {}
+            _ => break None,
         }
         tokio::select! {
             _ = &mut deadline => break None,
