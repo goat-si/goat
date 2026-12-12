@@ -207,6 +207,13 @@ describe("DiscordSettingsPage", () => {
     // Loopback pages run on the host's machine: their own origin, or the host's loopback when unusable.
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:80")).toBeUndefined();
     expect(resolveWebOAuthCallbackOrigin("https://127.0.0.1:3875")).toBeUndefined();
+    // Other spellings of this machine use the host's loopback too, like the host's own rule.
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.2:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://0.0.0.0:5173")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://[::ffff:127.0.0.1]:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://app.localhost:5173")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://localhost.:3875")).toBeUndefined();
+    expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1.example.com:3875")).toBe("manual");
     expect(resolveWebOAuthCallbackOrigin("http://127.0.0.1:3875")).toBe("http://127.0.0.1:3875");
     expect(resolveWebOAuthCallbackOrigin("http://localhost:3875")).toBe("http://localhost:3875");
     expect(resolveWebOAuthCallbackOrigin("http://[::1]:3875")).toBe("http://[::1]:3875");

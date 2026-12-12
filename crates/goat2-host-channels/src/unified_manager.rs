@@ -494,12 +494,23 @@ impl UnifiedBotChannelsManager {
                     )
                     .await
                     .map_err(map_bridge_err)?;
-                // Stored before the authorize URL leaves the host: the browser callback names the
-                // transaction only by this reference.
-                if let Some(state_ref) = init.state_ref.as_deref() {
-                    self.pending_oauth
+                // Stored before the authorize URL leaves the host: a browser callback names the
+                // transaction only by this reference, so a start that cannot store it fails here.
+                let attached = match init.state_ref.as_deref() {
+                    Some(state_ref) => self
+                        .pending_oauth
                         .attach_bridge_state_ref(&p.state, state_ref)
-                        .map_err(map_bridge_err)?;
+                        .map_err(map_bridge_err),
+                    None if cb != "manual" => Err(UnifiedChannelError::Upstream(
+                        "The channels bridge did not return a transaction reference (stateJti)"
+                            .into(),
+                    )),
+                    None => Ok(()),
+                };
+                if let Err(e) = attached {
+                    // Best effort: when storage itself failed, the entry simply expires.
+                    let _ = self.pending_oauth.remove_by_state(&p.state);
+                    return Err(e);
                 }
                 init.start
             }
@@ -1501,9 +1512,16 @@ fn is_remote_web_origin(raw: &str) -> bool {
         return false;
     }
     match url.host() {
-        Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => !ip.is_loopback(),
-        Some(url::Host::Domain(d)) => !d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => !(ip.is_loopback() || ip.is_unspecified()),
+        Some(url::Host::Ipv6(ip)) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            !(d == "localhost" || d.ends_with(".localhost"))
+        }
         None => false,
     }
 }

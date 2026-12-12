@@ -288,8 +288,8 @@ async fn make_standard_mgr(
         let fail = fail_unbind.clone();
         async move {
             match uri.path() {
-                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","expiresAt":1_900_000_000u64}))),
-                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/oauth2/authorize","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/oauth2/authorize","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=n1","nonce":"n1","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"].as_str().unwrap_or("").starts_with("slack-") && !b["hostState"].as_str().unwrap_or("").is_empty() => {
                     let (team, name) = if b["handoffCode"] == "slack-2" { ("T2BETA02", "Beta") } else { ("T1ACME01", "Acme") };
@@ -993,8 +993,8 @@ async fn managed_bridge_ws_routes_discord_telegram_slack_and_deeplink_bound() {
         }))
         .fallback(post(|uri: Uri, Json(b): Json<Value>| async move {
             match uri.path() {
-                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64}))),
-                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatManagedBot?start=bridge-nonce-1","nonce":"bridge-nonce-1","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "slack" && b["handoffCode"] == "slack-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1MGD001","teamId":"T1MGD001","teamName":"ManagedSlack","botUserId":"U1BOT999","botToken":"xoxb-MGD-CANARY","expiresIn":3600,"scope":"chat:write"}}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "discord" && b["handoffCode"] == "disc-mgd" && !b["hostState"].as_str().unwrap_or("").is_empty() => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-managed","guildId":"G_MANAGED","guildName":"ManagedGuild","botUserId":"D_BOT_9"}}))),
@@ -1281,11 +1281,15 @@ fn managed_outbound_oauth_response(path: &str, b: &Value) -> Option<(StatusCode,
     match path {
         "/v1/channels/slack/oauth/init" => Some((
             StatusCode::OK,
-            Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64})),
+            Json(
+                json!({"authorizeUrl":"https://slack.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}),
+            ),
         )),
         "/v1/channels/discord/oauth/init" => Some((
             StatusCode::OK,
-            Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64})),
+            Json(
+                json!({"authorizeUrl":"https://discord.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}),
+            ),
         )),
         "/v1/channels/telegram/deeplink/start" => Some((
             StatusCode::OK,
@@ -1871,8 +1875,8 @@ async fn inbound_attachments_wired_across_discord_telegram_byob_managed_and_slac
         }))
         .fallback(post(|uri: Uri, Json(b): Json<Value>| async move {
             match uri.path() {
-                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","expiresAt":1_900_000_000u64}))),
-                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
+                "/v1/channels/discord/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://discord.com/o","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=nonce-att","nonce":"nonce-att","expiresAt":1_900_000_000u64}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "slack" => (StatusCode::OK, Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1ATT001","teamId":"T1ATT001","teamName":"Att","botUserId":"U1BOT","botToken":"xoxb-ATT-CANARY","expiresIn":3600,"scope":"files:read"}}))),
                 "/v1/channels/oauth/redeem" if b["platform"] == "discord" => (StatusCode::OK, Json(json!({"handoff":{"platform":"discord","connectionId":"disc-mgd-att","guildId":"G_ATT","guildName":"AttG","botUserId":"D1"}}))),
@@ -2257,7 +2261,7 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
             );
             async move {
                 match uri.path() {
-                    "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","expiresAt":1_900_000_000u64}))),
+                    "/v1/channels/slack/oauth/init" => (StatusCode::OK, Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","stateJti":"jti-mock","expiresAt":1_900_000_000u64}))),
                     "/v1/channels/telegram/deeplink/start" => (StatusCode::OK, Json(json!({"deepLinkUrl":"https://t.me/GoatBot?start=mn1","nonce":"mn1","expiresAt":1_900_000_000u64}))),
                     "/v1/channels/oauth/redeem" => {
                         let plat = body["platform"].as_str().unwrap_or("");
@@ -2602,6 +2606,27 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
         ("http://192.168.1.20:3773", "manual"),
         ("http://[fd7a:115c::1]:3773", "manual"),
         ("https://evil.example/steal", "manual"),
+        // Other spellings of this machine are not remote: the host's own loopback callback.
+        (
+            "http://127.0.0.2:3875",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "http://0.0.0.0:5173",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "http://[::ffff:127.0.0.1]:3875",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "http://app.localhost:5173",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "http://localhost.:3875",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
         (
             "https://127.0.0.1:3875",
             "http://127.0.0.1:4242/api/channels/oauth/callback",
@@ -2927,4 +2952,51 @@ async fn start_oauth_fails_before_returning_a_url_when_the_bridge_reference_cann
         matches!(res, Err(UnifiedChannelError::Internal(_))),
         "{res:?}"
     );
+}
+
+#[tokio::test]
+async fn start_oauth_refuses_a_browser_callback_the_bridge_gave_no_reference_for() {
+    // An init answer without stateJti: a loopback or deep-link callback could never name the transaction.
+    let app = Router::new().fallback(post(|uri: Uri| async move {
+        if uri.path().ends_with("/oauth/init") {
+            (StatusCode::OK, Json(json!({"authorizeUrl":"https://provider.example/authorize","expiresAt":1_900_000_000u64})))
+        } else {
+            (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"})))
+        }
+    }));
+    let bridge_url = spawn_router(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url);
+    let start = |platform, callback_origin: Option<&str>| BotChannelOp::StartOAuth {
+        platform,
+        connection_id: None,
+        target_bot_id: None,
+        callback_origin: callback_origin.map(str::to_owned),
+        client_surface: None,
+    };
+    for (platform, origin) in [
+        (ChannelPlatform::Slack, None),
+        (ChannelPlatform::Discord, Some("goat2://oauth/callback")),
+    ] {
+        let res = mgr.handle_op(start(platform, origin), test_ctx()).await;
+        assert!(
+            matches!(res, Err(UnifiedChannelError::Upstream(ref m)) if m.contains("stateJti")),
+            "{res:?}"
+        );
+        assert_eq!(
+            mgr.pending_oauth.len(),
+            0,
+            "the refused start leaves no pending entry"
+        );
+    }
+    // The manual page needs no reference: the pending banner holds the host state.
+    let res = mgr
+        .handle_op(start(ChannelPlatform::Slack, Some("manual")), test_ctx())
+        .await;
+    assert!(
+        matches!(res, Ok(BotChannelResult::OAuthStart { .. })),
+        "{res:?}"
+    );
+    assert_eq!(mgr.pending_oauth.len(), 1);
 }

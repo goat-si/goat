@@ -913,6 +913,33 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("PHON-1234");
   });
 
+  it("ignores a slow refusal from an earlier tap once a later tap opened the page (#5539)", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const answers: Array<(opened: boolean) => void> = [];
+    const openExternal = vi.fn(
+      (_url: string) =>
+        new Promise<boolean>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    await act(async () => answers.shift()!(false));
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+
+    // Two quick taps: the first OS answer (a refusal) arrives after the second (opened).
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    const [first, second] = [answers.shift()!, answers.shift()!];
+    await act(async () => second(true));
+    await act(async () => first(false));
+    await settle();
+    expect(container.textContent).not.toContain(BLOCKED_NOTICE);
+  });
+
   it("signs in again from a refused mesh join through the same tap path, and says why when it cannot", async () => {
     const base = buildFakeAccountSnapshot("auth-gate-mesh-pending");
     const meshJoin = { ...base.data!.meshJoin!, state: "refused" as const, requiresSignIn: true, canRetry: true, reason: null };

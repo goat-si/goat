@@ -94,6 +94,20 @@ const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 /** OAuth completion, BYOB verification, and pings talk to upstream platform APIs. */
 const BOT_CHANNEL_COMMAND_TIMEOUT_MS = 45_000;
 
+/** Hostnames that name this machine (as `URL.hostname` spells them): the host's loopback callback reaches them. */
+function isThisMachineHostname(host: string): boolean {
+  const name = host.endsWith(".") ? host.slice(0, -1) : host;
+  return (
+    name === "localhost" ||
+    name.endsWith(".localhost") ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name) ||
+    name === "0.0.0.0" ||
+    name === "[::1]" ||
+    name === "[::]" ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(name)
+  );
+}
+
 /**
  * The Slack/Discord OAuth callback this page asks the host for:
  * - a loopback page (`http://127.0.0.1:<port>`, `http://localhost:<port>`, `http://[::1]:<port>`, port
@@ -115,7 +129,8 @@ export function resolveWebOAuthCallbackOrigin(rawOrigin?: string | null): string
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
   const host = parsed.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return "manual";
+  if (!isThisMachineHostname(host)) return "manual";
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") return undefined;
   if (parsed.protocol !== "http:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
     return undefined;
   }

@@ -242,6 +242,11 @@ mod tests {
         ) -> Result<String, ChannelOAuthCallbackError> {
             self.calls.lock().unwrap().push(query.clone());
             // Like the host: find the transaction first, then believe a provider error, then redeem.
+            if query.state.is_none() && query.state_ref.is_none() {
+                return Err(ChannelOAuthCallbackError::InvalidRequest(
+                    "Missing OAuth state".into(),
+                ));
+            }
             let known = query.state.as_deref() == Some("good-state")
                 || query.state_ref.as_deref() == Some("good-ref");
             if !known {
@@ -376,17 +381,20 @@ mod tests {
             calls: Mutex::default(),
         });
         let base = serve(api.clone()).await;
-        for query in [
-            "error=access_denied&state=qa-wrong-state",
-            "error=access_denied&state_ref=qa-wrong-ref&platform=slack",
-            "error=access_denied",
+        for (query, code) in [
+            ("error=access_denied&state=qa-wrong-state", "invalid_state"),
+            (
+                "error=access_denied&state_ref=qa-wrong-ref&platform=slack",
+                "invalid_state",
+            ),
+            ("error=access_denied", "invalid_request"),
         ] {
             let resp = reqwest::get(format!("{base}/api/channels/oauth/callback?{query}"))
                 .await
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");
             let body = resp.text().await.unwrap();
-            assert!(body.contains("invalid_state"), "{query}: {body}");
+            assert!(body.contains(code), "{query}: {body}");
             assert!(!body.contains("Connection canceled"), "{query}");
         }
         let resp = reqwest::get(format!(

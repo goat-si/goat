@@ -253,6 +253,9 @@ export function AccountSettingsMain({
   const [localUnbindBusy, setLocalUnbindBusy] = useState(false);
   const [localUnbindError, setLocalUnbindError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  // Each sign-in start or reopen tap bumps this; only the latest attempt may raise the blocked notice, so a slow
+  // refusal from an earlier tap cannot bring it back after a later tap opened the page.
+  const openAttemptRef = useRef(0);
 
   const connection = useSyncExternalStore(
     client ? client.subscribe : NOOP_SUBSCRIBE,
@@ -328,18 +331,20 @@ export function AccountSettingsMain({
   // the desktop app opens the system browser; the account store's pending login then draws the code sheet and its
   // Open sign-in page button. Call from the tap itself.
   const startLiveSignIn = async (provider: CloudAuthProvider) => {
+    const attempt = ++openAttemptRef.current;
     setSignInTabBlocked(false);
     const started = await startSignInFromTap(provider, onOpenExternalUrl);
     if (started === "unavailable") throw new Error(webT("authGate.signInUnavailable"));
     if (started === "failed") throw new SignInStartReported();
-    if (started === "blocked") setSignInTabBlocked(true);
+    if (started === "blocked" && attempt === openAttemptRef.current) setSignInTabBlocked(true);
   };
   // The code sheet's Open sign-in page button: the blocked notice clears on the tap and comes back only when the
   // browser or the OS refused this retry too. Call from the tap itself (a plain browser reserves the tab in it).
   const reopenLiveSignInPage = (url: string) => {
+    const attempt = ++openAttemptRef.current;
     setSignInTabBlocked(false);
     void reopenSignInPageFromTap(url, onOpenExternalUrl).then((opened) => {
-      if (mountedRef.current && !opened) setSignInTabBlocked(true);
+      if (mountedRef.current && !opened && attempt === openAttemptRef.current) setSignInTabBlocked(true);
     });
   };
   const effectiveOnStartSignIn =
