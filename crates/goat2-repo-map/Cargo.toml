@@ -1,0 +1,31 @@
+[package]
+name = "goat2-repo-map"
+version = "0.0.0"
+description = "GOAT 2 repository map: tree-sitter symbol outlines for Rust, TypeScript/TSX, Swift, Kotlin, Go and Python, ranked by a PageRank over cross-file references and packed into a token budget (MCP path repo.map)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 0: depends on no goat2 crate (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 0
+
+[dependencies]
+ignore.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-kotlin-ng.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-typescript.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
