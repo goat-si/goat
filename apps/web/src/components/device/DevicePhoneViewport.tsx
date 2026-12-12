@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { presentCanvasRgbaSnapshot, type DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import { presentCanvasRgbaSnapshot, type DeviceFrameSink } from "~/device/frame.ts";
 import {
   loadPhoneViewer,
   type createPhoneInteraction,
@@ -8,7 +8,7 @@ import {
   type DeviceShapeProfile,
   type PhoneViewer,
 } from "~/features/phone";
-import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize, DeviceStreamClient } from "~/device/stream.ts";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
 const sourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();

@@ -3,7 +3,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@goat2/contracts";
-import { subagentRequest } from "~/runtime-overrides/client-runtime/state/threads.ts";
+import { subagentRequest } from "~/lib/threadState.ts";
 import {
   effectiveSnoozed,
   type ThreadSnoozeShell,

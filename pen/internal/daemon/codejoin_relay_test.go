@@ -47,14 +47,29 @@ func relayJoinPair(t *testing.T, ctx context.Context, rs *relaytest.Server, set 
 	return a, b
 }
 
-func openRendezvous(t *testing.T, n *node, label string) RendezvousResult {
+// openRendezvous opens (label) or closes ("") n's rendezvous. An open one is returned only once rs has registered its
+// uplink: Up means the uplink answered the relay's challenge, and the relay still closes 4404 until it has checked the
+// answer (CI run 49001974276, TestCodeJoinThroughTheRelayRendezvous/decline).
+func openRendezvous(t *testing.T, rs *relaytest.Server, n *node, label string) RendezvousResult {
 	t.Helper()
 	var res RendezvousResult
 	if err := Call(n.st, Request{Op: "join.code.relay", Label: label}, &res); err != nil {
 		t.Fatal(err)
 	}
-	if label != "" && (!res.Open || !res.Up) {
+	if label == "" {
+		return res
+	}
+	if !res.Open || !res.Up {
 		t.Fatalf("join.code.relay %q answered %+v, want open with an uplink up", label, res)
+	}
+	id, err := rendezvousIdentity(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := rs.WaitOnline(ctx, ident.NodeID(id.SignPub)); err != nil {
+		t.Fatalf("the relay never registered the rendezvous %q: %v", label, err)
 	}
 	return res
 }
@@ -111,7 +126,7 @@ func TestCodeJoinThroughTheRelayRendezvous(t *testing.T) {
 			if a.d.DirectAddr() != "" {
 				t.Fatal("the member has a direct listener")
 			}
-			if res := openRendezvous(t, a, testRendezvous); !res.Open || res.Relays != 1 {
+			if res := openRendezvous(t, rs, a, testRendezvous); !res.Open || res.Relays != 1 {
 				t.Fatalf("join.code.relay answered %+v", res)
 			}
 			watch, w := watchJoins(t, a)
@@ -188,11 +203,11 @@ func TestCodeJoinRendezvousOnlyWhileOpen(t *testing.T) {
 	if _, _, err := startRelayJoin(t, b, testRendezvous); err == nil || !strings.Contains(err.Error(), "through a relay") {
 		t.Fatalf("no rendezvous open: %v", err)
 	}
-	openRendezvous(t, a, testRendezvous)
+	openRendezvous(t, rs, a, testRendezvous)
 	if _, _, err := startRelayJoin(t, b, "tail9999.ts.net/100.101.1.2"); err == nil || !strings.Contains(err.Error(), "through a relay") {
 		t.Fatalf("another tailnet's label: %v", err)
 	}
-	if res := openRendezvous(t, a, ""); res.Open {
+	if res := openRendezvous(t, rs, a, ""); res.Open {
 		t.Fatalf("closing answered %+v", res)
 	}
 	if _, _, err := startRelayJoin(t, b, testRendezvous); err == nil {
@@ -219,7 +234,7 @@ func TestCodeJoinPrefersTheDirectPath(t *testing.T) {
 	defer rs.Close()
 	a, b := relayJoinPair(t, ctx, rs, func(o *Options) { o.DirectListen = "127.0.0.1:0" })
 	b.d.codeJoinDial = nil
-	openRendezvous(t, a, testRendezvous)
+	openRendezvous(t, rs, a, testRendezvous)
 	join, err := Dial(b.st)
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +261,7 @@ func TestRendezvousAdmitsCodeJoinsOnly(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	a, _ := relayJoinPair(t, ctx, rs, nil)
-	openRendezvous(t, a, testRendezvous)
+	openRendezvous(t, rs, a, testRendezvous)
 	id, err := rendezvousIdentity(testRendezvous)
 	if err != nil {
 		t.Fatal(err)
@@ -283,5 +298,28 @@ func TestRendezvousIdentityIsTheLabels(t *testing.T) {
 	c, _ := rendezvousIdentity("tail9999.ts.net/100.101.1.2")
 	if ident.NodeID(a.SignPub) != ident.NodeID(b.SignPub) || ident.NodeID(a.SignPub) == ident.NodeID(c.SignPub) {
 		t.Fatal("rendezvous nodeIds do not follow the label")
+	}
+}
+
+// join.code.relay answers Up once the rendezvous uplink has answered the relay's challenge, and a busy relay registers it
+// only after checking that answer: a join in between met 4404 (CI run 49001974276). openRendezvous waits for the
+// registration, so a join right after it reaches the member even when the relay checks the answer late.
+func TestCodeJoinRightAfterASlowRendezvousRegistration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a, b := relayJoinPair(t, ctx, rs, nil)
+	release := rs.HoldNextUplinkMessage()
+	defer release()
+	late := time.AfterFunc(300*time.Millisecond, release)
+	defer late.Stop()
+	openRendezvous(t, rs, a, testRendezvous)
+	_, code, err := startRelayJoin(t, b, testRendezvous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code.T != "code" || code.Path != "relay" || code.Node != a.d.NodeID() {
+		t.Fatalf("join.code answered %+v", code)
 	}
 }

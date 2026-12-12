@@ -19,6 +19,9 @@ import "./app.css";
 
 const cleanups: Array<() => void> = [];
 const FIXED_NOW = new Date("2026-12-07T00:00:00.000Z");
+// Fleet, Machines and Devices are lazy Settings pages (#5520): the first visit waits for the page's chunk, which a
+// loaded CI Chromium served after expect.poll's 1 s default (ci:full 49001974276).
+const LAZY_PAGE = { timeout: 15_000 };
 
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
@@ -84,7 +87,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     expect(document.querySelector("[data-settings-jump]")).toBeNull();
 
     // 2. /settings/fleet renders real V1FleetScreen inside Settings with Table | Routing | Analysis tabs (no duplicate Devices tab).
-    await expect.poll(() => document.querySelector('[data-settings-page="fleet"] [data-fleet-screen]')).not.toBeNull();
+    await expect.poll(() => document.querySelector('[data-settings-page="fleet"] [data-fleet-screen]'), LAZY_PAGE).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/fleet");
     expect(document.querySelector("#fleet-tab-table")).not.toBeNull();
@@ -108,7 +111,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
 
     // 3. Click Machines in SettingsNav -> renders MachinesSettingsMain directly inside Settings (no bounce).
     await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/machines"]')!);
-    await expect.poll(() => document.querySelector('[data-settings-page="machines"]')).not.toBeNull();
+    await expect.poll(() => document.querySelector('[data-settings-page="machines"]'), LAZY_PAGE).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/machines");
     expect(store.get().settingsSearch?.scopeMachine).toBe("local");
@@ -117,7 +120,7 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
 
     // 4. Click Devices in SettingsNav -> renders DevicesSettingsMain directly inside Settings (no bounce).
     await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/devices"]')!);
-    await expect.poll(() => document.querySelector('[data-settings-page="devices"]')).not.toBeNull();
+    await expect.poll(() => document.querySelector('[data-settings-page="devices"]'), LAZY_PAGE).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/devices");
     expect(store.get().settingsSearch?.scopeMachine).toBe("local");

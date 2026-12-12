@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
+mod issuer;
 mod lifecycle;
+mod records;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
 
@@ -40,6 +42,10 @@ struct Fake {
     token_endpoint: Mutex<Option<String>>,
     /// Overrides the authorization server advertised by the protected resource (SSRF cases).
     prm_issuer: Mutex<Option<String>>,
+    /// Overrides the issuer the authorization server states in its metadata and callbacks.
+    as_issuer: Mutex<Option<String>>,
+    /// The server predates RFC 9728: no protected-resource document and no resource_metadata hint.
+    no_prm: AtomicBool,
     registrations: AtomicUsize,
     code_exchanges: AtomicUsize,
     refreshes: AtomicUsize,
@@ -57,12 +63,23 @@ struct Fake {
     code_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// Signalled when an authorization-code exchange reaches the token endpoint.
     code_entered: tokio::sync::Notify,
+    /// Signalled when a refresh reaches the token endpoint.
+    refresh_entered: tokio::sync::Notify,
 }
 
 type S = Arc<Fake>;
 
 fn base(s: &S) -> String {
     s.base.lock().unwrap().clone()
+}
+
+/// The issuer the fake authorization server states: its origin unless a test overrides it.
+fn as_issuer(s: &S) -> String {
+    s.as_issuer
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| base(s))
 }
 
 async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
@@ -74,10 +91,14 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {
-        let challenge = format!(
-            "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
-            base(&s)
-        );
+        let challenge = if s.no_prm.load(Ordering::SeqCst) {
+            "Bearer scope=\"mcp:read\"".to_owned()
+        } else {
+            format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
+                base(&s)
+            )
+        };
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, challenge)],
@@ -97,6 +118,9 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
 }
 
 async fn prm(State(s): State<S>) -> Response {
+    if s.no_prm.load(Ordering::SeqCst) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let issuer = s
         .prm_issuer
         .lock()
@@ -114,7 +138,7 @@ async fn prm(State(s): State<S>) -> Response {
 async fn as_meta(State(s): State<S>) -> Response {
     let b = base(&s);
     let mut meta = json!({
-        "issuer": b,
+        "issuer": as_issuer(&s),
         "authorization_endpoint": format!("{b}/authorize"),
         "token_endpoint": s.token_endpoint.lock().unwrap().clone().unwrap_or(format!("{b}/token")),
         "revocation_endpoint": format!("{b}/revoke"),
@@ -160,7 +184,7 @@ async fn authorize(State(s): State<S>, Query(q): Query<HashMap<String, String>>)
         .query_pairs_mut()
         .append_pair("code", &code)
         .append_pair("state", &q["state"])
-        .append_pair("iss", &base(&s));
+        .append_pair("iss", &as_issuer(&s));
     (
         StatusCode::FOUND,
         [(header::LOCATION, location.to_string())],
@@ -219,6 +243,7 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
         }
         Some("refresh_token") => {
             s.refreshes.fetch_add(1, Ordering::SeqCst);
+            s.refresh_entered.notify_one();
             // Slow enough that concurrent callers overlap.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             if s.refresh_refused.load(Ordering::SeqCst)

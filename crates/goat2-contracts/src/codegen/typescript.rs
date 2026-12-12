@@ -50,6 +50,18 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadReplyOutcome>(&cfg)?;
         export::<ThreadRepliesSnapshot>(&cfg)?;
         export::<ThreadRepliesInbox>(&cfg)?;
+        export::<ThreadGroup>(&cfg)?;
+        export::<ThreadGroupCreateInput>(&cfg)?;
+        export::<ThreadGroupListInput>(&cfg)?;
+        export::<ThreadGroupReadInput>(&cfg)?;
+        export::<ThreadGroupUpdateInput>(&cfg)?;
+        export::<ThreadGroupDeleteInput>(&cfg)?;
+        export::<ThreadGroupDeleteResult>(&cfg)?;
+        export::<ThreadGroupListResult>(&cfg)?;
+        export::<ThreadGroupSpawnInput>(&cfg)?;
+        export::<ThreadGroupSpawnResult>(&cfg)?;
+        export::<ThreadForceStopInput>(&cfg)?;
+        export::<ThreadForceStopResult>(&cfg)?;
         export::<ReviewFindingsRecordMcpInput>(&cfg)?;
         export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<PullRequestActionMcpInput>(&cfg)?;

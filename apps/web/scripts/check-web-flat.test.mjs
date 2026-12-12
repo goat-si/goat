@@ -53,6 +53,13 @@ test("an old alias import or a path into the old folder is refused with its line
   ]);
 });
 
+test("the retired runtime-overrides folder may not come back, test files included", () => {
+  for (const file of ["apps/web/src/runtime-overrides/client-runtime/state/x.ts", "apps/web/src/runtime-overrides/x.test.ts"]) {
+    const back = findProblems(tree({ ...CLEAN, [file]: "export {};\n" }));
+    assert.ok(back.some((line) => line.startsWith("apps/web/src/runtime-overrides is back: ")), file + ": " + back.join("\n"));
+  }
+});
+
 test("the manifest names real files, once, under src/, and its stylesheets are lifted or seam files", () => {
   const problems = findProblems(tree(CLEAN, { lifted: ["src/a.ts", "src/gone.ts", "lib/x.ts"], seam: ["src/a.ts"], css: ["src/b.ts", "src/other.css"] }));
   assert.deepEqual(problems, [

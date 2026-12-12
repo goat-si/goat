@@ -12,8 +12,13 @@
 //! Secret invariants: access tokens, refresh tokens and client secrets never appear in `Debug`
 //! output, in [McpOAuthRecord::connection] (the only shape that leaves the host) or in error
 //! strings ([StoreError] messages are fixed).
+//!
+//! A sealed index (`mcp-oauth-index`, its own additional data) names the servers that have a record, so the records of
+//! a server removed from the settings can still be found, opened and revoked (#5560): a record's file name is a hash and
+//! its seal needs the server's name.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use goat2_contracts::{McpOAuthClientKind, McpOAuthConnection, McpOAuthErrorCode, McpOAuthState};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
@@ -29,8 +34,11 @@ pub const MCP_OAUTH_KEY_NAME: &str = "mcp-oauth-seal-key";
 pub const MCP_OAUTH_RECORD_PREFIX: &str = "mcp-oauth-record-";
 /// Every name this module owns starts with this; other secret writers must leave it alone.
 pub const MCP_OAUTH_RESERVED_PREFIX: &str = "mcp-oauth-";
+/// Store name of the sealed index of the servers that have a record.
+pub const MCP_OAUTH_INDEX_NAME: &str = "mcp-oauth-index";
 const SEAL_VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-record-v1\0";
+const INDEX_AAD: &[u8] = b"goat2-mcp-oauth-index-v1\0";
 
 /// How GOAT authenticates its client at the token endpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +152,9 @@ pub struct McpOAuthTokenStore {
     secrets: Arc<dyn SecretStore>,
     key: OnceLock<LessSafeKey>,
     rng: SystemRandom,
+    /// Held across each record write or removal together with its index update, and across the sweep of unindexed
+    /// records, so the sweep never sees a record whose index entry is still to come.
+    index_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for McpOAuthTokenStore {
@@ -174,6 +185,19 @@ fn aad_for(server: &str) -> Vec<u8> {
     aad
 }
 
+/// A record's store name exactly: the prefix and 64 lowercase hex digits.
+fn is_record_name(name: &str) -> bool {
+    name.strip_prefix(MCP_OAUTH_RECORD_PREFIX)
+        .is_some_and(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct IndexBody {
+    servers: BTreeSet<String>,
+}
+
 impl McpOAuthTokenStore {
     /// Opens `<data_dir>/secrets`.
     pub fn open(data_dir: &std::path::Path) -> Result<Self, StoreError> {
@@ -186,6 +210,7 @@ impl McpOAuthTokenStore {
             secrets,
             key: OnceLock::new(),
             rng: SystemRandom::new(),
+            index_lock: Mutex::new(()),
         }
     }
 
@@ -201,15 +226,14 @@ impl McpOAuthTokenStore {
         Ok(self.key.get_or_init(|| LessSafeKey::new(unbound)))
     }
 
-    /// Seals `record` for its server name.
-    fn seal(&self, record: &McpOAuthRecord) -> Result<Vec<u8>, StoreError> {
+    /// Seals `body` under the additional data `aad`.
+    fn seal_with(&self, aad: Vec<u8>, mut body: Vec<u8>) -> Result<Vec<u8>, StoreError> {
         let key = self.key()?;
         let mut nonce = [0u8; NONCE_LEN];
         self.rng.fill(&mut nonce).map_err(|_| corrupt())?;
-        let mut body = serde_json::to_vec(record).map_err(|_| corrupt())?;
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
-            Aad::from(aad_for(&record.server)),
+            Aad::from(aad),
             &mut body,
         )
         .map_err(|_| corrupt())?;
@@ -220,7 +244,8 @@ impl McpOAuthTokenStore {
         Ok(out)
     }
 
-    fn unseal(&self, server: &str, sealed: &[u8]) -> Result<McpOAuthRecord, StoreError> {
+    /// Opens what [Self::seal_with] sealed under `aad`.
+    fn open_with(&self, aad: Vec<u8>, sealed: &[u8]) -> Result<Vec<u8>, StoreError> {
         let key = self.key()?;
         if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
             return Err(corrupt());
@@ -231,15 +256,48 @@ impl McpOAuthTokenStore {
         let plain = key
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(aad_for(server)),
+                Aad::from(aad),
                 &mut body,
             )
             .map_err(|_| corrupt())?;
-        let record: McpOAuthRecord = serde_json::from_slice(plain).map_err(|_| corrupt())?;
+        Ok(plain.to_vec())
+    }
+
+    /// Seals `record` for its server name.
+    fn seal(&self, record: &McpOAuthRecord) -> Result<Vec<u8>, StoreError> {
+        let body = serde_json::to_vec(record).map_err(|_| corrupt())?;
+        self.seal_with(aad_for(&record.server), body)
+    }
+
+    fn unseal(&self, server: &str, sealed: &[u8]) -> Result<McpOAuthRecord, StoreError> {
+        let plain = self.open_with(aad_for(server), sealed)?;
+        let record: McpOAuthRecord = serde_json::from_slice(&plain).map_err(|_| corrupt())?;
         if record.server != server {
             return Err(corrupt());
         }
         Ok(record)
+    }
+
+    fn lock_index(&self) -> MutexGuard<'_, ()> {
+        self.index_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The index; empty when there is none yet (records saved before it existed are not in it).
+    fn read_index(&self) -> Result<BTreeSet<String>, StoreError> {
+        match self.secrets.get(MCP_OAUTH_INDEX_NAME)? {
+            None => Ok(BTreeSet::new()),
+            Some(sealed) => {
+                let plain = self.open_with(INDEX_AAD.to_vec(), &sealed)?;
+                let body: IndexBody = serde_json::from_slice(&plain).map_err(|_| corrupt())?;
+                Ok(body.servers)
+            }
+        }
+    }
+
+    fn write_index(&self, servers: BTreeSet<String>) -> Result<(), StoreError> {
+        let body = serde_json::to_vec(&IndexBody { servers }).map_err(|_| corrupt())?;
+        let sealed = self.seal_with(INDEX_AAD.to_vec(), body)?;
+        self.secrets.set(MCP_OAUTH_INDEX_NAME, &sealed)
     }
 
     /// The server's record, or None when it has never signed in (or signed out).
@@ -250,15 +308,96 @@ impl McpOAuthTokenStore {
         }
     }
 
-    /// Replaces the server's record (atomically: on an error the old record stays).
+    /// Replaces the server's record (atomically: on an error the old record stays), naming the server in the index
+    /// first, so a crash between the two leaves at most an index entry without a record. An unreadable index is left
+    /// as it is and the record still saves (the sign-in works); nothing is swept while the index cannot be read.
     pub fn save(&self, record: &McpOAuthRecord) -> Result<(), StoreError> {
         let sealed = self.seal(record)?;
+        let _index = self.lock_index();
+        match self.read_index() {
+            Ok(mut servers) => {
+                if servers.insert(record.server.clone()) {
+                    self.write_index(servers)?;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    kind = error.kind(),
+                    "MCP OAuth index unreadable; record saved without it"
+                );
+            }
+        }
         self.secrets.set(&record_name(&record.server), &sealed)
     }
 
-    /// Deletes the server's record; true when one was there.
+    /// Deletes the server's record and its index entry; true when a record was there. An index entry that could not
+    /// be dropped names a server without a record, which [Self::unindex_if_absent] drops later.
     pub fn remove(&self, server: &str) -> Result<bool, StoreError> {
-        self.secrets.remove_present(&record_name(server))
+        let _index = self.lock_index();
+        let removed = self.secrets.remove_present(&record_name(server))?;
+        if let Ok(mut servers) = self.read_index()
+            && servers.remove(server)
+            && let Err(error) = self.write_index(servers)
+        {
+            tracing::warn!(
+                kind = error.kind(),
+                "MCP OAuth index not updated after a removal"
+            );
+        }
+        Ok(removed)
+    }
+
+    /// The servers the index names; an error while it cannot be read.
+    pub fn indexed_servers(&self) -> Result<Vec<String>, StoreError> {
+        let _index = self.lock_index();
+        Ok(self.read_index()?.into_iter().collect())
+    }
+
+    /// Names `server` in the index when it has a record the index lacks (saved before the index existed).
+    pub fn ensure_indexed(&self, server: &str) -> Result<(), StoreError> {
+        let _index = self.lock_index();
+        if self.secrets.get(&record_name(server))?.is_none() {
+            return Ok(());
+        }
+        let mut servers = self.read_index()?;
+        if servers.insert(server.to_owned()) {
+            self.write_index(servers)?;
+        }
+        Ok(())
+    }
+
+    /// Drops `server` from the index when it has no record (a crash between the two writes of a save, or a removal
+    /// whose index update failed).
+    pub fn unindex_if_absent(&self, server: &str) -> Result<(), StoreError> {
+        let _index = self.lock_index();
+        if self.secrets.get(&record_name(server))?.is_some() {
+            return Ok(());
+        }
+        let mut servers = self.read_index()?;
+        if servers.remove(server) {
+            self.write_index(servers)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the records that neither the index nor `keep` (every configured server) names: records saved before
+    /// the index existed, of servers removed since. A record's name is a hash and its seal needs the server's name, so
+    /// such a record can be neither opened nor revoked; deleting it is what is left. Refuses (deleting nothing) while
+    /// the index cannot be read, and touches only names of exactly a record's shape. Returns how many it deleted.
+    pub fn remove_unindexed_records(&self, keep: &BTreeSet<String>) -> Result<usize, StoreError> {
+        let _index = self.lock_index();
+        let indexed = self.read_index()?;
+        let known: HashSet<String> = indexed.iter().chain(keep).map(|s| record_name(s)).collect();
+        let mut removed = 0;
+        for name in self.secrets.names()? {
+            if is_record_name(&name)
+                && !known.contains(&name)
+                && self.secrets.remove_present(&name)?
+            {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 }
 
@@ -341,5 +480,100 @@ mod tests {
             assert!(!out.contains("CANARY"), "secret leaked: {out}");
         }
         assert_eq!(rec.secret_values().count(), 3);
+    }
+
+    fn file_store(dir: &std::path::Path) -> (Arc<FileSecretStore>, McpOAuthTokenStore) {
+        let secrets = Arc::new(FileSecretStore::open(dir.join("secrets")).unwrap());
+        let store = McpOAuthTokenStore::with_secret_store(secrets.clone());
+        (secrets, store)
+    }
+
+    #[test]
+    fn the_index_names_every_saved_server_until_it_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, store) = file_store(dir.path());
+        store.save(&record("linear")).unwrap();
+        store.save(&record("github")).unwrap();
+        store.save(&record("linear")).unwrap();
+        assert_eq!(store.indexed_servers().unwrap(), ["github", "linear"]);
+        assert!(store.remove("linear").unwrap());
+        assert_eq!(store.indexed_servers().unwrap(), ["github"]);
+        // An entry left without its record (a crash between the two writes) is dropped on request.
+        store.ensure_indexed("ghost").unwrap();
+        assert_eq!(
+            store.indexed_servers().unwrap(),
+            ["github"],
+            "no record, no entry"
+        );
+        store.unindex_if_absent("github").unwrap();
+        assert_eq!(
+            store.indexed_servers().unwrap(),
+            ["github"],
+            "a server with a record stays"
+        );
+    }
+
+    #[test]
+    fn only_records_no_index_or_configured_server_names_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secrets, store) = file_store(dir.path());
+        // Saved before the index existed: written past it.
+        for server in ["removed-before-upgrade", "configured"] {
+            secrets
+                .set(&record_name(server), &store.seal(&record(server)).unwrap())
+                .unwrap();
+        }
+        store.save(&record("indexed")).unwrap();
+        secrets.set("other-secret", b"not ours").unwrap();
+        secrets
+            .set("mcp-oauth-record-not-a-digest", b"not a record name")
+            .unwrap();
+
+        let keep = BTreeSet::from(["configured".to_owned()]);
+        assert_eq!(store.remove_unindexed_records(&keep).unwrap(), 1);
+        assert!(
+            secrets
+                .get(&record_name("removed-before-upgrade"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.load("configured").unwrap().is_some());
+        assert!(store.load("indexed").unwrap().is_some());
+        assert!(secrets.get("other-secret").unwrap().is_some());
+        assert!(
+            secrets
+                .get("mcp-oauth-record-not-a-digest")
+                .unwrap()
+                .is_some()
+        );
+        assert!(secrets.get(MCP_OAUTH_KEY_NAME).unwrap().is_some());
+
+        // The configured server's older record joins the index, so its later removal can revoke it.
+        store.ensure_indexed("configured").unwrap();
+        assert_eq!(store.indexed_servers().unwrap(), ["configured", "indexed"]);
+    }
+
+    #[test]
+    fn an_unreadable_index_deletes_nothing_and_sign_in_still_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secrets, store) = file_store(dir.path());
+        store.save(&record("indexed")).unwrap();
+        secrets
+            .set(
+                &record_name("unindexed"),
+                &store.seal(&record("unindexed")).unwrap(),
+            )
+            .unwrap();
+        secrets
+            .set(MCP_OAUTH_INDEX_NAME, &[SEAL_VERSION; 64])
+            .unwrap();
+
+        assert!(store.indexed_servers().is_err());
+        assert!(store.remove_unindexed_records(&BTreeSet::new()).is_err());
+        assert!(store.load("indexed").unwrap().is_some());
+        assert!(store.load("unindexed").unwrap().is_some());
+        store.save(&record("new")).unwrap();
+        assert!(store.load("new").unwrap().is_some());
+        assert!(store.remove("new").unwrap());
     }
 }

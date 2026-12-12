@@ -1,3 +1,5 @@
+import { orchestrationChangeCommand, type ThreadGroupsFeed } from "../threadGroups.ts";
+import type { OrchestrationRequest } from "@goat2/contracts-rs";
 // HostClient layer 5: providers, thread starts and tracked mutations, storage cleanup, projects, fleet, inbox, machine open state, machine interest and usage.
 // The feed logic is @goat2/client feedCommands.ts; this layer gives it slots over the HostClient fields and the socket.
 import { type RemoteSettingsFeedState } from "../remoteSettingsFeeds.ts";
@@ -56,6 +58,9 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
     const machineOpen: Feeds.MachineOpenSlot = { states: c.machineOpenStates, gens: c.machineOpenGen, watchers: c.machineOpenWatchers };
     return { link, providers, projects, clones, fleet, inbox, inboxDeps: { link, timers: c.timers, policy: INBOX_POLICY }, usage, cleanup, start, machineOpen };
   }
+
+  watchThreadGroups(cb: (feed: ThreadGroupsFeed) => void): () => void { return this.threadGroupsFeed.watch(cb); }
+  changeOrchestration(request: OrchestrationRequest, clientRequestId?: string): Promise<CommandResult> { return this.trackedMutation(orchestrationChangeCommand(request), clientRequestId); }
 
   /** Per-machine providers feed on a remote machine (capability-gated by `host_status.remoteSettings`). */
   onMachineProvidersRefused(machine: MachineRef, cb: (message: string) => void): () => void { return this.remoteSettingsFeeds.onProvidersRefused(machine, cb); }

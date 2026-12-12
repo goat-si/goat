@@ -66,6 +66,23 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 ### Start the Linux desktop
 
 Extract the desktop tarball as your normal user. From the extracted directory, run `./goat2-desktop-nightly.sh` for Nightly or `./goat2-desktop.sh` for stable.
+The first launch registers the app in your desktop menu and associates its GOAT links with the extracted launcher. If you move the folder, run the launcher again to update those paths.
+
+On minimal Ubuntu, install the runtime libraries before opening the launcher. On Ubuntu 22.04:
+
+```sh
+sudo apt install libglib2.0-0 libgtk-3-0 libnss3 libnspr4 libdbus-1-3 libatk1.0-0 \
+  libatk-bridge2.0-0 libatspi2.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+  libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2
+```
+
+On Ubuntu 24.04:
+
+```sh
+sudo apt install libglib2.0-0t64 libgtk-3-0t64 libnss3 libnspr4 libdbus-1-3 libatk1.0-0t64 \
+  libatk-bridge2.0-0t64 libatspi2.0-0t64 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+  libxfixes3 libxrandr2 libgbm1 libdrm2 libxkbcommon0 libatomic1 libasound2t64
+```
 
 The launcher uses Electron’s normal sandbox when the bundled helper is configured or the user can create namespaces. If the helper is unavailable and the user namespace probe fails, the launcher prints a warning and starts Electron with `--no-sandbox`. Chromium renderer processes then run without sandbox isolation. If the system lacks the util-linux `unshare` command, the launcher lets Electron attempt normal sandboxed startup.
 
@@ -121,6 +138,7 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 
 - **Stable (`channel=stable`)**: selects the latest published release with `draft == false` and `prerelease == false` (GitHub `/repos/goat-si/goat2-releases/releases/latest`, `make_latest: "true"`), or reads `feeds/latest.json` / `feeds/host-latest.json`.
 - **Nightly (`channel=nightly`)**: selects the newest published release with `draft == false` and `prerelease == true` whose tag matches `goat2-v*-nightly.*`, or reads `feeds/nightly.json` / `feeds/host-nightly.json`.
+- **Android beta**: selects the newest published release whose tag matches `goat2-android-v*` and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The page is deployed outside this repository; as of 2026-12-13 the live page still has that fixed fallback until the owner deploys the fix.
 - Every release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
 
 ## Stable Promotion (Immutable-Commit Rebuild)

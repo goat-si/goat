@@ -16,7 +16,7 @@ import {
   projectComposerContextForProvider,
   replaceComposerContextReferences,
 } from "@goat2/shared/composerContextReferences";
-import { formatThreadLink } from "~/runtime-overrides/shared/threadLinks.ts";
+import { formatThreadLink } from "~/lib/threadLinks.ts";
 
 export {
   buildPendingUserInputAnswers,

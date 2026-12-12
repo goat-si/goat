@@ -269,7 +269,7 @@ impl AwsSecretsManagerReader {
         self.timeout
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_admission(mut self, admission: Arc<ReadAdmission>) -> Self {
         self.admission = admission;
         self

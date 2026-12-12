@@ -30,7 +30,7 @@ import {
   type SourceControlRepositoryInfo,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@goat2/contracts";
-import { filterFilesystemBrowseEntries } from "~/runtime-overrides/client-runtime/state/filesystem.ts";
+import { filterFilesystemBrowseEntries } from "~/lib/filesystemBrowse.ts";
 import { type ReactNode } from "react";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";

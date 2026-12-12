@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, beforeAll } from "vitest";
-import type { CodeJoinOutcome, MachineIdentity } from "@goat2/contracts-rs";
+import type { CodeJoinOutcome, FleetSnapshot, MachineIdentity } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -15,6 +15,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
 import { CodeJoinDock } from "./CodeJoinDock.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
 beforeAll(() => prefetchAddMachineDialog(), 30_000);
@@ -89,6 +90,38 @@ function click(container: HTMLElement, selector: string) {
   act(() => el?.click());
 }
 
+/** The Pen node the scene's code_join_start names (newMac), and another member's. */
+const JOINED_PEN = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_PEN = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/** This Mac first (no path), then remote machines as goat2-host lists them: by device id, with the Pen node each one is
+ * bound to. */
+function fleetWith(remotes: ReadonlyArray<{ nodeId: string; name: string; penNodeId: string; online: boolean }>): FleetSnapshot {
+  return {
+    machines: [
+      { status: { machine: { nodeId: "office-device", name: "office-mac" }, state: "online" } },
+      ...remotes.map((r) => ({
+        status: {
+          machine: { nodeId: r.nodeId, name: r.name },
+          state: r.online ? ("online" as const) : ("offline" as const),
+          path: "relay",
+          lastSeenAt: NOW,
+        },
+        penNodeId: r.penNodeId,
+      })),
+    ],
+  };
+}
+
+async function joinStudio(fake: FakeHost): Promise<HTMLElement> {
+  const container = await mount(fake);
+  click(container, '[data-peer-connect="100.64.0.20"]');
+  await settle();
+  click(container, '[data-onboarding-action="sas-confirm"]');
+  await settle();
+  return container;
+}
+
 describe("code join without an account (Part 10 #2b)", () => {
   it("the new Mac finds the Home on the tailnet, shows the code and closes once joined", async () => {
     const fake = newMac("joined");
@@ -111,6 +144,39 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(fake.codeJoinCalls.map((c) => c.type)).toEqual(["code_join_start", "code_join_finish"]);
     expect(fake.codeJoinCalls[0]).toMatchObject({ address: "100.64.0.20" });
     expect(fake.codeJoinCalls[1]).toMatchObject({ joinId: "JJJJJJJJJJJJJJJJ", confirm: true });
+  });
+
+  // #5550 (E2E-macOS): Tailscale found the machine as "studio", but its GOAT name is "creative-mac". The first-thread
+  // action follows the Pen node the join handshake named, so it targets that machine under its GOAT name.
+  it("offers the first thread on the machine the join named, under its GOAT name", async () => {
+    const fake = newMac("joined");
+    const container = await joinStudio(fake);
+    act(() => fake.showFleetSnapshot(fleetWith([{ nodeId: "test-joined-peer", name: "creative-mac", penNodeId: JOINED_PEN, online: true }])));
+    await settle();
+    const dispatch = container.querySelector<HTMLButtonElement>("[data-code-join-dispatch]");
+    expect(dispatch?.getAttribute("data-code-join-dispatch")).toBe("test-joined-peer");
+    expect(dispatch?.textContent).toBe("Start a thread on creative-mac");
+  });
+
+  // #5550: another member that happens to be named like the discovered peer is never the target, whether or not the
+  // joined machine is online yet.
+  it("never targets another machine that shares the discovered name", async () => {
+    const fake = newMac("joined");
+    const container = await joinStudio(fake);
+    act(() => fake.showFleetSnapshot(fleetWith([{ nodeId: "test-other-peer", name: "studio", penNodeId: OTHER_PEN, online: true }])));
+    await settle();
+    expect(container.querySelector("[data-code-join-joined]")?.textContent).toContain("studio");
+    expect(container.querySelector("[data-code-join-dispatch]"), "no action until the joined machine is online").toBeNull();
+    act(() =>
+      fake.showFleetSnapshot(
+        fleetWith([
+          { nodeId: "test-other-peer", name: "studio", penNodeId: OTHER_PEN, online: true },
+          { nodeId: "test-joined-peer", name: "creative-mac", penNodeId: JOINED_PEN, online: true },
+        ]),
+      ),
+    );
+    await settle();
+    expect(container.querySelector("[data-code-join-dispatch]")?.getAttribute("data-code-join-dispatch")).toBe("test-joined-peer");
   });
 
   it("a decline brings the list back with why, and a mismatch cancels", async () => {
@@ -249,10 +315,28 @@ describe("code join without an account (Part 10 #2b)", () => {
     const card = container.querySelector('[data-admission-request-id="AAAAAAAAAAAAAAAA"]');
     expect(card?.textContent).toContain("office-mac wants to join your Home");
     expect(card?.querySelector("[data-admission-sas-code]")?.textContent).toBe("042 917");
+    // #5540 (E2E-Linux): a code join can arrive over a private LAN as well as Tailscale, and the request does not say
+    // which, so the card names no transport.
+    expect(card?.textContent).not.toContain("Tailscale");
+    expect(card?.textContent).not.toContain("Source");
     const allow = [...(card?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Allow");
     act(() => allow?.click());
     await settle();
     expect(fake.codeJoinCalls).toEqual([expect.objectContaining({ type: "code_join_answer", id: "AAAAAAAAAAAAAAAA", accept: true })]);
     expect(container.querySelector("[data-code-join-dock]")).toBeNull();
+  });
+});
+
+describe("code join and IME composition (issue 5566)", () => {
+  it("an IME composition's Escape leaves the join list open; a plain Escape closes it", async () => {
+    const container = await mount(newMac("joined"));
+    const overlay = container.querySelector<HTMLElement>("[data-code-join-overlay]");
+    expect(overlay).not.toBeNull();
+    for (const shape of IME_ESCAPE_SHAPES) act(() => overlay!.dispatchEvent(imeEscape(shape)));
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).not.toBeNull();
+    act(() => overlay!.dispatchEvent(plainEscape()));
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 });

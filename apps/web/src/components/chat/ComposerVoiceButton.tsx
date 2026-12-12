@@ -5,8 +5,8 @@ import { webT } from "../../i18n/index.ts";
 // right-click always does (GOAT 1's mic context menu "Manage voice models", ComposerVoiceButton.tsx:129-143 @ 916b5ccc1b2).
 import { useId, useState, useSyncExternalStore } from "react";
 import type { EnvironmentId } from "@goat2/contracts";
-import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
-import { hostHttpBase } from "../../host/hostHttpBase.ts";
+import { subscribeDesktopHostEndpoint } from "../../host/desktopHostEndpoint.ts";
+import { hostAuthToken, hostHttpBase } from "../../host/hostHttpBase.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { VoiceModelDialog } from "../../speech/VoiceModelDialog.tsx";
 
@@ -72,16 +72,6 @@ const UNAVAILABLE_CAPABILITY: ComposerSpeechCapability = {
   state: "unavailable",
 };
 
-function resolveHostToken(): string | null {
-  if (typeof window === "undefined") return null;
-  const token = desktopHostEndpoint()?.token;
-  if (typeof token === "string" && token.length > 0) {
-    return token;
-  }
-  const fromQuery = new URLSearchParams(window.location.search).get("token");
-  return fromQuery && fromQuery.length > 0 ? fromQuery : null;
-}
-
 function parseCapability(raw: unknown): ComposerSpeechCapability | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -113,7 +103,7 @@ export async function transcribeSpeechAudio(
       message: webT("chat.voiceHostUnavailable"),
     };
   }
-  const token = resolveHostToken();
+  const token = hostAuthToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -186,7 +176,7 @@ export function refreshComposerSpeechCapability(fetchImpl: typeof fetch = fetch)
     notifyProbeListeners();
   }
 
-  const token = resolveHostToken();
+  const token = hostAuthToken();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;

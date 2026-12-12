@@ -1,5 +1,5 @@
 // Dialogs a screen keeps mounted while closed (P14-4a entry diet): each is its own chunk. Until the chunk is there a closed
-// dialog draws nothing and fetches nothing; once it is there (the idle preload after the first frame, surfaces.ts
+// dialog draws nothing and fetches nothing; once it is there (the idle preload after the first frame, surfaces.shell.ts
 // preloadDeferredSurfaces, or a first open) every instance mounts closed as before, so an open plays its enter animation
 // and a close its exit animation and focus return. A dialog opened before its chunk arrived opens as the chunk lands. A
 // chunk that did not load says so in an error toast whose Try again fetches it again and whose dismissal closes the

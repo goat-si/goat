@@ -11,7 +11,7 @@ import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat2/client-runtime/source-control-clients";
 import { threadIdCopyAction } from "../../lib/copyThreadReference";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import {
   ActivityIcon,
   BrainIcon,

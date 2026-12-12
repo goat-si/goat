@@ -6,7 +6,7 @@ import type { MouseEvent } from "react";
 import { webT } from "../i18n/index.ts";
 import { isMacPlatform } from "../ui-state/shortcuts.ts";
 import { toastManager } from "../components/ui/toast";
-import { openExternalUrl } from "../surfaces";
+import { openExternalUrl } from "../surfaces.shell.ts";
 
 export interface PullRequestClickLike {
   readonly button: number;

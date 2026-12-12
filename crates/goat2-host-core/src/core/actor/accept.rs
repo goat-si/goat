@@ -863,9 +863,7 @@ impl Actor {
         };
         let mut run_id = None;
         match mode {
-            InputMode::Steer => {
-                run_id = self.steer_now(&queued, true).await?;
-            }
+            InputMode::Steer => run_id = self.steer_now(&queued, true).await?,
             InputMode::Interrupt => {
                 if let Phase::Running(run) = &mut self.phase {
                     let already_stopping = std::mem::replace(&mut run.stopping, true);

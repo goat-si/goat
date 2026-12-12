@@ -15,7 +15,7 @@ import {
   parseConversationLinkHref,
   parseScopedThreadLinkToken,
   percentDecodedThreadLinkId,
-} from "~/runtime-overrides/shared/threadLinks.ts";
+} from "~/lib/threadLinks.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";

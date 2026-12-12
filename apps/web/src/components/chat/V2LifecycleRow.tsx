@@ -5,7 +5,7 @@ import { useWebT } from "../../i18n/index.ts";
 // using GOAT 2's provider/settings atoms (seam/state/server.ts) and lifted v1 UI primitives.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useSyncExternalStore, type ReactNode } from "react";
-import { secondTick } from "../../runtime-overrides/client-runtime/clock.ts";
+import { secondTick } from "../../lib/clock.ts";
 import { useAtomValue } from "@effect/atom-react";
 import * as DateTime from "effect/DateTime";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";

@@ -11,7 +11,7 @@ Paper board 2D0-1 "Default bot on the app tile": tile `#18181B`, head `#F4F4F5`)
 | `app-icon-universal.svg`, `goat2-universal-1024.png` | full-bleed master for Windows, Linux and web |
 | `goat2-windows.ico` | Windows exe / installer (16-256 px) |
 | `goat2-512.png` | Linux `.desktop` icon and the window icon on Windows/Linux |
-| `goat2-16/32/180/192.png` | web favicon / touch icons |
+| `goat2-16/32/180/192.png` | web favicon / touch icons; `apps/web/public/favicon.ico` packs the 16 and 32 px PNGs byte for byte as its two entries |
 | `apps/mobile/assets/android-*.png`, `agent_activity_mark.xml` | Android: adaptive launcher foreground (head #F4F4F5, eyes cut through to the channel background, inside the 66 dp safe circle), themed and notification silhouettes, Android 12+ splash icon (inside the 192 dp circle) and the agent activity notification vector |
 
 Regenerate the macOS icon and menu bar template with `scripts/render-macos-icons.sh` (Google Chrome headless renders

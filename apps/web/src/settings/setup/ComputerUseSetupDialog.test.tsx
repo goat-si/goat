@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComputerUsePermissions } from "../../host/computerUsePermissions.ts";
 import { ComputerUseSetupDialog, type ComputerUseSetupDialogProps } from "./ComputerUseSetupDialog.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../../test/imeKeyEvents.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -166,3 +167,13 @@ describe("ComputerUseSetupDialog", () => {
   });
 });
 
+
+describe("setup checklist and IME composition (issue 5566)", () => {
+  it("stays open for an IME composition's Escape and closes on a plain one", () => {
+    const { props } = render({ permissions: perms("granted", "granted", "ready") });
+    for (const shape of IME_ESCAPE_SHAPES) act(() => window.dispatchEvent(imeEscape(shape)));
+    expect(props.onClose).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(plainEscape()));
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+});

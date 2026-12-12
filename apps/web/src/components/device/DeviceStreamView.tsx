@@ -29,7 +29,7 @@ import {
   type DeviceStreamSession,
   IDLE_DEVICE_STREAM_STATE,
 } from "./deviceStreamSession";
-import type { DeviceHardwareButton, DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceHardwareButton, DeviceScreenSize } from "~/device/stream.ts";
 import { observeResize } from "~/lib/observeResize";
 
 const NO_SESSION_ATOM = Atom.make<DeviceStreamSession | null>(null).pipe(

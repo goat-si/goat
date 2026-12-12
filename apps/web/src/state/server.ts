@@ -49,7 +49,7 @@ import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../worktreeCleanup.tsx";
 import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../workspaceRestore";
 import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat2/contracts";
-import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "~/lib/atomCommands.ts";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../environment";
 import { safeHttpUrl } from "../safeHttpUrl";
 import {

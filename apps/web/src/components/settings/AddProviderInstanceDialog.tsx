@@ -7,7 +7,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { CheckIcon } from "~/components/solar";
 import { useState } from "react";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import {
   DEFAULT_OPENCODEX_BASE_URL,
   type CodexModelRoute,

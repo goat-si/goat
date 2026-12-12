@@ -213,7 +213,7 @@ impl DeviceService {
         }));
         let android_keep_awake_store = data_dir.join("device").join("android-keep-awake.json");
         let service = Arc::new(Self {
-            physical_ios_factory,
+            physical_ios_factory: StdRwLock::new(physical_ios_factory),
             physical_ios_injected,
             #[cfg(feature = "native-rust-ios")]
             shared_phone_daemon,

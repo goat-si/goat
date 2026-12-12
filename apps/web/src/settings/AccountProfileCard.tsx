@@ -293,6 +293,7 @@ export interface AccountProfileCardProps {
   readonly onRetry?: (() => void) | undefined;
   readonly onContinueLocalOnly?: ((enabled: boolean) => void) | undefined;
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
+  readonly onOpenSignInPage?: ((url: string) => void) | undefined;
 }
 
 export function AccountProfileCard({
@@ -317,6 +318,7 @@ export function AccountProfileCard({
   onRetry,
   onContinueLocalOnly,
   onOpenExternalUrl,
+  onOpenSignInPage,
 }: AccountProfileCardProps) {
   const webT = useWebT();
   const [revealAccountId, setRevealAccountId] = useState(false);
@@ -465,6 +467,7 @@ export function AccountProfileCard({
           onCancel={canCancelSignIn ? onCancelSignIn : undefined}
           onOpenExternalUrl={onOpenExternalUrl}
           onRestart={onRestartSignIn}
+          onOpenSignInPage={onOpenSignInPage}
         />
       )}
 
