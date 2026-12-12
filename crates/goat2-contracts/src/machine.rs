@@ -251,6 +251,12 @@ crate::open_enum! { pub enum MachineLinkPhase { Idle => "idle", Connecting => "c
 crate::open_enum! { pub enum MachineLinkReason { Unreachable => "unreachable", Timeout => "timeout", Refused => "refused", Disconnected => "disconnected", } }
 crate::open_enum! { pub enum MachineState { Online => "online", GoatOff => "goat_off", Offline => "offline", Blocked => "blocked", UpdateNeeded => "update_needed", } }
 crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale", } }
+crate::open_enum! {
+    /// How a machine stayed on over its last 72 hours, as it observed itself (P15-9): `always_on` (72 hours observed with
+    /// no off period of 20 minutes or more), `sleeps` (such an off period, for example a laptop's night, inside the
+    /// last 72 hours) or `learning` (less than 72 hours observed).
+    pub enum HostAvailability { AlwaysOn => "always_on", Sleeps => "sleeps", Learning => "learning", }
+}
 crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }
 crate::open_enum! { pub enum MemberRole { Machine => "machine", Vm => "vm", Phone => "phone", Web => "web", Witness => "witness", } }
 crate::open_enum! { pub enum HostOwner { App => "app", Service => "service", } }
@@ -489,6 +495,11 @@ pub struct HostSample {
     #[ts(optional, as = "Option<Vec<HostFolderNotResponding>>")]
     #[schemars(length(max = 32))]
     pub folders_not_responding: Vec<HostFolderNotResponding>,
+    /// How this machine stayed on over its last 72 hours (P15-9); absent from hosts before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "HostAvailability")]
+    pub availability: Option<HostAvailability>,
 }
 impl<'de> Deserialize<'de> for HostSample {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -511,6 +522,8 @@ impl<'de> Deserialize<'de> for HostSample {
             admission: HostAdmission,
             #[serde(default)]
             folders_not_responding: Vec<HostFolderNotResponding>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            availability: Option<HostAvailability>,
         }
         let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostSample"))?;
         if r.folders_not_responding.len() > 32 {
@@ -527,6 +540,7 @@ impl<'de> Deserialize<'de> for HostSample {
             pressure: r.pressure,
             admission: r.admission,
             folders_not_responding: r.folders_not_responding,
+            availability: r.availability,
         })
     }
 }

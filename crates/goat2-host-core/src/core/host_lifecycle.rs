@@ -65,6 +65,7 @@ impl Host {
         settle::resume_queued_runs(self, settled);
         self.inner.sched.startup.open();
         self.spawn_memory_sampler();
+        goat2_fleet::availability::start(&self.inner.opts.data_dir);
         crate::thread_actions::timers::start(self);
         crate::artifacts::start_maintenance(self);
         self.spawn_pressure_monitor();
@@ -279,6 +280,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        goat2_fleet::availability::stop(&self.inner.opts.data_dir);
         crate::channels::slack_runtime::fence_bridge_starts(self);
         self.inner.mcp.bg_processes().shutdown_all().await;
         self.shutdown_background_waits().await;

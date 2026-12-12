@@ -46,6 +46,7 @@ import {
   type SetHomeHandler,
   type StepDownHandler,
 } from "./machines/HubRoleControls.tsx";
+import { MachineAvailabilityBadge } from "./machines/MachineAvailabilityBadge.tsx";
 import {
   FleetTopologySummaryCard,
   MachinesHomeSubpage,
@@ -360,6 +361,7 @@ function Detail({
               {statusLine(machine, current, live, webT)}
             </div>
             {current ? null : <RouteBadge machine={machine} />}
+            <MachineAvailabilityBadge availability={sample?.availability} />
           </div>
         </div>
         {!current && live && machineOnline(machine.status) ? (

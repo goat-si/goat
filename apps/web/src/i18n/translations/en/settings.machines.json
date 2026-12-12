@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "Add a machine",
+  "settings.machines.availability.alwaysOn": "Always on",
+  "settings.machines.availability.alwaysOnHint": "On for the last 3 days without a break",
+  "settings.machines.availability.learning": "Learning",
+  "settings.machines.availability.learningHint": "Watching itself for its first 3 days",
+  "settings.machines.availability.sleeps": "Sleeps",
+  "settings.machines.availability.sleepsHint": "Off or asleep for 20 minutes or more in the last 3 days",
   "settings.machines.breadcrumbAria": "Machines navigation",
   "settings.machines.card.load": "Load",
   "settings.machines.card.memoryAvailable": "Memory available",

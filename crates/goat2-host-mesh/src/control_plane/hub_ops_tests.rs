@@ -58,6 +58,7 @@ fn machine(
                 max_runs: Some(8),
             },
             folders_not_responding: vec![],
+            availability: None,
         }),
         work: None,
         live_heads: None,

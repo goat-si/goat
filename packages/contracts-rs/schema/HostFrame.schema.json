@@ -9960,6 +9960,21 @@
       ],
       "type": "object"
     },
+    "HostAvailability": {
+      "anyOf": [
+        {
+          "enum": [
+            "always_on",
+            "sleeps",
+            "learning"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HostDiskPressure": {
       "properties": {
         "availableBytes": {
@@ -10192,6 +10207,10 @@
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
+        },
+        "availability": {
+          "$ref": "#/$defs/HostAvailability",
+          "description": "How this machine stayed on over its last 72 hours (P15-9); absent from hosts before it."
         },
         "cpuPercent": {
           "format": "uint32",
