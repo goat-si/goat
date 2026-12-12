@@ -15,6 +15,7 @@ import {
   threadPopoutNavigation,
   threadPopoutUrl,
   type ThreadPopoutManager,
+  type ThreadPopoutRef,
   type ThreadPopoutRequest,
 } from "./threadPopoutWindow.ts";
 
@@ -38,6 +39,8 @@ export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
   readonly secretCapture: { register(win: BrowserWindow): void };
   /** Starts the page through window/appWindowLoader.ts, so host endpoint changes reach the popout like any app window. */
   readonly load: (win: BrowserWindow, url: string) => void;
+  /** A popout closed (apps/web threadPopoutOutbox.ts takes over its outbox in the main window). */
+  readonly onClosed: (ref: ThreadPopoutRef) => void;
 }
 
 export type ThreadPopouts = ThreadPopoutManager<BrowserWindow>;
@@ -50,6 +53,7 @@ export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopou
       return main !== undefined && !main.isDestroyed() ? main.webContents : undefined;
     },
     secretCapture: deps.secretCapture,
+    onClosed: deps.onClosed,
     log: deps.log,
   });
 }

@@ -106,6 +106,7 @@ const asBrowserWindow = (win: FakeWindow) => win as unknown as Electron.BrowserW
 function setup(options: { readonly createFails?: boolean } = {}) {
   const main = new FakeWindow();
   const created: FakeWindow[] = [];
+  const closed: unknown[] = [];
   const guard = new SecretCaptureGuard();
   const manager = createThreadPopoutManager<FakeWindow>({
     createWindow: (request) => {
@@ -116,9 +117,10 @@ function setup(options: { readonly createFails?: boolean } = {}) {
     },
     mainContents: () => (main.isDestroyed() ? undefined : main.webContents),
     secretCapture: { register: (win) => guard.register(asBrowserWindow(win)) },
+    onClosed: (ref) => closed.push(ref),
     log: () => {},
   });
-  return { main, created, guard, manager };
+  return { main, created, guard, manager, closed };
 }
 
 describe("thread popout windows", () => {
@@ -156,18 +158,20 @@ describe("thread popout windows", () => {
   });
 
   it("holds the main window unthrottled for thread popouts until the last popout closes", () => {
-    const { manager, created, main } = setup();
+    const { manager, created, main, closed } = setup();
     manager.open({ threadId: "a", machineId: null });
-    manager.open({ threadId: "b", machineId: null });
+    manager.open({ threadId: "b", machineId: "node-b" });
     assert.equal(main.webContents.throttled, false);
     assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), ["thread-popouts"]);
 
     created[0]!.close();
     assert.equal(main.webContents.throttled, false, "one popout is still open");
-    assert.equal(manager.close({ threadId: "b", machineId: null }), true);
+    assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), true);
     assert.equal(main.webContents.throttled, true, "the last popout released the main window");
     assert.deepEqual(backgroundThrottlingHoldReasons(main.webContents), []);
-    assert.equal(manager.close({ threadId: "b", machineId: null }), false);
+    assert.equal(manager.close({ threadId: "b", machineId: "node-b" }), false);
+    // The main page hears of each closed popout once, to take over the messages its outbox kept.
+    assert.deepEqual(closed, [{ threadId: "a", machineId: null }, { threadId: "b", machineId: "node-b" }]);
   });
 
   it("keeps a screencast's hold on the main window when the last popout closes, and the reverse", () => {
@@ -379,6 +383,11 @@ describe("thread popout requests and placement", () => {
     assert.equal(
       threadPopoutUrl("http://127.0.0.1:5733/?x=1#h", { threadId: "t-1", machineId: "node b" }),
       "http://127.0.0.1:5733/popout/thread/t-1?machine=node+b",
+    );
+    assert.equal(
+      threadPopoutUrl("goat2://app/?safeAppearance=1", { threadId: "t-1", machineId: null }),
+      "goat2://app/popout/thread/t-1?safeAppearance=1",
+      "a safe-mode launch keeps custom looks out of its popouts",
     );
   });
 

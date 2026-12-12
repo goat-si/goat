@@ -9,10 +9,12 @@ interface ThreadPopoutsBridge {
   close(ref: unknown): Promise<unknown>;
   dock(ref: unknown): Promise<unknown>;
   list(): Promise<unknown>;
+  onClosed(listener: (ref: unknown) => void): () => void;
 }
 
 function loadPreload(build: unknown) {
   const invoked: Array<{ readonly channel: string; readonly arg: unknown }> = [];
+  const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
   const exposed: Record<string, unknown> = {};
   const ipcRenderer = {
     sendSync: () => ({ wsUrl: null, token: null, build }),
@@ -21,8 +23,12 @@ function loadPreload(build: unknown) {
       invoked.push({ channel, arg });
       return Promise.resolve({ ok: true, focused: false });
     },
-    on: () => undefined,
-    removeListener: () => undefined,
+    on: (channel: string, listener: (event: unknown, payload: unknown) => void) => {
+      listeners.set(channel, listener);
+    },
+    removeListener: (channel: string) => {
+      listeners.delete(channel);
+    },
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
@@ -35,12 +41,13 @@ function loadPreload(build: unknown) {
     Date,
   });
   const desktop = exposed["goat2Desktop"] as { readonly threadPopouts?: ThreadPopoutsBridge };
-  return { desktop, invoked };
+  return { desktop, invoked, listeners };
 }
+const BUILD = { commit: "c", branch: "b", builtAt: "t", dirty: false };
 
 describe("preload thread popouts", () => {
   it("gives a page main trusts open, close, dock and list on the thread popout channels", async () => {
-    const { desktop, invoked } = loadPreload({ commit: "c", branch: "b", builtAt: "t", dirty: false });
+    const { desktop, invoked } = loadPreload(BUILD);
     const popouts = desktop.threadPopouts;
     assert.ok(popouts !== undefined && Object.isFrozen(popouts));
     const ref = { threadId: "t-1", machineId: "node-b" };
@@ -55,6 +62,16 @@ describe("preload thread popouts", () => {
       { channel: "goat2:thread-popout-close", arg: { ...ref, dock: true } },
       { channel: "goat2:thread-popout-list" },
     ]);
+  });
+
+  it("tells the page which popout closed until it stops listening", () => {
+    const { desktop, listeners } = loadPreload(BUILD);
+    const heard: unknown[] = [];
+    const stop = desktop.threadPopouts?.onClosed((ref) => heard.push(ref));
+    listeners.get("goat2:thread-popout-closed")?.({}, { threadId: "t-1", machineId: null });
+    stop?.();
+    assert.equal(listeners.has("goat2:thread-popout-closed"), false);
+    assert.deepEqual(JSON.parse(JSON.stringify(heard)), [{ threadId: "t-1", machineId: null }]);
   });
 
   it("gives a page main does not trust no popout bridge", () => {

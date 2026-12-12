@@ -870,6 +870,9 @@ const trustedDesktopApi = Object.freeze({
     close: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", ref),
     dock: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", { ...ref, dock: true }),
     list: (): Promise<ThreadPopoutRef[]> => ipcRenderer.invoke("goat2:thread-popout-list"),
+    onClosed: (listener: (ref: ThreadPopoutRef) => void): (() => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, ref: ThreadPopoutRef) => listener(ref); ipcRenderer.on("goat2:thread-popout-closed", wrapped);
+      return () => ipcRenderer.removeListener("goat2:thread-popout-closed", wrapped); },
   }),
   onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {

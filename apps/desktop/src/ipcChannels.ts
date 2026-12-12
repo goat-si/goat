@@ -41,6 +41,7 @@ export const IPC_CHANNELS = Object.freeze({
   START_FILE_DRAG: "goat2:start-file-drag",
   SYSTEM_WAKE: "goat2:system-wake",
   THREAD_POPOUT_CLOSE: "goat2:thread-popout-close",
+  THREAD_POPOUT_CLOSED: "goat2:thread-popout-closed",
   THREAD_POPOUT_LIST: "goat2:thread-popout-list",
   THREAD_POPOUT_OPEN: "goat2:thread-popout-open",
   TRACKPAD_SCROLL_END: "goat2:trackpad-scroll-end",

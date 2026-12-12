@@ -78,8 +78,12 @@ test("the main window offers Pop out thread in the thread header and in the thre
   await expect(item).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("thread-menu-pop-out.png") });
   await item.click();
-  expect(await popoutCalls(page)).toEqual([
+  const calls = await popoutCalls(page);
+  expect(calls.filter((call) => call.method === "open")).toEqual([
     { method: "open", ref: { threadId: "t-auth", machineId: null } },
     { method: "open", ref: { threadId: "t-auth", machineId: null } },
   ]);
+  // At start the main window asks which popouts are open, to take over the outboxes of those that closed (StrictMode
+  // runs that effect twice in development).
+  expect(calls.filter((call) => call.method === "list").length).toBeGreaterThanOrEqual(1);
 });

@@ -59,6 +59,20 @@ Observed in code at the baseline:
   to the main window (threadPopoutNavigation), so a popout never becomes a second full app; references whose cards key
   is longer than the deep-link limit (256) are refused, so dock back is always deliverable.
 
+### Review round 1, second reviewer (anthropic/claude-opus-5-5 xhigh FAIL on 7dd1cb5f23)
+
+- P1 drafts: the same finding as above (fixed by the cross-window draft sync).
+- P1 outbox fixed: every window's host client saved one stored outbox ("goat2.outbox.v1") from its own memory, so a
+  message queued in a popout could be erased by the main window and the reverse. A popout's client now keeps its own
+  outbox key ("goat2.outbox.v1:popout:" + cards key) and no card cache (apps/web/src/host/HostProvider.tsx); when a
+  popout closes, main tells the main page (goat2:thread-popout-closed) and it takes the popout's kept messages over with
+  their clientRequestIds (Outbox.adopt in packages/goat2-client/src/outbox.ts; the host dedupes a resend); at start it
+  takes over the outboxes no open popout owns (apps/web/src/desktop/threadPopoutOutbox.ts).
+- P2 fixed: the View menu's reload, devtools and zoom act on the focused popout (mainIpc.frontAppWindow); the status
+  dot uses --signal-needs for needs-you and neutral ink for failed (FE-COLOR-RESTRAINT-01).
+- P3 fixed: popout URLs keep safeAppearance=1 from a safe-mode launch; reconcile leaves windows the capture controller
+  never attached alone; an OS thread link to a popped-out thread focuses its popout.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -83,11 +97,12 @@ On the branch tip before push (2026-12-12):
   125 tests pass.
 - apps/web/e2e/thread-popout.spec.ts (Playwright, fake host scene 1NEM-1, desktop bridge stubbed): 3/3 pass; light and
   dark captures of the popout page and the thread menu are the PR's evidence.
-- Web bundle (vite build, startup files listed by dist/index.html): base 10,289,671 B raw / 3,129,867 B gzip, branch
-  10,292,808 B / 3,130,796 B (+3,137 B raw, +929 B gzip). The popout page is its own chunk (ThreadPopoutRoute-*.js,
-  6.5 KB) and is not among the startup files. The growth is the desktop-only triggers (menu item, header button,
-  bridge helper, lazy route stub) and the English catalog's new keys (the English catalog ships in the entry for every
-  key).
+- Web bundle (vite build, startup files listed by dist/index.html): base 10,289,671 B raw / 3,129,867 B gzip; first
+  commit 10,292,808 B / 3,130,796 B (+3,137 / +929); after review round 1 10,295,131 B / 3,132,086 B (+5,460 B raw,
+  +2,219 B gzip). The popout page is its own chunk (ThreadPopoutRoute-*.js, 6.5 KB) and is not among the startup files.
+  The startup growth is what must run in the main window: the desktop-only triggers (menu item, header button, bridge
+  helper, lazy route stub), the English catalog's new keys (the English catalog ships in the entry for every key), the
+  cross-window draft sync, the popout outbox adoption and the popout address parse in HostProvider.
 - node scripts/check-web-i18n.ts: 9 languages, 0 missing keys, 0 new hard-coded UI text.
 
 NOT RUN: the packaged desktop app with real popout windows (no Dev app build on this lane machine); the cross-platform
@@ -107,5 +122,10 @@ full CI lane (dispatched by the coordinator per batch, never per PR).
   holdBackgroundThrottlingOff when they land.
 - The popout chrome uses px values for its 40px title bar and pill like ThreadFrame does (P3, fix forward with shared
   title bar tokens).
+- P3, not done here: popouts do not forward trackpad scroll-end, the devtools close shortcut, zoom-changed button sync
+  or did-fail-load handling as the main window does; the cascade counts open popouts, so after closes a new popout can
+  land on a live one. Prompt history and mention usage are saved whole from each window's memory, so two windows can
+  drop each other's newest recall entries (no unsent text: the prompt stash re-reads storage before every change).
+- Each popout runs its own host client and websocket (up to 8 more per app instance).
 - A popout is a full app window with the trusted bridge and the host endpoint, as the main window is (it loads the
   same web UI); its navigation, window-open and webview are locked as described above.

@@ -103,8 +103,14 @@ export function threadOpenKey(ref: ThreadPopoutRef): string {
 
 /** The page a popout loads: the app's own origin at THREAD_POPOUT_ROUTE, the machine as a query parameter. */
 export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): string {
-  const url = new URL(THREAD_POPOUT_ROUTE + encodeURIComponent(ref.threadId), applicationUrl);
-  url.search = ref.machineId === null ? "" : "?" + new URLSearchParams({ machine: ref.machineId }).toString();
+  const app = new URL(applicationUrl);
+  const url = new URL(THREAD_POPOUT_ROUTE + encodeURIComponent(ref.threadId), app);
+  const params = new URLSearchParams();
+  if (ref.machineId !== null) params.set("machine", ref.machineId);
+  // A safe-mode launch (window/appearanceSafeMode.ts) keeps custom looks out of its popouts too.
+  const safeAppearance = app.searchParams.get("safeAppearance");
+  if (safeAppearance !== null) params.set("safeAppearance", safeAppearance);
+  url.search = params.size === 0 ? "" : "?" + params.toString();
   url.hash = "";
   return url.toString();
 }
@@ -191,6 +197,8 @@ export interface ThreadPopoutManagerDeps<W extends ThreadPopoutWindowLike> {
   readonly secretCapture: { register(win: W): void };
   /** Test seam; production uses holdBackgroundThrottlingOff. */
   readonly holdThrottling?: (contents: BackgroundThrottlingWebContentsLike, reason: BackgroundThrottleReason, held: boolean) => void;
+  /** A popout closed: the main page takes over the messages its outbox still held (apps/web threadPopoutOutbox.ts). */
+  readonly onClosed?: (ref: ThreadPopoutRef) => void;
   readonly log?: (line: string) => void;
 }
 
@@ -256,8 +264,10 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
     const key = keyOfWindow.get(win);
     if (key === undefined) return;
     keyOfWindow.delete(win);
-    if (entries.get(key)?.win === win) entries.delete(key);
+    const entry = entries.get(key);
+    if (entry?.win === win) entries.delete(key);
     syncMainHold();
+    if (entry?.win === win) deps.onClosed?.(entry.ref);
   };
   const focus = (win: W): void => {
     if (win.isMinimized()) win.restore();

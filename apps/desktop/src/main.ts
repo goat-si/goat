@@ -568,11 +568,11 @@ function reveal(win: BrowserWindow): void {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomMainWindow(direction, mainWindow());
+  zoomMainWindow(direction, mainIpc.frontAppWindow());
 }
 
 function runMainContentsCommand(command: MainWindowContentsCommand): void {
-  const contents = mainWindow()?.webContents;
+  const contents = mainIpc.frontAppWindow()?.webContents;
   if (contents === undefined || contents.isDestroyed()) return;
   if (command === "reload") contents.reload();
   else if (command === "forceReload") contents.reloadIgnoringCache();

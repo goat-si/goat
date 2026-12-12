@@ -241,6 +241,8 @@ export function createBackgroundThrottlingController(
       windows.delete(window);
       return;
     }
+    // A window this controller never attached (a thread popout revealed by its page) keeps its own reasons.
+    if (!windows.has(window)) return;
     const held = holds.size > 0;
     const reasons = backgroundThrottlingHoldReasons(window.webContents);
     const inSync = reasons.includes(reason) === held;

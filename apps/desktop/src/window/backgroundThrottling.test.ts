@@ -176,6 +176,18 @@ describe("holdBackgroundThrottlingOff", () => {
     assert.equal(main.isThrottled(), false);
     assert.deepEqual(backgroundThrottlingHoldReasons(main.window.webContents), ["thread-popouts"]);
   });
+
+  it("reconcile leaves a window it never attached alone (a popout revealed during a capture)", () => {
+    const controller = createBackgroundThrottlingController();
+    const main = makeFakeWindow(true);
+    const popout = makeFakeWindow(true);
+    controller.attachWindow(main.window);
+    const release = controller.acquire("preview-frame-capture");
+    controller.reconcile(popout.window);
+    assert.deepEqual(popout.calls, []);
+    assert.equal(popout.isThrottled(), true);
+    release();
+  });
 });
 
 describe("createBackgroundThrottlingController", () => {

@@ -197,6 +197,10 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       mainWindow: b.mainWindow,
       secretCapture: secretCaptureGuard,
       load: (win, url) => b.windowLoader().load(win, url),
+      onClosed: (ref) => {
+        const contents = b.mainWindow()?.webContents;
+        if (contents !== undefined && !contents.isDestroyed() && b.isAppUrl(contents.getURL())) contents.send(IPC_CHANNELS.THREAD_POPOUT_CLOSED, ref);
+      },
     }));
   /** Opens a thread in its own window, or focuses the one it has; past the cap the renderer is told so. */
   const openThreadPopout = (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
@@ -489,6 +493,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
     if (classified === null) return false;
     if (classified.kind === "thread") {
+      // P15: a link to a thread that is popped out brings its popout forward.
+      if (threadPopouts?.focusThread(classified.threadId) === true) return true;
       deliverThreadDeepLink(classified);
       return true;
     }
@@ -546,6 +552,11 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     threadPopoutWindows: (): Electron.BrowserWindow[] => threadPopouts?.windows() ?? [],
     closeThreadPopouts: () => threadPopouts?.closeAll(),
     threadPopoutsMainWindowChanged: () => threadPopouts?.mainWindowChanged(),
+    /** The app window in front, a thread popout or else the main window: the View menu's reload, devtools and zoom act on it. */
+    frontAppWindow: (): Electron.BrowserWindow | undefined => {
+      const focused = BrowserWindow.getFocusedWindow();
+      return focused !== null && !focused.isDestroyed() && threadPopouts?.isPopout(focused) === true ? focused : b.mainWindow();
+    },
     onUiStrings,
     onPermissionDockReady,
     onPromptReady,

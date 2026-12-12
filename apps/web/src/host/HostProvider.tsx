@@ -16,6 +16,8 @@ import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 import { createHostedSessionController, type HostedSessionController } from "../hosted/hostedSessionClient.ts";
 import { keyMachine } from "./threadIdentity.ts";
+import { threadPopoutOutboxKey } from "../desktop/threadPopoutOutbox.ts";
+import { parseThreadPopoutLocation } from "../popout/threadPopoutLocation.ts";
 import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig {
@@ -63,7 +65,13 @@ export function createHostFromLocation(loc: Location = window.location): HostCon
       subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint(listener, injected),
     });
     const transport = new SwitchableTransport(socket);
-    const client = new HostClient(transport, { outbox: localStorageOutbox(), cache: localStorageCache(), demo: null });
+    // P15: a thread popout's client keeps its own outbox and no card cache, so it never overwrites the main window's.
+    const popout = parseThreadPopoutLocation(loc.pathname, loc.search);
+    const client = new HostClient(transport, {
+      outbox: localStorageOutbox(popout ? threadPopoutOutboxKey(popout) : undefined),
+      cache: popout ? null : localStorageCache(),
+      demo: null,
+    });
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop: true, build: injected.build ?? null };
   }
   if (injected && !injected.wsUrl) {

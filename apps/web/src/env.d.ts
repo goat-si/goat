@@ -40,6 +40,8 @@ export interface DesktopThreadPopoutsBridge {
   /** Closes the thread's popout, if any, and shows the thread in the main window. */
   dock(ref: DesktopThreadPopoutRef): Promise<{ readonly closed: boolean }>;
   list(): Promise<DesktopThreadPopoutRef[]>;
+  /** A popout closed (docked back, closed, or gone with its window); the main window takes over its outbox. */
+  onClosed?(listener: (ref: DesktopThreadPopoutRef) => void): () => void;
 }
 
 export interface DesktopPermissionGuideTarget {

@@ -44,11 +44,12 @@ export function ThreadPopoutRoute() {
 
 type PopoutStatus = "running" | "queued" | "needsYou" | "failed" | "idle";
 const STATUS_OF: Readonly<Record<string, PopoutStatus>> = { running: "running", queued: "queued", needs_you: "needsYou", failed: "failed", idle: "idle" };
+// FE-COLOR-RESTRAINT-01 (DESIGN.md): needs-you is the one live signal colour; failed and the rest stay neutral ink.
 const STATUS_DOT: Readonly<Record<PopoutStatus, string>> = {
   running: "var(--fg-primary)",
   queued: "var(--fg-muted)",
-  needsYou: "var(--goat2-status-warn)",
-  failed: "var(--goat2-danger)",
+  needsYou: "var(--signal-needs, var(--goat2-accent-blue))",
+  failed: "var(--fg-muted)",
   idle: "var(--fg-faint)",
 };
 

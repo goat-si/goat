@@ -10,6 +10,7 @@ import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import { startTrayMenuFeed } from "../desktop/trayMenuFeed.ts";
+import { startThreadPopoutOutboxAdoption } from "../desktop/threadPopoutOutbox.ts";
 import { requestSignInReconcile } from "../auth/signInReconcile.ts";
 import { useDesktopStrings } from "../desktop/useDesktopStrings.ts";
 import { LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
@@ -74,7 +75,14 @@ function NotificationsMount({ ui }: { ui: UiStore }) {
   const client = useClient();
   useEffect(() => {
     const bridge = window.goat2Desktop;
-    if (bridge) return startTrayMenuFeed(client, ui, bridge);
+    if (!bridge) return;
+    const stopTrayFeed = startTrayMenuFeed(client, ui, bridge);
+    // P15: messages a closed thread popout still had come back here (desktop/threadPopoutOutbox.ts).
+    const stopPopoutOutboxes = startThreadPopoutOutboxAdoption(client, bridge.threadPopouts);
+    return () => {
+      stopPopoutOutboxes();
+      stopTrayFeed();
+    };
   }, [client, ui]);
   return <ThreadNotifications ui={ui} />;
 }
