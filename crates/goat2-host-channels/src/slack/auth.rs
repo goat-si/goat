@@ -402,6 +402,25 @@ impl SlackAuthGuard {
         Ok(removed > 0)
     }
 
+    /// Removes every one-time link code issued for a connection. Returns the number removed.
+    pub fn delete_link_codes_for_connection(
+        &self,
+        connection_id: &str,
+    ) -> Result<usize, SlackAuthStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let removed = conn.execute(
+            "DELETE FROM slack_link_codes WHERE connection_id = ?1",
+            params![connection_id.trim()],
+        )?;
+        if removed > 0 {
+            self.maybe_maintain_locked(&conn, None);
+        }
+        Ok(removed)
+    }
+
     /// Looks up the GOAT account linked to `(connection_id, team_id, slack_user_id)`.
     pub fn lookup_linked_account(
         &self,

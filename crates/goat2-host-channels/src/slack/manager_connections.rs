@@ -525,6 +525,7 @@ impl SlackChannelManager {
                     .unlink_user(connection_id, &user.team_id, &user.slack_user_id);
             }
         }
+        self.auth.delete_link_codes_for_connection(connection_id)?;
         {
             let consume_lock = self.secret_store.consume_lock();
             let _lock = consume_lock

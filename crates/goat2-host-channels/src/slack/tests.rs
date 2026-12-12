@@ -1742,6 +1742,40 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
 // --- P2-9: One-time link code issuance & DM `link <CODE>` redemption ---
 
 #[test]
+fn remove_connection_purges_only_that_connections_link_codes() {
+    let (dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, "slack-remove", None);
+    configure_ready_connection(&mgr, "slack-keep", None);
+    mgr.auth()
+        .link_user("slack-remove", "T01234567", "U_LINKED", "acct-owner", T0)
+        .unwrap();
+    mgr.issue_link_code("slack-remove", "acct-owner", T0, 300_000)
+        .unwrap();
+    mgr.issue_link_code("slack-keep", "acct-owner", T0, 300_000)
+        .unwrap();
+
+    mgr.remove_connection("slack-remove", "mac-test", T0 + 1_000)
+        .unwrap();
+
+    let db_path = dir.path().join("channels/slack/state.sqlite");
+    let count = |table: &str, connection_id: &str| {
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE connection_id = ?1"),
+                rusqlite::params![connection_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(count("slack_connections", "slack-remove"), 0);
+    assert_eq!(count("slack_user_links", "slack-remove"), 0);
+    assert_eq!(count("slack_link_codes", "slack-remove"), 0);
+    assert_eq!(count("slack_connections", "slack-keep"), 1);
+    assert_eq!(count("slack_link_codes", "slack-keep"), 1);
+}
+
+#[test]
 fn one_time_dm_link_code_end_to_end_flow() {
     assert_eq!(parse_dm_link_code("link ABCD1234"), Some("ABCD1234"));
     assert_eq!(parse_dm_link_code("  LINK   xyz987  "), Some("xyz987"));
