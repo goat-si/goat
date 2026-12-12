@@ -57,33 +57,44 @@ the grant correctly and a live repro needs a signed Nightly on macOS 26; a techn
 
 ## Decisions
 
-- #5628: one reconciliation in `useThreadComposerState` tracks the chip ids this page asked to upload for the current
-  draft key while uploads can start. A draft-key or availability change resets the set (no releases) and asks every
-  chip, as today. Otherwise chips not yet asked are asked once, and asked ids no longer in the draft are released.
-  The paste, replace, remove, inline, stash and send paths keep the set exact, so no chip is asked or released twice
-  and sent chips are left to the caller's `clearSent`. The strip's tested contract stays.
+A-gate round 1 (Terra xhigh, read-only, on `796dedcff3`): FAIL with one P1 (#5628) and P2s; dispositions below.
+
+- #5628 (A-gate P1 folded): the composer reconciles the draft's chips against the paste entries actually staged for
+  that draft (the upload hook's items with a `pasteChipId`), which outlive a disconnect or an unmounted composer in
+  the module store. A staged entry whose chip is no longer in the draft is released (another window removed or sent
+  it, also while this one was offline or unmounted); a chip with no staged entry starts its upload while uploads can
+  start. The send path clears chips and their entries in one task (`clearAfterSend` then `clearSent`), so the
+  reconciliation never releases a sent upload. Callers that pass no staged ids keep today's mount bootstrap. The
+  strip's tested contract stays.
 - #5629: the reveal measures the rendered match: every match `<mark>` carries its row and start column, `#reveal`
   scrolls to the mark when it is already drawn, and a pending reveal is finished by the mark's ref callback when the
-  row renders later. The ASCII width probe goes. Escape in the search field clears the query and puts focus on the
-  list; a second Escape (on the list) closes the viewer. The existing browser test's final step changes accordingly,
-  which is the behavior #5629 asks for.
+  row renders later; a new search, an edit or the close drops a pending reveal (A-gate P2). The ASCII width probe
+  goes. Escape in the search field clears the query and puts focus on the list; a second Escape (on the list) closes
+  the viewer. The existing browser test's final step changes accordingly, which is the behavior #5629 asks for.
 - #5630: one `attachAppWindowLifecycle` helper (no Electron runtime import, unit-tested with fakes) wires scroll-end,
   will-prevent-unload, zoom-changed and, for popouts, the macOS button sync on load. The main window uses it for the
-  same three listeners, so the two windows cannot drift again. A zoom re-syncs the buttons of every live app window.
-- #5635: `extract_volumes_path` uses `extract_path_after`'s delimiter set. The recheck probes the folder of a
-  recorded path that is an existing file.
+  same three listeners, so the two windows cannot drift again. A wheel or pinch zoom zooms the window it happened in
+  (GOAT 1 `DesktopWindow.ts` zooms the originating window); menu zoom keeps the front window. Every zoom re-syncs the
+  buttons of the main window and every popout (A-gate P2: `appWindows` holds no popouts). GOAT 1 also forwards
+  scroll begin; GOAT 2's main window never did, so that stays out of this parity fix.
+- #5635: `extract_volumes_path` stops at `extract_path_after`'s delimiters, or at the closing quote of a quoted path.
+  The recheck checks a recorded path that is an existing file through its folder and by opening the file, so a denial
+  on the file alone stays (A-gate P2).
 - #5621: a `settings` deep-link kind for `<own scheme>://settings[/<page>]` and same-origin `/settings[/<page>]` app
-  links, with lowercase `[a-z0-9-]` segments only. It rides the thread-link queue to the main window (cold start
-  included) and the renderer opens Settings at that path; `resolveSettingsRoute` maps `/settings` to General. Only the
+  links with no query or fragment, with lowercase `[a-z0-9-]` segments only. An app link with a query or fragment
+  (OAuth's `/settings/channels#state=...` resume) stays a page load as today, and OAuth callbacks are classified first.
+  The link rides the thread-link queue to the main window (cold start included); preload and renderer accept the new
+  kind, and the renderer opens Settings at that path (`resolveSettingsRoute` maps `/settings` to General). Only the
   app's own desktop scheme is accepted, so Nightly never takes Stable's links. Unsupported links are logged by scheme
   and host only.
 - #5661: a press of the same pointer id proves the stored yielding press ended, and `pointercancel` clears it. With
-  AppLock off the picture is view-only unless the person already holds the surface; Resume hands it back and the
-  picture becomes view-only.
-- #5662: the path is resolved through its deepest existing ancestor (so uncreated subpaths behind a symlink resolve),
-  put in plain form (Windows), and a member holds it when the ancestor at the member's depth is the same folder by
-  `paths::same_folder` (string, then case-insensitive with device and inode). Deepest member wins; no match still falls
-  back to the primary.
+  AppLock off the picture is view-only unless the person holds the surface (`yieldMode` `hold`, confirmed); a paused
+  co-driven phone stays view-only. Resume hands it back and the picture becomes view-only.
+- #5662: the path is resolved through its deepest resolvable ancestor (any resolution error walks up, so an
+  uncreated or unreadable subpath behind a symlink still resolves), put in plain form (Windows), and a member holds it
+  when the ancestor at the member's depth is the same folder by `paths::same_folder` (string, then case-insensitive
+  with device and inode). Deepest member wins; no match still falls back to the primary, as a worktree outside every
+  member is the primary's.
 
 ## Active Branches/SHAs
 
