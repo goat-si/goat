@@ -1160,3 +1160,28 @@ fn missing_default_identities_leave_no_identity_line() {
     assert!(!conf.contains("IdentityFile"), "{conf}");
     assert!(conf.contains("  IdentitiesOnly yes\n"), "{conf}");
 }
+
+/// When no listed key is on disk, ssh would fall back to its defaults: a default key the person did not list must
+/// not be offered in its place (with IdentitiesOnly the old conf failed closed), so the lines stay.
+#[test]
+fn a_missing_explicit_identity_is_never_swapped_for_a_default_key() {
+    let home = tempfile::tempdir().unwrap();
+    test_ssh_dir(home.path());
+    std::fs::write(home.path().join(".ssh/id_ed25519"), "key").unwrap();
+    for listed in [
+        vec!["~/.ssh/work".to_owned()],
+        vec!["~/.ssh/id_rsa".to_owned(), "~/.ssh/id_ecdsa".to_owned()],
+    ] {
+        let explicit = ResolvedSsh {
+            identity_files: listed.clone(),
+            identities_only: true,
+            ..resolved()
+        };
+        let conf = conf_text(home.path(), "goat2-devbox-1a2b3c4d", &explicit, &key());
+        let written: Vec<&str> = conf
+            .lines()
+            .filter_map(|l| l.strip_prefix("  IdentityFile "))
+            .collect();
+        assert_eq!(written, listed, "{conf}");
+    }
+}

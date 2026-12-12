@@ -43,10 +43,20 @@ sign-in probe whose first stderr line is a notice; and the provider diagnosis ru
 environment, `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and a fake CLI in `~/.bun/bin` (every other CLI is faked in
 `~/.local/bin`, so no real program runs).
 
+## A: pre-build review (1 round, GO-with-changes)
+
+- P1 accepted: dropping every listed identity lets ssh fall back to its defaults, which can offer a default key the
+  person never listed (with IdentitiesOnly the old conf failed closed). Fixed: when no listed key is on disk the
+  lines go only if no unlisted default key exists (`pin.rs` `identity_lines`); otherwise they all stay. Test
+  `a_missing_explicit_identity_is_never_swapped_for_a_default_key`.
+- P2 noted, not changed: `no such identity: ` is a prefix match (a remote line starting exactly so is dropped);
+  `first_line` already skipped every `**` line; `/usr/local/bin` before `/opt/homebrew/bin` mirrors the fleet
+  runtime probe and can prefer a stale Intel binary.
+
 ## Verification
 
 - RED on base: `cargo test -p goat2-host-service --lib ssh::`: 99 passed, 7 failed (the new tests).
-- GREEN: same filter 106 passed, 0 failed; `RUST_TEST_THREADS=4 cargo test -p goat2-host-service`: 614 passed,
+- GREEN: same filter 107 passed, 0 failed (after the A fix); `RUST_TEST_THREADS=4 cargo test -p goat2-host-service`: 614 passed,
   0 failed, 1 ignored.
 - `cargo fmt --all --check`: clean. `cargo clippy -p goat2-host-service --all-targets --no-deps -- -D warnings`: clean.
 - NOT RUN: a live Add a machine against a real host (OpenSSH notice text and the `ssh -G` default list were read
