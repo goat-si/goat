@@ -5,22 +5,38 @@
 //
 // A failed fetch (offline after the first frame, a deploy that replaced the chunk) is not cached: the next preload or
 // retry fetches again. Without a `failed` component the error is thrown in render, to the screen's error boundary, as a
-// lazy route's would be (Fleet, Inbox and Settings mount only on their own screen). A surface that mounts inside another
-// screen (the right panel, mounted by every thread view even when closed) passes `failed`, which renders in its place
-// with a retry, so a missing chunk never takes the screen around it down.
+// lazy route's would be (Fleet, Inbox and Settings mount only on their own screen); such a surface names its
+// `reloadGuard`, the boundary reloads the page once and records the surface as that reload's owner, and only the surface
+// rendering its component clears it (never its pending view, never content beside it), so a chunk that keeps failing
+// reloads once and then shows the route's error (P14-5 Gap 1). A surface that mounts inside another screen (the right
+// panel, mounted by every thread view even when closed) passes `failed`, which renders in its place with a retry, so a
+// missing chunk never takes the screen around it down.
 import { createElement, useEffect, useState, type ComponentType } from "react";
+import { clearSurfaceReloadGuard, surfaceLoadError } from "./components/RootErrorBoundary.tsx";
 
 export interface DeferredSurface {
   /** Fetch the chunk now; resolves once the component renders without waiting, rejects when the fetch failed. */
   preload(): Promise<void>;
 }
 
-export interface DeferredSurfaceOptions<P> {
+export type DeferredSurfaceOptions<P> = {
   /** Rendered in place of the surface while its chunk loads (default: nothing), e.g. the skeleton the surface replaces. */
   readonly pending?: ComponentType<P>;
-  /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
-  readonly failed?: ComponentType<P & { readonly retry: () => void }>;
-}
+} & (
+  | {
+      /** Rendered in place of the surface while its chunk failed to load; `retry` fetches it again. */
+      readonly failed: ComponentType<P & { readonly retry: () => void }>;
+      readonly reloadGuard?: never;
+    }
+  | {
+      readonly failed?: never;
+      /**
+       * Names this surface as the owner of the page reload its failed chunk causes (the route boundary reloads once).
+       * Unique across the app (deferredSurface.test.tsx checks every literal).
+       */
+      readonly reloadGuard: string;
+    }
+);
 
 interface DeferredView<P> {
   readonly component: ComponentType<P> | null;
@@ -30,7 +46,7 @@ interface DeferredView<P> {
 
 export function deferredSurface<P extends object>(
   load: () => Promise<ComponentType<P>>,
-  options: DeferredSurfaceOptions<P> = {},
+  options: DeferredSurfaceOptions<P>,
 ): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<void> | null = null;
@@ -52,17 +68,24 @@ export function deferredSurface<P extends object>(
   };
   const Failed = options.failed;
   const Pending = options.pending;
+  const reloadGuard = options.reloadGuard;
   function Deferred(props: P) {
     const [view, setView] = useState<DeferredView<P>>(() => ({ component: loaded, error: null, attempt: 0 }));
-    // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry; the result is component state.
+    // ratchet-allow react-effect-hooks -- fetches the deferred chunk after mount and again on retry (the result is component state); once rendered, clears the reload guard the surface owns.
     useEffect(() => {
-      if (view.component !== null) return;
+      if (view.component !== null) {
+        // The surface rendered its component: only now does its reload guard clear.
+        if (reloadGuard !== undefined) clearSurfaceReloadGuard(reloadGuard);
+        return;
+      }
       let live = true;
       const show = () => { if (live && loaded !== null) setView((v) => ({ ...v, component: loaded, error: null })); };
       waiting.add(show);
       if (loaded !== null) show();
       else if (view.error === null) {
-        preload().then(show, (error: unknown) => { if (live) setView((v) => ({ ...v, error })); });
+        preload().then(show, (error: unknown) => {
+          if (live) setView((v) => ({ ...v, error: reloadGuard === undefined ? error : surfaceLoadError(reloadGuard, error) }));
+        });
       }
       return () => {
         live = false;

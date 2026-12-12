@@ -8,7 +8,11 @@ import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { resolveMobileBotAttentionLink } from "./goatBotAttentionLink";
-import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
+import { doorbellTapRoute } from "./doorbell";
+import {
+  consumeLastAgentNotificationResponse,
+  subscribeToAgentNotificationResponses,
+} from "./notificationResponseConsumer";
 
 import {
   extractAgentNotificationDeepLink,
@@ -112,6 +116,80 @@ describe("consumeLastAgentNotificationResponse", () => {
         notificationId: "notification-route",
       }),
     );
+  });
+
+  it("leaves the cached response alone if a newer tap arrives while routing", async () => {
+    const older = responseWithData({}, "older") as NotificationResponse;
+    const newer = responseWithData({}, "newer") as NotificationResponse;
+    let pending = older;
+    const clearLastResponse = vi.fn(async () => {});
+    await consumeLastAgentNotificationResponse({
+      getLastResponse: async () => pending,
+      clearLastResponse,
+      handleResponse: async () => {
+        pending = newer;
+      },
+    });
+    expect(clearLastResponse).not.toHaveBeenCalled();
+  });
+});
+
+describe("Android notification focus recovery", () => {
+  it("opens a cached warm completion on focus even when the live event was missed", async () => {
+    const response = responseWithData(
+      { v: 1, kind: "turn_completed", eventId: "finished", environmentId: "env", threadId: "claude" },
+      "completed-turn",
+    ) as NotificationResponse;
+    let lastResponse: NotificationResponse | null = null;
+    let onFocus: () => void = () => {};
+    let onResponse: (response: NotificationResponse) => void = () => {};
+    const removeFocus = vi.fn();
+    const removeResponse = vi.fn();
+    const getLastResponse = vi.fn(async () => lastResponse);
+    const clearLastResponse = vi.fn(async () => {
+      lastResponse = null;
+    });
+    const navigate = vi.fn();
+    const handledResponseIds = new Set<string>();
+    const stop = subscribeToAgentNotificationResponses({
+      getLastResponse,
+      clearLastResponse,
+      handleResponse: (response) =>
+        routeAgentNotificationResponseOnce({
+          response,
+          handledResponseIds,
+          navigate,
+          routeDoorbell: async (doorbell) =>
+            doorbellTapRoute(doorbell, {
+              isKnownEnvironment: (environmentId) => environmentId === "env",
+            }),
+        }),
+      subscribeToResponses: (listener) => {
+        onResponse = listener;
+        return { remove: removeResponse };
+      },
+      subscribeToFocus: (listener) => {
+        onFocus = listener;
+        return { remove: removeFocus };
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(getLastResponse).toHaveBeenCalledOnce());
+      expect(navigate).not.toHaveBeenCalled();
+
+      lastResponse = response;
+      onFocus();
+      await vi.waitFor(() => expect(clearLastResponse).toHaveBeenCalledOnce());
+      expect(navigate).toHaveBeenCalledExactlyOnceWith("/threads/env/claude");
+
+      onResponse(response);
+      await Promise.resolve();
+      expect(navigate).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+    }
+    expect(removeFocus).toHaveBeenCalledOnce();
+    expect(removeResponse).toHaveBeenCalledOnce();
   });
 });
 
