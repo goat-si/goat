@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  CACHED_LAUNCH_SHELL_GRACE_MS,
   DesktopShellEnvironment,
   discoverWithRetries,
   installPosixEnvironment,
+  LIVE_ANSWER_WAIT_MS,
   LiveShellProbes,
   runCommandOutput,
   type CommandRunner,
@@ -208,6 +210,13 @@ describe("login shell probe, for real", () => {
       // so check only that the capture returned an absolute PATH, not what is on it.
       assert.ok(values.PATH && values.PATH.split(":").some((entry) => entry.startsWith("/")), `no PATH from ${shell}`);
       assert.equal(values.HOME, process.env.HOME);
+    });
+    it(`${shell} -ilc captures a lowercase name (http_proxy & co., #5613)`, { skip: process.platform === "linux" && shell === "/bin/zsh" && !existsSync(shell) ? "zsh is not installed on this Linux machine" : false }, async () => {
+      const out = await runCommandOutput(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, ["goat2_probe_lowercase_5613"])], {
+        env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "/", goat2_probe_lowercase_5613: "http://proxy.corp:8080" },
+        timeoutMs: 15_000,
+      });
+      assert.equal(extractEnvironmentValues(out, ["goat2_probe_lowercase_5613"]).goat2_probe_lowercase_5613, "http://proxy.corp:8080");
     });
   }
 
@@ -458,5 +467,174 @@ describe("Windows spells it Path (corpus env-path-vs-PATH-casing)", () => {
     assert.equal(new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) }).installCached(next), true);
     assert.ok(next.PATH?.includes("/opt/homebrew/bin"));
     assert.equal(next.PATH?.includes("fnm_multishells"), false);
+  });
+});
+
+// #5591 / #5613: a Finder launch has launchd's minimal environment, so the Claude credential and the corporate
+// proxy the person exports in ~/.zshrc must come from the login shell, and must never be written to disk.
+const KEY = "sk-ant-canary-5591";
+const PROXY = "http://user:canary-pw-5613@proxy.corp:8080";
+const EXPORTS: Record<string, string> = {
+  ANTHROPIC_API_KEY: KEY,
+  ANTHROPIC_BASE_URL: "https://gateway.corp.example",
+  HTTP_PROXY: PROXY,
+  HTTPS_PROXY: PROXY,
+  ALL_PROXY: PROXY,
+  NO_PROXY: "localhost,.corp",
+  https_proxy: PROXY,
+  no_proxy: "localhost,.corp",
+  CODEX_CA_CERTIFICATE: "/etc/corp-ca.pem",
+  REQUESTS_CA_BUNDLE: "/etc/corp-ca.pem",
+  NODE_EXTRA_CA_CERTS: "/etc/corp-ca.pem",
+};
+
+describe("a Finder launch gets the login shell's credentials and proxies (#5591, #5613)", () => {
+  it("asks the login shell for them and puts them in the host env", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
+    const captures: string[] = [];
+    const run: CommandRunner = async (command, args, opts) => {
+      if (command !== "/bin/launchctl") captures.push(args[1] ?? "");
+      return answering({ PATH: "/shell/bin", ...EXPORTS })(command, args, opts);
+    };
+    const target: NodeJS.ProcessEnv = { ...inherited };
+    const environment = new DesktopShellEnvironment(inherited, options(run));
+    environment.installCached(target);
+    assert.equal(await environment.refresh(target), true);
+    for (const [name, value] of Object.entries(EXPORTS)) assert.equal(target[name], value, name);
+    for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "https_proxy", "no_proxy", "CODEX_CA_CERTIFICATE"]) {
+      assert.ok(captures[0]?.includes(`printenv ${name}`), `the capture does not ask for ${name}`);
+    }
+  });
+
+  it("a value the launch environment sets wins for its whole group", async () => {
+    const inherited = {
+      PATH: "/usr/bin",
+      SHELL: "/bin/zsh",
+      HOME,
+      ANTHROPIC_AUTH_TOKEN: "launchd-token",
+      HTTPS_PROXY: "http://launchd-proxy:3128",
+      CODEX_CA_CERTIFICATE: "/launchd/ca.pem",
+    };
+    const target: NodeJS.ProcessEnv = { ...inherited };
+    await new DesktopShellEnvironment(inherited, options(answering({ PATH: "/shell/bin", ...EXPORTS }))).refresh(target);
+    assert.equal(target.ANTHROPIC_AUTH_TOKEN, "launchd-token");
+    assert.equal(target.ANTHROPIC_API_KEY, undefined, "a shell key was mixed with the launch environment's token");
+    assert.equal(target.ANTHROPIC_BASE_URL, undefined);
+    assert.equal(target.HTTPS_PROXY, "http://launchd-proxy:3128");
+    for (const name of ["HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "no_proxy"]) assert.equal(target[name], undefined, name);
+    assert.equal(target.CODEX_CA_CERTIFICATE, "/launchd/ca.pem");
+    assert.equal(target.REQUESTS_CA_BUNDLE, "/etc/corp-ca.pem", "a CA path the launch lacks still fills in");
+  });
+
+  it("never writes a credential or a proxy URL to the cache or the log; the cache keeps their names", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
+    const lines: string[] = [];
+    const opts = { ...options(answering({ PATH: "/shell/bin", ...EXPORTS })), log: (line: string) => lines.push(line) };
+    const environment = new DesktopShellEnvironment(inherited, opts);
+    environment.installCached({});
+    await environment.refresh({});
+    const text = readFileSync(opts.cacheFile, "utf8");
+    assert.equal(text.includes(KEY), false, "the API key is in the cache");
+    assert.equal(text.includes("canary-pw-5613"), false, "the proxy password is in the cache");
+    assert.equal(text.includes("gateway.corp.example"), false);
+    const cached = JSON.parse(text) as { environment: Record<string, string>; shellOnly: string[] };
+    assert.deepEqual(
+      [...cached.shellOnly].sort(),
+      ["ALL_PROXY", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "no_proxy"].sort(),
+    );
+    assert.equal(cached.environment.CODEX_CA_CERTIFICATE, "/etc/corp-ca.pem", "CA paths are cached like SSL_CERT_FILE");
+    for (const line of lines) assert.equal(line.includes(KEY) || line.includes("canary-pw-5613"), false, line);
+
+    const next: NodeJS.ProcessEnv = { ...inherited };
+    const later = new DesktopShellEnvironment(inherited, { ...opts, run: answering({}) });
+    assert.equal(later.installCached(next), true);
+    assert.equal(next.ANTHROPIC_API_KEY, undefined, "a cached launch read the key back from disk");
+    assert.equal(next.HTTPS_PROXY, undefined);
+    assert.equal(later.needsLiveAnswer, true, "the next launch must wait for the shell's key");
+  });
+
+  it("a cached launch waits for the live answer only when it lacks what the shell exported", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
+    const withKey = options(answering({ PATH: "/shell/bin", ANTHROPIC_API_KEY: KEY }));
+    await new DesktopShellEnvironment(inherited, withKey).refresh({});
+    const fromCache = (launch: NodeJS.ProcessEnv, cacheFile: string) => {
+      const environment = new DesktopShellEnvironment(launch, { ...options(answering({})), cacheFile });
+      assert.equal(environment.installCached({ ...launch }), true);
+      return environment.needsLiveAnswer;
+    };
+    assert.equal(fromCache(inherited, withKey.cacheFile), true);
+    assert.equal(fromCache({ ...inherited, ANTHROPIC_API_KEY: "terminal-key" }, withKey.cacheFile), false, "the launch has its own key");
+
+    const plain = options(answering({ PATH: "/shell/bin" }));
+    await new DesktopShellEnvironment(inherited, plain).refresh({});
+    assert.equal(fromCache(inherited, plain.cacheFile), false);
+
+    // A cache written before shellOnly existed cannot say, so that one launch waits.
+    const key = JSON.stringify(["darwin", HOME, "/bin/zsh", ""]);
+    writeFileSync(plain.cacheFile, JSON.stringify({ version: 1, key, environment: { PATH: "/shell/bin" } }));
+    assert.equal(fromCache(inherited, plain.cacheFile), true);
+    for (const bad of [{ shellOnly: "ANTHROPIC_API_KEY" }, { shellOnly: [7] }]) {
+      writeFileSync(plain.cacheFile, JSON.stringify({ version: 1, key, environment: { PATH: "/shell/bin" }, ...bad }));
+      const environment = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile: plain.cacheFile });
+      assert.equal(environment.installCached({}), false, "a malformed shellOnly is a cache miss");
+    }
+  });
+
+  it("a host start waits for the shell within a bound, and a key exported since the cache was written reaches it", async () => {
+    const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh", HOME };
+    const opts = options(answering({ PATH: "/shell/bin" }));
+    await new DesktopShellEnvironment(inherited, opts).refresh({});
+
+    // The person added the key to ~/.zshrc after that launch; the shell answers before the grace ends.
+    const target: NodeJS.ProcessEnv = { ...inherited };
+    const environment = new DesktopShellEnvironment(inherited, { ...opts, run: answering({ PATH: "/shell/bin", ANTHROPIC_API_KEY: KEY }) });
+    assert.equal(environment.installCached(target), true);
+    assert.equal(environment.needsLiveAnswer, false);
+    const waits: number[] = [];
+    const discovery = environment.startDiscovery(target, { delays: [] });
+    await environment.hostStartReady(discovery.first, true, (ms) => {
+      waits.push(ms);
+      return new Promise<void>(() => undefined);
+    });
+    assert.deepEqual(waits, [CACHED_LAUNCH_SHELL_GRACE_MS]);
+    assert.equal(target.ANTHROPIC_API_KEY, KEY, "the host started without the key the shell exports");
+
+    // A shell that never answers holds a cached start only for the bound; the bound is longer when values are owed.
+    const never = new Promise<boolean>(() => undefined);
+    const bounded = async (owed: boolean) => {
+      const seen: number[] = [];
+      const written = options(answering(owed ? { PATH: "/shell/bin", HTTPS_PROXY: PROXY } : { PATH: "/shell/bin" }));
+      await new DesktopShellEnvironment(inherited, written).refresh({});
+      const { cacheFile } = written;
+      const launch = new DesktopShellEnvironment(inherited, { ...options(answering({})), cacheFile });
+      assert.equal(launch.installCached({ ...inherited }), true);
+      await launch.hostStartReady(never, true, async (ms) => {
+        seen.push(ms);
+      });
+      return seen;
+    };
+    assert.deepEqual(await bounded(false), [CACHED_LAUNCH_SHELL_GRACE_MS]);
+    assert.deepEqual(await bounded(true), [LIVE_ANSWER_WAIT_MS]);
+
+    // Without a cached answer the start waits for the first answer itself, as before.
+    let release!: (answered: boolean) => void;
+    const first = new Promise<boolean>((resolve) => (release = resolve));
+    let started = false;
+    const pending = new DesktopShellEnvironment(inherited, options(answering({}))).hostStartReady(first, false, async () => undefined).then(() => (started = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(started, false);
+    release(true);
+    await pending;
+    assert.equal(started, true);
+  });
+
+  it("the capture takes lowercase names and still refuses anything that is not a shell identifier", () => {
+    for (const shell of ["/bin/zsh", "/bin/bash", "/usr/bin/fish", "/opt/homebrew/bin/nu"]) {
+      const command = buildEnvironmentCaptureCommand(shell, ["https_proxy", "__MISE_DIFF", "ANTHROPIC_API_KEY"]);
+      assert.ok(command.includes("https_proxy"), shell);
+      for (const bad of ["A;B", "A B", "a-b", "$(id)", "`id`", "1ABC", "A\n", "", "A'B", "A\"B", "http_proxy}"]) {
+        assert.throws(() => buildEnvironmentCaptureCommand(shell, [bad]), /Unsupported environment variable name/, JSON.stringify([shell, bad]));
+      }
+    }
   });
 });

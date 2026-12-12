@@ -90,3 +90,21 @@ are C2/C3. Independent A-gate before building; dual C-gate review before the PR.
   (lowercase host, https, no userinfo/path/query/fragment) against the allowlist; test matrix from the issue.
 - #5588: /v1/device/start needs its own server-side limit (node key + IP), 429 with Retry-After; the host limiter added
   here bounds what one GOAT host sends but cannot stop a caller that skips the host.
+
+## A-gate (gpt-6.1-terra xhigh, 2026-12-13): FAIL, folded
+
+- P1 cached launch misses an export added after the cache was written: every cached launch now gives the login
+  shell a bounded grace (2 s) before the host starts from the cache; a cache that lists credential or proxy names
+  (or predates that list) waits up to the probe deadline (10 s). Both waits are overall bounds (race with a timer),
+  so several candidate shells can no longer stretch them; the no-cache launch keeps waiting for the first answer.
+- P1 limiter boundary: the slot is reserved under one lock immediately before the Pen call, after authentication,
+  body, provider, URL and deletion checks, in the per-data-dir shared caches. Tests: concurrent starts, both URL
+  aliases, 401s that burn nothing, rolling window expiry (injected clock), separate data dirs. The phone router
+  mounts no login start today.
+- P2 Settings restart: the sheet's "Generate new code" calls onStartSignIn for store-backed and supplied sessions.
+- P2 focus layers: only a layer (dialog, alertdialog, aria-modal, menu, listbox) opened after the welcome dialog
+  mounted keeps focus; layers already on the page count as background. The guard watches the document body so
+  focus that falls to body after any removal comes back.
+- P2 deadline: covered by the bounded waits above.
+- #5611 single label over 32 bytes: hard cut, trailing separators trimmed. #5587: tests for userinfo, path, port,
+  Unicode and malformed input; Pen's ValidTempWebOrigin untouched.
