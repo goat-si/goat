@@ -1,4 +1,5 @@
 import * as Apple from "expo-apple-authentication";
+import Constants from "expo-constants";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
 import type { MobileAppleSignInButtonProps } from "./MobileAppleSignInButton";
@@ -6,6 +7,7 @@ import type { MobileAppleSignInButtonProps } from "./MobileAppleSignInButton";
 export function MobileAppleSignInButton({ disabled, onPress }: MobileAppleSignInButtonProps) {
   const [available, setAvailable] = useState(false);
   useEffect(() => {
+    if (Constants.expoConfig?.extra?.iosPersonalTeamBuild === true) return;
     let mounted = true;
     void Apple.isAvailableAsync()
       .then((supported) => { if (mounted) setAvailable(supported); })

@@ -264,7 +264,7 @@ const config: ExpoConfig = {
     // Pin code signing to the GOAT team so non-interactive `expo run:ios` and archives
     // do not fall back to a personal team (which cannot sign app groups or push entitlements).
     appleTeamId: iosTeamId,
-    usesAppleSignIn: true,
+    usesAppleSignIn: !isIosPersonalTeamBuild,
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
@@ -336,7 +336,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-asset",
-    "expo-apple-authentication",
+    ...(!isIosPersonalTeamBuild ? ["expo-apple-authentication"] : []),
     "expo-secure-store",
     "expo-sqlite",
     ...(isIosPersonalTeamBuild
