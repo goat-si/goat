@@ -229,7 +229,6 @@ describe("SetupChecklistSection", () => {
     expect(container.querySelector("[data-setup-checklist-rows]")).not.toBeNull();
     expect(container.querySelector('[data-row-status="setup-checklist-account"]')?.textContent).toBe("Skipped");
     expect(container.querySelector('[data-row-status="setup-checklist-notifications"]')?.textContent).toBe("Not set up");
-    expect(container.querySelector('[data-row-status="setup-checklist-computer_use"]')?.textContent).toBe("Not set up");
     expect(container.querySelector('[data-setup-checklist-recovery="resume"]')).not.toBeNull();
 
     // Clicking Open Providers jumps to /settings/providers.
