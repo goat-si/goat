@@ -1,0 +1,135 @@
+# P13-M1/M2: @goat2/client Zone B (`runtime/`), the first pure client-runtime batch, and oxlint in Fast CI
+
+## Goal
+
+Part 13 slices M1 and M2, plus the Fast CI wiring that P13-PR3 left open:
+
+1. **M1, open Zone B.** `packages/goat2-client` gets a second zone. Zone A (`src/`, `@goat2/client/<subpath>`) keeps
+   importing only `@goat2/contracts-rs` and its own files. Zone B (`runtime/`, `@goat2/client/runtime/*`) may import
+   only `effect`, `@goat2/contracts`, `@goat2/contracts-rs`, `@goat2/client/<subpath>` and its own files, builds with
+   `lib: ["ESNext"], types: []`, and has no barrel. A new ratchet, `goat2-client-runtime-zone-impure-imports` (max 0),
+   keeps it that way.
+2. **M2, move the first batch.** Pure production files of `packages/client-runtime/src` move into the zone their imports
+   allow, each leaving a one-line forwarder (`export * from "@goat2/client/..."`) so no web or mobile caller changes;
+   `client-runtime-nonshim-prod-files` goes down by the number moved.
+3. **Fast CI.** `Fast TypeScript checks` runs the `@goat2/oxlint-plugin` tests and `pnpm lint:oxlint` (#5519).
+
+## Baseline & Audit Evidence
+
+- Base `origin/goat2` `7b0ec1c730` (2026-12-12; #5519 and #5513 included). Class C3: package boundaries, a shared
+  package's exports, ratchet tooling and the CI workflow; no wire contract or runtime behavior changes.
+- Observed (`ts.preProcessFile` over `packages/client-runtime/src`): 462 production files that are not re-export shims
+  (the ratchet counts 464 with its own test pattern). Transitively over relative imports, 26 import nothing beyond
+  `@goat2/contracts-rs` and `@goat2/client/*` (Zone A rules) and 124 more nothing beyond those plus `effect` and
+  `@goat2/contracts` (Zone B rules); 57 of the 124 import no `effect`, even through a sibling.
+- Observed: Zone A's scanner (`scripts/lib/ratchet-client-core.ts`) accepts any relative specifier (so `src/` could
+  reach `../runtime/` unnoticed), ignores `/// <reference lib="dom" />`, and rejects every manifest dependency except
+  `@goat2/contracts-rs`, so Zone B's `@goat2/contracts` dependency needs an explicit allowance.
+- Observed (probe tsconfig over the candidates with `lib: ["ESNext"], types: []`): `@goat2/contracts` itself does not
+  typecheck there. Its sources read `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa` and,
+  as a type in the desktop IPC bridge, `File`. Candidates read `URL` (`errors/safeLog.ts`, `notes/embeds.ts`,
+  `goatBot/changeRequestLinks.ts`), `TextEncoder`/`TextDecoder` (`state/terminalOutput.ts`) and `AbortSignal`
+  (`voice-input/transcription.ts`). `device/frame.ts` (`HTMLCanvasElement`) and `textPaste.ts` (`TextEncoder`,
+  `KeyboardEvent`) are DOM code. A negative control (those two files) fails as expected.
+- Observed: self-imports by package name already ship to web and mobile (`client-runtime/src/work-log/presentation.ts`
+  imports `@goat2/client-runtime/markdown-images`; `contracts/src/auth.ts` imports `@goat2/contracts/legacyT3Names`),
+  so Zone B can reach Zone A as `@goat2/client/<subpath>`. The mobile import resolvers in
+  `apps/mobile/src/hermesRuntimeSafety.test.ts` and `startupModuleGraph.test.ts` already read wildcard exports.
+- Observed: Metro's dev watcher regenerates the device stream script when `client-runtime/src/device/hubAccess.ts`
+  changes (`apps/mobile/metro.config.js`); moving that file would need an `apps/mobile` change.
+- Read: earlier cuts (#5116, #5118, #5122, #5136, #5149) moved pure v1 helpers into `src/shared/` with kebab-case
+  subpaths and `export *` forwarders; this batch follows them for Zone A.
+
+## Plan
+
+### Zone B scaffolding
+
+- `packages/goat2-client/runtime/tsconfig.json`: extends the base, `lib: ["ESNext"]`, `types: []`, `include: ["."]`.
+- `packages/goat2-client/runtime/webGlobals.d.ts`: the WHATWG globals GOAT's client runtimes provide and Zone B (with
+  the `@goat2/contracts` it imports) reads: `URL` and `URLSearchParams` (no `URL.canParse`/`parse`, which Hermes
+  lacks), `TextEncoder`, `TextDecoder`, `atob`, `btoa`, and `AbortSignal` and `File` as types only. The web and
+  phone programs never include it (their tsconfigs do not reach `packages/goat2-client`), so it cannot clash with
+  `lib.dom`.
+- `package.json`: `"./runtime/*": { "types": "./runtime/*.ts", "import": "./runtime/*.ts" }` (the subpath is the file
+  path, so a resolver without exports support still finds the file); dependency `@goat2/contracts: workspace:*`;
+  `typecheck` runs both tsconfigs. `effect` is allowed by the ratchet but not added until a file needs it.
+
+### Ratchets (`scripts/lib/ratchet-client-core.ts`)
+
+- New `goat2-client-runtime-zone-impure-imports` (max 0). A finding for: any specifier outside the allowed set (bare
+  `@goat2/client` included; tests may add `vitest` and `node:`); a relative specifier that leaves `runtime/`;
+  `export * from` (no barrels); a triple-slash `lib`, `types` or `path` reference; `declare global` or
+  `declare module`; a `.d.ts` top-level name outside the allowlist above; a `runtime/tsconfig.json` that is missing,
+  has no `lib`, has a DOM lib or non-empty `types`; a package export other than `./runtime/*` that targets
+  `./runtime/`, or a `./runtime` key.
+- Zone A tightened (stays 0): a relative specifier from `src/` must stay inside `src/`; triple-slash `lib`/`types`
+  references are findings; the manifest may name Zone B's packages (`@goat2/contracts`, `effect`) besides
+  `@goat2/contracts-rs`, and `src/` still may not import them.
+- Node tests (`scripts/lib/ratchet-client-core.test.ts`): one fixture per finding kind, RED against the current
+  scanner, and the real tree at 0.
+
+### Batch (57 files)
+
+Rule: a file moves when it is not a shim or partial forwarder (no `export *`), imports in code and in its sibling test
+no `effect`, `@effect/*` beyond plain `describe`/`it`/`expect`, `@goat2/shared` or a `client-runtime` file
+outside the batch, has no non-null assertion, `any` cast or suppression (the budget ratchets apply once it leaves the
+frozen lifted list), uses no DOM-only global, and no tool reads it by path. Its sibling test moves with it
+(`vite-plus/test` and `@effect/vitest` imports become `vitest`).
+
+- Zone A, 17 files into `src/shared/`, explicit subpaths: `device/homeButton` (`device-home-button`),
+  `errors/network` (`network-error-hints`), `errors/transport` (`transport-errors`), `errors/safeLog`
+  (`safe-error-log`), `githubEmojiAliases` and its three data parts (`github-emoji-aliases`; the parts have no other
+  importer, so they move without forwarders), `goatBot/quote` (`goat-bot-quote`), `modelShortName`
+  (`model-short-name`), `notes/embeds` (`note-embeds`), `notes/markdown` (`note-markdown`),
+  `state/composerDispatch`, `state/environmentHue`, `state/projectPaths`, `state/threadUndo`,
+  `state/unsentQuestionAnswers` (kebab-case of their names). `@goat2/client/path` becomes `./path.ts`; files that
+  read `URL` declare the part they read, as `safeHttpUrl.ts` does.
+- Zone B, 40 files into `runtime/` at their `client-runtime/src` path (subpath `@goat2/client/runtime/<path>`):
+  `computerUse/readinessSteps`, `computerUseGrant`, `computerUseHistory`, `computerUseLinuxSetup`,
+  `connection/hostFreeze`, `connection/viewedEnvironment`, `environment/knownEnvironment`, `environment/scoped`,
+  `goat2/folderPlacement`, `goat2/phonePolicy`, `goatBot/{botColor, botNameRowDismissal, botNotes, eventSubject, home,
+  homeSync, requiredResults, retry, slackBindings, taskReadAcknowledgement, templateDraft, templateSetup}`,
+  `memoryDeviceFlow`, `operations/startThreadBootstrap`, `providerUpdateRequiredModels`,
+  `providerWorkspaceRefreshKey`, `pullRequestProjectFilter`, `relay/errorPresentation`,
+  `scheduledTasks/checkInPreset`, `state/{checkpointDiff, composerPathSearch, fleetCloudAgents, remoteLaunches,
+  serverResourceHistory, turnMemoryProjection, vcsRef}`, `storageMigration`, `voice-input/routing`,
+  `voice-input/transcription`, `work-log/providerError`.
+- Left for later batches, with the reason: DOM code (`device/frame`, `textPaste`); partial forwarders whose leftover
+  helpers stay with v1 on purpose (`state/threadSort`, `state/hubLinkTraffic`, `goatBot/faceMotion`, `filePreview`,
+  `goatBot/pullRequestChips`, `hubNodes`, `pullRequestQuery`); non-null assertions (`notes/line-diff`,
+  `state/terminalOutput` and its dependent `state/terminalSession`, `state/usageProgress`); tests on Effect or
+  `@goat2/shared` (`goatBot/rowTime`, `goatBot/botThreadHistory` and its dependents `botWorkHistory` and
+  `taskSnooze`, `goatBot/taskVisibility`, `memoryPresentation`, `builtInSkillSettings`); a test that mixes in
+  `threadPullRequests` (`sourceControlClients` and its dependents `changeRequestLinks`,
+  `goatBot/changeRequestLinks`, `state/gitActions`); read by path (`device/hubAccess`); an unwired-seams baseline
+  item (`goat2/promptSuggestions`).
+- `scripts/lifted-v1-package-files.json`: moved tests and the three emoji parts leave the list (forwarders stay listed).
+- `client-runtime-nonshim-prod-files` lowered to the measured count; every other ratchet the same or lower.
+
+### Fast CI
+
+- `.github/workflows/ci.yml` `Fast TypeScript checks`: a step after the ratchets runs
+  `pnpm --filter @goat2/oxlint-plugin test` and `pnpm lint:oxlint`; the header comment and `AGENTS.md` CI policy
+  name it. actionlint 1.7.11 (the version `workflow-lint.yml` pins) passes on the workflow.
+
+## Invariants
+
+- No file under `apps/` changes; every caller keeps its import path.
+- Moved code is the same bytes apart from import specifiers and the `URL` declarations (`git diff -M` shows renames).
+- `goat2-client-impure-imports` stays 0; no ratchet max goes up.
+
+## Verification (on the final head)
+
+`pnpm lint:oxlint`; `pnpm --filter @goat2/oxlint-plugin test`; `pnpm check:ratchets`;
+`pnpm check:frontend --changed origin/goat2`; `node scripts/check-discipline.ts origin/goat2 HEAD`;
+`node scripts/check-surface-parity.ts`; `node scripts/audit-unwired-seams.ts`; `pnpm -r typecheck`;
+`pnpm --filter @goat2/client test`; `pnpm --filter @goat2/client-runtime test`; the Fast CI web/mobile core parity
+step; the web and mobile tests that import moved modules; `node apps/web/scripts/check-entry-bundle.mjs` on the base
+and the head (entry and first-frame sizes compared); actionlint.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `feat/p13-m1m2-goat2-client-runtime-zone` | P13-M1/M2 lane | this slice | in progress (2026-12-13) |
+
