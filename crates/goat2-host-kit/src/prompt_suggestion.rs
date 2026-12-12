@@ -207,6 +207,48 @@ pub fn run_context(lines: &[LogLine], run: &RunId) -> Option<RunContext> {
     Some(RunContext { message, answer })
 }
 
+/// Most pages read backward for a run's context: a long run's start and the person's message can
+/// lie far before its answer.
+pub const CONTEXT_PAGES: usize = 16;
+const CONTEXT_PAGE: usize = 512;
+
+/// The context of `run`, read backward from `end` in bounded pages until the run's start and every
+/// input it took are in reach (at most [CONTEXT_PAGES]); None as [run_context].
+pub fn read_run_context<E>(
+    mut read_page: impl FnMut(u64, usize) -> Result<(Vec<LogLine>, bool), E>,
+    end: u64,
+    run: &RunId,
+) -> Result<Option<RunContext>, E> {
+    let mut lines: Vec<LogLine> = Vec::new();
+    let mut before = end;
+    for _ in 0..CONTEXT_PAGES {
+        let (page, more) = read_page(before, CONTEXT_PAGE)?;
+        let Some(first) = page.first().map(|line| line.seq) else {
+            break;
+        };
+        before = first;
+        lines.splice(0..0, page);
+        if !more || run_inputs_read(&lines, run) {
+            break;
+        }
+    }
+    Ok(run_context(&lines, run))
+}
+
+fn run_inputs_read(lines: &[LogLine], run: &RunId) -> bool {
+    let started = lines.iter().find_map(|line| match &line.event {
+        LogEvent::RunStarted(started) if &started.run_id == run => Some(&started.input_ids),
+        _ => None,
+    });
+    started.is_some_and(|inputs| {
+        inputs.iter().all(|id| {
+            lines.iter().any(
+                |line| matches!(&line.event, LogEvent::InputAccepted(input) if &input.input_id == id),
+            )
+        })
+    })
+}
+
 /// The background model's instructions with the run's context, each part clipped.
 pub fn build_prompt(context: &RunContext) -> String {
     let message: String = context.message.chars().take(CONTEXT_MAX_CHARS).collect();

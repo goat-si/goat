@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{PromptSuggestion, ProviderInteractionMode, RunId, ThreadId};
-use goat2_host_kit::background_text::Stored;
 use goat2_host_kit::prompt_suggestion as pure;
 
 use crate::core::Host;
@@ -37,12 +36,10 @@ impl Host {
         appended: &crate::store::Appended,
     ) {
         let book = &self.inner.text_jobs.suggestions;
-        let seen = book.observe(id, appended.lines.iter().map(|line| &line.event));
-        if seen.cleared {
-            self.prompt_suggestion_update(id, None);
-        }
+        let events = appended.lines.iter().map(|line| &line.event);
+        let completed = book.observe(id, events, || self.prompt_suggestion_update(id, None));
         // A host that is shutting down starts no background work that would keep it alive.
-        if let Some(run) = seen.completed
+        if let Some(run) = completed
             && self.inner.settings.get().prompt_suggestions
             && !self.is_shutting_down()
         {
@@ -54,9 +51,8 @@ impl Host {
 
     /// Clears every shown suggestion (the setting was switched off).
     pub(crate) fn clear_prompt_suggestions(&self) {
-        for id in self.inner.text_jobs.suggestions.clear_all() {
-            self.prompt_suggestion_update(&id, None);
-        }
+        let book = &self.inner.text_jobs.suggestions;
+        book.clear_all(|id| self.prompt_suggestion_update(id, None));
     }
 
     /// Offers a suggestion for `run`: stored and sent only while the setting is on, `run` is still the
@@ -81,17 +77,11 @@ impl Host {
             source_run_id: run.clone(),
             generated_at: crate::util::now_rfc3339(),
         };
-        match self
-            .inner
-            .text_jobs
-            .suggestions
-            .store(id, suggestion, native)
-        {
-            Stored::New(suggestion) => self.prompt_suggestion_update(id, Some(suggestion)),
-            Stored::Same => {}
-            Stored::Refused => return false,
-        }
-        true
+        let book = &self.inner.text_jobs.suggestions;
+        let allowed = || self.inner.settings.get().prompt_suggestions;
+        book.store(id, suggestion, native, allowed, |s| {
+            self.prompt_suggestion_update(id, Some(s))
+        })
     }
 
     /// Whether a suggestion may still follow `run` on this thread.
@@ -124,13 +114,16 @@ async fn fallback(host: Host, id: ThreadId, run: RunId) {
     let (Some(card), false) = (card, skip(&host)) else {
         return;
     };
-    let (store, thread, before) = (Arc::clone(host.store()), id.clone(), card.applied_seq + 1);
-    let read = tokio::task::spawn_blocking(move || store.read_page(&thread, before, 200)).await;
-    let Some(mut context) = read
-        .ok()
-        .and_then(Result::ok)
-        .and_then(|(lines, _)| pure::run_context(&lines, &run))
-    else {
+    let (store, thread, end, of) = (
+        Arc::clone(host.store()),
+        id.clone(),
+        card.applied_seq + 1,
+        run.clone(),
+    );
+    let read = tokio::task::spawn_blocking(move || {
+        pure::read_run_context(|before, n| store.read_page(&thread, before, n), end, &of)
+    });
+    let Ok(Ok(Some(mut context))) = read.await else {
         return;
     };
     // The background model may be another provider than the thread's: nothing secret leaves.

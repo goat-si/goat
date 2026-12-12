@@ -73,6 +73,7 @@ pub(super) fn test_inner_with_events(
             shutting_down: false,
             stopping: false,
             last_finished: None,
+            suggestion_turn: Default::default(),
             interrupt_request: None,
             exit_hint: None,
             wake: None,

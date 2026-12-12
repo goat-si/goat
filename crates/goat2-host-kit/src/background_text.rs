@@ -60,26 +60,6 @@ impl Default for SuggestionBook {
     }
 }
 
-/// What lines just published did to a thread's suggestion.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Observed {
-    /// A shown suggestion went away (subscribers hear a clear).
-    pub cleared: bool,
-    /// The lines ended with this run completing: a suggestion may follow it.
-    pub completed: Option<RunId>,
-}
-
-/// What [SuggestionBook::store] did with an offer.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Stored {
-    /// The run is no longer the one a suggestion may follow.
-    Refused,
-    /// The same suggestion is already shown.
-    Same,
-    /// Stored; subscribers hear it.
-    New(PromptSuggestion),
-}
-
 impl SuggestionBook {
     fn threads(&self) -> MutexGuard<'_, HashMap<ThreadId, Entry>> {
         self.threads.lock().unwrap_or_else(PoisonError::into_inner)
@@ -95,13 +75,17 @@ impl SuggestionBook {
         self.threads().get(id)?.eligible.clone()
     }
 
-    /// Applies a thread's newly published events in order.
+    /// Applies a thread's newly published events in order, calling `cleared` (under the book's lock,
+    /// so a clear and a newer offer reach subscribers in the order the book saw them) whenever a
+    /// shown suggestion goes. The run the events end with completing, when they do.
     pub fn observe<'a>(
         &self,
         id: &ThreadId,
         events: impl IntoIterator<Item = &'a LogEvent>,
-    ) -> Observed {
-        let mut seen = Observed::default();
+        mut cleared: impl FnMut(),
+    ) -> Option<RunId> {
+        let mut threads = self.threads();
+        let mut completed = None;
         for event in events {
             let eligible = match event {
                 LogEvent::InputAccepted(_)
@@ -118,50 +102,54 @@ impl SuggestionBook {
                 }
                 _ => continue,
             };
-            seen.cleared |= self.reset(id, eligible.clone());
-            seen.completed = eligible;
+            if reset(&mut threads, id, eligible.clone()) {
+                cleared();
+            }
+            completed = eligible;
         }
-        seen
+        completed
     }
 
-    /// Drops the thread's suggestion and aborts its fallback; `eligible` names the run a new one may
-    /// follow. True when a shown suggestion went away.
-    pub fn reset(&self, id: &ThreadId, eligible: Option<RunId>) -> bool {
+    /// Resets every thread (the setting was switched off), calling `cleared` under the book's lock
+    /// for each thread whose shown suggestion went.
+    pub fn clear_all(&self, mut cleared: impl FnMut(&ThreadId)) {
         let mut threads = self.threads();
-        let entry = threads.entry(id.clone()).or_default();
-        if let Some(job) = entry.job.take() {
-            job.abort();
+        let ids: Vec<ThreadId> = threads.keys().cloned().collect();
+        for id in ids {
+            if reset(&mut threads, &id, None) {
+                cleared(&id);
+            }
         }
-        let cleared = entry.shown.take().is_some();
-        entry.native = false;
-        entry.eligible = eligible;
-        if entry.eligible.is_none() {
-            threads.remove(id);
-        }
-        cleared
     }
 
-    /// Resets every thread (the setting was switched off); the threads whose shown suggestion went.
-    pub fn clear_all(&self) -> Vec<ThreadId> {
-        let ids: Vec<ThreadId> = self.threads().keys().cloned().collect();
-        ids.into_iter().filter(|id| self.reset(id, None)).collect()
-    }
-
-    /// Stores `suggestion` while its run is still the one a suggestion may follow.
-    pub fn store(&self, id: &ThreadId, suggestion: PromptSuggestion, native: bool) -> Stored {
+    /// Stores `suggestion` while its run is still the one a suggestion may follow and `allowed` (the
+    /// setting, read under the book's lock so switching off cannot pass it) says yes, and calls
+    /// `publish` under the lock when it is new. A fallback never replaces a native one. False when
+    /// refused.
+    pub fn store(
+        &self,
+        id: &ThreadId,
+        suggestion: PromptSuggestion,
+        native: bool,
+        allowed: impl FnOnce() -> bool,
+        publish: impl FnOnce(PromptSuggestion),
+    ) -> bool {
         let mut threads = self.threads();
         let Some(entry) = threads
             .get_mut(id)
             .filter(|e| e.eligible.as_ref() == Some(&suggestion.source_run_id))
         else {
-            return Stored::Refused;
+            return false;
         };
-        if entry.shown.as_ref() == Some(&suggestion) {
-            return Stored::Same;
+        if (entry.native && !native) || !allowed() {
+            return false;
         }
-        entry.native |= native;
-        entry.shown = Some(suggestion.clone());
-        Stored::New(suggestion)
+        if entry.shown.as_ref() != Some(&suggestion) {
+            entry.native |= native;
+            entry.shown = Some(suggestion.clone());
+            publish(suggestion);
+        }
+        true
     }
 
     /// Whether a native suggestion is shown for `run` (the fallback then stays out).
@@ -183,6 +171,22 @@ impl SuggestionBook {
     pub fn slot(&self) -> Arc<Semaphore> {
         Arc::clone(&self.slot)
     }
+}
+
+/// Drops the thread's suggestion and aborts its fallback; `eligible` names the run a new one may
+/// follow. True when a shown suggestion went away.
+fn reset(threads: &mut HashMap<ThreadId, Entry>, id: &ThreadId, eligible: Option<RunId>) -> bool {
+    let entry = threads.entry(id.clone()).or_default();
+    if let Some(job) = entry.job.take() {
+        job.abort();
+    }
+    let cleared = entry.shown.take().is_some();
+    entry.native = false;
+    entry.eligible = eligible;
+    if entry.eligible.is_none() {
+        threads.remove(id);
+    }
+    cleared
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
+use std::cell::RefCell;
+
 use goat2_contracts::{LogEvent, PromptSuggestion, RunId, ThreadId};
 use serde_json::json;
 
-use super::{Observed, Stored, SuggestionBook};
+use super::SuggestionBook;
 
 fn event(value: serde_json::Value) -> LogEvent {
     serde_json::from_value(value).expect("a log event")
@@ -19,24 +21,48 @@ fn suggestion(run: &str, text: &str) -> PromptSuggestion {
     }
 }
 
+/// What subscribers heard, in order: Some(text) for a suggestion, None for a clear.
+#[derive(Default)]
+struct Heard(RefCell<Vec<Option<String>>>);
+
+impl Heard {
+    fn store(
+        &self,
+        book: &SuggestionBook,
+        id: &ThreadId,
+        s: PromptSuggestion,
+        native: bool,
+    ) -> bool {
+        book.store(
+            id,
+            s,
+            native,
+            || true,
+            |s| self.0.borrow_mut().push(Some(s.text)),
+        )
+    }
+    fn observe(&self, book: &SuggestionBook, id: &ThreadId, event: &LogEvent) -> Option<RunId> {
+        book.observe(id, [event], || self.0.borrow_mut().push(None))
+    }
+    fn take(&self) -> Vec<Option<String>> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
 #[test]
 fn a_completed_run_opens_the_thread_and_anything_newer_closes_it() {
-    let book = SuggestionBook::default();
+    let (book, heard) = (SuggestionBook::default(), Heard::default());
     let id = ThreadId::new("thr-1");
     assert_eq!(
-        book.observe(&id, [&finished("run-1", "completed")]),
-        Observed {
-            cleared: false,
-            completed: Some(RunId::new("run-1"))
-        }
+        heard.observe(&book, &id, &finished("run-1", "completed")),
+        Some(RunId::new("run-1"))
     );
+    assert!(heard.store(&book, &id, suggestion("run-1", "Run the tests"), false));
+    assert!(heard.store(&book, &id, suggestion("run-1", "Run the tests"), false));
     assert_eq!(
-        book.store(&id, suggestion("run-1", "Run the tests"), false),
-        Stored::New(suggestion("run-1", "Run the tests"))
-    );
-    assert_eq!(
-        book.store(&id, suggestion("run-1", "Run the tests"), false),
-        Stored::Same
+        heard.take(),
+        vec![Some("Run the tests".to_owned())],
+        "the same one is sent once"
     );
     assert_eq!(
         book.current(&id).map(|s| s.text).as_deref(),
@@ -47,54 +73,70 @@ fn a_completed_run_opens_the_thread_and_anything_newer_closes_it() {
         "type": "input.accepted", "inputId": "in-2", "from": {"kind": "user"}, "mode": "followup",
         "text": "next", "clientRequestId": "c-2"
     }));
-    assert_eq!(
-        book.observe(&id, [&input]),
-        Observed {
-            cleared: true,
-            completed: None
-        }
-    );
+    assert_eq!(heard.observe(&book, &id, &input), None);
+    assert_eq!(heard.take(), vec![None], "subscribers hear the clear");
     assert_eq!(book.current(&id), None);
     assert_eq!(book.eligible(&id), None);
-    // A late offer for the older run stays out.
-    assert_eq!(
-        book.store(&id, suggestion("run-1", "Commit it"), true),
-        Stored::Refused
-    );
+    // A late offer for the older run stays out and nobody hears it.
+    assert!(!heard.store(&book, &id, suggestion("run-1", "Commit it"), true));
+    assert!(heard.take().is_empty());
 }
 
 #[test]
 fn a_run_that_did_not_complete_and_plan_mode_leave_nothing_to_follow() {
-    let book = SuggestionBook::default();
+    let (book, heard) = (SuggestionBook::default(), Heard::default());
     let id = ThreadId::new("thr-2");
-    book.observe(&id, [&finished("run-1", "completed")]);
-    book.store(&id, suggestion("run-1", "Run the tests"), false);
+    heard.observe(&book, &id, &finished("run-1", "completed"));
+    heard.store(&book, &id, suggestion("run-1", "Run the tests"), false);
     assert_eq!(
-        book.observe(&id, [&finished("run-2", "failed")]),
-        Observed {
-            cleared: true,
-            completed: None
-        }
+        heard.observe(&book, &id, &finished("run-2", "failed")),
+        None
     );
-    book.observe(&id, [&finished("run-3", "completed")]);
+    heard.observe(&book, &id, &finished("run-3", "completed"));
     let plan = event(json!({ "type": "thread.changed", "interactionMode": "plan" }));
-    assert_eq!(book.observe(&id, [&plan]).completed, None);
+    assert_eq!(heard.observe(&book, &id, &plan), None);
+    assert!(!heard.store(&book, &id, suggestion("run-3", "Ship it"), false));
+}
+
+#[test]
+fn a_native_suggestion_wins_over_a_fallback_answer_that_comes_later() {
+    let (book, heard) = (SuggestionBook::default(), Heard::default());
+    let id = ThreadId::new("thr-3");
+    heard.observe(&book, &id, &finished("run-a", "completed"));
+    assert!(!book.native_stored(&id, &RunId::new("run-a")));
+    assert!(heard.store(&book, &id, suggestion("run-a", "Open a pull request"), true));
+    assert!(book.native_stored(&id, &RunId::new("run-a")));
+    // The fallback's call was already out when the native one came.
+    assert!(!heard.store(&book, &id, suggestion("run-a", "Run the tests"), false));
     assert_eq!(
-        book.store(&id, suggestion("run-3", "Ship it"), false),
-        Stored::Refused
+        book.current(&id).map(|s| s.text).as_deref(),
+        Some("Open a pull request")
     );
 }
 
 #[test]
-fn a_native_suggestion_keeps_the_fallback_out_and_switching_off_clears_every_thread() {
+fn switching_off_refuses_offers_and_clears_every_thread() {
     let book = SuggestionBook::default();
     let (a, b) = (ThreadId::new("thr-a"), ThreadId::new("thr-b"));
-    book.observe(&a, [&finished("run-a", "completed")]);
-    book.observe(&b, [&finished("run-b", "completed")]);
-    assert!(!book.native_stored(&a, &RunId::new("run-a")));
-    book.store(&a, suggestion("run-a", "Open a pull request"), true);
-    assert!(book.native_stored(&a, &RunId::new("run-a")));
-    assert_eq!(book.clear_all(), vec![a.clone()]);
+    book.observe(&a, [&finished("run-a", "completed")], || {});
+    book.observe(&b, [&finished("run-b", "completed")], || {});
+    assert!(!book.store(
+        &a,
+        suggestion("run-a", "Too late"),
+        true,
+        || false,
+        |_| panic!("not sent")
+    ));
+    book.store(
+        &a,
+        suggestion("run-a", "Open a pull request"),
+        true,
+        || true,
+        |_| {},
+    );
+    let mut cleared = Vec::new();
+    book.clear_all(|id| cleared.push(id.clone()));
+    assert_eq!(cleared, vec![a.clone()]);
     assert_eq!(book.current(&a), None);
     assert_eq!(book.eligible(&b), None);
 }

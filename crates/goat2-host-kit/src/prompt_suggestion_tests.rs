@@ -181,3 +181,38 @@ fn prompt_carries_clipped_context_and_reads_the_schema_answer() {
     );
     assert_eq!(read_answer(&serde_json::json!({"other": "x"})), None);
 }
+
+#[test]
+fn reads_back_far_enough_for_a_long_run_and_stops_once_its_inputs_are_in_reach() {
+    // A long run: its start and the person's message lie two thousand lines before the answer.
+    let mut log = vec![
+        accepted(
+            1,
+            "in-1",
+            serde_json::json!({"kind": "user"}),
+            "Fix the flaky retry test",
+        ),
+        started(2, "run-1", &["in-1"]),
+    ];
+    log.extend((3..2003).map(|seq| answer(seq, "run-1", "Working on it")));
+    log.push(answer(2003, "run-1", "Fixed the race in the retry loop."));
+    let mut reads = 0;
+    let read_page = |before: u64, limit: usize| -> Result<(Vec<LogLine>, bool), ()> {
+        reads += 1;
+        let end = log
+            .iter()
+            .position(|l| l.seq >= before)
+            .unwrap_or(log.len());
+        let start = end.saturating_sub(limit);
+        Ok((log[start..end].to_vec(), start > 0))
+    };
+    let context = read_run_context(read_page, 2004, &RunId::new("run-1"))
+        .unwrap()
+        .expect("found past the first page");
+    assert_eq!(context.message, "Fix the flaky retry test");
+    assert_eq!(context.answer, "Fixed the race in the retry loop.");
+    assert!(
+        reads <= 4,
+        "four 512-line pages reach line 1, then it stops: {reads}"
+    );
+}
