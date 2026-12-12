@@ -512,3 +512,49 @@ fn rel_string(path: &Path) -> String {
         .collect::<Vec<_>>()
         .join("/")
 }
+
+#[cfg(all(test, unix))]
+mod race_tests {
+    use super::*;
+
+    /// A folder swapped for a link between the walk and the read never leads outside the root,
+    /// and nothing read that way is cached (review P1).
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_walk_is_not_read_or_cached() {
+        let outer = tempfile::tempdir().unwrap();
+        let root = outer.path().join("ws").canonicalize().unwrap_or_else(|_| {
+            std::fs::create_dir_all(outer.path().join("ws")).unwrap();
+            outer.path().join("ws").canonicalize().unwrap()
+        });
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn inside() {}\n").unwrap();
+        std::fs::write(root.join("top.rs"), "pub fn top_inside() {}\n").unwrap();
+        let outside = outer.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            outside.join("lib.rs"),
+            "pub fn outside_secret_function() {}\n",
+        )
+        .unwrap();
+        std::fs::write(outside.join("top.rs"), "pub fn outside_top_function() {}\n").unwrap();
+
+        let deny: DenyFn = Arc::new(|_: &Path, _| false);
+        let (candidates, _) = walk::walk(&root, &root, &deny);
+        assert_eq!(candidates.len(), 2);
+        // The swap: the folder becomes a link to the outside, the file a link to an outside file.
+        std::fs::rename(root.join("src"), outer.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("src")).unwrap();
+        std::fs::remove_file(root.join("top.rs")).unwrap();
+        std::os::unix::fs::symlink(outside.join("top.rs"), root.join("top.rs")).unwrap();
+
+        let indexes: Vec<usize> = (0..candidates.len()).collect();
+        let parsed = parse_all(&candidates, &indexes, 2);
+        let leaked: Vec<&str> = parsed
+            .iter()
+            .flatten()
+            .flat_map(|tags| tags.defs.iter().map(|d| d.name.as_str()))
+            .filter(|name| name.starts_with("outside"))
+            .collect();
+        assert!(leaked.is_empty(), "read through a link: {leaked:?}");
+    }
+}

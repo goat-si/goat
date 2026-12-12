@@ -891,3 +891,100 @@ fn a_warm_map_of_200_files_takes_under_150_ms() {
     }
     assert!(best < Duration::from_millis(150), "warm map took {best:?}");
 }
+
+#[test]
+fn default_arguments_and_keyword_lines_never_carry_values() {
+    let py = extract(
+        Path::new("a.py"),
+        b"def fetch(token=\"sk-live-py\", retries=3, *, mode: str = 'x'):\n    pass\n",
+    );
+    assert_eq!(
+        def(&py, "fetch").signature,
+        "def fetch(token=…, retries=…, *, mode: str = …)"
+    );
+    let ts = extract(
+        Path::new("a.ts"),
+        b"export function connect(token = \"sk-live-ts\", port: number = 8080): void {}\n",
+    );
+    assert_eq!(
+        def(&ts, "connect").signature,
+        "export function connect(token = …, port: number = …): void"
+    );
+    let kt = extract(
+        Path::new("a.kt"),
+        b"fun login(token: String = \"sk-live-kt\") {}\nclass Client(val key: String = \"sk-live-kc\")\n",
+    );
+    assert_eq!(def(&kt, "login").signature, "fun login(token: String = …)");
+    assert_eq!(
+        def(&kt, "Client").signature,
+        "class Client(val key: String = …)"
+    );
+    let swift = extract(
+        Path::new("a.swift"),
+        b"func login(token: String = \"sk-live-sw\") {}\n",
+    );
+    assert_eq!(
+        def(&swift, "login").signature,
+        "func login(token: String = …)"
+    );
+    let sh = extract(
+        Path::new("a.sh"),
+        b"function load() { echo \"sk-live-sh\"; }\n",
+    );
+    assert_eq!(def(&sh, "load").signature, "function load");
+    for tags in [&py, &ts, &kt, &swift, &sh] {
+        assert!(
+            tags.defs.iter().all(|d| !d.signature.contains("sk-live")),
+            "{tags:?}"
+        );
+    }
+}
+
+#[test]
+fn build_output_folders_are_skipped_without_an_ignore_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "src/lib.rs", "pub fn kept_function() {}\n");
+    for folder in ["target/debug", "dist", "build", "coverage", "out"] {
+        write(
+            dir.path(),
+            &format!("{folder}/gen.rs"),
+            "pub fn generated_output_function() {}\n",
+        );
+    }
+    let map = mapper().map(&request(dir.path()), &allow()).unwrap();
+    assert!(
+        !map.map.contains("generated_output_function"),
+        "{}",
+        map.map
+    );
+    assert_eq!(map.files_scanned, 1);
+}
+
+#[test]
+fn a_scoped_map_never_shrinks_the_disk_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = tempfile::tempdir().unwrap();
+    rank_repo(dir.path());
+    write(dir.path(), "docs/guide.md", "# Guide\n");
+    let config = RepoMapConfig {
+        disk_dir: Some(cache_dir.path().to_path_buf()),
+        ..RepoMapConfig::default()
+    };
+    let m = RepoMapper::new(config.clone());
+    let full = m.map(&request(dir.path()), &allow()).unwrap();
+    assert_eq!(full.cache.misses, 11);
+    // A scoped map that parses again (a changed file) writes the cache for its scope only.
+    let changed = write(
+        dir.path(),
+        "src/leaf.rs",
+        "pub fn lonely_function_name() {}\npub fn more() {}\n",
+    );
+    set_mtime(&changed, SystemTime::now() + Duration::from_secs(5));
+    let mut scoped = request(dir.path());
+    scoped.path = Some("src".into());
+    assert_eq!(m.map(&scoped, &allow()).unwrap().cache.misses, 1);
+    // After a restart the whole tree is still warm.
+    let restarted = RepoMapper::new(config);
+    let again = restarted.map(&request(dir.path()), &allow()).unwrap();
+    assert_eq!((again.cache.hits, again.cache.misses), (11, 0));
+}
