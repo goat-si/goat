@@ -305,6 +305,8 @@ struct State {
     /// The last turn Claude settled with its own result (a start whose write is acknowledged after
     /// that still answers Accepted).
     last_finished: Option<String>,
+    /// The finished turn Claude's next `prompt_suggestion` line belongs to.
+    suggestion_turn: prompt_suggestion::SuggestionTurn,
     /// The interrupt control in flight: request id and the turn it stops.
     interrupt_request: Option<(String, String)>,
     /// Why the process is going away when it is not the CLI's own doing.
@@ -337,6 +339,9 @@ struct Inner {
     extra_secret_needles: Vec<String>,
     tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
+    /// Ask Claude for a next-prompt suggestion after each turn (`initialize.promptSuggestions`,
+    /// [goat2_engine_api::SessionSpec::prompt_suggestions]).
+    prompt_suggestions: bool,
     /// P0-01.8: the gate of a session whose instructions carry frozen memory
     /// ([EngineFactory::start_gated]); every write of those instructions (each `initialize`)
     /// goes through it.
@@ -662,6 +667,7 @@ async fn start_session_parts(
         home_from_instance,
         usage_cache,
         model_routes,
+        prompt_suggestions: spec.prompt_suggestions,
         append_system_prompt: spec.instructions.as_ref().and_then(|i| {
             let parts: Vec<&str> = [
                 i.append_system_prompt.as_deref(),
@@ -696,6 +702,7 @@ async fn start_session_parts(
             stopping: false,
             interrupt_request: None,
             last_finished: None,
+            suggestion_turn: Default::default(),
             exit_hint: None,
             wake: None,
             replaying: false,
@@ -741,6 +748,7 @@ mod inner_messages;
 mod inner_process;
 mod inner_system;
 mod inner_turns;
+mod prompt_suggestion;
 
 mod session;
 

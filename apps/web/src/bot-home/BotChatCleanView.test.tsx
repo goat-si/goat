@@ -33,7 +33,7 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";

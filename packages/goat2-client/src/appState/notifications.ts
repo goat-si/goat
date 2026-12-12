@@ -87,6 +87,8 @@ export type Goat2NotificationSettingsReadResult =
       readonly ok: true;
       readonly notifications: HostNotificationSettings;
       readonly goatBotAlerts: GoatBotAlerts;
+      /** The host's composer prompt suggestions switch (HostSettings.promptSuggestions, default true). */
+      readonly promptSuggestions: boolean;
       readonly canWrite: boolean;
     }
   | {
@@ -97,6 +99,8 @@ export type Goat2NotificationSettingsReadResult =
 export interface Goat2NotificationSettingsPatch {
   readonly notifications?: HostNotificationSettings;
   readonly goatBotAlerts?: GoatBotAlertsKnown;
+  /** A phone may also switch this machine's composer prompt suggestions (phone policy: settings:write). */
+  readonly promptSuggestions?: boolean;
 }
 
 export type Goat2NotificationSettingsUpdateResult =
@@ -104,6 +108,7 @@ export type Goat2NotificationSettingsUpdateResult =
       readonly ok: true;
       readonly notifications: HostNotificationSettings;
       readonly goatBotAlerts?: GoatBotAlerts;
+      readonly promptSuggestions?: boolean;
     }
   | {
       readonly ok: false;

@@ -79,7 +79,7 @@ export function GeneralSettingsScreen({
         {topSlot}
         <GeneralDisplaySection host={host} />
         {afterGeneralSlot}
-        <ComposerSettingsSection />
+        <ComposerSettingsSection host={host} />
         <SnoozeSettingsSections host={host} />
         <TextGenerationSection host={host} renderModelPicker={renderModelPicker} />
         <ConfirmationsSection extraRows={confirmationsExtraRows} />

@@ -3,10 +3,17 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolveMarkdownFontSizes } from "../../src/lib/appearancePreferences.ts";
-import { FEED_ROW_KINDS, TEXT_LANES_BY_KIND, WEBVIEW_ROW_KINDS, type RowBatch } from "./src/contract.ts";
+import {
+  FEED_EVENT_NAMES,
+  FEED_ROW_KINDS,
+  TEXT_LANES_BY_KIND,
+  WEBVIEW_ROW_KINDS,
+  type RowBatch,
+} from "./src/contract.ts";
 import {
   PinnedTailAnchor,
   WebViewLru,
+  classifyFeedLink,
   htmlRenderAllowsNavigation,
   mcpAppAllowsNavigation,
   type WebViewPressure,
@@ -89,6 +96,12 @@ describe("WebView navigation policy (shared fixture)", () => {
 });
 
 describe("WebView LRU pool (shared fixture)", () => {
+  it("routes tapped links like the shared markdown link rules and blocks unsafe schemes", () => {
+    for (const c of policies.linkTargets) {
+      expect(classifyFeedLink(c.href, c.image), JSON.stringify(c.href)).toEqual(c.target);
+    }
+  });
+
   it("caps live WebViews at 2, 1 after a memory warning and 0 in the background", () => {
     const pool = new WebViewLru();
     for (const step of policies.webViewLru.steps) {
@@ -122,6 +135,12 @@ describe("pinned-tail anchor (shared fixture)", () => {
         const result = anchor.insetChanged(step.contentHeight, step.viewport);
         expect(result.target, label).toBe(step.target);
         expect(result.emit, label).toEqual(step.emit);
+      } else if (step.op === "repin") {
+        const result = anchor.repin(step.contentHeight, step.viewport);
+        expect(result.target, label).toBe(step.target);
+        expect(result.emit, label).toEqual(step.emit);
+      } else if (step.op === "unpin") {
+        expect(anchor.unpin(), label).toEqual(step.emit);
       } else {
         anchor.setLiftMode(step.mode);
       }
@@ -194,24 +213,15 @@ describe("native sources", () => {
     for (const source of [swift, kotlin]) {
       expect(source).toContain('AsyncFunction("applyRowBatch")');
       expect(source).toContain('AsyncFunction("evaluateInWebView")');
-      for (const event of [
-        "onApprovalDecision",
-        "onSteer",
-        "onOpenThread",
-        "onOpenArtifact",
-        "onUseArtifactTemplate",
-        "onOpenFileLink",
-        "onOpenLink",
-        "onOpenMedia",
-        "onOpenTurnDiff",
-        "onCopyCode",
-        "onToggleRow",
-        "onWebViewMessage",
-        "onScrollPositionChange",
-      ]) {
+      expect(source).toContain('AsyncFunction("scrollToRow")');
+      expect(source).toContain('Prop("contentPaddingLeft")');
+      expect(source).toContain('Prop("contentPaddingRight")');
+      for (const event of FEED_EVENT_NAMES) {
         expect(source).toContain('"' + event + '"');
       }
     }
+    expect(FEED_EVENT_NAMES).toContain("onVisibleRangeChange");
+    expect(FEED_EVENT_NAMES).toContain("onBackgroundTap");
     expect(swift).toContain("DispatchQueue(label:");
     expect(kotlin).toContain("Executors.newSingleThreadExecutor");
   });

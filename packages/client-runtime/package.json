@@ -770,6 +770,10 @@
     "./goat2/notifications": {
       "types": "./src/goat2/notificationsMethods.ts",
       "default": "./src/goat2/notificationsMethods.ts"
+    },
+    "./goat2/prompt-suggestions": {
+      "types": "./src/goat2/promptSuggestions.ts",
+      "default": "./src/goat2/promptSuggestions.ts"
     }
   },
   "scripts": {

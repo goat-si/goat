@@ -42,7 +42,7 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { botRow, connectedClient, emitAssistant, installTimelineDomShims, makeBotCard, mountWithHost, threadSubId, type BotChatTestTransport } from "./botChatTestHarness.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

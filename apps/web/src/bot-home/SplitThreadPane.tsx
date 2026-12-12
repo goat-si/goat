@@ -1,6 +1,6 @@
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
-import { ThreadColumn } from "../threads/ThreadMode.tsx";
+import { ThreadColumn } from "../threads/thread-mode/ThreadColumn.tsx";
 
 export function SplitThreadPane({ threadId, cards, onClose, onOpen, onOpenComputerUseSettings }: {
   threadId: string; cards: Readonly<Record<string, ThreadCard>>; onClose: () => void;

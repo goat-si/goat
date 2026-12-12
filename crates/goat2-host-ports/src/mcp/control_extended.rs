@@ -399,7 +399,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 50] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 51] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -414,6 +414,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 50] = [
         key: "computerUseEnabled",
         value_type: "boolean",
         description: "Whether desktop computer-use automation is enabled on this host. Agents may turn it off; only a person turns it on (#4146).",
+        writable_by: "agent",
+        readable_by_agent: true,
+        allowed_values: None,
+        reason: None,
+    },
+    SettingSchemaSpec {
+        key: "promptSuggestions",
+        value_type: "boolean",
+        description: "Whether the composer offers a predicted next prompt after a run completes (default true).",
         writable_by: "agent",
         readable_by_agent: true,
         allowed_values: None,

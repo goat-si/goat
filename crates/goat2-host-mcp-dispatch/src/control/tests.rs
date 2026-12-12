@@ -1932,8 +1932,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
 
     let descriptors = settings::all_setting_descriptors();
     // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only).
-    assert_eq!(descriptors.len(), 50);
+    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
+    // + promptSuggestions (composer next-prompt suggestions, agent writable).
+    assert_eq!(descriptors.len(), 51);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2002,7 +2003,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["agentWritable"], desc.agent_writable);
         assert_eq!(serialized["description"], desc.description);
     }
-    assert_eq!(agent_count, 20);
+    // promptSuggestions made 21 agent-writable.
+    assert_eq!(agent_count, 21);
     assert_eq!(person_count, 30);
 }
 
@@ -2114,12 +2116,14 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_window_border,
             cua_strict_input_guards,
             final_confirm: _,
+            prompt_suggestions: _,
             enable_agent_browser_access,
             memory_enabled,
             memory_sync_enabled,
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_authorized_providers: _,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             new_worktrees_start_from_origin,

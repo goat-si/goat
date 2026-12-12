@@ -3,6 +3,7 @@
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
+  PromptSuggestion,
 } from "@goat2/contracts-rs";
 import { trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
@@ -93,6 +94,11 @@ export interface ThreadView {
   resetCount: number;
   /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
+  /**
+   * The host's next-prompt suggestion for this thread (prompt_suggestion frame, live only, never stored); null when it
+   * has none. A reset drops it and the host sends the current one again after its replay.
+   */
+  promptSuggestion?: PromptSuggestion | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
   /**
@@ -219,7 +225,7 @@ export const emptyState = (): HostState => ({
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, childHasOlder: false, pageReqId: null, inheritedStatus: "idle",
-  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
+  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, promptSuggestion: null, checkpointFold: null,
 });
 
 export interface ApplyResult {
@@ -628,6 +634,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
+    }
+    case "prompt_suggestion": {
+      const t = state.threads[frame.threadId];
+      if (!t || t.subId !== frame.subId) return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, promptSuggestion: frame.suggestion })));
     }
     case "terminal_output":
     case "terminal_exited":

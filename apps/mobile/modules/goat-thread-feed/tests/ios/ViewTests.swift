@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 
 private let themeRoles = FeedTheme.requiredRoles
 
@@ -114,9 +115,47 @@ func runViewTests() {
     feed.apply(batch(revision, revision + 1, #"{"op":"updateItem","row":{"id":"u","kind":"user","pending":true}}"#))
     revision += 1
     check(visibleCell(feed, "u") === user, "updateItem reconfigures the same cell")
+
+    // The same theme again (a parent re-render) reconfigures nothing; a changed theme reconfigures every row.
+    let beforeTheme = visibleCell(feed, "u")?.configureCount ?? -1
+    feed.setThemeJson(themeJSON())
+    feed.collectionView.layoutIfNeeded()
+    check(visibleCell(feed, "u")?.configureCount == beforeTheme, "unchanged theme leaves cells alone")
+    feed.setThemeJson(themeJSON().replacingOccurrences(of: "\"scheme\":\"dark\"", with: "\"scheme\":\"light\""))
+    feed.collectionView.layoutIfNeeded()
+    check((visibleCell(feed, "u")?.configureCount ?? -1) > beforeTheme, "changed theme reconfigures cells")
   }
 
   // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
+  // Row ids may hold colons (activity ids are "visibility:thread:item"): streamed output still reaches the cell.
+  // Message footers: the meta text and the actions draw under the message, and a tap reports the action.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}},{"id":"u2","kind":"user","text":{"base":0,"value":"Hi"},"meta":"10:42","actions":[{"id":"copy","label":"Copy","symbol":"doc.on.doc"},{"id":"edit","label":"Edit"}]},{"id":"a","kind":"assistant","text":{"base":0,"value":"Done"},"meta":"10:43","actions":[{"id":"fork","label":"Fork"}]}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let plain = visibleCell(feed, "u")?.frame.height ?? 0
+    let withFooter = visibleCell(feed, "u2")
+    check((withFooter?.frame.height ?? 0) > plain + 10, "footer adds height: \(plain) -> \(withFooter?.frame.height ?? 0)")
+    let labels = withFooter.map { allSubviews($0).compactMap { ($0 as? UILabel)?.text } } ?? []
+    check(labels.contains("10:42"), "meta text shown: \(labels)")
+    let buttons = withFooter.map { allSubviews($0).compactMap { $0 as? UIButton } } ?? []
+    check(buttons.map(\.accessibilityLabel) == ["Copy", "Edit"], "footer buttons in order: \(buttons.map(\.accessibilityLabel))")
+    buttons.last?.sendActions(for: .touchUpInside)
+    let sent = feed.onRowAction.sent.last
+    check(sent?["rowId"] as? String == "u2" && sent?["actionId"] as? String == "edit", "row action event: \(String(describing: sent))")
+    let fork = visibleCell(feed, "a").map { allSubviews($0).compactMap { $0 as? UIButton } } ?? []
+    fork.first?.sendActions(for: .touchUpInside)
+    check(feed.onRowAction.sent.last?["actionId"] as? String == "fork", "assistant footer action")
+  }
+
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"local:thr_1:item_1","kind":"tool","title":"cargo test","status":"running","collapsed":false,"output":{"base":0,"value":"run"}}]}"#))
+    feed.apply(batch(1, 2, #"{"op":"appendText","id":"local:thr_1:item_1","lane":"output","offset":3,"text":"ning 34 tests","base":0}"#))
+    let cell = visibleCell(feed, "local:thr_1:item_1") as? FeedToolCell
+    check(cell?.output.text == "running 34 tests", "streamed output on a colon id: \(String(describing: cell?.output.text))")
+  }
+
   do {
     let feed = makeFeed()
     feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}"#))
@@ -183,6 +222,41 @@ func runViewTests() {
     check(atBottom(feed), "keyboard inset keeps the tail visible: offset \(view.contentOffset.y) content \(view.contentSize.height) bounds \(view.bounds.height) inset \(view.contentInset.bottom) pinned \(feed.anchor.pinned)")
   }
 
+  // Side padding: the content column takes the caller's padding (the cell keeps its own 16 pt gutter).
+  do {
+    let feed = makeFeed(height: 400)
+    feed.setContentPadding(left: 40, right: 24)
+    var rows: [String] = []
+    for index in 0..<40 { rows.append(#"{"id":"m\#(index)","kind":"assistant","text":{"base":0,"value":"Message \#(index) with enough text to wrap onto a second line in the feed."}}"#) }
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let cell = visibleCell(feed, "m39")
+    check(abs((cell?.frame.minX ?? -1) - 24) < 0.5 && abs((cell?.frame.width ?? -1) - (390 - 24 - 8)) < 0.5,
+          "padding left 40 / right 24 insets the cells by 24 / 8: \(String(describing: cell?.frame))")
+
+    // Jump to a row: it becomes visible at the top, the pin releases, and the visible range is reported.
+    check(feed.scrollToRow("m5", position: "top", animated: false), "scrollToRow finds a known row")
+    check(!feed.scrollToRow("nope", position: "top", animated: false), "scrollToRow refuses an unknown row")
+    check(visibleCell(feed, "m5") != nil && !feed.anchor.pinned, "jumped row visible and the tail unpinned")
+    let range = feed.onVisibleRangeChange.sent.last
+    check(range?["firstRowId"] as? String == "m5", "visible range starts at the jumped row: \(String(describing: range))")
+    let offset = feed.model.row(id: "m39")!.text!.units
+    feed.apply(batch(1, 2, #"{"op":"appendText","id":"m39","lane":"text","offset":\#(offset),"text":" more","base":0}"#))
+    check(!atBottom(feed) && visibleCell(feed, "m5") != nil, "streaming after a jump leaves the reader in place")
+  }
+
+  // A tap on empty feed space (not on a row) is reported; a tap on a row is not.
+  do {
+    let feed = makeFeed(height: 640)
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let rowFrame = visibleCell(feed, "u")?.frame ?? .zero
+    feed.handleBackgroundTap(at: CGPoint(x: rowFrame.midX, y: rowFrame.midY))
+    check(feed.onBackgroundTap.sent.isEmpty, "a tap on a row is not a background tap")
+    feed.handleBackgroundTap(at: CGPoint(x: 10, y: rowFrame.maxY + 200))
+    check(feed.onBackgroundTap.sent.count == 1, "a tap below the rows is a background tap")
+  }
+
   // At most two live WebViews; the third row shows its restore control.
   do {
     let feed = makeFeed(height: 2400)
@@ -197,11 +271,21 @@ func runViewTests() {
     check((1...3).compactMap { visibleCell(feed, "h\($0)") as? FeedWebViewCell }.allSatisfy(\.isShowingRestore), "all rows restorable in background")
   }
 
+  // A killed WebView content process (memory pressure) is not reloaded in a loop: the row shows its restore control.
+  do {
+    let feed = makeFeed(height: 2400)
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"h1","kind":"htmlRender","uri":"http://127.0.0.1:4100/render/1","title":"Chart","height":200,"restoreLabel":"Reload"}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let cell = visibleCell(feed, "h1") as? FeedWebViewCell
+    let webView = cell.flatMap { allSubviews($0).compactMap { $0 as? WKWebView }.first }
+    check(webView != nil, "html render row hosts a live WebView")
+    if let webView { feed.webViews.webViewWebContentProcessDidTerminate(webView) }
+    check(!feed.webViews.liveRowIds.contains("h1"), "terminated WebView leaves the pool: \(feed.webViews.liveRowIds)")
+    check(cell?.isShowingRestore == true, "terminated WebView row shows the restore control")
+  }
+
   // Links route to typed events: web links, file paths and images.
-  check(FeedLinkTarget.classify("https://goat.si/docs", image: false) == .web("https://goat.si/docs"), "web link")
-  check(FeedLinkTarget.classify("crates/goat2-client-core/src/stream.rs", image: false) == .file("crates/goat2-client-core/src/stream.rs"), "file link")
-  check(FeedLinkTarget.classify("file:///tmp/a.txt", image: false) == .file("/tmp/a.txt"), "file URL")
-  check(FeedLinkTarget.classify("https://x.test/c.png", image: true) == .media("https://x.test/c.png"), "image link")
+  // (Link classification runs on the shared fixture in FeedCoreTests.)
 
   measureStreaming()
 }

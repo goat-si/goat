@@ -17,7 +17,7 @@ import {
 import { childSearchEscape, useChildSearchEscape } from "./CommandPalette.escape";
 import { CommandPaletteDialog } from "./CommandPaletteDialog";
 import { useCommandPaletteOpenRequests, usePaletteReducer } from "./useCommandPaletteOpenRequests";
-import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "./CommandPaletteThemeItems";
+import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "./commandPaletteAppearance";
 import { toggleThemeEditorForTheme } from "./settings/themeEditorStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand } from "../keybindings";

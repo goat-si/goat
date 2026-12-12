@@ -76,6 +76,7 @@ impl CandidateExtractor for DeterministicTurnExtractor {
                 if trimmed.is_empty()
                     || is_question(trimmed)
                     || is_ephemeral_chatter(trimmed)
+                    || is_low_signal_markdown_fragment(trimmed)
                     || is_ephemeral_session_imperative(trimmed)
                     || !has_durable_signal(trimmed)
                 {

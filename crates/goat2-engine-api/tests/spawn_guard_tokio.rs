@@ -117,10 +117,16 @@ async fn tokio_output_matches_tokio() {
 
 #[tokio::test]
 async fn tokio_status_drops_the_child_stdio_like_tokio() {
+    use std::os::unix::process::ExitStatusExt;
     let dir = Scratch::new("status");
-    // One process (exec) writes more than a pipe buffer to a stdout nobody reads: a kept handle would
-    // block it forever; a dropped one ends it with SIGPIPE, as tokio's status() does.
-    let script = format!("{PID_FIRST}exec head -c 200000 /dev/zero");
+    // One process, the shell itself, writes without end to a stdout nobody reads: a kept handle
+    // would block it forever; a dropped one ends it with SIGPIPE, as tokio's status() does. Only a
+    // shell builtin writes: an external writer of a fixed size can grow the pipe past its output
+    // (uutils head sets 256 KiB) and exit 0 before the handle is dropped.
+    let script = format!(
+        "{PID_FIRST}s=xxxxxxxxxxxxxxxx; for i in 1 2 3 4 5 6 7 8; do s=$s$s; done; \
+         while printf %s \"$s\"; do :; done"
+    );
     let mut statuses = Vec::new();
     for (name, ours) in [("ours", true), ("tokio", false)] {
         let ready = dir.path().join(name);
@@ -140,7 +146,11 @@ async fn tokio_status_drops_the_child_stdio_like_tokio() {
         statuses.push(status.unwrap());
     }
     assert_eq!(statuses[0], statuses[1]);
-    assert_eq!(statuses[0].code(), None, "ended by SIGPIPE");
+    assert_eq!(
+        statuses[0].signal(),
+        Some(libc::SIGPIPE),
+        "ended by SIGPIPE"
+    );
 }
 
 #[tokio::test]

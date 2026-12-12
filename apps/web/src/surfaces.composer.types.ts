@@ -392,6 +392,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
   {
     readonly value: string;
     readonly placeholder: string;
+    readonly suggestion?: { readonly text: string; readonly onDismiss: () => void } | null | undefined;
     readonly ariaLabel?: string;
     readonly title?: string | undefined;
     readonly disabled?: boolean;

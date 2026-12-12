@@ -4,7 +4,7 @@
 # only its own test targets, so the runners split the compile as well as the run.
 #
 # usage: scripts/ci-rust-tests.sh <shard> [--print]
-#   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store, then every other
+#   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store, goat2-repo-map, then every other
 #                     workspace crate that is not goat2-host, goat2-host-*, goat2-engine-* or in HOST_BIN_CRATES
 #                     (goat2-client-*, the mobile goat2-pen-rs bridge, ...; all their targets, doc tests included)
 #   engines           every goat2-engine-* crate (all targets, doc tests included)
@@ -40,7 +40,7 @@ meta() {
 import json, re, sys
 meta = json.load(sys.stdin)
 names = {p["name"] for p in meta["packages"]}
-CORE = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store"]
+CORE = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store", "goat2-repo-map"]
 # Workspace crates no Linux shard can test, each with the reason. Empty: every crate builds and tests on Linux.
 PLATFORM_ONLY = {}
 # Crates whose tests run target/debug/goat2-host (goat2-parity: tests/goat2_runner.rs, tests/provider_matrix.rs); they

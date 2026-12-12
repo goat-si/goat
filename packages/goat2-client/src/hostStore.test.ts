@@ -49,6 +49,17 @@ describe("hostStore apply", () => {
     expect(s.threads.t?.resetCount).toBe(1);
   });
 
+  it("keeps the thread's latest prompt suggestion, clears it on null and on a reset, and ignores a stale subscription", () => {
+    const suggestion = { text: "Run the tests", sourceRunId: "r1", generatedAt: "2026-12-12T00:00:00Z" };
+    let s = run(withSub(), { type: "prompt_suggestion", subId: "s1", threadId: "t", suggestion });
+    expect(s.threads.t?.promptSuggestion).toEqual(suggestion);
+    s = run(s, { type: "prompt_suggestion", subId: "stale", threadId: "t", suggestion: null });
+    expect(s.threads.t?.promptSuggestion).toEqual(suggestion);
+    expect(run(s, { type: "prompt_suggestion", subId: "s1", threadId: "t", suggestion: null }).threads.t?.promptSuggestion).toBeNull();
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
+    expect(s.threads.t?.promptSuggestion).toBeNull();
+  });
+
   it("treats command and file change output as tool output, and other streams only once their item holds output", () => {
     const delta = (streamKind: string) => ({ type: "text_append", subId: "s1", threadId: "t", runId: "r", itemId: "i", streamKind, offset: 0, text: "x" }) as unknown as HostFrame;
     expect(isToolOutputFrame(withSub(), delta("command_output"))).toBe(true);

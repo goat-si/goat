@@ -63,8 +63,8 @@ export function NewTerminalSheet(props: { readonly onClose: () => void }) {
   );
 }
 
-/** The launcher's content, for a sheet of its own or for the "+" sheet once New terminal is picked. */
-export function NewTerminalLauncher(props: { readonly onClose: () => void }) {
+/** The launcher's content inside [NewTerminalSheet]. */
+function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const gt = useSafeGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();

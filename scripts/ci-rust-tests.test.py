@@ -53,7 +53,7 @@ def package(name: str, tests: tuple[str, ...] = ()) -> dict[str, object]:
     return {"name": name, "targets": targets, "manifest_path": f"/ws/crates/{name}/Cargo.toml"}
 
 
-FIXTURE_CORE = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store"]
+FIXTURE_CORE = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store", "goat2-repo-map"]
 FULL_MATRIX = "core, engines, host-crates, host-lib, host-it-1-of-2, host-it-2-of-2"
 
 

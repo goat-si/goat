@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { vi } from "vitest";
 import { App } from "../App.tsx";
+import { preloadWorkspaceRoute } from "../app/workspaceRoutes.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -87,6 +88,8 @@ export async function mountBotHome(initial: Partial<UiState> = {}, beforeMount?:
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   beforeMount?.(client);
   const store = new UiStore({ mode: "bots", botId: "reviewer", sidebarOpen: true, panelOpen: true, ...initial }, null);
+  // As main.tsx: the route chunks the start state draws load before the first render.
+  await preloadWorkspaceRoute(store.get());
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
