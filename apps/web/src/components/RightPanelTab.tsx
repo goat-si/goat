@@ -1,6 +1,7 @@
 import { useWebT } from "../i18n/index";
 // Seam (P3-W): v1 apps/web/src/components/RightPanelTab.tsx @916b5ccc1b2, adapted: an optional tooltip text (a side chat
 // tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
+// P13 Wave A: panelTabKeyAction takes the keyboard event and ignores a key that belongs to an IME composition.
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
