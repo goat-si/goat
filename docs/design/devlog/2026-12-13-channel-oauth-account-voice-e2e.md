@@ -192,6 +192,15 @@ session against a real host; `cargo test --workspace` and the `goat2-host-core` 
 callback adapter, covered by `cargo check`/Clippy and the route and manager tests; CI `ci:rust-test`/`ci:rust-full`
 cover the rest); the goat-cloud production deploy (owner-only).
 
+After the C-gate follow-ups, on `837e1498b3`: `cargo test -p goat2-host-channels -p goat2-host-ws` 237 + 393 passed;
+`cargo fmt --check` exit 0; Clippy `-D warnings` on the touched crates clean; web unit project 1108 files, 7483 passed,
+1 skipped; `AccountPopupRetry.browser.test.tsx` 2 passed (captures regenerated); `pnpm check:ratchets` exit 0
+(`react-compiler-bailouts` and `os-side-effect-apis` back at 0 after the follow-up fix); web typecheck exit 0;
+discipline 0 findings. RED probes: the slow-refusal Account test and the missing-`stateJti` start test each failed
+with their guard removed.
+
+goat-cloud PR: goat-si/goat-cloud#4 (head `3fdf247`).
+
 ## Open Gaps
 
 - Hosted-web 1-click (a `#channel_oauth` handler) is not built; hosted web uses the manual handoff page.
