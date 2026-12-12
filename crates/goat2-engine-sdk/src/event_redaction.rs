@@ -447,6 +447,11 @@ impl EngineEventRedactor {
                 self.redaction.scrub_string_in_place(&mut reason);
                 out.push(EngineEvent::Exited { reason });
             }
+            // Model text shown to the person: scrubbed like any other output.
+            EngineEvent::PromptSuggestion { turn_id, mut text } => {
+                self.redaction.scrub_string_in_place(&mut text);
+                out.push(EngineEvent::PromptSuggestion { turn_id, text });
+            }
             other => out.push(other),
         }
         out

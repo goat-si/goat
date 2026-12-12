@@ -203,6 +203,7 @@ pub(super) async fn execute_9(
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
+            prompt_suggestions,
             enable_agent_browser_access,
             blocked_browser_hosts,
             show_agent_cursor,
@@ -213,6 +214,7 @@ pub(super) async fn execute_9(
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_authorized_providers,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
             provider_order,
@@ -416,6 +418,7 @@ pub(super) async fn execute_9(
                         computer_use_enabled,
                         cua_strict_input_guards,
                         final_confirm,
+                        prompt_suggestions,
                         enable_agent_browser_access,
                         blocked_browser_hosts,
                         show_agent_cursor,
@@ -429,6 +432,16 @@ pub(super) async fn execute_9(
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
                     );
+                    if let Some(ref providers) = memory_dream_authorized_providers {
+                        let mut cleaned: Vec<String> = Vec::new();
+                        for p in providers.iter() {
+                            let trimmed = p.trim();
+                            if !trimmed.is_empty() && !cleaned.iter().any(|x| x == trimmed) {
+                                cleaned.push(trimmed.to_owned());
+                            }
+                        }
+                        s.memory_dream_authorized_providers = cleaned;
+                    }
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();
                     }
@@ -468,6 +481,13 @@ pub(super) async fn execute_9(
                     sem_on,
                 );
             }
+            if memory_dream_authorized_providers.is_some() {
+                let authorized = host.inner.settings.get().memory_dream_authorized_providers;
+                host.inner
+                    .secrets
+                    .memory()
+                    .sync_dream_authorized_providers(&authorized);
+            }
             if let Some(ms) = automatic_git_fetch_interval {
                 host.inner.forge.host().set_automatic_git_fetch_interval(ms);
             }
@@ -477,6 +497,10 @@ pub(super) async fn execute_9(
             drop(memory_fence);
             if memory_enabled == Some(false) {
                 host.withdraw_live_memory(None);
+            }
+            // Off stops suggesting at once: every shown suggestion goes and no fallback starts.
+            if prompt_suggestions == Some(false) {
+                host.clear_prompt_suggestions();
             }
             Ok(CommandValue::default())
         }

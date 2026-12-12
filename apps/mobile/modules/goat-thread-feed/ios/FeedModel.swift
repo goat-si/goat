@@ -133,12 +133,12 @@ enum FeedBatchOutcome: Equatable, Sendable {
 }
 
 private enum FieldType {
-  case string, bool, count, height, status, tone, url, strings, decisions, planItems, mediaItems
+  case string, bool, count, height, status, tone, url, strings, decisions, planItems, mediaItems, actions
 }
 
 private let schemas: [FeedKind: (required: [String: FieldType], optional: [String: FieldType])] = [
-  .user: ([:], ["pending": .bool, "timestamp": .string]),
-  .assistant: ([:], ["streaming": .bool, "model": .string]),
+  .user: ([:], ["pending": .bool, "timestamp": .string, "meta": .string, "actions": .actions]),
+  .assistant: ([:], ["streaming": .bool, "model": .string, "meta": .string, "actions": .actions]),
   .reasoning: ([:], ["collapsed": .bool, "label": .string]),
   .tool: (["title": .string, "status": .status], ["summary": .string, "collapsed": .bool, "finished": .bool]),
   .diff: (["path": .string, "additions": .count, "deletions": .count], ["turnId": .string]),
@@ -192,6 +192,11 @@ private func fieldIsValid(_ type: FieldType, _ value: JSONValue?) -> Bool {
     return value.array?.allSatisfy { item in
       item["id"]?.string != nil && item["label"]?.string != nil
         && ["image", "video", "file"].contains(item["kind"]?.string ?? "")
+    } ?? false
+  case .actions:
+    return value.array?.allSatisfy { item in
+      !(item["id"]?.string ?? "").isEmpty && item["label"]?.string != nil
+        && (item["symbol"] == nil || item["symbol"]?.string != nil)
     } ?? false
   }
 }

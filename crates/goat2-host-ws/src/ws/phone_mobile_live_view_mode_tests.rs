@@ -151,9 +151,41 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
         PhoneFramePolicy::Scope("settings:write")
     );
 
+    // The phone's composer switch: prompt suggestions on this machine, alone or with notifications.
+    for suggestions in [
+        json!({"type": "update_settings", "reqId": "r-p1", "clientRequestId": "c-p1", "promptSuggestions": false}),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-p2",
+            "clientRequestId": "c-p2",
+            "promptSuggestions": true,
+            "notifications": {"turnCompleteMode": "off"}
+        }),
+    ] {
+        assert_eq!(
+            phone_frame_policy(&frame(suggestions.clone())),
+            PhoneFramePolicy::Scope("settings:write"),
+            "must allow {suggestions}"
+        );
+    }
+
     // Empty frame, remote machine target, and mixed frames stay LocalUiOnly.
     for blocked in [
         json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-pm",
+            "clientRequestId": "c-pm",
+            "promptSuggestions": false,
+            "machine": {"nodeId": "node-1", "name": "Mac Studio"}
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-pf",
+            "clientRequestId": "c-pf",
+            "promptSuggestions": true,
+            "finalConfirm": true
+        }),
         json!({
             "type": "update_settings",
             "reqId": "r-m",

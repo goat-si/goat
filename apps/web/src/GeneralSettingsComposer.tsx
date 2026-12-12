@@ -19,9 +19,10 @@ import { Switch } from "./components/ui/switch";
 import { isMacPlatform } from "./lib/utils";
 import { SUPPORTED_LOCALES } from "./i18n/locales";
 import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
+import type { HostGeneralSettingsState } from "./generalSettingsHost";
 
 /** Adapted from GOAT v1 apps/web/src/components/settings/ComposerSettingsSection.tsx @916b5ccc1b2. */
-export function ComposerSettingsSection() {
+export function ComposerSettingsSection({ host }: { readonly host?: HostGeneralSettingsState | undefined } = {}) {
   const webT = useWebT();
   const settings = useClientSettings();
   const platform = typeof navigator !== "undefined" ? navigator.platform : "";
@@ -49,6 +50,35 @@ export function ComposerSettingsSection() {
 
   return (
     <SettingsSection id="composer-settings" title={webT("settings.general.section.composer")}>
+      {host ? (
+        <SettingsRow
+          id="prompt-suggestions"
+          title={webT("settings.general.composer.promptSuggestionsTitle")}
+          description={webT("settings.general.composer.promptSuggestionsDescription")}
+          status={
+            host.errors.promptSuggestions ??
+            (host.status === "unavailable" ? host.unavailableReason ?? undefined : undefined)
+          }
+          resetAction={
+            host.settings.promptSuggestions === false ? (
+              <SettingResetButton
+                label={webT("settings.general.composer.promptSuggestionsResetLabel")}
+                onClick={() => void host.save("promptSuggestions", { promptSuggestions: true })}
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              aria-label={webT("settings.general.composer.promptSuggestionsTitle")}
+              checked={host.settings.promptSuggestions !== false}
+              disabled={host.status !== "live" || host.saving.promptSuggestions}
+              onCheckedChange={(checked) =>
+                void host.save("promptSuggestions", { promptSuggestions: Boolean(checked) })
+              }
+            />
+          }
+        />
+      ) : null}
       <SettingsRow
         id="skills-in-slash-menu"
         title={webT("settings.general.composer.skillsTitle")}
