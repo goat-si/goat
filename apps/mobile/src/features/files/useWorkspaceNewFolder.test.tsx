@@ -77,7 +77,8 @@ function mount(input: Partial<HookInput> = {}, selectedPath: string | null = "sr
     ...input,
   };
   act(() => root.render(<Harness input={full} />));
-  return { container, tree, expanded };
+  const rerender = (change: Partial<HookInput>) => act(() => root.render(<Harness input={{ ...full, ...change }} />));
+  return { container, tree, expanded, rerender };
 }
 
 function openSheet() {
@@ -160,6 +161,24 @@ describe("Files viewer New folder (#5382)", () => {
     const { container } = mount();
     const sheet = openSheet();
     act(() => sheet.onClose());
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).toBeNull();
+  });
+
+  it("keeps an open sheet through a reconnect and makes the folder where it was opened", async () => {
+    const { container, rerender } = mount();
+    const sheet = openSheet();
+    rerender({ cwd: null });
+    expect(latest?.open).toBeNull();
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).not.toBeNull();
+    mocks.create.mockResolvedValueOnce(AsyncResult.success({ relativePath: "docs" }));
+    await act(async () => {
+      await (mocks.sheet ?? sheet).onSubmit("docs");
+    });
+    expect(mocks.create).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      input: { cwd: "/repo", threadId: "thr-1", relativePath: "docs" },
+    });
+    rerender({});
     expect(container.querySelector('[data-testid="new-folder-sheet"]')).toBeNull();
   });
 

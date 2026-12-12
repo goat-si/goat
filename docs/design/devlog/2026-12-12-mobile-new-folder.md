@@ -110,6 +110,25 @@ On the working tree of `goat2_mobile-new-folder` (base 7df4a530669), 2026-12-12:
 NOT RUN: a paired GOAT Dev host on the iOS Simulator (the coordinator runs the Release Hermes Simulator proof and the PR
 Evidence upload on the exact head); Android emulator; the full mobile `vp test` run.
 
+### Review
+
+- Round 1, Grok 4.7 (xhigh) on c13547c52ec: APPROVE, no P0/P1. Fixed before the PR in 360a3b663d4: the tablet
+  navigator marked the open file over the folder New folder had just made (P2); a late answer for a dismissed sheet
+  closed a reopened one (P2, each opening now has a number); the keyboard's return now sends the native field's text
+  (P3, IME); a client-side error showed its internal message (P3, only a host refusal with a reason shows its message).
+  The five new tests failed with the fix files stashed and pass with them (5 failed / 43 passed, then 48 passed).
+- Opus 5.5: the remote wrapper (gpt-6-luna on another Mac running `aside exec`) ended its turn while aside was
+  still running and could not be resumed from here (`continueFrom cannot target a remote host`), so the brief's local
+  fallback (codex `anthropic/claude-opus-5-5`, xhigh) reviewed 360a3b663d4: APPROVE, no P0/P1. Fixed before the PR
+  (round 2): a host before #5366 answers the frame with `bad_frame` (or `unknown_frame` / `not_authorized`), which
+  showed raw host text; it now reads "This connection cannot make folders." (P2). `create_directory_failed` maps to
+  "The folder could not be created."; a file open from outside the workspace no longer prefills an absolute path; an
+  open sheet keeps the target it was opened for, so a reconnect or a listing reload neither closes it nor brings it back
+  later on its own (P3). The seven new tests failed on 360a3b663d4 and pass now.
+- Left for follow-ups (P3): after New folder, the tablet navigator keeps the folder marked until a file is picked in the
+  tree (a file opened from a link does not take the mark back); the web scrolls to the new folder and offers New folder
+  in a folder row's menu, mobile has the header action only and does not scroll.
+
 ## Open Gaps
 
 - Release Hermes iOS Simulator proof and PR Evidence upload on the exact head: the coordinator runs it after the PR

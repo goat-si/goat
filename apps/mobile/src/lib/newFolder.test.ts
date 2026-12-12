@@ -21,6 +21,10 @@ describe("newFolderErrorMessage", () => {
     ["protected_location", "Folders cannot be created in this location."],
     ["not_connected", "The environment is not connected."],
     ["unsupported", "This connection cannot make folders."],
+    ["bad_frame", "This connection cannot make folders."],
+    ["unknown_frame", "This connection cannot make folders."],
+    ["not_authorized", "This connection cannot make folders."],
+    ["create_directory_failed", "The folder could not be created."],
   ])("turns the host's %s refusal into a sentence", (reason, sentence) => {
     expect(newFolderErrorMessage({ code: "invalid_argument", reason, message: "raw host text" }, gt)).toBe(
       sentence,
@@ -91,5 +95,11 @@ describe("newFolderStartPath", () => {
     expect(newFolderStartPath("src/app.ts", entries)).toBe("src/");
     expect(newFolderStartPath("README.md", entries)).toBe("");
     expect(newFolderStartPath("lib/unknown.ts", entries)).toBe("lib/");
+  });
+
+  it("starts at the top for a file opened from outside the workspace", () => {
+    expect(newFolderStartPath("/Users/me/notes/todo.md", entries)).toBe("");
+    expect(newFolderStartPath("~/notes/todo.md", entries)).toBe("");
+    expect(newFolderStartPath("C:\\notes\\todo.md", entries)).toBe("");
   });
 });

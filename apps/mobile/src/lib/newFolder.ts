@@ -24,7 +24,13 @@ export function newFolderErrorMessage(error: unknown, gt: SafeGTFn): string {
     case "not_connected":
       return gt("The environment is not connected.");
     case "unsupported":
+    // A host before #5366 does not know the frame (bad_frame, unknown_frame) or refuses it (not_authorized).
+    case "bad_frame":
+    case "unknown_frame":
+    case "not_authorized":
       return gt("This connection cannot make folders.");
+    case "create_directory_failed":
+      return gt("The folder could not be created.");
     default: {
       // Only a host refusal (it names a reason) carries a sentence meant for the person.
       const message =
@@ -66,6 +72,8 @@ export function newFolderStartPath(
   entries: ReadonlyArray<{ readonly path: string; readonly kind: string }>,
 ): string {
   if (selectedPath === null || selectedPath.length === 0) return "";
+  // A file opened from outside the workspace gives no place inside it.
+  if (/^[\\/~]/u.test(selectedPath) || /^[A-Za-z]:/u.test(selectedPath)) return "";
   const selected = entries.find((entry) => entry.path === selectedPath);
   if (selected?.kind === "directory") return `${selectedPath}/`;
   const slash = selectedPath.lastIndexOf("/");

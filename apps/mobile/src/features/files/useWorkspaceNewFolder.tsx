@@ -36,19 +36,36 @@ export function useWorkspaceNewFolder(input: {
   const gt = useSafeGT();
   const canWrite = useEnvironmentScope(input.environmentId, AuthFilesystemWriteScope);
   const create = useAtomCommand(createWorkspaceFolderCommand, { reportFailure: false });
-  // The sheet reads its starting path once, when it opens; `open` keeps one identity for native header buttons.
-  // Each opening has its own number, so an answer for a dismissed sheet never closes a newer one.
-  const [sheet, setSheet] = useState({ open: false, generation: 0 });
+  // An open sheet keeps the workspace it was opened for, so a reconnect that hides the action for a moment neither
+  // closes it nor brings it back later on its own. Each opening has its own number, so an answer for a dismissed
+  // sheet never closes a newer one. The sheet reads its starting path once, when it opens.
+  const [sheet, setSheet] = useState<{
+    readonly generation: number;
+    readonly target: {
+      readonly environmentId: EnvironmentId;
+      readonly cwd: string;
+      readonly threadId: string;
+    } | null;
+  }>({ generation: 0, target: null });
   const { environmentId, cwd, threadId, tree } = input;
-  if (!canWrite || environmentId === null || cwd === null || threadId === null) {
-    return { open: null, sheet: null };
-  }
-  const { generation } = sheet;
+  const open =
+    canWrite && environmentId !== null && cwd !== null && threadId !== null
+      ? () =>
+          setSheet((current) => ({
+            generation: current.generation + 1,
+            target: { environmentId, cwd, threadId },
+          }))
+      : null;
+  const { generation, target } = sheet;
+  if (target === null) return { open, sheet: null };
   const submit = async (relativePath: string): Promise<string | null> => {
-    const result = await create({ environmentId, input: { cwd, threadId, relativePath } });
+    const result = await create({
+      environmentId: target.environmentId,
+      input: { cwd: target.cwd, threadId: target.threadId, relativePath },
+    });
     if (AsyncResult.isFailure(result)) return newFolderErrorMessage(Cause.squash(result.cause), gt);
     const made = result.value.relativePath;
-    setSheet((current) => (current.generation === generation ? { ...current, open: false } : current));
+    setSheet((current) => (current.generation === generation ? { ...current, target: null } : current));
     // A failed read shows in the tree itself; the folder exists either way.
     await tree.refresh().catch(() => undefined);
     const parents = newFolderParents(made);
@@ -61,15 +78,15 @@ export function useWorkspaceNewFolder(input: {
     return null;
   };
   return {
-    open: () => setSheet((current) => ({ open: true, generation: current.generation + 1 })),
-    sheet: sheet.open ? (
+    open,
+    sheet: (
       <NewFolderSheet
         location={input.location}
         initialName={newFolderStartPath(tree.selectedPath, tree.entries)}
         nested
         onSubmit={submit}
-        onClose={() => setSheet((current) => ({ ...current, open: false }))}
+        onClose={() => setSheet((current) => ({ ...current, target: null }))}
       />
-    ) : null,
+    ),
   };
 }

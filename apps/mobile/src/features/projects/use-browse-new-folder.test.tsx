@@ -68,21 +68,24 @@ function HookHarness(props: { readonly input: HookInput }) {
 
 function mountHook(input: Partial<HookInput> = {}) {
   const navigateToBrowsePath = vi.fn(async () => true);
-  const container = render(
-    <HookHarness
-      input={{
-        environmentId,
-        browseDirectoryPath: "~/Developer/",
-        typedName: "new-app",
-        existingNames: ["src", "Docs"],
-        caseInsensitive: false,
-        enabled: true,
-        navigateToBrowsePath,
-        ...input,
-      }}
-    />,
-  );
-  return { container, navigateToBrowsePath };
+  const full: HookInput = {
+    environmentId,
+    browseDirectoryPath: "~/Developer/",
+    typedName: "new-app",
+    existingNames: ["src", "Docs"],
+    caseInsensitive: false,
+    enabled: true,
+    navigateToBrowsePath,
+    ...input,
+  };
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  roots.push(root);
+  act(() => root.render(<HookHarness input={full} />));
+  const rerender = (change: Partial<HookInput>) =>
+    act(() => root.render(<HookHarness input={{ ...full, ...change }} />));
+  return { container, navigateToBrowsePath, rerender };
 }
 
 function openSheet() {
@@ -142,6 +145,27 @@ describe("Add project browser New folder (#5382)", () => {
     mocks.sheet = null;
     mountHook({ typedName: "docs" });
     expect(openSheet().initialName).toBe("docs");
+  });
+
+  it("keeps an open sheet while the listing reloads and makes the folder where it was opened", async () => {
+    const { container, navigateToBrowsePath, rerender } = mountHook();
+    openSheet();
+    rerender({ enabled: false, browseDirectoryPath: "~/Other/" });
+    expect(latest?.open).toBeNull();
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).not.toBeNull();
+    mocks.create.mockResolvedValueOnce(
+      AsyncResult.success({ name: "new-app", fullPath: "/home/me/Developer/new-app" }),
+    );
+    expect(await submit(mocks.sheet as SheetProps, "new-app")).toBeNull();
+    expect(mocks.create).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      input: { parentPath: "~/Developer/", name: "new-app" },
+    });
+    expect(navigateToBrowsePath).toHaveBeenCalledWith({
+      browseDirectoryPath: "~/Developer/",
+      selectedDirectoryName: "new-app",
+    });
+    expect(container.querySelector('[data-testid="new-folder-sheet"]')).toBeNull();
   });
 
   it("leaves a reopened sheet open when the answer for a dismissed one arrives", async () => {

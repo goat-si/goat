@@ -31,23 +31,29 @@ export function useBrowseNewFolder(input: {
   const gt = useSafeGT();
   const canWrite = useEnvironmentScope(input.environmentId, AuthFilesystemWriteScope);
   const create = useAtomCommand(createBrowsedFolderCommand, { reportFailure: false });
-  // Each opening has its own number, so an answer for a dismissed sheet never closes a newer one.
+  // An open sheet keeps the folder it was opened for, so a listing that refreshes or a reconnect neither closes it
+  // nor brings it back later on its own. Each opening has its own number, so an answer for a dismissed sheet never
+  // closes a newer one.
   const [draft, setDraft] = useState<{
     readonly initialName: string;
     readonly parentPath: string;
     readonly generation: number;
   } | null>(null);
   const [openings, setOpenings] = useState(0);
-  if (!canWrite || !input.enabled || input.browseDirectoryPath.length === 0) {
-    return { open: null, sheet: null };
-  }
   const typed = input.typedName.trim();
   const taken = input.existingNames.some((name) =>
     input.caseInsensitive ? name.toLowerCase() === typed.toLowerCase() : name === typed,
   );
   const initialName = typed.length > 0 && !taken ? typed : "";
-  const parentPath = draft?.parentPath ?? input.browseDirectoryPath;
-  const generation = draft?.generation ?? openings;
+  const open =
+    canWrite && input.enabled && input.browseDirectoryPath.length > 0
+      ? () => {
+          setOpenings(openings + 1);
+          setDraft({ initialName, parentPath: input.browseDirectoryPath, generation: openings + 1 });
+        }
+      : null;
+  if (draft === null) return { open, sheet: null };
+  const { parentPath, generation } = draft;
   const submit = async (name: string): Promise<string | null> => {
     const result = await create({ environmentId: input.environmentId, input: { parentPath, name } });
     if (AsyncResult.isFailure(result)) return newFolderErrorMessage(Cause.squash(result.cause), gt);
@@ -59,19 +65,15 @@ export function useBrowseNewFolder(input: {
     return null;
   };
   return {
-    open: () => {
-      setOpenings(openings + 1);
-      setDraft({ initialName, parentPath: input.browseDirectoryPath, generation: openings + 1 });
-    },
-    sheet:
-      draft === null ? null : (
-        <NewFolderSheet
-          location={draft.parentPath}
-          initialName={draft.initialName}
-          nested={false}
-          onSubmit={submit}
-          onClose={() => setDraft(null)}
-        />
-      ),
+    open,
+    sheet: (
+      <NewFolderSheet
+        location={parentPath}
+        initialName={draft.initialName}
+        nested={false}
+        onSubmit={submit}
+        onClose={() => setDraft(null)}
+      />
+    ),
   };
 }
