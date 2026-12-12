@@ -135,6 +135,11 @@ export function useThreadFeedMarkdown(
       path: fileRoutePathSegments(path),
     });
   };
+  const feedRef = useRef(props.feed);
+  // oxlint-disable-next-line goat/react-effect-budget -- Keeps link resolution off props.feed so streaming/child-card updates never bust markdownLinkHandlers or streamRenderCache.
+  useLayoutEffect(() => {
+    feedRef.current = props.feed;
+  }, [props.feed]);
   // A link names a thread by its own id; a thread another machine relays is held under a machine-scoped one.
   const resolveLinkedThread = (href: string) => {
     const linkedThreadId = parseThreadLinkHref(href);
@@ -147,7 +152,7 @@ export function useThreadFeedMarkdown(
       refs: appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
       placeTurnThread: (threadId) =>
         placeFeedTurnThread(
-          collectFeedTurnThreadTargets(props.feed),
+          collectFeedTurnThreadTargets(feedRef.current),
           threadId,
           knownMachinesOf(getMobileFleetSnapshots(), String(props.environmentId)),
           contextNodeId,

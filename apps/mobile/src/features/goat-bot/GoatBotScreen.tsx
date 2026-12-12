@@ -22,7 +22,7 @@ import {
 } from "@goat2/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   type GestureResponderEvent,
@@ -340,7 +340,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The home sheet never opens over a keyboard left up behind it.
   const openHome = useCallback(() => {
     composerPaneRef.current?.dismiss();
-    setHomeOpen(true);
+    startTransition(() => {
+      setHomeOpen(true);
+    });
   }, []);
   const changeHomeOpen = useCallback((next: boolean) => {
     if (next) composerPaneRef.current?.dismiss();
@@ -947,7 +949,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             // routine or task now opens.
             extraData={listExtraData}
             initialScrollAtEnd
-            maintainScrollAtEnd
+            maintainScrollAtEnd={!earlierHistory.readingAboveEnd}
             maintainScrollAtEndThreshold={GOAT_BOT_AT_END_FRACTION}
             alignItemsAtEnd
             keyboardShouldPersistTaps="handled"

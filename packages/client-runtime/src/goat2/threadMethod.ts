@@ -675,19 +675,31 @@ export function subscribeGoat2Thread(
         const saveBaselineHook = ephemeral
           ? undefined
           : (options?.saveBaseline ?? defaultThreadCursorPersistence?.saveBaseline);
+        let lastChildCardsSnapshotAt = 0;
+        let childCardsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+        const CHILD_CARD_SNAPSHOT_BATCH_MS = 150;
+        const cancelChildCardsFlush = () => {
+          if (childCardsFlushTimer !== null) {
+            clearTimeout(childCardsFlushTimer);
+            childCardsFlushTimer = null;
+          }
+        };
+        const customProjectThread = options?.projectThread;
         const projectThread =
-          options?.projectThread ??
-          ((nextState: Goat2ThreadState) =>
-            projectGoat2Thread(nextState, {
-              environmentId: envId,
-              providerHandoff: getGoat2ProviderHandoff(wire),
-              resolveProviderCapabilities: (instanceId) =>
-                getGoat2ProviderCapabilities(wire, instanceId),
-              childCards: getGoat2ChildCards(wire, input.threadId),
-              threadCard: getGoat2ThreadCard(wire, input.threadId) ?? null,
-              resolveProviderDriver: (instanceId) =>
-                getGoat2ProvidersState(wire)?.entriesByInstanceId.get(instanceId)?.driver,
-            }));
+          customProjectThread !== undefined
+            ? (nextState: Goat2ThreadState, _childCards?: ReadonlyArray<ThreadCard>) =>
+                customProjectThread(nextState)
+            : (nextState: Goat2ThreadState, childCards?: ReadonlyArray<ThreadCard>) =>
+                projectGoat2Thread(nextState, {
+                  environmentId: envId,
+                  providerHandoff: getGoat2ProviderHandoff(wire),
+                  resolveProviderCapabilities: (instanceId) =>
+                    getGoat2ProviderCapabilities(wire, instanceId),
+                  childCards: childCards ?? getGoat2ChildCards(wire, input.threadId),
+                  threadCard: getGoat2ThreadCard(wire, input.threadId) ?? null,
+                  resolveProviderDriver: (instanceId) =>
+                    getGoat2ProvidersState(wire)?.entriesByInstanceId.get(instanceId)?.driver,
+                });
 
         const saved =
           input.afterSequence !== undefined
@@ -839,13 +851,35 @@ export function subscribeGoat2Thread(
           saveCursor();
         });
         yield* Effect.addFinalizer(() => Effect.sync(stopProvidersListen));
-        const stopChildCardsListen = onGoat2ChildCardsChange(wire, input.threadId, () => {
+        const flushChildCardsSnapshot = () => {
+          cancelChildCardsFlush();
           if (!live || closed) return;
+          lastChildCardsSnapshotAt = Date.now();
           flushPendingText();
           emit(emitSnapshot());
           saveCursor();
+        };
+        const stopChildCardsListen = onGoat2ChildCardsChange(wire, input.threadId, () => {
+          if (!live || closed) return;
+          const now = Date.now();
+          const elapsed = now - lastChildCardsSnapshotAt;
+          if (lastChildCardsSnapshotAt === 0 || elapsed >= CHILD_CARD_SNAPSHOT_BATCH_MS) {
+            flushChildCardsSnapshot();
+            return;
+          }
+          if (childCardsFlushTimer === null) {
+            childCardsFlushTimer = setTimeout(
+              flushChildCardsSnapshot,
+              Math.max(1, CHILD_CARD_SNAPSHOT_BATCH_MS - elapsed),
+            );
+          }
         });
-        yield* Effect.addFinalizer(() => Effect.sync(stopChildCardsListen));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            cancelChildCardsFlush();
+            stopChildCardsListen();
+          }),
+        );
         // Keep the thread's own latest card synced on card_changed only when an overlay or
         // card-ahead-of-log activeRunId actually changes the projection (routine appliedSeq /
         // excerpt churn while a run is already active in the log must not trigger O(N) snapshots).
@@ -947,7 +981,11 @@ export function subscribeGoat2Thread(
           }
           dirtyTextItemIds.clear();
         };
-        const syncThreadRegistry = (nextState: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => {
+        const syncThreadRegistry = (
+          nextState: Goat2ThreadState,
+          projection: OrchestrationV2ThreadProjection,
+          childCards?: ReadonlyArray<ThreadCard>,
+        ) => {
           if (!ephemeral) notifyRecovery(wire, input.threadId, nextState);
           const lastSeq = nextState.lines[nextState.lines.length - 1]?.seq ?? nextState.cursor?.seq;
           if (lastSeq !== undefined && lastSeq > 0) recordGoat2ThreadSeq(wire, input.threadId, lastSeq);
@@ -985,7 +1023,7 @@ export function subscribeGoat2Thread(
             recordTurnItemAttachments(runningItem);
           }
           const childCardsByScopedId = new Map(
-            getGoat2ChildCards(wire, input.threadId).map((card) => [
+            (childCards ?? getGoat2ChildCards(wire, input.threadId)).map((card) => [
               card.machine ? encodeRemoteMachineThreadId(card.machine.nodeId, card.id) : card.id,
               card,
             ]),
@@ -1018,17 +1056,22 @@ export function subscribeGoat2Thread(
             }
           }
         };
-        const syncProjectionCache = (projection: OrchestrationV2ThreadProjection) => {
+        const syncProjectionCache = (
+          projection: OrchestrationV2ThreadProjection,
+          childCards?: ReadonlyArray<ThreadCard>,
+        ) => {
           botThread = isGoat2BotThreadProjection(projection);
           streamCache.sync(state, projection);
-          syncThreadRegistry(state, projection);
+          syncThreadRegistry(state, projection, childCards);
         };
         const emitSnapshot = (): OrchestrationV2ThreadStreamItem => {
+          cancelChildCardsFlush();
           const more = hasEarlierThreadHistory(state);
           projectedSwitchKey = goat2ProviderSwitchKey(wire);
           lastProjectedOwnCard = getGoat2ThreadCard(wire, input.threadId) ?? null;
-          const projection = projectThread(state);
-          syncProjectionCache(projection);
+          const childCards = getGoat2ChildCards(wire, input.threadId);
+          const projection = projectThread(state, childCards);
+          syncProjectionCache(projection, childCards);
           return {
             kind: "snapshot",
             snapshotSequence: next(),

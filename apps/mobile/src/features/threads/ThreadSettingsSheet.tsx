@@ -19,8 +19,14 @@ import {
   ThreadSettingsSessionProvider,
   type ThreadSettingsSessionProps,
 } from "./thread-settings-session";
-import { useExistingThreadSettingsRoutePresentation } from "./existing-thread-settings-route";
-export { ExistingThreadSettingsRouteProvider, useExistingThreadSettingsRoutePresentation } from "./existing-thread-settings-route";
+import {
+  useExistingThreadSettingsRouteSession,
+} from "./existing-thread-settings-route";
+export {
+  ExistingThreadSettingsRouteProvider,
+  useExistingThreadSettingsRoutePresentation,
+  useExistingThreadSettingsRouteSession,
+} from "./existing-thread-settings-route";
 export type { ExistingThreadSettingsRouteSession } from "./existing-thread-settings-route";
 import { popoverSheetHeight } from "./thread-settings-sheet-state";
 
@@ -91,8 +97,7 @@ function ThreadModelPicker(props: ThreadSettingsSessionProps & { readonly onClos
 
 export function ExistingThreadSettingsRouteScreen() {
   const navigation = useNavigation<RootNavigation>();
-  const presentation = useExistingThreadSettingsRoutePresentation();
-  const session = presentation.session;
+  const session = useExistingThreadSettingsRouteSession();
 
   useEffect(() => {
     if (session) {
@@ -118,7 +123,7 @@ export function ExistingThreadSettingsRouteScreen() {
 
 export function ExistingThreadModelPickerRouteScreen() {
   const navigation = useNavigation<RootNavigation>();
-  const session = useExistingThreadSettingsRoutePresentation().session;
+  const session = useExistingThreadSettingsRouteSession();
   if (!session) {
     return <View className="flex-1 bg-sheet" />;
   }

@@ -96,6 +96,10 @@ export interface HotShellStore {
     snapshot: HotShellSnapshot,
     maxBytes?: number,
   ) => HotShellWriteResult;
+  readonly writeHotShellSnapshotAsync: (
+    snapshot: HotShellSnapshot,
+    maxBytes?: number,
+  ) => Promise<HotShellWriteResult>;
   readonly clearHotShellSnapshotSync: () => void;
 }
 
@@ -400,23 +404,42 @@ function decodeHotShellSnapshot(raw: string): HotShellSnapshot | null {
 
 export function createHotShellStore(kv?: HotShellKvStore): HotShellStore {
   const backend = kv ?? createMemoryKvBackend();
+  // In-memory L0 cache avoids repeated synchronous SQLite reads + JSON.parse once populated.
+  let cachedSnapshot: HotShellSnapshot | null | undefined = undefined;
   return {
     kv: backend,
     readHotShellSnapshotSync: () => {
+      if (cachedSnapshot !== undefined) return cachedSnapshot;
       try {
         const raw = backend.getStringSync(HOT_SHELL_SNAPSHOT_KEY);
-        if (raw === null || raw.trim() === "") return null;
-        return decodeHotShellSnapshot(raw);
+        if (raw === null || raw.trim() === "") {
+          cachedSnapshot = null;
+          return null;
+        }
+        cachedSnapshot = decodeHotShellSnapshot(raw);
+        return cachedSnapshot;
       } catch {
         return null;
       }
     },
     writeHotShellSnapshotSync: (snapshot, maxBytes = HOT_SHELL_MAX_BYTES) => {
       const compacted = compactHotShellSnapshot(snapshot, maxBytes);
+      cachedSnapshot = compacted.snapshot;
       backend.setStringSync(HOT_SHELL_SNAPSHOT_KEY, compacted.encoded);
       return { bytes: compacted.bytes, snapshot: compacted.snapshot };
     },
+    writeHotShellSnapshotAsync: async (snapshot, maxBytes = HOT_SHELL_MAX_BYTES) => {
+      const compacted = compactHotShellSnapshot(snapshot, maxBytes);
+      cachedSnapshot = compacted.snapshot;
+      if (backend.flushBatchAsync !== undefined) {
+        await backend.flushBatchAsync([[HOT_SHELL_SNAPSHOT_KEY, compacted.encoded]]);
+      } else {
+        backend.setStringSync(HOT_SHELL_SNAPSHOT_KEY, compacted.encoded);
+      }
+      return { bytes: compacted.bytes, snapshot: compacted.snapshot };
+    },
     clearHotShellSnapshotSync: () => {
+      cachedSnapshot = null;
       backend.deleteKeySync(HOT_SHELL_SNAPSHOT_KEY);
     },
   };
@@ -476,13 +499,17 @@ export function writeHotShellSnapshotSync(
 }
 
 /**
- * Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot so
- * text typed during thread hydration is immediately reflected on Frame 0.
+ * Updates the in-memory L1 hot-shell snapshot immediately and persists to SQLite asynchronously
+ * (`runAsync` via `flushBatchAsync`) so typing and live WS traffic never block the JS thread.
  */
-export function updateHotShellComposerDraftSync(
-  draftKey: string,
-  text: string,
-): HotShellWriteResult {
+export function writeHotShellSnapshotAsync(
+  snapshot: HotShellSnapshot,
+  maxBytes = HOT_SHELL_MAX_BYTES,
+): Promise<HotShellWriteResult> {
+  return getDefaultHotShellStore().writeHotShellSnapshotAsync(snapshot, maxBytes);
+}
+
+function buildUpdatedHotShellDraftSnapshot(draftKey: string, text: string): HotShellSnapshot {
   const existing = readHotShellSnapshotSync();
   const nextDrafts: Record<string, string> = { ...existing?.composerDrafts };
   if (text.length === 0) {
@@ -490,7 +517,7 @@ export function updateHotShellComposerDraftSync(
   } else {
     nextDrafts[draftKey] = text;
   }
-  const nextSnapshot: HotShellSnapshot = existing
+  return existing
     ? {
         ...existing,
         savedAt: Date.now(),
@@ -509,7 +536,28 @@ export function updateHotShellComposerDraftSync(
         composerDrafts: nextDrafts,
         outboxCount: 0,
       };
-  return writeHotShellSnapshotSync(nextSnapshot);
+}
+
+/**
+ * Synchronously updates a single composer draft entry inside the L1 hot-shell snapshot so
+ * text typed during thread hydration is immediately reflected on Frame 0.
+ */
+export function updateHotShellComposerDraftSync(
+  draftKey: string,
+  text: string,
+): HotShellWriteResult {
+  return writeHotShellSnapshotSync(buildUpdatedHotShellDraftSnapshot(draftKey, text));
+}
+
+/**
+ * Updates a single composer draft entry in memory immediately and writes to SQLite asynchronously
+ * so typing during thread hydration never invokes synchronous `database.runSync` per keystroke.
+ */
+export function updateHotShellComposerDraftAsync(
+  draftKey: string,
+  text: string,
+): Promise<HotShellWriteResult> {
+  return writeHotShellSnapshotAsync(buildUpdatedHotShellDraftSnapshot(draftKey, text));
 }
 
 export const CATALOG_METADATA_KEY = "goat.catalog.metadata.v2";
