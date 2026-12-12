@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import type { FeedRow } from "@goat/mobile-thread-feed-native";
 // The reference reducer only: the package index also loads the native view.
 import {
