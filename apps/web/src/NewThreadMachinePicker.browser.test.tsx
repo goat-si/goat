@@ -274,3 +274,24 @@ it("#5517 Bug 3: newly joined online idle peer (cached=true, link.phase=idle) is
   expect(trigger()?.getAttribute("data-machine-remote")).toBe("true");
   await expect.poll(() => host.received.some((f) => f.type === "set_machine_interest" && (f as { machine?: { nodeId: string }; level?: string }).machine?.nodeId === "friend-mac" && (f as { level?: string }).level === "focus")).toBe(true);
 });
+
+it("selects an online peer with cached counters and requests its new-thread options", async () => {
+  const { host } = await mount();
+  const fleet = demoFleetSnapshot();
+  host.showFleetSnapshot({
+    ...fleet,
+    machines: fleet.machines.map((machine) =>
+      machine.status.machine.nodeId === "studio-node" ? { ...machine, cached: true } : machine,
+    ),
+  });
+
+  await openList();
+  const studio = () => document.querySelector<HTMLElement>('[data-machine-row="studio-node"]');
+  await expect.poll(() => rowText("studio-node")).toBe("Mac StudioOnline");
+  expect(studio()?.hasAttribute("data-disabled")).toBe(false);
+  await userEvent.click(studio()!);
+  await expect.poll(() => readNewThreadDraft().machine?.nodeId).toBe("studio-node");
+  await expect.poll(() => host.received).toContainEqual(
+    expect.objectContaining({ type: "get_machine_new_thread_options", machine: expect.objectContaining({ nodeId: "studio-node" }) }),
+  );
+});

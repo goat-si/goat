@@ -96,7 +96,7 @@ pub(super) fn built_in_factories(
             );
             factories.insert(
                 goat2_engine_claude::engine::DRIVER.to_owned(),
-                Arc::new(claude_factory(data_dir, cfg.claude_bin.as_deref())),
+                claude_engine(data_dir, cfg.claude_bin.as_deref()),
             );
             for (driver, factory) in crate::engine::acp::acp_factories(
                 data_dir,

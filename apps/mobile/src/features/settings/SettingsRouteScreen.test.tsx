@@ -226,7 +226,7 @@ describe("Settings root list", () => {
         title: "Projects & threads",
         rows: ["Project grouping", "Thread behavior", "Follow-ups", "Archived threads"],
       },
-      { title: "App", rows: ["About GOAT 2"] },
+      { title: "App", rows: ["Labs", "About GOAT 2"] },
     ]);
   });
 

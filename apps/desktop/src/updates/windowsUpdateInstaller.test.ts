@@ -553,6 +553,46 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.match(script, /if \(\$setupStatus -ne 'Valid'\) \{/u);
     assert.doesNotMatch(script, /SignerCertificate/u);
   });
+
+  it("#4766: ends only the sidecars GOAT ships, at their own paths, the terminal daemon included, on a pinned process", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    const sweep = script.slice(script.indexOf("function Test-OwnedPath"), script.indexOf("function Wait-FileShareProbe"));
+    assert.ok(sweep.includes("function Stop-OwnedInstallSidecars"), "the sweep and its path test sit together");
+    const list = /\$owned = @\(([^)]*)\)/u.exec(sweep);
+    assert.ok(list, "the sidecars are named by their path in the install folder");
+    const owned = [...(list[1] ?? "").matchAll(/'([^']+)'/gu)].map((match) => match[1]).sort();
+    // Everything GOAT itself starts from resources\bin that can outlive the app (scripts/release/package-platform-release.ts
+    // stages them there): the host and its screen cells and MCP bridges, goat2-pen, cua-driver and the two helpers it
+    // starts, herdr-core (hc.exe: its core and every holder run that file) and the console host its holders start. The
+    // CLI a person runs (goat2.exe) is not GOAT's to end.
+    assert.deepEqual(owned, [
+      "resources\\bin\\conpty\\x64\\OpenConsole.exe",
+      "resources\\bin\\cua-cursor-theme.exe",
+      "resources\\bin\\cua-driver-uia.exe",
+      "resources\\bin\\cua-driver.exe",
+      "resources\\bin\\goat2-acp-mcp-bridge.exe",
+      "resources\\bin\\goat2-host.exe",
+      "resources\\bin\\goat2-pen.exe",
+      "resources\\bin\\goat2-screen-cell.exe",
+      "resources\\bin\\hc.exe",
+    ]);
+    // Whole paths only, compared ordinally (no culture rules), on the first look and again on the pinned process: a
+    // same-named process of a nested install, a data dir inside the install folder or the system OpenConsole is no
+    // sidecar, and keeps blocking the update.
+    assert.doesNotMatch(sweep, /ProcessName\.ToLowerInvariant|\$allowed|-contains|-notcontains|StartsWith/u);
+    assert.match(sweep, /\[string\]::Equals\(\$candidate, \$Path, \[StringComparison\]::OrdinalIgnoreCase\)/u);
+    assert.match(sweep, /-not \(Test-OwnedPath \$paths \$path\)/u);
+    assert.match(sweep, /\(Test-OwnedPath \$paths \$handlePath\)/u);
+    // Pinned first: the open handle keeps the pid from being reused while the path is read again, and Kill uses it.
+    const pin = sweep.indexOf("[void]$p.Handle");
+    const reread = sweep.indexOf("$p.MainModule.FileName");
+    const kill = sweep.indexOf("$p.Kill()");
+    assert.ok(pin > 0 && pin < reread && reread < kill, "handle, then the path again, then Kill");
+    // Once, right after the app quit and its grace, as before: ending the host closes the jobs its other children run
+    // in, so nothing GOAT started is left to wait for (holding the sweep back for them would time the update out).
+    assert.equal(script.match(/Stop-OwnedInstallSidecars \$installDir/gu)?.length, 1);
+    assert.match(script, /if \(-not \$sidecarGraceDone -and -not \(Test-Watched \$appPid\)\) \{\s+Start-Sleep -Milliseconds 1500\s+Stop-OwnedInstallSidecars \$installDir\s+\$sidecarGraceDone = \$true/u);
+  });
 });
 
 describe("the Windows helper launcher (#4764)", () => {

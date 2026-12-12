@@ -48,6 +48,10 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       scrollTo: vi.fn(),
       scrollToEnd: vi.fn(),
       clipboardText: "",
+      /** Overrides the clipboard read, e.g. with a promise that waits on the iOS paste prompt. */
+      clipboardRead: null as (() => Promise<string>) | null,
+      /** What hasStringAsync reports; defaults to whether clipboardText is non-empty. */
+      clipboardHasText: null as boolean | null,
       isDevice: true,
       appVariant: "production" as string | undefined,
       notificationStatus: "enabled" as "checking" | "enabled" | "disabled" | "unsupported",
@@ -55,12 +59,17 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       backHandlers: new Set<() => boolean>(),
       beforeRemoveListeners: new Set<(event: { preventDefault: () => void; data: { action: unknown } }) => void>(),
       openSettings: vi.fn(),
+      clearConsumedPairingLink: vi.fn(async (_pasted: string) => true),
     },
   };
 });
 
 vi.mock("expo-clipboard", () => ({
-  getStringAsync: vi.fn(async () => harness.clipboardText),
+  getStringAsync: vi.fn(() => harness.clipboardRead?.() ?? Promise.resolve(harness.clipboardText)),
+  hasStringAsync: vi.fn(async () => harness.clipboardHasText ?? harness.clipboardText.length > 0),
+}));
+vi.mock("./consumedPairingClipboard", () => ({
+  clearConsumedPairingLink: (pasted: string) => harness.clearConsumedPairingLink(pasted),
 }));
 vi.mock("expo-constants", () => ({
   default: {
@@ -116,6 +125,7 @@ vi.mock("react-native", () => ({
   ),
   Linking: { openSettings: (...args: unknown[]) => harness.openSettings(...args) },
   Keyboard: { dismiss: () => harness.dismissKeyboard() },
+  // The react project compiles screens for iOS, inlining Platform.OS; Android paths are covered by unit tests.
   Platform: { OS: "ios" },
   StyleSheet: { absoluteFill: {} },
 }));
@@ -344,6 +354,8 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.scrollProps = null;
   harness.headerHeight = undefined;
   harness.clipboardText = "";
+  harness.clipboardRead = null;
+  harness.clipboardHasText = null;
   harness.isDevice = true;
   harness.appVariant = appVariant;
   harness.notificationStatus = "enabled";

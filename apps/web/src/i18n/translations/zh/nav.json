@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "拖到此处以置顶",
   "nav.expandNeedsYou": "展开“需要你处理”",
   "nav.fleet": "设备集群",
+  "nav.history.back": "后退",
+  "nav.history.forward": "前进",
   "nav.inbox": "收件箱",
   "nav.inboxWaitingAria": "收件箱，{count} 项等待你处理",
   "nav.inboxWaitingTitle": "收件箱 · {count} 项等待你处理",

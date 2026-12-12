@@ -17,6 +17,13 @@ import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
+import { draftRouteFlowProps } from "../../draft-route-flow";
+import {
+  CommonActions,
+  rootStackApply,
+  rootStackStart,
+} from "../../draft-route-flow.test-support";
+import type { NavigationState } from "@react-navigation/native";
 
 const mocks = vi.hoisted(() => ({
   projects: vi.fn(),
@@ -272,6 +279,18 @@ function setup() {
         ),
       );
     },
+    /** Renders the provider the way RootStackLayout does, from the root stack's navigation state. */
+    async renderRoute(state: NavigationState) {
+      await act(async () =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <NewTaskFlowProvider {...draftRouteFlowProps(state)}>
+              <Probe />
+            </NewTaskFlowProvider>
+          </RegistryContext.Provider>,
+        ),
+      );
+    },
     async emit(cwd: string, branch: string, isRepo = true) {
       await act(async () => emitters.get(cwd)!(branch, isRepo));
     },
@@ -457,4 +476,42 @@ it("keeps a queued task edited to /side on hold with its draft when the editor c
   expect(mocks.clearDraft).not.toHaveBeenCalledWith("pending-task:message-1");
   expect(screen.snapshot("pending-task:message-1").text).toBe("/side what changed?");
   expect(mocks.alert).toHaveBeenCalledWith("Side chat needs a thread", expect.any(String));
+});
+
+// #5610: New thread opens Choose project directly when no project is chosen yet; no draft Thread route exists, so the
+// draft flow is inactive, and the picker used to get an empty project list while Library showed the host's projects.
+it("lists the host's projects for the picker opened straight from New thread, before any draft exists", async () => {
+  using screen = setup();
+  const picking = rootStackApply(rootStackStart(), CommonActions.navigate("NewTaskProject"));
+  await screen.renderRoute(picking);
+  const listed = screen.current.projectScopes
+    .flatMap((scope) => scope.projects.map((project) => `${project.environmentId}:${project.id}`))
+    .sort();
+  expect(listed).toEqual(["one:a", "one:b", "two:b"]);
+  // Only the read-only catalog comes alive: no draft, branch list or checkout stream before a project is chosen.
+  expect(mocks.createDraft).not.toHaveBeenCalled();
+  expect(mocks.refs).not.toHaveBeenCalled();
+  expect(screen.events).toEqual([]);
+
+  await screen.renderRoute(rootStackApply(picking, CommonActions.goBack()));
+  expect(screen.current.projectScopes).toEqual([]);
+});
+
+// #5649: Add project keeps an environment a person chose (owner P0 2026-12-07) but not a default the flow fell back to.
+it("tells an environment a person chose from the default the flow fell back to", async () => {
+  using screen = setup();
+  await screen.render(true);
+  expect(screen.current.selectedEnvironmentId).toBe("one");
+  expect(screen.current.selectedEnvironmentChosen).toBe(false);
+  await act(async () => screen.current.selectEnvironment(EnvironmentId.make("two")));
+  expect(screen.current.selectedEnvironmentId).toBe("two");
+  expect(screen.current.selectedEnvironmentChosen).toBe(true);
+});
+
+it("counts a picked project as a chosen environment", async () => {
+  using screen = setup();
+  await screen.render(true);
+  await act(async () => screen.current.setProject(screen.projects[2]!));
+  expect(screen.current.selectedEnvironmentId).toBe("two");
+  expect(screen.current.selectedEnvironmentChosen).toBe(true);
 });

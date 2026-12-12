@@ -4,6 +4,7 @@ import type { PairingView } from "../../connection/penPairing";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { useCaptureProtection } from "../../components/ui/useCaptureProtection";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import type { NotificationStatus } from "../../lib/useNotificationPermissionStatus";
@@ -82,6 +83,9 @@ export function formatPairingCode(code: string): string {
   return code.trim();
 }
 
+/** Stands in for the verification code until Android confirms it is kept out of Recents and screenshots. */
+const MASKED_PAIRING_CODE = "••• •••";
+
 function ActionButton(props: {
   readonly label: string;
   readonly onPress: () => void;
@@ -133,6 +137,9 @@ export function PairingViewCard(props: PairingViewCardProps) {
     onEnableNotifications,
     onDone,
   } = props;
+  // The verification code never reaches Android's Recents preview or a screenshot (#5667).
+  const showsCode = view?.tag === "code" || (view?.tag === "checking" && Boolean(lastPairingCode));
+  const codeVisible = useCaptureProtection(showsCode);
 
   if (view?.tag === "superseded") {
     return null;
@@ -216,12 +223,16 @@ export function PairingViewCard(props: PairingViewCardProps) {
               {gt("Verification code")}
             </Text>
             <Text
-              selectable
+              selectable={codeVisible}
               tabular
-              accessibilityLabel={gt("Verification code {code}", { code: formattedCode })}
+              accessibilityLabel={
+                codeVisible
+                  ? gt("Verification code {code}", { code: formattedCode })
+                  : gt("Verification code")
+              }
               className="font-mono text-3xl font-goat-semibold tracking-widest text-foreground"
             >
-              {formattedCode}
+              {codeVisible ? formattedCode : MASKED_PAIRING_CODE}
             </Text>
             <Text className="text-sm leading-normal text-foreground-muted">
               {gt("Confirm this 6-digit code matches GOAT Desktop, then approve on your computer.")}
@@ -296,12 +307,16 @@ export function PairingViewCard(props: PairingViewCardProps) {
                 {gt("Verification code")}
               </Text>
               <Text
-                selectable
+                selectable={codeVisible}
                 tabular
-                accessibilityLabel={gt("Verification code {code}", { code: preservedCode })}
+                accessibilityLabel={
+                  codeVisible
+                    ? gt("Verification code {code}", { code: preservedCode })
+                    : gt("Verification code")
+                }
                 className="font-mono text-2xl font-goat-semibold tracking-widest text-foreground"
               >
-                {preservedCode}
+                {codeVisible ? preservedCode : MASKED_PAIRING_CODE}
               </Text>
             </View>
           ) : null}

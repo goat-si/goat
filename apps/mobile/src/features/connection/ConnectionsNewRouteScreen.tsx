@@ -52,6 +52,7 @@ import {
 import { splitEnvironmentSections } from "./environmentSections";
 import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
+import { clearConsumedPairingLink } from "./consumedPairingClipboard";
 import { PairingDiagnostics } from "./PairingDiagnostics";
 import { MobileAccountSignInCard } from "./MobileAccountSignInCard";
 import {
@@ -346,13 +347,11 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollToEnd?.({ animated: true });
   };
 
-  const startPenPairing = async (input: string | { readonly resumeNodeId: string }) => {
+  const startPenPairing = async (input: string | { readonly resumeNodeId: string }, pastedText?: string) => {
     const resumeNodeId = typeof input === "string" ? undefined : input.resumeNodeId;
     const trimmed = typeof input === "string" ? input.trim() : "";
     if (!trimmed && !resumeNodeId) return;
-    const classified = resumeNodeId
-      ? null
-      : classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
+    const classified = resumeNodeId ? null : classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
     if (classified?.kind === "pen-link" && classified.channelMismatch !== null) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setPenPairingView(null);
@@ -413,9 +412,7 @@ export function ConnectionsNewRouteScreen({
       let finalView: PairingView | undefined;
       if (resumeNodeId) finalView = await penController.resume(resumeNodeId);
       else finalView = await penController.pair(normalizedPayload);
-      if (penControllerRef.current === penController) {
-        penControllerRef.current = null;
-      }
+      if (penControllerRef.current === penController) penControllerRef.current = null;
       if (!finalView) {
         release();
         if (!isCurrent()) return;
@@ -425,13 +422,13 @@ export function ConnectionsNewRouteScreen({
       }
       if (finalView.tag !== "paired") release();
       if (!isCurrent()) return;
-      if (finalView.tag !== "superseded") {
-        setPenPairingView(pairingViewAfterAttempt(finalView, resumeNodeId));
-      }
+      if (finalView.tag !== "superseded") setPenPairingView(pairingViewAfterAttempt(finalView, resumeNodeId));
 
       if (finalView.tag === "paired") {
         setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        // The invite is used up: a second paste of it could only be refused (#5667).
+        if (pastedText !== undefined) void clearConsumedPairingLink(pastedText);
         setPenIdentityState("identifying");
         await refreshPenMachines();
         if (!isCurrent()) return;
@@ -542,7 +539,7 @@ export function ConnectionsNewRouteScreen({
         return true;
       }
       setPenLinkInput(classified.payload);
-      void startPenPairing(classified.payload);
+      void startPenPairing(classified.payload, source === "paste" ? raw : undefined);
       return true;
     }
     if (classified.kind === "hub-link") {
@@ -571,7 +568,11 @@ export function ConnectionsNewRouteScreen({
         if (!result.ok) {
           setPenPairingView(null);
           setPenPairingError(
-            gt("Could not read the clipboard. Paste the link manually under Advanced."),
+            result.reason === "not-pasted"
+              ? gt(
+                  "GOAT could not read a link from the clipboard. If iOS asks, choose Allow Paste, or paste the link under Advanced.",
+                )
+              : gt("Could not read the clipboard. Paste the link manually under Advanced."),
           );
           setAdvancedExpanded(true);
           revealPairingCardAtTop();

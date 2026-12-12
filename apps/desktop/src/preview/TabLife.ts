@@ -24,7 +24,7 @@ import * as PreviewNavigation from "./previewNavigation.ts";
 import { deadlineClock, DispatchExpiredError } from "./automation/AutomationPort.ts";
 import { canonicalLoopbackOrigin, checkAgentPopupOpenUrl, createWebContentsEgressRegistry, type AgentEgressOptions } from "./automation/egressGuard.ts";
 import type { PreviewPort } from "./previewPort.ts";
-import { normalizePreviewUrl } from "./previewUrl.ts";
+import { normalizePreviewUrl, stripPreviewUrlUserinfo } from "./previewUrl.ts";
 import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
 import type { Screencast } from "./Screencast.ts";
 
@@ -390,7 +390,7 @@ export const createTabLife = (deps: {
       store.emitIfCurrent(tabId, state);
     };
     const faviconUpdated = (_event: Event, rawCandidates: ReadonlyArray<string>): void => {
-      const pageUrl = wc.getURL();
+      const pageUrl = stripPreviewUrlUserinfo(wc.getURL());
       if (!safeHttpOrigin(pageUrl)) return;
       const candidates = selectFaviconCandidates(rawCandidates);
       if (candidates.length === 0) return;
@@ -430,7 +430,7 @@ export const createTabLife = (deps: {
       isMainFrame: boolean,
     ): void => {
       if (code === -3 || !isMainFrame || wc.isDestroyed()) return;
-      const url = validatedUrl || wc.getURL();
+      const url = stripPreviewUrlUserinfo(validatedUrl || wc.getURL());
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || wc.isDestroyed() || port.fromId(wc.id) !== wc) {
         return;
@@ -494,7 +494,7 @@ export const createTabLife = (deps: {
           }
           const action = previewWindowOpenAction(details);
           if (action === "popup" || (action === "new-tab" && isAgentOwnedTab(tabId))) return popupLifecycle.open(details);
-          if (action === "new-tab") { emitOpenLink({ tabId, url: details.url, background: details.disposition === "background-tab" || isAgentOrBackground() }); return { action: "deny" }; }
+          if (action === "new-tab") { emitOpenLink({ tabId, url: stripPreviewUrlUserinfo(details.url), background: details.disposition === "background-tab" || isAgentOrBackground() }); return { action: "deny" }; }
           return { action: "deny" };
         });
         detachInput = input.attach(tabId, wc);
@@ -822,7 +822,7 @@ export const createTabLife = (deps: {
     });
     wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
       if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, { url: validatedUrl || (wc.isDestroyed() ? "" : wc.getURL()), code, description });
+      guestLoadFailures.set(webContentsId, { url: stripPreviewUrlUserinfo(validatedUrl || (wc.isDestroyed() ? "" : wc.getURL())), code, description });
     });
     const onDestroyed = () => {
       try { if (downloadListeners.get(webContentsId)?.listener === willDownload) cleanupDownloadListener(webContentsId); }

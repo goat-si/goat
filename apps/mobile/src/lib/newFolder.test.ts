@@ -4,6 +4,7 @@ import { fallbackTranslate } from "../i18n/safeGT";
 import {
   newFolderErrorMessage,
   newFolderNameProblem,
+  newFolderNameReady,
   newFolderParents,
   newFolderStartPath,
 } from "./newFolder";
@@ -71,6 +72,37 @@ describe("newFolderNameProblem", () => {
     expect(newFolderNameProblem("a/b", false, gt)).toBe(invalid);
     expect(newFolderNameProblem("~/x", false, gt)).toBe(invalid);
     expect(newFolderNameProblem("/x", false, gt)).toBe(invalid);
+  });
+
+  // #5648: the host drops empty and "." segments (create_dir.rs folder_segments), so a name made only of them names no
+  // folder and the host refuses it; "a//b" and "./a/b/" still name a/b and stay the host's call.
+  it("refuses a nested name that names no folder at all, as the host and the web do", () => {
+    const invalid = "Use a plain folder name: no “..”, control characters or reserved names.";
+    for (const name of [".", "./", ".//.", ".\\."]) {
+      expect(newFolderNameProblem(name, true, gt)).toBe(invalid);
+    }
+    expect(newFolderNameProblem("a//b", true, gt)).toBeNull();
+    expect(newFolderNameProblem("a\\b", true, gt)).toBeNull();
+  });
+});
+
+describe("newFolderNameReady", () => {
+  // #5648: Files starts the field at the selected folder ("src/"); Create stays off until a folder name follows it,
+  // because that name alone is the folder that already exists.
+  it("waits for a folder name after the folder the field started in", () => {
+    for (const name of ["src/", "src", " src/ ", "./src//", "src\\"]) {
+      expect(newFolderNameReady(name, true, "src/")).toBe(false);
+    }
+    expect(newFolderNameReady("src/new", true, "src/")).toBe(true);
+    expect(newFolderNameReady("src\\new", true, "src/")).toBe(true);
+    expect(newFolderNameReady("lib/", true, "src/")).toBe(true);
+  });
+
+  it("needs any text at all when the field starts empty or takes one plain name", () => {
+    expect(newFolderNameReady("   ", true, "")).toBe(false);
+    expect(newFolderNameReady("docs", true, "")).toBe(true);
+    expect(newFolderNameReady("", false, "")).toBe(false);
+    expect(newFolderNameReady("new-app", false, "new-app")).toBe(true);
   });
 });
 

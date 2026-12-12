@@ -47,6 +47,8 @@ export type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
   readonly projectScopes: ReadonlyArray<HomeProjectScope>;
   readonly selectedEnvironmentId: EnvironmentId | null;
+  /** True when a person picked the project or environment (or reopened a saved draft), not the fallback default. */
+  readonly selectedEnvironmentChosen: boolean;
   readonly selectedProjectKey: string | null;
   readonly selectedModelKey: string | null;
   readonly workspaceMode: WorkspaceMode;

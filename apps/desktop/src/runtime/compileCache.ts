@@ -506,6 +506,21 @@ export interface MainCompileCache {
   warm(distDir: string, log: (line: string) => void): Promise<number>;
 }
 
+/** The compile cache of a run that will not boot (#5639: the data folder cannot be used): nothing is enabled or written. */
+export function skippedMainCompileCache(message: string): MainCompileCache {
+  const outcome: CompileCacheOutcome = { source: "app", status: "skipped", directory: null, versionDir: null, message };
+  return {
+    outcome,
+    seed: null,
+    summary: "compile cache: skipped: " + message,
+    warmMode: null,
+    prune() {},
+    async warm() {
+      return 1;
+    },
+  };
+}
+
 const realFs: PruneFs = {
   readdir: (path) => readdir(path, { withFileTypes: true }),
   stat: (path) => stat(path),
@@ -550,7 +565,10 @@ export function startMainCompileCache(input: {
   readonly resourcesDir: string | null;
   /** The folder main.js and its chunks load from. */
   readonly distDir: string;
+  /** Why this run turns the cache off (#5639: a data folder GOAT cannot use); nothing is enabled or written then. */
+  readonly skip?: string | null;
 }): MainCompileCache {
+  if (input.skip) return skippedMainCompileCache(input.skip);
   const root = compileCacheRoot(input);
   const versionKey = compileCacheVersionKey(input.version, input.commit);
   const warmMode = compileCacheWarmMode(input.env);

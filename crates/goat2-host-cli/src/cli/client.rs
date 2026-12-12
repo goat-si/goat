@@ -756,6 +756,8 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Schedule(cmd) => super::domains::schedule_cmd::execute(data_dir, cmd).await,
         CliCommand::Ssh(cmd) => super::domains::ssh_cmd::execute(data_dir, cmd).await,
         CliCommand::Channel(cmd) => super::domains::channel_cmd::execute(data_dir, cmd).await,
+        CliCommand::Doctor(cmd) => super::domains::history_cmd::execute_doctor(data_dir, cmd).await,
+        CliCommand::Import(cmd) => super::domains::history_cmd::execute_import(data_dir, cmd).await,
         CliCommand::Auth(_) => CliOutcome::error(
             "unsupported_dispatch",
             "auth commands must be executed via cli::domains::auth_cmd::execute_output",

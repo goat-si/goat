@@ -666,10 +666,10 @@ impl Actor {
                 permit.turn_accepted();
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
-                    engine_turn_ref: EngineTurnRef {
+                    engine_turn_ref: Some(EngineTurnRef {
                         driver,
                         id: turn_id.clone(),
-                    },
+                    }),
                     actual_execution: self.actual_execution(&settings, fallback_reason.clone()),
                 })];
                 events.extend(delivered(DeliveryOutcome::Accepted));

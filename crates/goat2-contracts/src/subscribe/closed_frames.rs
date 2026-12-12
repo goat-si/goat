@@ -269,6 +269,11 @@ closed_frame!(closed_phone_pairing_ended, (String, String, crate::PhonePairingOu
     #[serde(deserialize_with = "crate::phone::read_phone_id")] pairing_id: String,
     outcome: crate::PhonePairingOutcome
 }, |r: Raw| (r.sub_id, r.pairing_id, r.outcome));
+closed_frame!(closed_phone_invite_ended, (String, String, crate::PhoneInviteEndReason), {
+    sub_id: String,
+    #[serde(deserialize_with = "crate::phone::read_invite_id")] invite_id: String,
+    reason: crate::PhoneInviteEndReason
+}, |r: Raw| (r.sub_id, r.invite_id, r.reason));
 closed_frame!(closed_subscribe_artifacts, (String, Option<crate::MachineRef>), { #[serde(deserialize_with = "client_frame_id")] sub_id: String, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef> }, |r: Raw| (r.sub_id, r.machine));
 closed_frame!(closed_artifact_updated, (String, crate::ArtifactRecord, bool), { sub_id: String, artifact: crate::ArtifactRecord, #[serde(default)] deleted: bool }, |r: Raw| (r.sub_id, r.artifact, r.deleted));
 closed_frame!(closed_subscribe_storage_cleanup, (String, Option<crate::MachineRef>), {
@@ -588,6 +593,17 @@ closed_frame!(
         #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     },
     |r: Raw| (r.req_id, r.client_request_id)
+);
+closed_frame!(
+    closed_import_goat1_threads,
+    (String, String, Option<String>, bool),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] from: Option<String>,
+        #[serde(default)] dry_run: bool,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.from, r.dry_run)
 );
 
 // discipline-allow: suppression-reason serde's serialize_with passes the variant's fields one by one.

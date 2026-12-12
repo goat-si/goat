@@ -148,6 +148,8 @@ export interface NotificationPrefsSnapshot {
   readonly hostNotifications: HostNotificationSettings;
   readonly hostNotificationsOnHost: boolean;
   readonly mode: NotificationDeliveryMode;
+  /** True when this device stored an explicit delivery-mode choice rather than only using the default. */
+  readonly modeIsExplicit: boolean;
   readonly soundPresets: NotificationSoundPresets;
 }
 
@@ -299,6 +301,7 @@ export class NotificationPrefs {
       hostNotifications: this.hostNotif ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       hostNotificationsOnHost: this.hostNotif !== null || this.host !== null,
       mode,
+      modeIsExplicit: this.stored.mode !== undefined,
       soundPresets: {
         completed: this.stored.soundPresets?.completed ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.completed,
         needsInput: this.stored.soundPresets?.needsInput ?? DEFAULT_NOTIFICATION_SOUND_PRESETS.needsInput,
@@ -315,6 +318,7 @@ export class NotificationPrefs {
       next.hostNotificationsOnHost === prev.hostNotificationsOnHost &&
       JSON.stringify(next.hostNotifications) === JSON.stringify(prev.hostNotifications) &&
       next.mode === prev.mode &&
+      next.modeIsExplicit === prev.modeIsExplicit &&
       next.soundPresets.completed === prev.soundPresets.completed &&
       next.soundPresets.needsInput === prev.soundPresets.needsInput
     ) {

@@ -34,5 +34,24 @@ describe("new thread machine rows", () => {
     const [, alpha] = newThreadMachineRows(on, true, "local", "This machine");
     expect(alpha).toMatchObject({ state: "online", available: true });
   });
-});
 
+  it("keeps an online peer selectable when only its workload counters are cached", () => {
+    const remote = {
+      ...machine("studio", "Studio", { path: "direct", link: { phase: "connected" } }),
+      cached: true,
+      work: { running: 4, attention: 2, agents: [] },
+    };
+    const fleet = { machines: [remote] } as FleetSnapshot;
+    const [, live] = newThreadMachineRows(fleet, true, null, "This machine");
+    expect(live).toMatchObject({ available: true, running: 0, attention: 0 });
+    expect(machineStatusText(live!, t as never)).toBe("settings.machines.status.online");
+
+    const [, stale] = newThreadMachineRows(fleet, false, null, "This machine");
+    expect(stale).toMatchObject({ reconnecting: true, available: false });
+
+    const offlineFleet = { machines: [{ ...remote, status: { ...remote.status, state: "offline" } }] } as FleetSnapshot;
+    const [, offline] = newThreadMachineRows(offlineFleet, true, null, "This machine");
+    expect(offline).toMatchObject({ available: false });
+    expect(machineStatusText(offline!, t as never)).toBe("fleet.status.offline");
+  });
+});

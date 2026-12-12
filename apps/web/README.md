@@ -8,10 +8,10 @@ All visual design, tokens, layout geometry, Settings IA, Memory editor, motion, 
 
 | Command | What it does |
 |---|---|
-| `pnpm --filter @goat2/web dev` | Prototype mode (`VITE_GOAT2_MODE=prototype`): in-page demo host with "Demo" tag in the top bar |
+| `pnpm --filter @goat2/web dev` | Prototype mode (`VITE_GOAT2_MODE=prototype`, set by `scripts/vite-prototype.mjs` on every OS unless the environment already sets it): in-page demo host with "Demo" tag in the top bar |
 | `pnpm --filter @goat2/web dev:host` | Live host mode: `?host=ws://127.0.0.1:<port>/ws&token=<t>` connects to a real `goat2-host`; shows "Not connected" without one |
 | `pnpm --filter @goat2/web build` | Desktop production bundle (loaded by Electron preload with `window.goat2Host = {wsUrl, token, build}`) |
-| `pnpm --filter @goat2/web build:prototype` | Static prototype bundle (`VITE_GOAT2_MODE=prototype`, relative base `./`) |
+| `pnpm --filter @goat2/web build:prototype` | Static prototype bundle (`VITE_GOAT2_MODE=prototype` through `scripts/vite-prototype.mjs`, relative base `./`) |
 | `pnpm --filter @goat2/web test` | Vitest suite: host store, outbox, UI seams, and component tests |
 | `pnpm --filter @goat2/web shots` | Playwright visual captures and click-through verification |
 | `pnpm --filter @goat2/web e2e:ui [spec]` | Playwright UI mode served on `127.0.0.1` (free port, printed): open it in any browser, GOAT's tab included, to watch a spec run |

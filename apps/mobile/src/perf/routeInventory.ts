@@ -106,6 +106,7 @@ const ROUTE_GROUPS = {
     "SettingsChannels",
     "SettingsHubNodes",
     "SettingsDecisionInbox",
+    "SettingsLabs",
   ],
 } as const satisfies Record<string, ReadonlyArray<string>>;
 
