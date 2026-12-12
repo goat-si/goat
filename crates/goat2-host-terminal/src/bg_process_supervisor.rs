@@ -14,9 +14,9 @@ use goat2_host_kit::process_bg::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{
-    BgProcessWakeSink, PlatformJob, ProcessEntry, STOP_GRACE, head_utf8_bytes, lock_or_recover,
-};
+#[cfg(unix)]
+use super::STOP_GRACE;
+use super::{BgProcessWakeSink, PlatformJob, ProcessEntry, head_utf8_bytes, lock_or_recover};
 
 async fn emit_already_redacted(
     redacted: &str,
@@ -392,6 +392,7 @@ async fn terminate_child_gracefully(
     }
     #[cfg(windows)]
     {
+        let _ = pid;
         // Dropping the kill-on-close JobObject atomically terminates the shell and all descendants.
         let _ = platform_job.take();
     }

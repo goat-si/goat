@@ -392,11 +392,14 @@ impl BgProcessManager {
                     format!("failed to assign job object: {err}"),
                 )
             })?;
-            goat2_engine_api::windows_job::resume_suspended(&child).map_err(|err| {
+            if let Err(err) = goat2_engine_api::windows_job::resume_suspended(&child) {
                 drop(job);
                 let _ = child.start_kill();
-                BgProcessError::new("spawn_failed", format!("failed to resume child: {err}"))
-            })?;
+                return Err(BgProcessError::new(
+                    "spawn_failed",
+                    format!("failed to resume child: {err}"),
+                ));
+            }
             Some(job)
         };
         #[cfg(not(windows))]
