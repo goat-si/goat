@@ -84,6 +84,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly input: ReactNode;
   readonly picker: ReactNode;
   readonly send: ReactNode;
+  readonly onShortcutStop?: (() => void) | undefined;
   readonly banner?: ReactNode;
   readonly bannerDock?: ReactNode;
   readonly statusStrip?: ReactNode;

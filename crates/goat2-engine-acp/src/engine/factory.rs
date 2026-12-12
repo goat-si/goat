@@ -435,6 +435,19 @@ impl EngineFactory for AcpEngineFactory {
         Err(EngineError::Unsupported("auth_respond".into()))
     }
 
+    async fn auth_complete(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.grok_auth().is_some() {
+            return crate::agents::grok_sign_in::complete(self, target, flow_id, callback_url)
+                .await;
+        }
+        Err(EngineError::Unsupported("auth_complete".into()))
+    }
+
     async fn auth_cancel(
         &self,
         target: &goat2_engine_api::ProviderTarget,

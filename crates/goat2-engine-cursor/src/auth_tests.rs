@@ -24,8 +24,9 @@ fn fake(script: &str) -> (tempfile::TempDir, ProviderTarget) {
 }
 #[tokio::test]
 async fn login_reports_success_and_logout() {
-    let (_dir, target) =
-        fake("if [ \"$1\" = login ]; then echo https://cursor.com/login; fi\nexit 0");
+    let (_dir, target) = fake(
+        "if [ \"$1\" = login ]; then echo https://cursor.com/login; elif [ \"$1\" = status ]; then echo 'Logged in as dev@example.com'; fi\nexit 0",
+    );
     let auth = CursorAuth::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let initial = auth.start(&target, None, tx).await.unwrap();
@@ -33,11 +34,103 @@ async fn login_reports_success_and_logout() {
         initial.authorization_url.as_deref(),
         Some("https://cursor.com/login")
     );
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Verifying);
     assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Succeeded);
     assert_eq!(
         auth.logout(&target).await.unwrap().phase,
         ProviderAuthPhase::Idle
     );
+}
+
+#[tokio::test]
+async fn browser_login_fails_when_status_does_not_confirm_authentication() {
+    let (_dir, target) = fake(
+        "if [ \"$1\" = login ]; then echo https://cursor.com/login; elif [ \"$1\" = status ]; then echo 'Not logged in'; fi\nexit 0",
+    );
+    let auth = CursorAuth::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    auth.start(&target, None, tx).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Verifying);
+    let end = rx.recv().await.unwrap();
+    assert_eq!(end.phase, ProviderAuthPhase::Failed);
+}
+
+#[tokio::test]
+async fn api_key_verifies_before_storing_and_managed_logout_forgets_it() {
+    use std::sync::Mutex as StdMutex;
+    #[derive(Default)]
+    struct MemStore(StdMutex<BTreeMap<String, BTreeMap<String, String>>>);
+    impl SignInEnvironmentStore for MemStore {
+        fn store(&self, instance_id: &str, values: BTreeMap<String, String>) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(instance_id.to_owned(), values);
+            Ok(())
+        }
+        fn forget(&self, instance_id: &str) -> Result<Vec<String>, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .remove(instance_id)
+                .map(|m| m.into_keys().collect())
+                .unwrap_or_default())
+        }
+    }
+
+    let (_dir, target) = fake(
+        "if [ \"$1\" = status ]; then\n  if [ \"$CURSOR_API_KEY\" = \"valid_cursor_key\" ]; then echo 'Logged in as api@example.com'; exit 0; else echo 'Not logged in'; exit 1; fi\nfi\nexit 0",
+    );
+    let store = Arc::new(MemStore::default());
+    let auth = CursorAuth::new();
+    auth.set_environment_store(store.clone());
+
+    // Invalid key must fail verification and NOT touch the store.
+    let (tx1, _rx1) = mpsc::unbounded_channel();
+    let start1 = auth
+        .start(&target, Some(METHOD_API_KEY.into()), tx1)
+        .await
+        .unwrap();
+    let bad = auth
+        .respond(
+            &target,
+            start1.flow_id.as_deref().unwrap(),
+            CREDENTIALS_INTERACTION_ID,
+            ProviderAuthResponse::Credentials {
+                values: [(API_KEY_FIELD.into(), "wrong_cursor_key".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.phase, ProviderAuthPhase::Failed);
+    assert!(store.0.lock().unwrap().is_empty());
+
+    // Valid key verifies in-memory first, then persists, and logout forgets it cleanly.
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let start2 = auth
+        .start(&target, Some(METHOD_API_KEY.into()), tx2)
+        .await
+        .unwrap();
+    let good = auth
+        .respond(
+            &target,
+            start2.flow_id.as_deref().unwrap(),
+            CREDENTIALS_INTERACTION_ID,
+            ProviderAuthResponse::Credentials {
+                values: [(API_KEY_FIELD.into(), "valid_cursor_key".into())].into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(good.phase, ProviderAuthPhase::Succeeded);
+    assert_eq!(
+        store.0.lock().unwrap()["cursor-test"]["CURSOR_API_KEY"],
+        "valid_cursor_key"
+    );
+    let out = auth.logout(&target).await.unwrap();
+    assert_eq!(out.phase, ProviderAuthPhase::Idle);
+    assert!(store.0.lock().unwrap().is_empty());
 }
 #[tokio::test]
 async fn cancel_stops_started_flow_and_api_key_blocks_logout() {

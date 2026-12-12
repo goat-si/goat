@@ -43,6 +43,8 @@ impl Providers {
             }
         }
         let _writer = self.writer.lock().expect("provider settings writer");
+        self.ensure_secrets_wal_clear()
+            .map_err(ProviderRefusal::Internal)?;
         let (instances, secrets, secrets_changed, full_config, version) = {
             let state = self.state.lock().expect("providers");
             // Ids name folders, and macOS folders ignore case: two ids that differ only in
@@ -262,6 +264,8 @@ impl Providers {
                 .insert(settings::CODE_MODE.to_owned(), Some(val.to_owned()));
         }
         let _writer = self.writer.lock().expect("provider settings writer");
+        self.ensure_secrets_wal_clear()
+            .map_err(ProviderRefusal::Internal)?;
         let (next, instances, secrets, full_config, version, effective_code_mode) = {
             let state = self.state.lock().expect("providers");
             let mut instances = state.instances.clone();
@@ -470,6 +474,8 @@ impl Providers {
             ));
         }
         let _writer = self.writer.lock().expect("provider settings writer");
+        self.ensure_secrets_wal_clear()
+            .map_err(ProviderRefusal::Internal)?;
         let (removed, instances, secrets, secrets_changed, version) = {
             let state = self.state.lock().expect("providers");
             let Some(pos) = state

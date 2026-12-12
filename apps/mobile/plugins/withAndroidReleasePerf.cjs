@@ -10,6 +10,15 @@ const PROFILE_INSTALLER_BLOCK = [
   '    implementation("androidx.profileinstaller:profileinstaller:1.4.1")',
 ].join("\n");
 
+// Expo Modules v2 references java.nio.file.Path while registering its modules. NIO only exists
+// in the Android framework from API 26, so desugar these references for our API 24 minimum.
+const NIO_COMPILE_OPTIONS_BLOCK = [
+  "    compileOptions {",
+  "        coreLibraryDesugaringEnabled true",
+  "    }",
+].join("\n");
+const NIO_DEPENDENCY = '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")';
+
 // One APK per ABI only when every build task asked for is a release APK (assemble/install of a release variant).
 // Debug and dev-client builds, bundleRelease (Play splits the AAB itself), a mixed release+debug call, EAS builds (EAS
 // uploads one artifact) and -PuniversalBundle stay universal.
@@ -59,7 +68,13 @@ function upsertIntoTopLevelBlock(contents, opener, tag, body) {
 
 function applyReleasePerfToAppBuildGradle(contents) {
   const withSplits = upsertIntoTopLevelBlock(contents, "android", "abi-splits", ABI_SPLITS_BLOCK);
-  return upsertIntoTopLevelBlock(withSplits, "dependencies", "profileinstaller", PROFILE_INSTALLER_BLOCK);
+  const withCompileOptions = upsertIntoTopLevelBlock(
+    withSplits, "android", "nio-compile-options", NIO_COMPILE_OPTIONS_BLOCK,
+  );
+  const withProfileInstaller = upsertIntoTopLevelBlock(
+    withCompileOptions, "dependencies", "profileinstaller", PROFILE_INSTALLER_BLOCK,
+  );
+  return upsertIntoTopLevelBlock(withProfileInstaller, "dependencies", "nio-dependency", NIO_DEPENDENCY);
 }
 
 // android/ is generated (CNG, gitignored), so a copy whose source is gone is removed again.

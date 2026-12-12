@@ -33,6 +33,12 @@ class GoatNativeControlsModule : Module() {
     // A clear that waited out a pause restarts once React Native mounts again.
     OnActivityEntersForeground { appContext.currentActivity?.let(secureWindow::onResumed) }
 
+    // A pasted pairing link that paired comes off the clipboard if it is still there (ConsumedClipboard).
+    AsyncFunction("clearClipboardIfText") { expected: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      ConsumedClipboard.clearIfText(context, expected)
+    }.runOnQueue(Queues.MAIN)
+
     // React Native sets this once, at launch, from the system theme rather than the app's.
     AsyncFunction("setNavigationBarStyle") { light: Boolean ->
       // Below Android 10, React Native paints the navigation bar color itself.

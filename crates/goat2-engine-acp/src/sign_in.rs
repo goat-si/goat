@@ -987,6 +987,15 @@ struct Flow {
     secrets: Vec<String>,
     /// Terminal interaction kept on a failed flow (`retainFailureOutput: true`, v1 auth.ts:224).
     retained_interaction: Option<ProviderAuthInteraction>,
+    /// Loopback callback target and owning child PID/pgid when the sign-in flow emitted an
+    /// OAuth URL with a loopback `redirect_uri` + `state` (enables manual paste and home-host
+    /// automatic loopback relay with zero-TOCTOU socket ownership verification).
+    callback: Option<(
+        goat2_engine_api::loopback_callback::LoopbackCallback,
+        goat2_engine_api::loopback_callback::ListenerOwner,
+    )>,
+    /// Guards against concurrent callback delivery on this flow.
+    completing: bool,
 }
 
 /// The sign-in flows of one driver's instances (v1 `ProviderAuthFlow`, one per instance). Kept
@@ -1058,6 +1067,7 @@ impl SignInFlows {
             methods: Some(methods),
             interaction: Some(None),
             credential_owner,
+            loopback_relay: None,
         };
         let key = instance_id.as_str().to_owned();
         self.end(&key);
@@ -1078,6 +1088,8 @@ impl SignInFlows {
                 waiting: None,
                 secrets: Vec::new(),
                 retained_interaction: None,
+                callback: None,
+                completing: false,
             },
         );
         let finishing = handle.clone();
@@ -1188,6 +1200,64 @@ impl SignInFlows {
         }
     }
 
+    /// Deliver a validated loopback OAuth callback URL to the running flow's verified child
+    /// listener (`deliver_to_owned_listener`, zero-TOCTOU socket ownership check).
+    pub async fn complete(
+        &self,
+        instance_id: &str,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let refuse = |m: &str| Err(EngineError::Unavailable(m.into()));
+        let (cb, owner, request_target) = {
+            let mut flows = self.lock();
+            let Some(flow) = flows.get_mut(instance_id).filter(|f| f.id == flow_id) else {
+                return refuse(NOT_ACTIVE);
+            };
+            let Some((cb, owner)) = flow.callback.clone() else {
+                return refuse("This sign-in flow is not waiting for a browser callback URL.");
+            };
+            if flow.completing {
+                return refuse(RESPONSE_IN_PROGRESS);
+            }
+            let Some(request_target) =
+                goat2_engine_api::loopback_callback::checked_target(callback_url, &cb)
+            else {
+                return refuse("That address does not belong to this sign-in flow.");
+            };
+            flow.completing = true;
+            (cb, owner, request_target)
+        };
+        if goat2_engine_api::loopback_callback::deliver_to_owned_listener(
+            &cb,
+            &request_target,
+            owner,
+        )
+        .await
+        .is_err()
+        {
+            if let Some(flow) = self.lock().get_mut(instance_id).filter(|f| f.id == flow_id) {
+                flow.completing = false;
+            }
+            return refuse(
+                "GOAT could not reach the provider's local sign-in listener. Try again.",
+            );
+        }
+        let mut flows = self.lock();
+        if let Some(flow) = flows.get_mut(instance_id).filter(|f| f.id == flow_id) {
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Verifying,
+                authorization_url: None,
+                message: Some(VERIFYING.into()),
+                interaction: Some(None),
+                ..flow.state.clone()
+            };
+            let _ = flow.updates.send(flow.state.clone());
+            return Ok(flow.state.clone());
+        }
+        refuse(NOT_ACTIVE)
+    }
+
     /// v1 `cancel` (providerAuthFlow.ts:467-487): the flow stops and its stream ends cancelled.
     pub fn cancel(
         &self,
@@ -1281,6 +1351,19 @@ impl FlowHandle {
     /// the device code, if any, in the message; the agent finishes the sign-in by itself. Left
     /// alone while the flow waits on an interaction or checks the session.
     pub fn sign_in_link(&self, url: &str, code: Option<&str>) {
+        self.sign_in_link_with_owner(url, code, None);
+    }
+
+    /// [Self::sign_in_link] with an optional owning child PID/pgid: when `code` is absent and
+    /// `url` carries a loopback OAuth `redirect_uri` + `state` with an owning child, emits a
+    /// `Browser` interaction with `accepts_callback: Some(true)` and registers the callback for
+    /// `SignInFlows::complete`.
+    pub fn sign_in_link_with_owner(
+        &self,
+        url: &str,
+        code: Option<&str>,
+        owner: Option<goat2_engine_api::loopback_callback::ListenerOwner>,
+    ) {
         let mut flows = self.flows.lock();
         let Some(flow) = flows.get_mut(&self.instance_id).filter(|f| {
             f.id == self.flow_id
@@ -1292,6 +1375,27 @@ impl FlowHandle {
         }) else {
             return;
         };
+        let parsed_cb = if code.is_none()
+            && goat2_engine_api::loopback_callback::owner_verification_supported()
+        {
+            owner.and_then(|owner| {
+                goat2_engine_api::loopback_callback::parse_loopback_callback(url, false)
+                    .map(|cb| (cb, owner))
+            })
+        } else {
+            None
+        };
+        let interaction = if let Some((cb, owner)) = parsed_cb {
+            flow.callback = Some((cb, owner));
+            Some(Some(ProviderAuthInteraction::Browser {
+                id: flow.id.clone(),
+                url: url.to_owned(),
+                requires_consent: false,
+                accepts_callback: Some(true),
+            }))
+        } else {
+            Some(None)
+        };
         flow.state = ProviderAuthState {
             phase: ProviderAuthPhase::Waiting,
             authorization_url: Some(url.to_owned()),
@@ -1299,7 +1403,7 @@ impl FlowHandle {
                 Some(code) => format!("Enter code {code} on the sign-in page."),
                 None => WAITING.to_owned(),
             }),
-            interaction: Some(None),
+            interaction,
             ..flow.state.clone()
         };
         let _ = flow.updates.send(flow.state.clone());
@@ -1418,6 +1522,7 @@ impl FlowHandle {
                     id: TERMINAL_INTERACTION_ID.to_owned(),
                     output: String::new(),
                     output_offset: Some(0),
+                    accepts_callback: None,
                 })),
                 ..flow.state.clone()
             };
@@ -1434,14 +1539,39 @@ impl FlowHandle {
         else {
             return;
         };
+        let mut term_accepts = match &flow.state.interaction {
+            Some(Some(ProviderAuthInteraction::Terminal {
+                accepts_callback, ..
+            })) => *accepts_callback,
+            _ => None,
+        };
+        if flow.state.authorization_url.is_none()
+            && let Some(url) = auth_url
+        {
+            flow.state.authorization_url = Some(url.clone());
+            if goat2_engine_api::loopback_callback::owner_verification_supported()
+                && let Some(cb) =
+                    goat2_engine_api::loopback_callback::parse_loopback_callback(&url, false)
+                && let Some(Waiting::Terminal { terminal, .. }) = &flow.waiting
+                && terminal.pid() != 0
+            {
+                let pid = terminal.pid();
+                flow.callback = Some((
+                    cb,
+                    goat2_engine_api::loopback_callback::ListenerOwner {
+                        pid,
+                        pgid: Some(pid),
+                    },
+                ));
+                term_accepts = Some(true);
+            }
+        }
         flow.state.interaction = Some(Some(ProviderAuthInteraction::Terminal {
             id: TERMINAL_INTERACTION_ID.to_owned(),
             output,
             output_offset: Some(offset),
+            accepts_callback: term_accepts,
         }));
-        if flow.state.authorization_url.is_none() && auth_url.is_some() {
-            flow.state.authorization_url = auth_url;
-        }
         let _ = flow.updates.send(flow.state.clone());
     }
 
@@ -1467,6 +1597,7 @@ impl FlowHandle {
                 id: TERMINAL_INTERACTION_ID.to_owned(),
                 output,
                 output_offset: Some(offset),
+                accepts_callback: None,
             });
         }
     }
@@ -1686,6 +1817,10 @@ mod pty {
             self.inner.reader()
         }
 
+        pub fn pid(&self) -> u32 {
+            0
+        }
+
         pub fn write(&self, data: &[u8]) -> std::io::Result<()> {
             self.inner.write(data)
         }
@@ -1861,6 +1996,10 @@ mod pty {
 
         pub fn reader(&self) -> Reader {
             Reader(Arc::clone(&self.master))
+        }
+
+        pub fn pid(&self) -> u32 {
+            self.pid.max(0) as u32
         }
 
         pub fn write(&self, data: &[u8]) -> std::io::Result<()> {

@@ -172,7 +172,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
       title: t("composer.usageLimitTitle"),
       description: <>{shownUsage.summary}{reset ? <><br />{reset}</> : null}{usageError ? <><br /><span role="alert">{usageError}</span></> : null}</>,
       actions: <>
-        {retry ? <Button size="xs" variant="default" disabled={usagePending} onClick={() => void usageAction(() => retry(shownUsage.runId))}>{t("composer.usageLimitRetry")}</Button> : null}
+        {retry ? <Button size="xs" variant="default" disabled={usagePending || props.isRunning} onClick={() => void usageAction(() => retry(shownUsage.runId))}>{t("composer.usageLimitRetry")}</Button> : null}
         {props.onChangeModel ? <Button size="xs" variant="ghost" disabled={usagePending} onClick={props.onChangeModel}>{t("composer.changeModel")}</Button> : null}
         {onDismiss ? <Button size="xs" variant="ghost" disabled={usagePending} onClick={() => void onDismiss()}>{t("composer.usageLimitNotNow")}</Button> : null}
       </>,

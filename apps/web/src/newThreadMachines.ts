@@ -27,8 +27,6 @@ export interface NewThreadMachineRow {
   readonly state: FleetMachineState;
   /** The fleet feed is down: every other machine is last known. */
   readonly reconnecting: boolean;
-  /** The host keeps only a last-known record of it (offline/stale, not an online on-demand idle peer). */
-  readonly lastKnown: boolean;
   /** Online peer whose on-demand Pen 2 link is currently idle and can be dialed seamlessly (#5517). */
   readonly needsConnect: boolean;
   /** Online peer whose on-demand Pen 2 link is currently dialing (#5517). */
@@ -55,25 +53,22 @@ function rowOf(key: string, machine: FleetMachine | null, ref: MachineRef | null
   const linkPhase = machine?.status.link?.phase;
   const needsConnect = !local && live && state === "online" && linkPhase === "idle";
   const linkConnecting = !local && live && state === "online" && linkPhase === "connecting";
-  // #5517 Bug 3: a newly joined online Pen 2 peer starts with link.phase="idle" and cached=true until
-  // open_machine / set_machine_interest dials it. Treat online idle/connecting peers as live-on-demand
-  // instead of grayed-out stale "Last known" rows.
-  const lastKnown = !local && machine?.cached === true && !needsConnect && !linkConnecting;
+  // The cached bit applies to samples and work counts. An online peer can still answer the options RPC.
+  const liveStats = machine?.cached === true ? null : machine;
   return {
     key,
     machine: ref,
     name,
     state,
     reconnecting: !local && !live,
-    lastKnown,
     needsConnect,
     linkConnecting,
     // This machine always takes a new thread (its own host answers); another one while the feed is live and it is online.
-    available: local || (live && !lastKnown && state === "online"),
-    running: machine?.work?.running ?? machine?.sample?.admission.running ?? 0,
-    attention: machine?.work?.attention ?? 0,
-    held: machine?.sample?.admission.waiting ?? 0,
-    health: healthOf(machine),
+    available: local || (live && state === "online"),
+    running: liveStats?.work?.running ?? liveStats?.sample?.admission.running ?? 0,
+    attention: liveStats?.work?.attention ?? 0,
+    held: liveStats?.sample?.admission.waiting ?? 0,
+    health: healthOf(liveStats),
   };
 }
 

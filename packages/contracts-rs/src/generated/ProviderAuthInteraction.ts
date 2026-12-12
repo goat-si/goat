@@ -16,4 +16,9 @@ url: string, userCode: string, } | { "type": "terminal", id: string, output: str
 /**
  * v1 non-negative integer, within the safe wire integer range.
  */
-outputOffset?: number, } | { "type": "credentials", id: string, fields: Array<ProviderCredentialField>, };
+outputOffset?: number,
+/**
+ * True when the terminal login flow also captured a loopback OAuth callback URL and
+ * accepts manual or relayed completion via `provider_auth_complete`.
+ */
+acceptsCallback?: boolean, } | { "type": "credentials", id: string, fields: Array<ProviderCredentialField>, };

@@ -554,15 +554,12 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
 }
 
 #[test]
-fn a_remote_sign_in_never_needs_this_machines_loopback() {
+fn a_remote_sign_in_defaults_codex_to_device_code_but_allows_explicit_chatgpt_oauth() {
     assert_eq!(
         remote_sign_in_method("codex", None),
         Some("chatgpt-device-code")
     );
-    assert_eq!(
-        remote_sign_in_method("codex", Some("chatgpt")),
-        Some("chatgpt-device-code")
-    );
+    assert_eq!(remote_sign_in_method("codex", Some("chatgpt")), None);
     assert_eq!(
         remote_sign_in_method("codex", Some("chatgpt-device-code")),
         None

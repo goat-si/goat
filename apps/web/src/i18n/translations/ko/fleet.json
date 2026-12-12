@@ -101,6 +101,7 @@
   "fleet.add.tailscaleDownload": "Tailscale 다운로드",
   "fleet.add.tailscaleMissing": "이 기기에 Tailscale이 설치되어 있지 않아요. tailnet으로 기기를 연결하려면 Tailscale을 설치하세요.",
   "fleet.add.tailscaleOff": "이 기기에서 Tailscale이 꺼져 있어요. tailnet으로 기기를 연결하려면 Tailscale을 켜세요.",
+  "fleet.add.tailscaleSignIn": "기기를 연결하려면 Tailscale에 로그인하세요.",
   "fleet.add.title": "기기 추가",
   "fleet.add.trustBody": "{host}가 이 키를 보냈어요. GOAT가 키를 저장하고 {alias}(으)로 연결해요.",
   "fleet.add.trustCheck": "서버 제공자가 호스트 키를 보여준다면 일치하는지 확인하세요.",

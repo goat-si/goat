@@ -101,6 +101,7 @@
   "fleet.add.tailscaleDownload": "Tailscale をダウンロード",
   "fleet.add.tailscaleMissing": "このマシンには Tailscale がインストールされていません。tailnet でマシンをつなぐには Tailscale をインストールしてください。",
   "fleet.add.tailscaleOff": "このマシンでは Tailscale がオフです。tailnet でマシンをつなぐには Tailscale をオンにしてください。",
+  "fleet.add.tailscaleSignIn": "マシンを接続するには、Tailscale にサインインしてください。",
   "fleet.add.title": "マシンを追加",
   "fleet.add.trustBody": "{host} がこのキーを提示しました。GOAT はキーを保存し、{alias} として接続します。",
   "fleet.add.trustCheck": "サーバープロバイダーにホストキーが表示されている場合は、一致するか確認してください。",

@@ -12,6 +12,7 @@ pub(super) struct UiConnGuard {
     pub(super) host: Arc<dyn WsHost>,
     pub(super) conn_id: u64,
     pub(super) alive: Arc<AtomicBool>,
+    pub(super) provider_oauth_relay: Arc<crate::provider_oauth_relay::ProviderOAuthRelay>,
 }
 
 impl Drop for UiConnGuard {
@@ -19,6 +20,7 @@ impl Drop for UiConnGuard {
         // Mark dead BEFORE calling disconnect_ui so any detached command task racing into
         // InterestState either sees alive==false or runs before disconnect_ui removes conn_id.
         self.alive.store(false, Ordering::SeqCst);
+        self.provider_oauth_relay.release_connection(self.conn_id);
         if let Some(hub) = self.host.browser_preview_frames() {
             hub.release_all_for_connection(self.conn_id);
         }

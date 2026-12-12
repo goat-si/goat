@@ -306,6 +306,19 @@ export const createPreviewPopupLifecycle = (
   const pending = new Map<Electron.WebContents, Array<PendingPopupRequest>>();
   let creations = 0;
   let disposed = false;
+  const activatedChildren = new WeakSet<Electron.WebContents>();
+  const guardNativeActivation = (
+    event: Electron.Event,
+    child: Electron.WebContents,
+    _disposition: Electron.HandlerDetails["disposition"],
+    userGesture: boolean,
+  ) => {
+    // Electron 45's private native event carries Chromium's gesture flag. HandlerDetails omits it.
+    // Chromium discards the child when the event is cancelled. It has no BrowserWindow yet.
+    if (userGesture === true) activatedChildren.add(child);
+    else event.preventDefault();
+  };
+  const guardManagedWindows = options?.createManagedHost !== undefined && typeof owner.prependListener === "function";
   let lastOwnerOrigin: string | undefined = (() => {
     try {
       return owner.isDestroyed() ? undefined : popupWebOrigin(owner.getURL());
@@ -346,6 +359,7 @@ export const createPreviewPopupLifecycle = (
       owner.off("destroyed", dispose);
       owner.off("did-navigate", onOwnerNavigate);
       owner.off("did-create-window", rootWindowCreated);
+      if (guardManagedWindows) (owner as NodeJS.EventEmitter).removeListener("-add-new-contents", guardNativeActivation);
       if (!owner.isDestroyed()) owner.setWindowOpenHandler(() => ({ action: "deny" }));
     } catch {
       // Ignore teardown errors when owner WebContents is already destroyed.
@@ -465,6 +479,7 @@ export const createPreviewPopupLifecycle = (
         contents.off("did-create-window", childCreated);
         contents.off("before-input-event", input);
         contents.off("destroyed", closed);
+        if (guardManagedWindows) (contents as NodeJS.EventEmitter).removeListener("-add-new-contents", guardNativeActivation);
       } catch {
         // Ignore teardown errors when popup WebContents is already destroyed.
       }
@@ -505,6 +520,7 @@ export const createPreviewPopupLifecycle = (
     popups.set(tabId, entry);
     contents.setIgnoreMenuShortcuts(true);
     contents.setWindowOpenHandler((details) => open(contents, depth, inheritedOrigin, details));
+    if (guardManagedWindows) contents.prependListener("-add-new-contents", guardNativeActivation);
     contents.on("will-navigate", blockUnsafeNavigation);
     contents.on("will-redirect", blockUnsafeNavigation);
     contents.on("did-navigate", onPopupNavigate);
@@ -550,7 +566,7 @@ export const createPreviewPopupLifecycle = (
         return { action: "deny" };
       }
     }
-    creations += 1;
+    if (!guardManagedWindows) creations += 1;
     const hidden = options?.isAgentOrBackground?.() === true;
     const request: PendingPopupRequest = { targetOrigin, url: details.url, hidden };
     const overrideBrowserWindowOptions: Electron.BrowserWindowConstructorOptions = {
@@ -585,8 +601,14 @@ export const createPreviewPopupLifecycle = (
         outlivesOpener: false,
         overrideBrowserWindowOptions,
         createWindow: (windowOptions) => {
-          const tabId = allocatePopupTabId();
           const incoming = windowOptions as ManagedPopupWindowOptions;
+          // Electron still calls its managed factory after a prepended listener cancels the event.
+          // Return the unhosted child to Electron so the native cancellation can destroy it.
+          if (guardManagedWindows && incoming.webContents && !activatedChildren.delete(incoming.webContents)) {
+            return incoming.webContents;
+          }
+          if (guardManagedWindows) creations += 1;
+          const tabId = allocatePopupTabId();
           const mergedOptions: ManagedPopupWindowOptions = {
             ...overrideBrowserWindowOptions,
             ...incoming,
@@ -634,6 +656,7 @@ export const createPreviewPopupLifecycle = (
   owner.on("destroyed", dispose);
   owner.on("did-navigate", onOwnerNavigate);
   owner.on("did-create-window", rootWindowCreated);
+  if (guardManagedWindows) owner.prependListener("-add-new-contents", guardNativeActivation);
 
   return {
     open: (details: Electron.HandlerDetails) => open(owner, 0, undefined, details),
