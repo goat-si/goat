@@ -126,3 +126,40 @@ machine (its default model is not available for the account), so the A gate had 
   Every goat-pen-rs entry is registered now.
 - `cargo test -p goat2-client-core` failed on `2a29c661ecd`: #5493 added message footer `actions` to the shared feed
   fixture after #5495's Rust port of the feed reducer (`tests/support/feed_reducer.rs`); the port now checks them.
+- `apps/mobile/src/features/threads/thread-settings-sheet-state.test.ts` (react project) fails to load with
+  `SyntaxError: Unexpected token 'typeof'`, also with the base version of every file this branch touches; not changed here.
+
+## Verification (build head `5bb6154ad45`, juniui-Macmini, macOS, Rust 1.95, Swift 6.2, Node 26.12.1)
+
+RED -> GREEN (each new test seen failing without its change):
+
+| Change | Test | Without the change |
+|---|---|---|
+| iOS batch window 2 ms | `modules/goat-pen/tests/swift/run.sh` `testDefaults` and the window tests | 3 failures (16 ms default) |
+| Wire counts `activity` | `packages/client-runtime/src/goat2/wire.activity.test.ts` (3 tests) | 3 failed (closed at 90 s while streaming) |
+| PenSocket heartbeat -> lease and wire | `apps/mobile/src/connection/penSocket.activity.test.ts` (real goat-pen wrapper, wire, governor; 120 s of heartbeats, a dead second host closes at 90 s) | failed: the streaming direct socket was evicted at 60 s |
+| No drainer, nothing taken (A gate P1-1) | ffi `nothing_is_taken_without_the_change_drainer` | failed |
+| Per-item ownership (A gate P1-2) | ffi `an_item_that_started_before_the_route_stays_with_javascript` | failed |
+
+Gates on the head:
+
+- `cargo fmt --all --check`: clean. `cargo test --locked -p goat2-client-ffi -p goat2-client-core`: 117 passed, 0 failed (22
+  binaries; ffi: 17 raw ingress, 4 card indexes, 10 contract, 5 snapshot, 1 bindgen). `cargo clippy --locked -p goat2-client-ffi
+  -p goat2-client-core --all-targets -- -D warnings` and the ffi with `--features bindgen-cli`: clean.
+  `python3 scripts/check-layers.py --manifests`: ok, 60 crates, 0 violations.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, 80 engine methods exported, the Swift 6
+  smoke test passes (now also three sockets: A streams with a drainer and only A beats, B passes handshake, grant and A's
+  subscription id, C without a drainer passes everything, A's gap returns the `resync_item` frame, A's close releases it).
+  `modules/goat-pen/tests/swift/run.sh`: ok (batcher, NativeFrameIngress, LAN discovery).
+- `pnpm --filter @goat/mobile typecheck`, `pnpm --filter @goat2/client-runtime typecheck`: exit 0.
+- Mobile `vp test run --project unit --project react`: 1043 of 1044 files, 9591 tests passed, 1 skipped (the one file is
+  the base failure above). Includes freezeGuard, reactCompilerCoverage, colorClassCoverage, hermesRuntimeSafety,
+  startupModuleGraph, the goat-pen module tests and every PenSocket test. Client-runtime `vp test run`: 440 files, 4911
+  tests passed.
+- `pnpm check:ratchets`: exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: Kotlin compile and the Android unit test `NativeFrameIngressTest.kt` (no JDK or kotlinc on this Mac).
+NOT RUN: iOS and Android app builds with goat-pen-rs linked, and iOS/Android Rust target builds (no Xcode, no iOS or Android
+Rust targets; toolchain installs are owner-only), so goat-pen-rs stays unlinked. NOT RUN: the Expo glue compile of
+`GoatPenModule.swift` / `GoatPenRsModule.swift` (needs ExpoModulesCore and the Go framework). NOT RUN here: the iOS
+Simulator screenshot for the PR Evidence check (no Simulator on this Mac; captured on the owner's Mac for the PR head).
