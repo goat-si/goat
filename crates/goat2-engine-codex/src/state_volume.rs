@@ -588,16 +588,21 @@ fn extract_volumes_path(text: &str) -> Option<&str> {
     let rest = &text[idx..];
     // Volume names have spaces ("/Volumes/Samsung T7"): a quoted path runs to its closing quote, any other to the
     // delimiters extract_path_after stops at, never to the first space.
+    const DELIMITERS: [char; 8] = ['\n', '\r', ':', ';', '"', '\'', ')', ','];
     let quote = text[..idx]
         .chars()
         .next_back()
         .filter(|c| matches!(c, '"' | '\''));
     let end = match quote {
-        Some(quote) => rest.find(quote),
-        None => rest.find(['\n', '\r', ':', ';', '"', '\'', ')', ',']),
+        Some(quote) => rest.find(quote).or_else(|| rest.find(DELIMITERS)),
+        None => rest.find(DELIMITERS),
     }
     .unwrap_or(rest.len());
-    let candidate = rest[..end].trim();
+    let mut candidate = rest[..end].trim();
+    // An io::Error written right after the path: "<path> (os error 1)".
+    if let Some(at) = candidate.find(" (os error") {
+        candidate = candidate[..at].trim_end();
+    }
     (candidate.len() > "/Volumes/".len()).then_some(candidate)
 }
 
@@ -866,6 +871,14 @@ sqlite_home = "/tmp/ignored"
         // A quoted path runs to its closing quote, colons and all.
         let quoted = "Error: open \"/Volumes/My Drive/codex/state.sqlite\" failed: Operation not permitted\n";
         let issue = classify_stderr_issue_for_os(quoted, true).expect("classified");
+        assert_eq!(issue.path, "/Volumes/My Drive/codex/state.sqlite");
+        // A quote that never closes falls back to the delimiters; an os error right after the path is not part of it.
+        let unclosed = "Error: open \"/Volumes/My Drive/codex: Operation not permitted\n";
+        let issue = classify_stderr_issue_for_os(unclosed, true).expect("classified");
+        assert_eq!(issue.path, "/Volumes/My Drive/codex");
+        let os_error =
+            "Operation not permitted, opening /Volumes/My Drive/codex/state.sqlite (os error 1)\n";
+        let issue = classify_stderr_issue_for_os(os_error, true).expect("classified");
         assert_eq!(issue.path, "/Volumes/My Drive/codex/state.sqlite");
     }
 
