@@ -576,11 +576,7 @@ function reveal(win: BrowserWindow): void {
 function zoomMain(direction: MainWindowZoomDirection): void {
   zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, process.platform);
 }
-
-/** An update is quitting the app: no window's beforeunload may keep it open. */
-function isQuittingForUpdate(): boolean {
-  return subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
-}
+const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 
 function runMainContentsCommand(command: MainWindowContentsCommand): void {
   const contents = mainIpc.frontAppWindow()?.webContents;
@@ -646,14 +642,8 @@ function createWindow(): BrowserWindow {
   });
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
-  // Scroll-end forwarding, the update quit past beforeunload and wheel zoom, shared with thread popouts (#5630).
-  attachAppWindowLifecycle(win, {
-    platform: process.platform,
-    isAppUrl,
-    isQuittingForUpdate,
-    onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform),
-    syncButtonsOnLoad: false,
-  });
+  // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
+  attachAppWindowLifecycle(win, { platform: process.platform, isAppUrl, isQuittingForUpdate, syncButtonsOnLoad: false, onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform) });
   win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
   const developmentLoad = createDevelopmentLoadController({
     win,
@@ -832,14 +822,7 @@ function installSubsystems(m: Subsystems): void {
 }
 
 const pendingOpenUrls: string[] = [];
-let handleOpenUrl = (u: string): boolean => {
-  if (classifyIncomingDeepLink(u, applicationUrl) === null) {
-    log("deep link ignored: " + describeIncomingLink(u) + " is not a link this app opens");
-    return false;
-  }
-  pendingOpenUrls.push(u);
-  return true;
-};
+let handleOpenUrl = (u: string): boolean => classifyIncomingDeepLink(u, applicationUrl) !== null ? (pendingOpenUrls.push(u), true) : (log("deep link ignored: " + describeIncomingLink(u) + " is not a link this app opens"), false);
 let handleOpenFile = (p: string) => validateOpenFilePath(p, process.platform) !== null && mainIpc.queueOpenFileBeforeReady(p);
 app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
