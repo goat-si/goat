@@ -37,6 +37,34 @@ async function execNullableCommand<T>(
     : { ok: true, value: parsed };
 }
 
+function parsePendingL1Item(raw: unknown): {
+  readonly runId: string;
+  readonly at: string;
+  readonly baseSha256: string;
+  readonly proposedContent: string;
+  readonly unifiedDiff: string;
+  readonly path?: string;
+} | null {
+  if (!isRecord(raw)) return null;
+  const runId = readNonEmptyString(pickField(raw, "runId", "run_id"));
+  const at = readNonEmptyString(pickField(raw, "at"));
+  const baseSha256 = readNonEmptyString(pickField(raw, "baseSha256", "base_sha256"));
+  const proposedContent = readString(pickField(raw, "proposedContent", "proposed_content"));
+  const unifiedDiff = readString(pickField(raw, "unifiedDiff", "unified_diff"));
+  const path = readNonEmptyString(pickField(raw, "path")) ?? undefined;
+  if (!runId || !at || !baseSha256 || proposedContent === null || unifiedDiff === null) {
+    return null;
+  }
+  return {
+    runId,
+    at,
+    baseSha256,
+    proposedContent,
+    unifiedDiff,
+    ...(path ? { path } : {}),
+  };
+}
+
 export async function memoryDreamPending(
   client: MemoryClientLike,
   transport?: Transport | null,
@@ -50,15 +78,16 @@ export async function memoryDreamPending(
       if (!isRecord(r.value)) return undefined;
       const raw = pickField(r.value, "memoryDreamPending", "memory_dream_pending");
       if (raw === undefined || raw === null) return null;
-      if (!isRecord(raw)) return undefined;
-      const runId = readNonEmptyString(pickField(raw, "runId", "run_id"));
-      const at = readNonEmptyString(pickField(raw, "at"));
-      const baseSha256 = readNonEmptyString(pickField(raw, "baseSha256", "base_sha256"));
-      const proposedContent = readString(pickField(raw, "proposedContent", "proposed_content"));
-      const unifiedDiff = readString(pickField(raw, "unifiedDiff", "unified_diff"));
-      return runId && at && baseSha256 && proposedContent !== null && unifiedDiff !== null
-        ? { runId, at, baseSha256, proposedContent, unifiedDiff }
-        : undefined;
+      const primary = parsePendingL1Item(raw);
+      if (!primary) return undefined;
+      const rawApprovals = isRecord(raw) ? pickField(raw, "approvals") : undefined;
+      const parsedApprovals = Array.isArray(rawApprovals)
+        ? rawApprovals.map(parsePendingL1Item).filter((item): item is NonNullable<typeof item> => item !== null)
+        : [];
+      return {
+        ...primary,
+        ...(parsedApprovals.length > 0 ? { approvals: parsedApprovals } : {}),
+      };
     },
   );
 }

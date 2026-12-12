@@ -11,7 +11,8 @@ import {
   MEMORY_BOT_L1_MAX_CHARS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
 } from "@goat2/contracts-rs";
 import type {
-  MemoryDreamPendingApproval, MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryDreamModelConfig, MemoryDreamModelMode, MemoryDreamPendingApproval, MemoryDreamReport,
+  MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
   MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
   MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus, TurnMemoryReceipt,
 } from "@goat2/contracts-rs";
@@ -43,7 +44,8 @@ export {
 };
 
 export type {
-  MemoryDreamPendingApproval, MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryDreamModelConfig, MemoryDreamModelMode, MemoryDreamPendingApproval, MemoryDreamReport,
+  MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
   MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
   MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus, TurnMemoryReceipt,
 };

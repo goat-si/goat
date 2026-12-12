@@ -82,6 +82,74 @@ impl MemoryService {
         }
     }
 
+    /// Current persisted Dreaming model selection preference (`Auto`, `Pinned`, or `DeterministicOnly`).
+    pub fn dream_model_config(&self) -> goat2_contracts::MemoryDreamModelConfig {
+        self.dream_model
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Hydrates the Dreaming model preference at host startup from `HostSettings` without
+    /// silently overriding an existing on-disk `.dream/model_policy.json` `DeterministicOnly`
+    /// choice when `HostSettings` still carries the default `Auto` mode.
+    pub fn hydrate_dream_model_from_settings(
+        &self,
+        settings_cfg: goat2_contracts::MemoryDreamModelConfig,
+    ) {
+        let effective = if settings_cfg.mode == goat2_contracts::MemoryDreamModelMode::Auto {
+            match self.dream.model_consent_store().load() {
+                Ok(persisted)
+                    if persisted.policy == crate::dream::DreamModelPolicy::DeterministicOnly =>
+                {
+                    goat2_contracts::MemoryDreamModelConfig {
+                        mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+                        selection: None,
+                    }
+                }
+                _ => settings_cfg,
+            }
+        } else {
+            settings_cfg
+        };
+        let changed = {
+            let mut guard = self.dream_model.lock().unwrap_or_else(|p| p.into_inner());
+            if *guard != effective {
+                *guard = effective;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.mark_status_dirty();
+        }
+    }
+
+    /// Updates the live Dreaming model preference from an explicit user settings update,
+    /// keeping `.dream/model_policy.json` synchronized and scheduling a status broadcast.
+    pub fn update_dream_model(&self, next: goat2_contracts::MemoryDreamModelConfig) {
+        let policy = crate::dream::DreamModelPolicy::from_contract(&next);
+        if let Ok(mut consent) = self.dream.model_consent_store().load()
+            && consent.policy != policy
+        {
+            consent.policy = policy;
+            let _ = self.dream.model_consent_store().save(&consent);
+        }
+        let changed = {
+            let mut guard = self.dream_model.lock().unwrap_or_else(|p| p.into_inner());
+            if *guard != next {
+                *guard = next;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.mark_status_dirty();
+        }
+    }
+
     /// Records a server-captured explicit memory ceiling for a thread (e.g., child/scheduled).
     /// P0-01.8: under the send fence, so writes gathered under the old ceiling finish first and
     /// none starts after; refused ([SendFenceBusy], nothing changed) when such a write does not

@@ -188,17 +188,74 @@ impl MemoryDreamEngine {
         Ok(summary)
     }
 
-    /// Loads any pending `MEMORY.md` approval staged by dreaming.
+    /// On-disk envelope supporting both legacy single-object `.dream/pending_l1_approval.json`
+    /// and multi-file L1 approvals (`MEMORY.md` + `USER.md`) with optional cleanup-migration flag.
+    pub(super) fn read_pending_l1_envelope(
+        &self,
+    ) -> Result<(Vec<PendingL1Approval>, bool), MemoryError> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StoredPending {
+            Multi {
+                items: Vec<PendingL1Approval>,
+                #[serde(default, rename = "cleanupMigration")]
+                cleanup_migration: bool,
+            },
+            Single(PendingL1Approval),
+        }
+        let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
+        match fs::read_to_string(&abs) {
+            Ok(raw) if !raw.trim().is_empty() => match serde_json::from_str::<StoredPending>(&raw)?
+            {
+                StoredPending::Multi {
+                    items,
+                    cleanup_migration,
+                } => Ok((items, cleanup_migration)),
+                StoredPending::Single(item) => Ok((vec![item], false)),
+            },
+            Ok(_) => Ok((Vec::new(), false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Vec::new(), false)),
+            Err(e) => Err(MemoryError::Io(e)),
+        }
+    }
+
+    pub(super) fn read_pending_l1_approvals(&self) -> Result<Vec<PendingL1Approval>, MemoryError> {
+        Ok(self.read_pending_l1_envelope()?.0)
+    }
+
+    /// Writes pending L1 approvals atomically (single non-migration item serialized as the legacy
+    /// object for backwards compatibility; multi-file or cleanup-migration items serialized with
+    /// the envelope `{ "items": [...], "cleanupMigration": ... }`).
+    pub(super) fn write_pending_l1_approvals(
+        &self,
+        items: &[PendingL1Approval],
+        cleanup_migration: bool,
+    ) -> Result<(), MemoryError> {
+        ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
+        let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
+        if items.is_empty() {
+            match fs::remove_file(&abs) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(MemoryError::Io(e)),
+            }
+        }
+        let bytes = if items.len() == 1 && !cleanup_migration {
+            serde_json::to_vec_pretty(&items[0])?
+        } else {
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "items": items,
+                "cleanupMigration": cleanup_migration,
+            }))?
+        };
+        atomic_write_bytes_no_symlinks(&abs, &bytes)
+    }
+
+    /// Loads the primary pending L1 approval staged by dreaming (`MEMORY.md` first if present).
     pub(super) fn read_pending_l1_approval(
         &self,
     ) -> Result<Option<PendingL1Approval>, MemoryError> {
-        let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
-        match fs::read_to_string(&abs) {
-            Ok(raw) if !raw.trim().is_empty() => Ok(Some(serde_json::from_str(&raw)?)),
-            Ok(_) => Ok(None),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(MemoryError::Io(e)),
-        }
+        Ok(self.read_pending_l1_approvals()?.into_iter().next())
     }
 
     pub(super) fn lock_pending_l1(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, MemoryError> {
@@ -213,6 +270,12 @@ impl MemoryDreamEngine {
     pub fn pending_l1_approval(&self) -> Result<Option<PendingL1Approval>, MemoryError> {
         let _guard = self.lock_pending_l1()?;
         self.read_pending_l1_approval()
+    }
+
+    /// Loads all staged L1 dreaming approvals (`MEMORY.md` and/or `USER.md`).
+    pub fn pending_l1_approvals(&self) -> Result<Vec<PendingL1Approval>, MemoryError> {
+        let _guard = self.lock_pending_l1()?;
+        self.read_pending_l1_approvals()
     }
 
     /// Approves a proposal using the existing UI's no-op behavior for a stale run id.
@@ -244,37 +307,21 @@ impl MemoryDreamEngine {
         conflict_on_mismatch: bool,
     ) -> Result<Option<(String, String)>, MemoryError> {
         let _guard = self.lock_pending_l1()?;
-        let Some(pending) = self.read_pending_l1_approval()? else {
+        let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
+        let Some(first) = items.first() else {
             return Ok(None);
         };
-        if expected_run_id.is_some_and(|id| id != pending.run_id) {
+        let target_run_id = first.run_id.clone();
+        if expected_run_id.is_some_and(|id| id != target_run_id) {
             if conflict_on_mismatch {
                 return Err(MemoryError::Conflict {
-                    current_revision: pending.run_id,
-                    current_content: pending.proposed_content,
+                    current_revision: first.run_id.clone(),
+                    current_content: first.proposed_content.clone(),
                 });
             }
             return Ok(None);
         }
-        let current = match service.read_file("MEMORY.md".to_owned(), false).await {
-            Ok(doc) => Some(doc),
-            Err(MemoryError::NotFound { .. }) => None,
-            Err(e) => return Err(e),
-        };
-        let current_content = current
-            .as_ref()
-            .map(|d| d.content.as_str())
-            .unwrap_or_default();
-        let current_sha = sha256_str_hex(current_content);
-        if current_sha != pending.base_sha256 {
-            return Err(MemoryError::Conflict {
-                current_revision: current
-                    .as_ref()
-                    .map(|d| d.revision.clone())
-                    .unwrap_or_default(),
-                current_content: current_content.to_owned(),
-            });
-        }
+
         let root_for_verify = self.memory_root.clone();
         let (tombstones, archived_demoted_keys) = tokio::task::spawn_blocking(move || {
             let tombstones = read_tombstones(&root_for_verify)?;
@@ -283,46 +330,166 @@ impl MemoryDreamEngine {
         })
         .await
         .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
-        if let Err(gate_err) = validate_claim_level_diff_gate_with_archive(
-            "MEMORY.md",
-            current_content,
-            &pending.proposed_content,
-            &tombstones,
-            &archived_demoted_keys,
-        ) {
-            return Err(MemoryError::InvalidRequest(format!(
-                "pending MEMORY.md approval failed safety gate: {gate_err:?}"
-            )));
+
+        let on_disk_non_l1_claims: Option<BTreeSet<String>> = if cleanup_migration {
+            let mut claims = BTreeSet::new();
+            if let Ok(files) = service.list_files(None, false).await {
+                for meta in files {
+                    if matches!(meta.path.as_str(), "MEMORY.md" | "USER.md" | "TAXONOMY.md")
+                        || meta.path.starts_with("episodic/")
+                    {
+                        continue;
+                    }
+                    if let Ok(doc) = service.read_file(meta.path, false).await {
+                        for line in doc.content.lines() {
+                            if is_bullet_line(line) {
+                                let norm = normalize_for_dedup(strip_leading_date_tag(
+                                    strip_bullet_prefix(line.trim()),
+                                ));
+                                if !norm.is_empty() {
+                                    claims.insert(norm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(claims)
+        } else {
+            None
+        };
+
+        // Validate every pending L1 file (MEMORY.md and/or USER.md) BEFORE writing any of them.
+        let mut prepared = Vec::with_capacity(items.len());
+        for pending in &items {
+            let target_path = pending.path.as_deref().unwrap_or("MEMORY.md").to_owned();
+            if target_path != "MEMORY.md" && target_path != "USER.md" {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "pending L1 approval targets non-L1 path: {target_path}"
+                )));
+            }
+            let current = match service.read_file(target_path.clone(), false).await {
+                Ok(doc) => Some(doc),
+                Err(MemoryError::NotFound { .. }) => None,
+                Err(e) => return Err(e),
+            };
+            let current_content = current
+                .as_ref()
+                .map(|d| d.content.as_str())
+                .unwrap_or_default();
+            let current_sha = sha256_str_hex(current_content);
+            if current_sha != pending.base_sha256 {
+                return Err(MemoryError::Conflict {
+                    current_revision: current
+                        .as_ref()
+                        .map(|d| d.revision.clone())
+                        .unwrap_or_default(),
+                    current_content: current_content.to_owned(),
+                });
+            }
+            let gate_res = if cleanup_migration {
+                validate_claim_level_diff_gate_with_cleanup(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                    CleanupGateOptions {
+                        allow_broken_fragments: true,
+                        cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
+                    },
+                )
+            } else {
+                validate_claim_level_diff_gate_with_archive(
+                    &target_path,
+                    current_content,
+                    &pending.proposed_content,
+                    &tombstones,
+                    &archived_demoted_keys,
+                )
+            };
+            if let Err(gate_err) = gate_res {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "pending {target_path} approval failed safety gate: {gate_err:?}"
+                )));
+            }
+            prepared.push((
+                target_path,
+                pending.run_id.clone(),
+                pending.base_sha256.clone(),
+                pending.proposed_content.clone(),
+            ));
         }
-        let allow_shrink = !archived_demoted_keys.is_empty();
-        let (edit_res, _) = service
-            .write_file_v2(
-                EditRequest {
-                    path: "MEMORY.md".to_owned(),
-                    content: pending.proposed_content,
-                    base_revision: current.map(|d| d.revision),
-                    require_base_if_exists: false,
-                    allow_shrink,
-                    actor: DREAM_ACTOR.to_owned(),
-                    source: Some(format!("dream-l1-approved:{}", pending.run_id)),
+
+        // Commit all pending L1 files through one store-locked `write_family_v2` call so every
+        // member's SHA-256 is verified atomically before any write lands.
+        let allow_shrink = !archived_demoted_keys.is_empty() || cleanup_migration;
+        let summary = if prepared.len() > 1 {
+            "Approved dreamed MEMORY.md and USER.md updates".to_owned()
+        } else {
+            format!("Approved dreamed {} update", prepared[0].0)
+        };
+        let writes: Vec<FamilyWrite> = prepared
+            .iter()
+            .map(
+                |(target_path, run_id, base_sha256, proposed_content)| FamilyWrite {
+                    req: EditRequest {
+                        path: target_path.clone(),
+                        content: proposed_content.clone(),
+                        base_revision: None,
+                        require_base_if_exists: false,
+                        allow_shrink,
+                        actor: DREAM_ACTOR.to_owned(),
+                        source: Some(format!("dream-l1-approved:{run_id}")),
+                    },
+                    base_sha256: base_sha256.clone(),
+                    new_sha256: sha256_str_hex(proposed_content),
                 },
+            )
+            .collect();
+        let outcomes = service
+            .write_family_v2(
+                writes,
                 WriteV2Options {
                     pin_preimage: true,
                     run_kind: MemoryHistoryRunKind::Dreaming,
-                    run_summary: Some("Approved dreamed MEMORY.md update".to_owned()),
+                    run_summary: Some(summary),
                     ..WriteV2Options::default()
                 },
             )
             .await?;
+
+        let mut last_revision = String::new();
+        let mut remaining = Vec::new();
+        let mut first_err: Option<MemoryError> = None;
+        for (item, outcome) in items.into_iter().zip(outcomes) {
+            match outcome {
+                Ok(FamilyWriteOutcome::Written(res)) => {
+                    last_revision = res.revision;
+                }
+                Ok(FamilyWriteOutcome::AlreadyWritten) => {}
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    remaining.push(item);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            // Preserve only the unwritten item(s) so a retry never conflicts on an already-written file.
+            let _ = self.write_pending_l1_approvals(&remaining, cleanup_migration);
+            return Err(err);
+        }
         // Do not delete a newer proposal staged during the awaited write.
         let current = self.read_pending_l1_approval()?;
-        if current.as_ref().map(|p| p.run_id.as_str()) != Some(pending.run_id.as_str()) {
+        if current.as_ref().map(|p| p.run_id.as_str()) != Some(target_run_id.as_str()) {
             return Ok(None);
         }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         let _ = fs::remove_file(abs);
         service.mark_status_dirty();
-        Ok(Some((pending.run_id, edit_res.revision)))
+        Ok(Some((target_run_id, last_revision)))
     }
 
     /// Dismisses a proposal using the existing UI's no-op behavior for a stale run id.

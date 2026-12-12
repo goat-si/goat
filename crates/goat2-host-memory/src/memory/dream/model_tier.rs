@@ -40,6 +40,30 @@ pub enum DreamModelPolicy {
     },
 }
 
+impl DreamModelPolicy {
+    /// Converts the wire/settings [`goat2_contracts::MemoryDreamModelConfig`] into a
+    /// [`DreamModelPolicy`]. A `Pinned` config missing a non-empty provider/model degrades safely
+    /// to `Auto`.
+    pub fn from_contract(cfg: &goat2_contracts::MemoryDreamModelConfig) -> Self {
+        match cfg.mode {
+            goat2_contracts::MemoryDreamModelMode::Auto => Self::Auto,
+            goat2_contracts::MemoryDreamModelMode::DeterministicOnly => Self::DeterministicOnly,
+            goat2_contracts::MemoryDreamModelMode::Pinned => match &cfg.selection {
+                Some(sel)
+                    if !sel.instance_id.as_str().trim().is_empty()
+                        && !sel.model.trim().is_empty() =>
+                {
+                    Self::Pinned {
+                        provider_instance_id: sel.instance_id.as_str().trim().to_owned(),
+                        model_id: sel.model.trim().to_owned(),
+                    }
+                }
+                _ => Self::Auto,
+            },
+        }
+    }
+}
+
 /// Which Dreaming tier executed for a given run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tier", rename_all = "snake_case")]
@@ -86,6 +110,11 @@ pub struct DreamProviderCandidate {
     /// sent (proves tool-disabled, single-turn, no-filesystem-write invocation isolation).
     #[serde(default)]
     pub supports_tool_disabled_isolation: bool,
+    /// True when this provider driver supports running an ephemeral multi-turn Agentic Dreaming
+    /// session (`RuntimeMode::ApprovalRequired`, empty scratch `cwd`, memory-only loopback MCP
+    /// server, all non-MCP tool requests declined).
+    #[serde(default)]
+    pub supports_agentic_sandbox: bool,
     #[serde(default)]
     pub models: Vec<DreamModelDescriptor>,
 }
@@ -269,6 +298,14 @@ pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     )
 }
 
+/// Returns `true` for GOAT 2 engine drivers whose `EngineFactory::start_strict_mcp_session`
+/// enforces strict MCP-only sandboxing (zero built-in shell/fs/read/web/subagent tools, zero
+/// user/global MCP servers, zero `launchArgs` escalation). Live runtime admission additionally
+/// queries `EngineFactory::supports_strict_mcp_session()` directly on the active factory.
+pub fn driver_supports_agentic_dream_sandbox(driver: &str) -> bool {
+    matches!(driver, "codex" | "claudeAgent" | "antigravity")
+}
+
 /// Maps live host [`goat2_contracts::ServerProviderEntry`] probes into [`DreamProviderCandidate`]
 /// rows. Excludes legacy models and models with `supports_text_generation == Some(false)`, and sets
 /// `supports_tool_disabled_isolation = true` strictly for drivers verified to run isolated
@@ -315,12 +352,15 @@ pub fn dream_candidates_with_metadata(
                 .collect();
             let isolated =
                 driver_supports_tool_disabled_text_generation(&entry.driver) && !models.is_empty();
+            let agentic_sandbox =
+                driver_supports_agentic_dream_sandbox(&entry.driver) && !models.is_empty();
             DreamProviderCandidate {
                 provider_instance_id: entry.instance_id.as_str().to_owned(),
                 driver_kind: entry.driver.clone(),
                 authenticated,
                 ready,
                 supports_tool_disabled_isolation: isolated,
+                supports_agentic_sandbox: agentic_sandbox,
                 models,
             }
         })
@@ -499,6 +539,167 @@ pub fn resolve_dream_model(
     }
 }
 
+/// Resolves the model/tier for true multi-turn **Agentic Dreaming**:
+///
+/// - `DeterministicOnly`: strictly Tier 0 (zero LLM/agent calls).
+/// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
+///   Memory tab model picker whenever that provider is authenticated, ready, and supports the
+///   sandboxed Agentic Dreaming session.
+/// - `Auto` (default): resolves in strict priority order:
+///   1. `codex` / `gpt-6-luna`
+///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
+///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
+///   4. T3-style lowest-tier lightweight eligible chat sub-model across any ready/authenticated
+///      sandbox-capable provider (lowest input price -> lightweight keyword -> cost rank -> id)
+///   5. Clean fallback to `Tier0Deterministic` with an explicit `fallback_reason`.
+pub fn resolve_agentic_dream_model(
+    policy: &DreamModelPolicy,
+    candidates: &[DreamProviderCandidate],
+) -> DreamModelResolution {
+    match policy {
+        DreamModelPolicy::DeterministicOnly => DreamModelResolution {
+            tier: DreamExecutionTier::Tier0Deterministic,
+            fallback_reason: Some("policy_deterministic_only".to_owned()),
+        },
+        DreamModelPolicy::Pinned {
+            provider_instance_id,
+            model_id,
+        } => {
+            let Some(cand) = candidates
+                .iter()
+                .find(|c| c.provider_instance_id == *provider_instance_id)
+            else {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_provider_unavailable".to_owned()),
+                };
+            };
+            if !cand.authenticated || !cand.ready {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some(
+                        "pinned_provider_not_ready_or_unauthenticated".to_owned(),
+                    ),
+                };
+            }
+            if !cand.supports_agentic_sandbox {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_provider_lacks_agentic_sandbox".to_owned()),
+                };
+            }
+            let model_known =
+                cand.models.is_empty() || cand.models.iter().any(|m| m.id == *model_id);
+            if !model_known || model_id.trim().is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("pinned_model_unavailable".to_owned()),
+                };
+            }
+            DreamModelResolution {
+                tier: DreamExecutionTier::Tier2PinnedOverride {
+                    provider_instance_id: provider_instance_id.clone(),
+                    model_id: model_id.clone(),
+                },
+                fallback_reason: None,
+            }
+        }
+        DreamModelPolicy::Auto => {
+            let ready_auth: Vec<&DreamProviderCandidate> = candidates
+                .iter()
+                .filter(|c| c.authenticated && c.ready)
+                .collect();
+            if ready_auth.is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("no_authenticated_ready_provider".to_owned()),
+                };
+            }
+            let sandboxed: Vec<&DreamProviderCandidate> = ready_auth
+                .into_iter()
+                .filter(|c| c.supports_agentic_sandbox)
+                .collect();
+            if sandboxed.is_empty() {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("no_agentic_sandbox_provider".to_owned()),
+                };
+            }
+
+            // Priority 1..3: gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen.
+            let mut best_priority: Option<(
+                u8,
+                usize,
+                &DreamProviderCandidate,
+                &DreamModelDescriptor,
+                &'static str,
+            )> = None;
+            for (order, cand) in sandboxed.iter().enumerate() {
+                for model in &cand.models {
+                    if !is_tier1_eligible_model(model) {
+                        continue;
+                    }
+                    if let Some((rank, reason)) = priority_auto_dream_rank(
+                        &cand.driver_kind,
+                        &cand.provider_instance_id,
+                        &model.id,
+                    ) {
+                        let replace = match best_priority {
+                            None => true,
+                            Some((best_rank, best_order, _, _, _)) => {
+                                (rank, order) < (best_rank, best_order)
+                            }
+                        };
+                        if replace {
+                            best_priority = Some((rank, order, *cand, model, reason));
+                        }
+                    }
+                }
+            }
+            if let Some((_, _, cand, model, reason)) = best_priority {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id: cand.provider_instance_id.clone(),
+                        driver_kind: cand.driver_kind.clone(),
+                        model_id: model.id.clone(),
+                        selection_reason: reason.to_owned(),
+                    },
+                    fallback_reason: None,
+                };
+            }
+
+            // Priority 4: T3-style lowest-tier lightweight sub-model across all ready providers.
+            let best_t3 = sandboxed
+                .iter()
+                .enumerate()
+                .filter_map(|(order, cand)| {
+                    pick_best_model(&cand.models).map(|m| (order, *cand, m))
+                })
+                .min_by(|a, b| {
+                    model_rank_key(a.2)
+                        .cmp(&model_rank_key(b.2))
+                        .then(a.0.cmp(&b.0))
+                });
+            if let Some((_, cand, model)) = best_t3 {
+                return DreamModelResolution {
+                    tier: DreamExecutionTier::Tier1AutoProvider {
+                        provider_instance_id: cand.provider_instance_id.clone(),
+                        driver_kind: cand.driver_kind.clone(),
+                        model_id: model.id.clone(),
+                        selection_reason: ranked_reason("t3_submodel", model),
+                    },
+                    fallback_reason: None,
+                };
+            }
+
+            DreamModelResolution {
+                tier: DreamExecutionTier::Tier0Deterministic,
+                fallback_reason: Some("no_eligible_model_in_provider_pool".to_owned()),
+            }
+        }
+    }
+}
+
 /// Hard execution bounds enforced on every Tier 1 / Tier 2 semantic consolidation request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DreamConsolidationBounds {
@@ -561,6 +762,8 @@ pub enum DreamSemanticError {
     ModelFailure { reason: String },
     /// Execution violated sandbox/bounds/policy invariants.
     PolicyViolation { reason: String },
+    /// The person cancelled the in-flight dreaming run.
+    Cancelled,
 }
 
 /// Read-only, tool-disabled semantic consolidation proposal interface for Tier 1 / Tier 2.
@@ -833,22 +1036,6 @@ pub(super) fn validate_semantic_file_proposal(
     .map_err(|e| format!("claim_gate_failed:{e:?}"))
 }
 
-/// Concise report label for a [`DreamExecutionTier`] surfaced on `MemoryDreamReport`.
-pub(super) fn tier_report_label(tier: &DreamExecutionTier) -> String {
-    match tier {
-        DreamExecutionTier::Tier0Deterministic => "tier0_deterministic".to_owned(),
-        DreamExecutionTier::Tier1AutoProvider {
-            provider_instance_id,
-            model_id,
-            ..
-        } => format!("tier1_auto_provider:{provider_instance_id}/{model_id}"),
-        DreamExecutionTier::Tier2PinnedOverride {
-            provider_instance_id,
-            model_id,
-        } => format!("tier2_pinned_override:{provider_instance_id}/{model_id}"),
-    }
-}
-
 /// Extracts the model ID label from a [`DreamExecutionTier`] when Tier 1 or Tier 2 ran.
 pub(super) fn resolved_model_for_tier(tier: &DreamExecutionTier) -> Option<String> {
     match tier {
@@ -955,6 +1142,13 @@ pub(super) async fn run_optional_semantic_tier(
             executed_tier: DreamExecutionTier::Tier0Deterministic,
             resolved_model: None,
             fallback_reason: Some("semantic_consolidator_timeout".to_owned()),
+            accepted_rewrites: BTreeMap::new(),
+            conflicts: Vec::new(),
+        },
+        Ok(Err(DreamSemanticError::Cancelled)) => SemanticTierOutcome {
+            executed_tier: DreamExecutionTier::Tier0Deterministic,
+            resolved_model: None,
+            fallback_reason: Some("cancelled".to_owned()),
             accepted_rewrites: BTreeMap::new(),
             conflicts: Vec::new(),
         },

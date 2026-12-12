@@ -33,6 +33,49 @@ pub enum ClaimGateFailure {
     },
 }
 
+/// Strips leading bullet/date tags, an optional leading supersession marker (`Superseded:`,
+/// `Replaced:`, `Archived:`), and an optional trailing supersession/provenance parenthetical
+/// (e.g. `(superseded 2026-12-12, thread:t1)`) so agentic `## History` moves with provenance
+/// metadata still satisfy exact claim preservation without weakening silent-drop detection.
+fn strip_history_claim_wrappers(line: &str) -> &str {
+    let mut body = strip_leading_date_tag(strip_bullet_prefix(line.trim())).trim();
+    for prefix in [
+        "superseded:",
+        "replaced:",
+        "archived:",
+        "previous:",
+        "prior:",
+        "was:",
+    ] {
+        if body
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        {
+            body = body[prefix.len()..].trim();
+            break;
+        }
+    }
+    if let Some(open) = body.rfind(" (")
+        && body.ends_with(')')
+    {
+        let note = body[open + 2..body.len() - 1].trim();
+        let lower = note.to_ascii_lowercase();
+        if lower.starts_with("superseded")
+            || lower.starts_with("replaced")
+            || lower.starts_with("archived")
+            || lower.starts_with("thread:")
+            || lower.starts_with("from:")
+            || (note.len() >= 10
+                && note.as_bytes().get(4) == Some(&b'-')
+                && note.as_bytes().get(7) == Some(&b'-')
+                && note[..4].bytes().all(|b| b.is_ascii_digit()))
+        {
+            return body[..open].trim();
+        }
+    }
+    body
+}
+
 /// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
 /// 1. Secret & PII scan (zero credentials or PII).
 /// 2. Byte shrink-gate (>50% drop on >4 KiB file, unless verified archived demotion on L1).
@@ -55,6 +98,15 @@ pub fn validate_claim_level_diff_gate(
     )
 }
 
+/// Optional relaxation flags used strictly during the one-time legacy cleanup migration
+/// (`cleanupMigrationVersion: 0 -> 1`). Never weakens `## History` immutability, secret/PII
+/// scanning, L1 char budgets, or pinned/genuine user fact protection.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CleanupGateOptions<'a> {
+    pub allow_broken_fragments: bool,
+    pub cross_file_preserved_claims: Option<&'a BTreeSet<String>>,
+}
+
 /// Same as [`validate_claim_level_diff_gate`], additionally accepting `archived_demoted_keys`
 /// (canonical keys of dream-owned L1 bullets proven persisted/staged into L2 `## History`).
 pub fn validate_claim_level_diff_gate_with_archive(
@@ -63,6 +115,25 @@ pub fn validate_claim_level_diff_gate_with_archive(
     new_content: &str,
     tombstones: &[ForgetTombstone],
     archived_demoted_keys: &BTreeSet<String>,
+) -> Result<(), ClaimGateFailure> {
+    validate_claim_level_diff_gate_with_cleanup(
+        path,
+        base_content,
+        new_content,
+        tombstones,
+        archived_demoted_keys,
+        CleanupGateOptions::default(),
+    )
+}
+
+/// Full claim-level diff gate with optional one-time legacy cleanup migration options.
+pub fn validate_claim_level_diff_gate_with_cleanup(
+    path: &str,
+    base_content: &str,
+    new_content: &str,
+    tombstones: &[ForgetTombstone],
+    archived_demoted_keys: &BTreeSet<String>,
+    cleanup: CleanupGateOptions<'_>,
 ) -> Result<(), ClaimGateFailure> {
     if let Err(rules) = scan_for_secrets_and_pii(new_content) {
         return Err(ClaimGateFailure::SecretOrPii { rules });
@@ -164,10 +235,23 @@ pub fn validate_claim_level_diff_gate_with_archive(
                     .iter()
                     .any(|t| t.matches_item(Some(path), None, None, trimmed));
                 if !is_tombstoned && !new_trimmed_lines.contains(trimmed) {
-                    return Err(ClaimGateFailure::L1ContentDeleted {
-                        path: path.to_owned(),
-                        missing_line: trimmed.to_owned(),
-                    });
+                    // During one-time legacy cleanup migration, allow dropping a `<!-- dream:l1 ... -->`
+                    // comment header ONLY when its immediately following non-pinned bullet is an
+                    // obviously broken fragment or was relocated to another staged file.
+                    let allowed_cleanup_comment = cleanup.allow_broken_fragments
+                        && trimmed.starts_with("<!-- dream:l1")
+                        && !trimmed.contains("dream:pin")
+                        && matches!(old_items.get(idx + 1), Some(FileItem::Bullet(b))
+                        if is_obviously_broken_dream_fragment(&b.clean_text)
+                            || cleanup.cross_file_preserved_claims.is_some_and(|set| {
+                                set.contains(&normalize_for_dedup(&b.clean_text))
+                            }));
+                    if !allowed_cleanup_comment {
+                        return Err(ClaimGateFailure::L1ContentDeleted {
+                            path: path.to_owned(),
+                            missing_line: trimmed.to_owned(),
+                        });
+                    }
                 }
             } else if let FileItem::Bullet(old_b) = item {
                 let old_pinned = item_is_pinned(&old_items, idx);
@@ -211,6 +295,24 @@ pub fn validate_claim_level_diff_gate_with_archive(
                 });
                 if equiv_survives {
                     continue;
+                }
+                if cleanup.allow_broken_fragments && !old_pinned {
+                    let is_dream_owned = old_b.owned_by_dream
+                        || matches!(
+                            old_items.get(idx.saturating_sub(1)),
+                            Some(FileItem::RawLine(prev))
+                                if idx > 0
+                                    && prev.trim().starts_with("<!-- dream:l1")
+                                    && !prev.contains("dream:pin")
+                        );
+                    let relocated = cleanup
+                        .cross_file_preserved_claims
+                        .is_some_and(|set| set.contains(&normalize_for_dedup(&old_b.clean_text)));
+                    if (is_dream_owned && is_obviously_broken_dream_fragment(&old_b.clean_text))
+                        || relocated
+                    {
+                        continue;
+                    }
                 }
                 let archived_demotion_proven = !old_pinned
                     && old_b.owned_by_dream
@@ -268,7 +370,7 @@ pub fn validate_claim_level_diff_gate_with_archive(
         let new_history_joined = new_sections
             .history_lines
             .iter()
-            .map(|l| normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(l.trim()))))
+            .map(|l| normalize_for_dedup(strip_history_claim_wrappers(l)))
             .collect::<Vec<_>>();
 
         for old_claim in &base_sections.current_claims {
@@ -299,7 +401,13 @@ pub fn validate_claim_level_diff_gate_with_archive(
             let is_tombstoned = tombstones
                 .iter()
                 .any(|t| t.matches_item(Some(path), None, None, &old_claim.text));
-            if !is_tombstoned {
+            let norm_no_date = normalize_for_dedup(strip_leading_date_tag(&old_claim.text));
+            let allowed_cleanup_drop = cleanup.allow_broken_fragments
+                && (is_obviously_broken_dream_fragment(&old_claim.text)
+                    || cleanup
+                        .cross_file_preserved_claims
+                        .is_some_and(|set| set.contains(&norm) || set.contains(&norm_no_date)));
+            if !is_tombstoned && !allowed_cleanup_drop {
                 return Err(ClaimGateFailure::SilentCurrentDrop {
                     missing_claim: old_claim.text.clone(),
                 });
@@ -320,7 +428,7 @@ pub fn validate_claim_level_diff_gate_with_archive(
         let new_history_norms: BTreeSet<String> = new_sections
             .history_lines
             .iter()
-            .map(|l| normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(l.trim()))))
+            .map(|l| normalize_for_dedup(strip_history_claim_wrappers(l)))
             .filter(|n| !n.is_empty())
             .collect();
 
@@ -341,9 +449,31 @@ pub fn validate_claim_level_diff_gate_with_archive(
             }
             if is_bullet_line(old_line) {
                 let norm = normalize_for_dedup(strip_bullet_prefix(trimmed));
-                if !norm.is_empty() && new_history_norms.contains(&norm) {
+                let norm_no_date =
+                    normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(trimmed)));
+                if (!norm.is_empty() && new_history_norms.contains(&norm))
+                    || (!norm_no_date.is_empty() && new_history_norms.contains(&norm_no_date))
+                {
                     continue;
                 }
+                if cleanup.allow_broken_fragments {
+                    let survives_in_new_current = new_sections.current_claims.iter().any(|c| {
+                        let cn = normalize_for_dedup(&c.text);
+                        cn == norm || cn == norm_no_date
+                    });
+                    let relocated = cleanup
+                        .cross_file_preserved_claims
+                        .is_some_and(|set| set.contains(&norm) || set.contains(&norm_no_date));
+                    if survives_in_new_current
+                        || relocated
+                        || is_obviously_broken_dream_fragment(trimmed)
+                    {
+                        continue;
+                    }
+                }
+            }
+            if cleanup.allow_broken_fragments && is_broken_dash_fact_marker(trimmed) {
+                continue;
             }
             if trimmed.starts_with("<!-- fact:")
                 && trimmed.ends_with("-->")

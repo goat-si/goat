@@ -8,11 +8,26 @@ import type { MemoryDreamWatermark } from "./MemoryDreamWatermark.ts";
  */
 export type MemoryDreamReport = { runId: string, status: MemoryDreamStatus, startedAt: string, finishedAt: string, threadsScanned: number, turnsScanned: number, factsExtracted: number, factsVerified: number, factsRejectedUnverified: number, factsWritten: number, duplicatesPruned: number, staleEntriesDecayed: number, deferredContradictions: number, conflicts: Array<MemoryDreamConflict>, watermarks: Array<MemoryDreamWatermark>, bounded: boolean,
 /**
- * Execution tier that ran for this dream cycle (`tier0_deterministic`, `tier1_auto_provider:...`,
- * or `tier2_pinned_override:...`).
+ * Execution tier that ran (`"agentic"`, `"semantic"`, or `"deterministic"`).
  */
 executedTier?: string,
 /**
- * Reason Tier 1 / Tier 2 semantic consolidation did not run or fell back to Tier 0.
+ * Exact `providerInstanceId/model` executed, when an LLM/agent ran.
  */
-fallbackReason?: string, };
+resolvedModel?: string,
+/**
+ * Honest fallback reason when Dreaming fell back to deterministic mode.
+ */
+fallbackReason?: string,
+/**
+ * Number of agent turns/steps executed during an Agentic Dreaming run.
+ */
+agentTurns?: number,
+/**
+ * Total wall-clock duration of the run in milliseconds.
+ */
+durationMs?: number,
+/**
+ * Concise usage/telemetry summary (turns, duration, tokens when reported).
+ */
+usageSummary?: string, };
