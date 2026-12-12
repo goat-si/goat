@@ -172,3 +172,33 @@ it("is read-only without onReplace: no line editor and no revision controls", as
   await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
   await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
 });
+
+it("shows a long one-line paste on continuation rows to its last character and finds a match near its end", async () => {
+  const json = "{" + Array.from({ length: 20_000 }, (_, i) => '"k' + i + '":' + i).join(",") + ',"needle":"here"}';
+  const chip = createLargePasteChip(json, { id: "paste-json" });
+  const { node } = mount(chip);
+  await userEvent.click(await find('[data-large-paste-toggle="paste-json"]', node));
+  await userEvent.click(await find('[data-large-paste-open="paste-json"]', node));
+  await vi.waitFor(() => expect(row(1)?.hasAttribute("data-pasted-text-continuation")).toBe(true), WAIT);
+  expect(row(0)?.textContent?.startsWith("1{")).toBe(true);
+  expect(row(1)?.textContent?.startsWith("↳")).toBe(true);
+  const list = await find("[data-pasted-text-list]");
+  list.focus();
+  await userEvent.keyboard("{" + MOD + ">}f{/" + MOD + "}");
+  await userEvent.keyboard("needle");
+  const active = await find("[data-pasted-text-match-active]");
+  expect(active.textContent).toBe("needle");
+  const holder = active.closest<HTMLElement>("[data-pasted-text-row]");
+  const from = Number(holder?.dataset.pastedTextRow);
+  expect(from).toBeGreaterThan(100);
+  // The rows from the match to the end hold the body's last characters, cut only between rows.
+  const tail = [...document.querySelectorAll<HTMLElement>("[data-pasted-text-row]")]
+    .filter((element) => Number(element.dataset.pastedTextRow) >= from)
+    .map((element) => element.children[1]?.textContent ?? "")
+    .join("");
+  expect(tail).toContain("needle");
+  expect(json.endsWith(tail)).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.querySelector("[data-pasted-text-viewer]")).toBeNull(), WAIT);
+  await vi.waitFor(() => expect(liveWorkers).toBe(0), WAIT);
+});

@@ -1,14 +1,13 @@
-// The pasted-text viewer's worker: holds the body, its line index and the running search, so a 5 MB paste never
-// blocks the composer's thread. Answers 64-line chunks, slices each search into 8 ms steps (a newer query replaces the
-// run between steps), applies line edits and builds the revision's chip metadata, and streams a copy as a Blob built
+// The pasted-text viewer's worker: holds the body, its line and row index and the running search, so a 5 MB paste
+// never blocks the composer's thread. Answers 64-row chunks, slices each search into 8 ms steps (a newer query replaces
+// the run between steps), applies row edits and builds the revision's chip metadata, and streams a copy as a Blob built
 // in 1 MiB parts. It holds no timer once a search is done, and the viewer terminates it when it closes.
 import { buildPastedTextChipMeta } from "@goat2/client/composer-paste";
 import {
   indexPastedText,
   pastedTextChunk,
-  pastedTextLine,
   PastedTextSearchRun,
-  replacePastedTextLine,
+  replacePastedTextRow,
   type PastedTextIndex,
 } from "./pastedTextIndex.ts";
 import type { PastedTextViewerRequest, PastedTextViewerResult } from "./pastedTextViewerProtocol.ts";
@@ -31,19 +30,19 @@ function stopSearch(): void {
   search = null;
 }
 
-function runSearch(run: PastedTextSearchRun, fromLine: number, landed: boolean): void {
+function runSearch(run: PastedTextSearchRun, fromRow: number, landed: boolean): void {
   searchTimer = null;
   if (search !== run) return;
   const done = run.step(performance.now() + SEARCH_SLICE_MS, () => performance.now());
   let landing = null;
   if (!landed && run.count > 0) {
     // The first match at or after the current view while the run has reached it; else the first one found.
-    const at = run.done ? run.firstFromLine(fromLine) : 0;
+    const at = run.done ? run.firstFromRow(fromRow) : 0;
     const match = run.match(at);
     if (match) landing = { at, ...match };
   }
   reply({ type: "search", doc, generation: run.generation, count: run.count, done, capped: run.capped, landing });
-  if (!done) searchTimer = setTimeout(() => runSearch(run, fromLine, landed || landing !== null), 0);
+  if (!done) searchTimer = setTimeout(() => runSearch(run, fromRow, landed || landing !== null), 0);
 }
 
 function copyBlob(): Blob {
@@ -66,7 +65,11 @@ function handle(request: PastedTextViewerRequest): void {
     stopSearch();
     doc = request.doc;
     index = indexPastedText(request.text);
-    reply({ type: "meta", doc, lineCount: index.lineCount });
+    reply({ type: "meta", doc, rowCount: index.rowCount });
+    return;
+  }
+  if (request.type === "copy") {
+    reply({ type: "copy", requestId: request.requestId, blob: copyBlob() });
     return;
   }
   if (request.doc !== doc) return;
@@ -78,7 +81,7 @@ function handle(request: PastedTextViewerRequest): void {
       stopSearch();
       const run = new PastedTextSearchRun(index, request.query, request.generation);
       search = run;
-      runSearch(run, request.fromLine, false);
+      runSearch(run, request.fromRow, false);
       return;
     }
     case "match": {
@@ -87,20 +90,14 @@ function handle(request: PastedTextViewerRequest): void {
       if (match) reply({ type: "match", doc, generation: request.generation, at: request.at, ...match });
       return;
     }
-    case "line":
-      reply({ type: "line", doc, line: request.line, text: pastedTextLine(index, request.line) });
-      return;
     case "edit": {
       stopSearch();
-      const text = replacePastedTextLine(index, request.line, request.text);
+      const text = replacePastedTextRow(index, request.row, request.text);
       doc = request.nextDoc;
       index = indexPastedText(text);
-      reply({ type: "edited", doc, lineCount: index.lineCount, text, meta: buildPastedTextChipMeta(text) });
+      reply({ type: "edited", doc, rowCount: index.rowCount, text, meta: buildPastedTextChipMeta(text) });
       return;
     }
-    case "copy":
-      reply({ type: "copy", doc, requestId: request.requestId, blob: copyBlob() });
-      return;
   }
 }
 

@@ -10,6 +10,7 @@ import { V1Boundary } from "../V1Boundary.tsx";
 import { PastedTextViewerDialog } from "./deferredPastedTextViewer.ts";
 import { createLargePasteChip } from "./largePaste.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
+import { PASTED_TEXT_ROW_MAX_CHARS } from "./pastedTextIndex.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -51,11 +52,12 @@ function fiveMegabytes(): string {
 }
 
 const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
+/** performance.now() inside the first animation frame whose DOM satisfies `ready` (that frame paints it). */
 async function frameWhen(ready: () => boolean, limitMs = 5_000): Promise<number> {
   const start = performance.now();
   for (;;) {
-    const at = await nextFrame();
-    if (ready()) return at;
+    const at = await new Promise<number | null>((resolve) => requestAnimationFrame(() => resolve(ready() ? performance.now() : null)));
+    if (at !== null) return at;
     if (performance.now() - start > limitMs) throw new Error("timed out");
   }
 }
@@ -166,6 +168,59 @@ it("opens a 5 MB paste within 100 ms, finds a match within 150 ms, scrolls at 60
   expect(fps).toBeGreaterThanOrEqual(55);
   expect(maxRows).toBeLessThan(80);
 
+  document.querySelector<HTMLButtonElement>('[aria-label="Close viewer"]')?.click();
+  await frameWhen(() => document.querySelector("[data-pasted-text-viewer]") === null);
+  expect(liveWorkers).toBe(0);
+});
+
+it("opens a 5 MB one-line paste within 100 ms and finds a match near its end within 150 ms", async () => {
+  const parts: string[] = [];
+  let size = 0;
+  for (let i = 0; size < 5 * 1024 * 1024; i += 1) {
+    const part = '"k' + String(i).padStart(7, "0") + '":' + String(i % 10) + "1,";
+    parts.push(part);
+    size += part.length;
+  }
+  const text = "{" + parts.join("") + '"needle-deep":0}';
+  expect(text.indexOf("\n")).toBe(-1);
+  expect(text.length).toBeGreaterThan(5 * 1024 * 1024);
+  const chip = createLargePasteChip(text, { id: "paste-oneline" });
+  const node = document.createElement("div");
+  node.style.cssText = "width:1100px;padding:16px;";
+  document.body.append(node);
+  const root = createRoot(node);
+  cleanups.push(() => { root.unmount(); node.remove(); });
+  root.render(<V1Boundary><LargePasteStrip pastes={[chip]} uploadsAvailable onRemove={() => {}} onReplace={() => true} /></V1Boundary>);
+  const toggle = await vi.waitFor(() => {
+    const found = node.querySelector<HTMLButtonElement>('[data-large-paste-toggle="paste-oneline"]');
+    if (!found) throw new Error("not yet");
+    return found;
+  });
+  toggle.click();
+  await PastedTextViewerDialog.preload();
+  const open = await vi.waitFor(() => {
+    const found = node.querySelector<HTMLButtonElement>('[data-large-paste-open="paste-oneline"]');
+    if (!found) throw new Error("not yet");
+    return found;
+  });
+  await nextFrame();
+  const start = performance.now();
+  open.click();
+  const shown = await frameWhen(() => document.querySelector('[data-pasted-text-row="1"][data-pasted-text-continuation]') !== null);
+  const openMs = shown - start;
+  const search = document.querySelector<HTMLInputElement>("[data-pasted-text-search]");
+  if (!search) throw new Error("no search field");
+  setInput(search, '"k0000001"');
+  await frameWhen(() => document.querySelector("[data-pasted-text-match-count]")?.textContent === "1 of 1");
+  const searchStart = performance.now();
+  setInput(search, "NEEDLE-DEEP");
+  const found = await frameWhen(() => document.querySelector("[data-pasted-text-match-active]")?.textContent?.toLowerCase() === "needle-deep");
+  const searchMs = found - searchStart;
+  const row = Number(document.querySelector<HTMLElement>("[data-pasted-text-match-active]")?.closest<HTMLElement>("[data-pasted-text-row]")?.dataset.pastedTextRow);
+  console.log("5 MB one-line paste viewer: open ms " + openMs.toFixed(1) + "; first match ms " + searchMs.toFixed(1) + " on row " + row);
+  expect(row).toBe(Math.floor(text.indexOf("needle-deep") / PASTED_TEXT_ROW_MAX_CHARS));
+  expect(openMs).toBeLessThanOrEqual(100);
+  expect(searchMs).toBeLessThanOrEqual(150);
   document.querySelector<HTMLButtonElement>('[aria-label="Close viewer"]')?.click();
   await frameWhen(() => document.querySelector("[data-pasted-text-viewer]") === null);
   expect(liveWorkers).toBe(0);

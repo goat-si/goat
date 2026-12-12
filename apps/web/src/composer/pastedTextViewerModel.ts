@@ -2,14 +2,14 @@
 // resize observer and the wheel listener live exactly as long as the viewer's scroll element: attachScroller is a stable
 // React 19 ref callback whose cleanup terminates the worker and clears the one timer it can hold (the Copied flash), so a
 // closed viewer leaves no worker and no timer behind. Every request to the worker comes from an event (scroll, resize,
-// typing, a key, a worker answer), never from render.
+// typing, a key, a worker answer), never from render. Rows are the index's rows: a line, or one part of a long line.
 import type { PastedTextChipMeta } from "@goat2/client/composer-paste";
 import { observeResize } from "../lib/observeResize.ts";
 import {
   leadingPastedTextChunks,
   PASTED_TEXT_CHUNK_LINES,
   pastedTextChunksFor,
-  pastedTextScrollTopForLine,
+  pastedTextScrollTopForRow,
   pastedTextViewport,
   PASTED_TEXT_ROW_HEIGHT,
   type PastedTextChunk,
@@ -34,16 +34,16 @@ export interface PastedTextSearchState {
 
 export interface PastedTextViewerState {
   readonly doc: number;
-  readonly lineCount: number;
+  readonly rowCount: number;
   readonly chunks: ReadonlyMap<number, PastedTextChunk>;
   readonly scrollTop: number;
   readonly viewportHeight: number;
   readonly viewportWidth: number;
   readonly query: string;
   readonly search: PastedTextSearchState;
-  /** The line being edited and its text (null while the worker reads a shortened line in full). */
-  readonly editing: { readonly line: number; readonly text: string | null } | null;
-  /** An edit or a revision is being applied: editing waits. */
+  /** The row being edited and its text. */
+  readonly editing: { readonly row: number; readonly text: string } | null;
+  /** An edit is being applied: editing waits. */
   readonly busy: boolean;
   readonly copied: boolean;
   readonly failed: boolean;
@@ -68,7 +68,7 @@ export class PastedTextViewerModel {
   #worker: Worker | null = null;
   #scroller: HTMLElement | null = null;
   #charWidth = 7.2;
-  /** Chunks answered for the current body; the others still show the last body's lines until theirs arrive. */
+  /** Chunks answered for the current body; the others still show the last body's rows until theirs arrive. */
   #fresh = new Set<number>();
   #pending = new Set<number>();
   #copyId = 0;
@@ -81,12 +81,15 @@ export class PastedTextViewerModel {
   constructor(text: string, lineCount: number, createWorker: () => Worker = createPastedTextWorker) {
     this.#text = text;
     this.#createWorker = createWorker;
-    // The first screen comes from the body itself, so the viewer draws rows in its first frame.
+    // The first screen comes from the body itself, so the viewer draws rows in its first frame. The row count is the
+    // chip's line count until the worker has indexed the body (long lines add rows).
     const chunks = new Map<number, PastedTextChunk>();
-    leadingPastedTextChunks(text, 2).forEach((chunk, at) => chunks.set(at, chunk));
+    const leading = leadingPastedTextChunks(text, 2);
+    leading.forEach((chunk, at) => chunks.set(at, chunk));
+    const leadingRows = leading.reduce((sum, chunk) => sum + chunk.texts.length, 0);
     this.#state = {
       doc: 0,
-      lineCount: Math.max(1, lineCount),
+      rowCount: Math.max(1, lineCount, leadingRows),
       chunks,
       scrollTop: 0,
       viewportHeight: 480,
@@ -125,9 +128,9 @@ export class PastedTextViewerModel {
     this.setViewport(node.scrollTop, node.clientHeight || this.#state.viewportHeight, node.clientWidth || this.#state.viewportWidth);
     if (this.#state.query) this.#startSearch(this.#state.query, false);
     const stopResize = observeResize(node, () => this.setViewport(node.scrollTop, node.clientHeight, node.clientWidth));
-    // A scaled track (over ~400,000 lines) would move many rows per wheel notch: move by the notch's own pixels.
+    // A scaled track (over ~400,000 rows) would move many rows per wheel notch: move by the notch's own pixels.
     const onWheel = (event: WheelEvent) => {
-      const { scale } = pastedTextViewport(this.#state.lineCount, this.#state.viewportHeight, node.scrollTop);
+      const { scale } = pastedTextViewport(this.#state.rowCount, this.#state.viewportHeight, node.scrollTop);
       if (scale <= 1 || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.preventDefault();
       const delta = event.deltaY * (event.deltaMode === 1 ? PASTED_TEXT_ROW_HEIGHT : event.deltaMode === 2 ? node.clientHeight : 1);
@@ -180,21 +183,19 @@ export class PastedTextViewerModel {
     this.#post({ type: "match", doc: this.#state.doc, generation: search.generation, at });
   }
 
-  beginEdit(line: number): void {
-    if (this.#state.busy || line < 0 || line >= this.#state.lineCount) return;
+  /** Opens the editor on a row whose text is on screen (its chunk has arrived). */
+  beginEdit(row: number): void {
+    if (this.#state.busy || row < 0 || row >= this.#state.rowCount) return;
+    const text = this.#state.chunks.get(Math.floor(row / PASTED_TEXT_CHUNK_LINES))?.texts[row % PASTED_TEXT_CHUNK_LINES];
+    if (text === undefined) return;
     // The editor sits at the list's left edge, as wide as the list.
     if (this.#scroller) this.#scroller.scrollLeft = 0;
-    const chunk = Math.floor(line / PASTED_TEXT_CHUNK_LINES);
-    const local = line % PASTED_TEXT_CHUNK_LINES;
-    const rows = this.#fresh.has(chunk) || this.#state.doc === 0 ? this.#state.chunks.get(chunk) : undefined;
-    const known = rows && !rows.clipped.includes(local) ? rows.lines[local] : undefined;
-    this.#set({ editing: { line, text: known ?? null } });
-    if (known === undefined) this.#post({ type: "line", doc: this.#state.doc, line });
+    this.#set({ editing: { row, text } });
   }
 
   setEditText(text: string): void {
     const { editing } = this.#state;
-    if (editing && editing.text !== null) this.#set({ editing: { line: editing.line, text } });
+    if (editing) this.#set({ editing: { row: editing.row, text } });
   }
 
   cancelEdit(): void {
@@ -204,25 +205,25 @@ export class PastedTextViewerModel {
   /** Applies the open edit in the worker; resolves with the new body (null: unchanged, superseded or closed). */
   commitEdit(): Promise<PastedTextEditResult | null> {
     const { editing, busy, doc, chunks } = this.#state;
-    if (!editing || editing.text === null || busy || !this.#worker) {
+    if (!editing || busy || !this.#worker) {
       this.cancelEdit();
       return Promise.resolve(null);
     }
-    const chunk = Math.floor(editing.line / PASTED_TEXT_CHUNK_LINES);
-    const local = editing.line % PASTED_TEXT_CHUNK_LINES;
+    const chunk = Math.floor(editing.row / PASTED_TEXT_CHUNK_LINES);
+    const local = editing.row % PASTED_TEXT_CHUNK_LINES;
     const before = chunks.get(chunk);
-    if (before && !before.clipped.includes(local) && before.lines[local] === editing.text) {
+    if (before?.texts[local] === editing.text) {
       this.cancelEdit();
       return Promise.resolve(null);
     }
     const nextDoc = doc + 1;
-    // Show the edited line at once; the worker's chunks for the new body replace it.
+    // Show the edited row at once; the worker's chunks for the new body replace it.
     const patched = new Map(chunks);
     if (before && !editing.text.includes("\n")) {
-      patched.set(chunk, { lines: before.lines.map((row, at) => (at === local ? editing.text ?? row : row)), clipped: before.clipped.filter((at) => at !== local) });
+      patched.set(chunk, { ...before, texts: before.texts.map((row, at) => (at === local ? editing.text : row)) });
     }
     this.#set({ editing: null, busy: true, chunks: patched });
-    this.#post({ type: "edit", doc, nextDoc, line: editing.line, text: editing.text });
+    this.#post({ type: "edit", doc, nextDoc, row: editing.row, text: editing.text });
     return new Promise((resolve) => {
       this.#edit = { nextDoc, resolve };
     });
@@ -236,24 +237,26 @@ export class PastedTextViewerModel {
     const doc = this.#state.doc + 1;
     this.#fresh = new Set();
     this.#pending = new Set();
-    this.#set({ doc, lineCount: Math.max(1, lineCount), editing: null, busy: false });
+    this.#set({ doc, rowCount: Math.max(1, lineCount), editing: null, busy: false });
     this.#post({ type: "load", doc, text });
     this.#requestVisible();
     if (this.#state.query) this.#startSearch(this.#state.query, false);
   }
 
-  /** The whole body as a Blob the worker builds in parts; pass the promise to a ClipboardItem inside the click. */
+  /** The whole current body as a Blob the worker builds in parts; pass the promise to a ClipboardItem inside the click. */
   copy(): Promise<Blob> {
     if (!this.#worker) return Promise.reject(new Error("closed"));
     this.#copyId += 1;
     const requestId = this.#copyId;
-    this.#post({ type: "copy", doc: this.#state.doc, requestId });
+    this.#post({ type: "copy", requestId });
     return new Promise((resolve, reject) => {
       this.#copies.set(requestId, { resolve, reject });
     });
   }
 
+  /** Flashes Copied; nothing once the viewer has closed (a clipboard write can finish after that). */
   markCopied(): void {
+    if (!this.#worker) return;
     if (this.#copiedTimer !== null) clearTimeout(this.#copiedTimer);
     this.#set({ copied: true });
     this.#copiedTimer = setTimeout(() => {
@@ -279,17 +282,17 @@ export class PastedTextViewerModel {
   #startSearch(query: string, reveal: boolean): void {
     const generation = this.#state.search.generation + 1;
     this.#revealLanding = reveal;
-    const first = pastedTextViewport(this.#state.lineCount, this.#state.viewportHeight, this.#state.scrollTop).first;
+    const first = pastedTextViewport(this.#state.rowCount, this.#state.viewportHeight, this.#state.scrollTop).first;
     this.#set({ search: { generation, count: 0, done: query.length === 0, capped: false, current: -1, active: null } });
     // An empty query is posted too: it ends the worker's running search at once.
-    this.#post({ type: "search", doc: this.#state.doc, generation, query, fromLine: first });
+    this.#post({ type: "search", doc: this.#state.doc, generation, query, fromRow: first });
   }
 
   #requestVisible(): void {
     if (!this.#worker) return;
-    const { lineCount, viewportHeight, scrollTop, doc, chunks } = this.#state;
-    const view = pastedTextViewport(lineCount, viewportHeight, scrollTop);
-    const wanted = pastedTextChunksFor(view.first, view.last, lineCount);
+    const { rowCount, viewportHeight, scrollTop, doc, chunks } = this.#state;
+    const view = pastedTextViewport(rowCount, viewportHeight, scrollTop);
+    const wanted = pastedTextChunksFor(view.first, view.last, rowCount);
     for (const chunk of wanted) {
       if (this.#fresh.has(chunk) || this.#pending.has(chunk)) continue;
       this.#pending.add(chunk);
@@ -311,10 +314,10 @@ export class PastedTextViewerModel {
   #reveal(match: PastedTextMatch): void {
     const node = this.#scroller;
     if (!node) return;
-    const { lineCount, viewportHeight } = this.#state;
-    const view = pastedTextViewport(lineCount, viewportHeight, node.scrollTop);
-    if (match.line <= view.first || match.line >= view.last - 2) {
-      node.scrollTop = pastedTextScrollTopForLine(lineCount, viewportHeight, match.line);
+    const { rowCount, viewportHeight } = this.#state;
+    const view = pastedTextViewport(rowCount, viewportHeight, node.scrollTop);
+    if (match.row <= view.first || match.row >= view.last - 2) {
+      node.scrollTop = pastedTextScrollTopForRow(rowCount, viewportHeight, match.row);
     }
     const x = ROW_TEXT_LEFT_PX + match.column * this.#charWidth;
     if (x < node.scrollLeft + ROW_TEXT_LEFT_PX || x + match.length * this.#charWidth > node.scrollLeft + node.clientWidth) {
@@ -352,7 +355,7 @@ export class PastedTextViewerModel {
       this.#text = result.text;
       this.#fresh = new Set();
       this.#pending = new Set();
-      this.#set({ doc: result.doc, lineCount: result.lineCount, busy: false });
+      this.#set({ doc: result.doc, rowCount: result.rowCount, busy: false });
       this.#requestVisible();
       if (this.#state.query) this.#startSearch(this.#state.query, false);
       edit.resolve({ text: result.text, meta: result.meta });
@@ -361,22 +364,15 @@ export class PastedTextViewerModel {
     if (result.doc !== this.#state.doc) return;
     switch (result.type) {
       case "meta":
-        if (result.lineCount !== this.#state.lineCount) this.#set({ lineCount: result.lineCount });
+        if (result.rowCount !== this.#state.rowCount) this.#set({ rowCount: result.rowCount });
         this.#requestVisible();
         return;
       case "chunk": {
         this.#pending.delete(result.chunk);
         this.#fresh.add(result.chunk);
         const chunks = new Map(this.#state.chunks);
-        chunks.set(result.chunk, { lines: result.lines, clipped: result.clipped });
+        chunks.set(result.chunk, { texts: result.texts, lines: result.lines, continued: result.continued });
         this.#set({ chunks });
-        return;
-      }
-      case "line": {
-        const { editing } = this.#state;
-        if (editing && editing.line === result.line && editing.text === null) {
-          this.#set({ editing: { line: result.line, text: result.text } });
-        }
         return;
       }
       case "search": {
@@ -389,7 +385,7 @@ export class PastedTextViewerModel {
             count: result.count,
             done: result.done,
             capped: result.capped,
-            ...(landing ? { current: landing.at, active: { line: landing.line, column: landing.column, length: landing.length } } : {}),
+            ...(landing ? { current: landing.at, active: { row: landing.row, column: landing.column, length: landing.length } } : {}),
           },
         });
         if (landing && this.#revealLanding) this.#reveal(landing);
@@ -398,7 +394,7 @@ export class PastedTextViewerModel {
       case "match": {
         const { search } = this.#state;
         if (result.generation !== search.generation || result.at !== search.current) return;
-        const active = { line: result.line, column: result.column, length: result.length };
+        const active = { row: result.row, column: result.column, length: result.length };
         this.#set({ search: { ...search, active } });
         this.#reveal(active);
         return;

@@ -29,7 +29,7 @@ it("starts the worker on attach and ends it and its timer on detach", () => {
     return worker as unknown as Worker;
   });
   // The first screen is there before any worker answers.
-  expect(model.getSnapshot().chunks.get(0)?.lines).toEqual(["a", "b", "c"]);
+  expect(model.getSnapshot().chunks.get(0)?.texts).toEqual(["a", "b", "c"]);
   expect(model.liveResources()).toEqual({ workers: 0, timers: 0 });
   const node = document.createElement("div");
   const detach = model.attachScroller(node);
@@ -40,6 +40,10 @@ it("starts the worker on attach and ends it and its timer on detach", () => {
   detach?.();
   expect(model.liveResources()).toEqual({ workers: 0, timers: 0 });
   expect(workers[0]?.terminated).toBe(true);
+  expect(model.getSnapshot().copied).toBe(false);
+  // A clipboard write that finishes after the viewer closed starts no timer.
+  model.markCopied();
+  expect(model.liveResources()).toEqual({ workers: 0, timers: 0 });
   expect(model.getSnapshot().copied).toBe(false);
   // Attached again (React's StrictMode double ref call): a new worker with the same body.
   const again = model.attachScroller(node);

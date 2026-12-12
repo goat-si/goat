@@ -155,7 +155,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
               pasteChipId: chip.id,
               fileName: chip.fileName,
               text: chip.text,
-              contentHash: chip.contentHash,
             });
           },
           onReleasePasteUpload: uploads.removeByPasteChipId,

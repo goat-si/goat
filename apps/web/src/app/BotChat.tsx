@@ -219,7 +219,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         pasteChipId: chip.id,
         fileName: chip.fileName,
         text: chip.text,
-        contentHash: chip.contentHash,
       });
     },
     onReleasePasteUpload: uploads.removeByPasteChipId,

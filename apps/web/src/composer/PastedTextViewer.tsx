@@ -1,8 +1,9 @@
 // The pasted-text viewer: a .txt chip's whole body in a dialog, for pastes of 5 MB and more. Its own chunk, loaded
 // through deferredPastedTextViewer.ts (nothing of it is in the entry bundle). A worker indexes the body in 64-line
 // chunks (pastedText.worker.ts); rows are fixed-height lines on a scaled track (pastedTextIndex.ts); Cmd/Ctrl+F searches
-// in the worker and only the rows on screen draw their highlights. A line edit (double-click, or Enter on the list) makes
-// a new content-addressed revision of the chip in the composer; Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z walk the revisions made
+// in the worker and only the rows on screen draw their highlights. A line longer than a row continues on the next rows,
+// so a 5 MB one-line body is readable to its end. A row edit (double-click, or Enter on the list) makes a new
+// content-addressed revision of the chip in the composer; Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z walk the revisions made
 // while the viewer is open.
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { estimatePastedTextTokens } from "@goat2/client";
@@ -24,7 +25,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { formatLargePasteLabel, revisePastedTextChip, type LargePasteChip } from "./largePaste.ts";
 import {
   PASTED_TEXT_CHUNK_LINES,
-  pastedTextRowMatches,
+  pastedTextRowHighlights,
   pastedTextSearchPattern,
   pastedTextViewport,
 } from "./pastedTextIndex.ts";
@@ -107,7 +108,7 @@ function PastedTextViewerBody(props: {
   const [history, setHistory] = useState<RevisionHistory>({ past: [], future: [] });
   const searchRef = useRef<HTMLInputElement | null>(null);
   const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
-  const view = pastedTextViewport(state.lineCount, state.viewportHeight, state.scrollTop);
+  const view = pastedTextViewport(state.rowCount, state.viewportHeight, state.scrollTop);
   const pattern = pastedTextSearchPattern(state.query);
   const tokens = chip.estimatedTokens > 0 ? chip.estimatedTokens : estimatePastedTextTokens(chip.byteLength);
 
@@ -143,9 +144,9 @@ function PastedTextViewerBody(props: {
       }
     });
   };
-  const beginEdit = (line: number) => {
+  const beginEdit = (row: number) => {
     if (!editable || state.busy) return;
-    model.beginEdit(line);
+    model.beginEdit(row);
   };
   const copy = () => {
     const blob = model.copy();
@@ -196,21 +197,22 @@ function PastedTextViewerBody(props: {
           });
 
   const rows = [];
-  for (let line = view.first; line < view.last; line += 1) {
-    const chunk = state.chunks.get(Math.floor(line / PASTED_TEXT_CHUNK_LINES));
-    const local = line % PASTED_TEXT_CHUNK_LINES;
-    const editing = state.editing?.line === line ? state.editing : null;
+  for (let row = view.first; row < view.last; row += 1) {
+    const chunk = state.chunks.get(Math.floor(row / PASTED_TEXT_CHUNK_LINES));
+    const local = row % PASTED_TEXT_CHUNK_LINES;
+    const line = chunk?.lines[local];
+    const editing = state.editing?.row === row ? state.editing : null;
     rows.push(
       <PastedTextRow
-        key={line}
-        line={line}
-        text={chunk?.lines[local] ?? null}
-        clipped={chunk?.clipped.includes(local) === true}
+        key={row}
+        row={row}
+        lineNumber={line === undefined || chunk?.continued.includes(local) === true ? null : line + 1}
+        text={chunk?.texts[local] ?? null}
         pattern={pattern}
-        activeColumn={search.active?.line === line ? search.active.column : null}
-        editing={editing ? { text: editing.text } : null}
+        active={search.active?.row === row ? search.active : null}
+        editing={editing ? editing.text : null}
         editorWidth={Math.max(240, state.viewportWidth - 72)}
-        editLabel={t("composer.pastedTextEditLine", { line: line + 1 })}
+        editLabel={t("composer.pastedTextEditLine", { line: (line ?? row) + 1 })}
         onBeginEdit={editable ? beginEdit : null}
         onEditText={(text) => model.setEditText(text)}
         onCommit={commitEdit}
@@ -302,7 +304,7 @@ function PastedTextViewerBody(props: {
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget || event.key !== "Enter" || isImeComposingEvent(event)) return;
           event.preventDefault();
-          beginEdit(search.active?.line ?? view.first);
+          beginEdit(search.active?.row ?? view.first);
         }}
       >
         <span data-pasted-text-char-probe="" aria-hidden="true" className="pointer-events-none invisible absolute whitespace-pre">
@@ -355,65 +357,66 @@ function PastedTextViewerBody(props: {
 }
 
 function PastedTextRow(props: {
-  readonly line: number;
+  readonly row: number;
+  /** The line's number on its first row; null on the rows that continue a long line. */
+  readonly lineNumber: number | null;
   /** null while its chunk is on its way from the worker. */
   readonly text: string | null;
-  readonly clipped: boolean;
   readonly pattern: RegExp | null;
-  readonly activeColumn: number | null;
-  readonly editing: { readonly text: string | null } | null;
+  readonly active: { readonly column: number; readonly length: number } | null;
+  /** The editor's text while this row is being edited. */
+  readonly editing: string | null;
   readonly editorWidth: number;
   readonly editLabel: string;
-  readonly onBeginEdit: ((line: number) => void) | null;
+  readonly onBeginEdit: ((row: number) => void) | null;
   readonly onEditText: (text: string) => void;
   readonly onCommit: () => void;
   readonly onCancel: () => void;
 }) {
-  const { line, text, pattern, activeColumn, editing, onBeginEdit } = props;
+  const { row, text, editing, onBeginEdit } = props;
   const content = text ?? "";
   const segments = [];
   let at = 0;
-  for (const match of pastedTextRowMatches(content, pattern)) {
-    if (match.start > at) segments.push(content.slice(at, match.start));
-    const active = match.start === activeColumn;
+  for (const range of pastedTextRowHighlights(content, props.pattern, props.active)) {
+    if (range.start > at) segments.push(content.slice(at, range.start));
     segments.push(
       <mark
-        key={match.start}
+        key={range.start}
         data-pasted-text-match=""
-        data-pasted-text-match-active={active ? "" : undefined}
+        data-pasted-text-match-active={range.active ? "" : undefined}
         className={
-          active
+          range.active
             ? "rounded-[2px] bg-foreground text-background"
             : "rounded-[2px] bg-foreground/15 text-foreground"
         }
       >
-        {content.slice(match.start, match.end)}
+        {content.slice(range.start, range.end)}
       </mark>,
     );
-    at = match.end;
+    at = range.end;
   }
   if (at < content.length) segments.push(content.slice(at));
   return (
     <div
-      data-pasted-text-row={line}
+      data-pasted-text-row={row}
+      data-pasted-text-continuation={props.lineNumber === null && text !== null ? "" : undefined}
       className="relative flex h-5 w-max min-w-full leading-5"
-      onDoubleClick={onBeginEdit ? () => onBeginEdit(line) : undefined}
+      onDoubleClick={onBeginEdit && text !== null ? () => onBeginEdit(row) : undefined}
     >
-      <span className="sticky left-0 z-1 w-14 shrink-0 pr-3 text-right text-muted-foreground tabular-nums select-none [background:var(--v1-overlay-dialog-surface)]">
-        {line + 1}
+      <span
+        aria-hidden={props.lineNumber === null || undefined}
+        className="sticky left-0 z-1 w-14 shrink-0 pr-3 text-right text-muted-foreground tabular-nums select-none [background:var(--v1-overlay-dialog-surface)]"
+      >
+        {props.lineNumber ?? (text !== null ? "↳" : "")}
       </span>
-      <span className="whitespace-pre pr-6 pl-3 text-foreground">
-        {segments}
-        {props.clipped ? <span className="text-muted-foreground">…</span> : null}
-      </span>
-      {editing ? (
+      <span className="whitespace-pre pr-6 pl-3 text-foreground">{segments}</span>
+      {editing !== null ? (
         <textarea
-          // Mounted by a double-click or Enter: the line is edited at once.
+          // Mounted by a double-click or Enter: the row is edited at once.
           autoFocus
           data-pasted-text-editor=""
           aria-label={props.editLabel}
-          value={editing.text ?? ""}
-          disabled={editing.text === null}
+          value={editing}
           spellCheck={false}
           className="absolute top-0 left-14 z-10 max-h-60 min-h-5 resize-none overflow-auto rounded-sm border border-ring bg-background px-3 font-mono text-xs leading-5 text-foreground outline-none field-sizing-content"
           style={{ width: props.editorWidth }}

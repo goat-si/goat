@@ -64,7 +64,6 @@ export type ComposerUploads = {
     readonly pasteChipId: string;
     readonly fileName: string;
     readonly text: string;
-    readonly contentHash: string;
   }) => string | null;
   remove: (id: string) => void;
   removeByPasteChipId?: (pasteChipId: string) => void;
@@ -408,17 +407,15 @@ export function useComposerAttachmentUploads({
     readonly pasteChipId: string;
     readonly fileName: string;
     readonly text: string;
-    readonly contentHash: string;
   }): string | null => {
     if (!available) return null;
     // Idempotent per chip: the composer asks again for chips restored from a saved draft (useThreadComposerState).
     const existing = read().find((entry) => entry.pasteChipId === input.pasteChipId);
     if (existing) return existing.attachment.id;
     const file = new File([input.text], input.fileName, { type: "text/plain;charset=utf-8" });
-    return appendFiles([file], {
-      pasteChipId: input.pasteChipId,
-      contentHash: input.contentHash,
-    });
+    // No content-hash dedup: chips are already unique by content in their draft, and a match on another chip's entry
+    // would leave this chip with no upload (sent inline without saying so). Each chip owns exactly one upload.
+    return appendFiles([file], { pasteChipId: input.pasteChipId });
   };
 
   const remove = (id: string) => {
