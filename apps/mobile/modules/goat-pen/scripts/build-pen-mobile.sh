@@ -34,7 +34,9 @@ case "${1:-}" in
   trap 'rm -rf "$TMPDIR"' EXIT
   export TMPDIR
   # -androidapi matches minSdkVersion in app.config.ts.
-  gomobile bind -ldflags "$bind_ldflags" -target=android -androidapi=24 -o "$root/android/libs/goatpen.aar" github.com/goat-si/goat/apps/pen/mobile .
+  # NDK r27 defaults to 4 KiB ELF alignment on Android API 24. Align libgojni.so for 16 KiB devices too.
+  android_ldflags="$bind_ldflags -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384"
+  gomobile bind -ldflags "$android_ldflags" -target=android -androidapi=24 -o "$root/android/libs/goatpen.aar" github.com/goat-si/goat/apps/pen/mobile .
   ;;
  *) echo 'usage: build-pen-mobile.sh ios|android' >&2; exit 2 ;;
 esac
