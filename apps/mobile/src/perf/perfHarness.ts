@@ -32,7 +32,10 @@ export interface MobilePerfHarness {
   readonly setFlag: (name: string, value: string | null) => boolean;
   readonly killFlags: () => void;
   readonly restoreFlags: () => void;
-  /** Gaps between consecutive animation frames: about 8.3 ms on a 120 Hz display, 16.7 ms when capped at 60 Hz. */
+  /**
+   * Gaps between consecutive animation frames: about 8.3 ms on a 120 Hz display, 16.7 ms when capped at 60 Hz.
+   * The result also becomes the frame cadence later reports carry.
+   */
   readonly measureFrameCadence: (frames?: number) => Promise<LatencySummary>;
   /** Replays the deterministic stress workload (seed optional) into sink. */
   readonly replayStress: (
@@ -76,7 +79,7 @@ function measureFrameCadence(frames = 240): Promise<LatencySummary> {
       previous = now;
       left -= 1;
       if (left > 0) requestAnimationFrame(tick);
-      else resolve(gaps.summary());
+      else resolve(gaps.summary(null));
     };
     requestAnimationFrame(tick);
   });
@@ -124,7 +127,11 @@ export function installMobilePerfHarness(): MobilePerfHarness {
     setFlag: (name, value) => setPart12FlagOverride(name, value),
     killFlags: () => killPart12Flags(),
     restoreFlags: () => restorePart12Flags(),
-    measureFrameCadence,
+    measureFrameCadence: async (frames) => {
+      const summary = await measureFrameCadence(frames);
+      cadence = summary;
+      return summary;
+    },
     replayStress: (sink, options = {}) => {
       // Loaded on first use: the generator stays off the startup module graph.
       const { createStressWorkload } = require("./stressWorkload") as typeof import("./stressWorkload");

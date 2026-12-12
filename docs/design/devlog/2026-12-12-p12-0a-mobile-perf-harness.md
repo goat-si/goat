@@ -87,3 +87,22 @@ check per dispatched action, nothing per frame.
   P2 app-switcher kills counted as crashes -> leaving the active state proves the launch. P2 Release qualification and
   NAV-02..04 ownership -> Known limits and the `beginNavMark` comment. Rebutted: fast-refresh double counting (the ref
   proxy's unsubscribe also calls `current?.removeListener`, `createNavigationContainerRef.tsx`).
+- C advisor round 2 (same setup): PASS; every round-1 finding fixed or rebuttal accepted, no new P0/P1. Taken from its
+  notes: the ring's header comment and a budget-free `measureFrameCadence` whose result refreshes report cadence.
+
+## Gates (PR head)
+
+- `pnpm --filter @goat/mobile typecheck`: exit 0.
+- `pnpm --filter @goat/mobile test -- src/perf/ src/reactCompilerCoverage.test.ts src/colorClassCoverage.test.ts
+  src/startupModuleGraph.test.ts` (the package script runs the whole unit and react projects): exit 0, 1025 files,
+  every test passed except one skip that exists on the base.
+- `pnpm check:ratchets`: exit 0; no new unwired exports.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- Guard tests checked against mutations: a renamed stack route and `CADisableMinimumFrameDurationOnPhone: false` both
+  fail `routeInventory.test.ts`; the safe-launch streak test fails without its fix.
+
+NOT RUN: iOS Simulator boot of a Release Hermes build (mac-studio has no Xcode); PR Evidence stays red until it runs on an
+Xcode Mac.
+NOT RUN: physical-device 120 Hz numbers and Instruments calibration of the tap-to-first-frame end point.
+NOT RUN: Android emulator.
+

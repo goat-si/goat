@@ -1,4 +1,4 @@
-/** One frame at 120 Hz (ProMotion): the budget a streamed batch or a navigation paint should fit in. */
+/** One frame at 120 Hz (ProMotion): the unit perf budgets are expressed in. */
 export const FRAME_BUDGET_120HZ_MS = 1000 / 120;
 
 const DEFAULT_RING_CAPACITY = 1024;
