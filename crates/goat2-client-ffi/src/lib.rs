@@ -12,10 +12,14 @@
 //! P12-9 adds the socket ingress: the phone's reader thread passes every raw host frame to
 //! [ClientCoreEngine::classify_and_ingest_raw], which keeps routed `text_append` deltas in Rust (see `raw_ingress`),
 //! and the child-card and follower indexes ([CardIndexes]).
+//!
+//! P12-15 adds the conversation cache ([ConversationCache], see `cache`): `goat2-client-cache` driven by the app's
+//! suspension lifecycle, so no SQLite connection or file lock survives into a suspended app.
 
 uniffi::setup_scaffolding!("goat_client_core");
 
 mod activity;
+mod cache;
 mod engine;
 mod error;
 mod indexes;
@@ -25,6 +29,13 @@ mod records;
 mod types;
 
 pub use activity::{MonotonicClock, SystemClock};
+pub use cache::{
+    CacheCheckpoint, CacheLifecycleOutcome, CachePhase, CacheQuiesceOutcome, CacheQuiesceReport,
+    CacheReadClass, CacheTransition, CacheViolation, CacheWriteClass, CacheWriteOp,
+    CacheWriteReceipt, CachedDelta, CachedScope, ConversationCache, ConversationCacheConfig,
+    ConversationCacheError, ConversationCacheStats, DEFAULT_DRAIN_BUDGET_MS, MAX_CACHE_READERS,
+    MAX_DRAIN_BUDGET_MS, default_conversation_cache_config,
+};
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use indexes::{CardIndexes, child_list_key};
