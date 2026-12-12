@@ -1375,7 +1375,9 @@ impl FlowHandle {
         }) else {
             return;
         };
-        let parsed_cb = if code.is_none() {
+        let parsed_cb = if code.is_none()
+            && goat2_engine_api::loopback_callback::owner_verification_supported()
+        {
             owner.and_then(|owner| {
                 goat2_engine_api::loopback_callback::parse_loopback_callback(url, false)
                     .map(|cb| (cb, owner))
@@ -1547,8 +1549,9 @@ impl FlowHandle {
             && let Some(url) = auth_url
         {
             flow.state.authorization_url = Some(url.clone());
-            if let Some(cb) =
-                goat2_engine_api::loopback_callback::parse_loopback_callback(&url, false)
+            if goat2_engine_api::loopback_callback::owner_verification_supported()
+                && let Some(cb) =
+                    goat2_engine_api::loopback_callback::parse_loopback_callback(&url, false)
                 && let Some(Waiting::Terminal { terminal, .. }) = &flow.waiting
                 && terminal.pid() != 0
             {

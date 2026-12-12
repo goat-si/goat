@@ -20,7 +20,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod owner;
-pub use owner::{ListenerOwner, OwnershipCheck, verify_connected_peer_owner};
+pub use owner::{
+    ListenerOwner, OwnershipCheck, owner_verification_supported, verify_connected_peer_owner,
+};
 
 /// Maximum callback URL length (UTF-16 units, matching `SignInCallbackUrl`).
 pub const MAX_CALLBACK_URL_UTF16: usize = 16_384;
@@ -127,11 +129,12 @@ fn state_matches(actual: &str, expected: &str, allow_suffix: bool) -> bool {
     }
     let (prefix, suffix) = actual_bytes.split_at(expected_bytes.len());
     let prefix_ok = ct_bytes_eq(prefix, expected_bytes);
-    let suffix_ok = !suffix.is_empty()
-        && suffix.len() <= MAX_STATE_SUFFIX_BYTES
-        && suffix
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+    let mut bad_suffix: u8 = 0;
+    for &b in suffix {
+        let valid = b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+        bad_suffix |= u8::from(!valid);
+    }
+    let suffix_ok = !suffix.is_empty() && suffix.len() <= MAX_STATE_SUFFIX_BYTES && bad_suffix == 0;
     prefix_ok && suffix_ok
 }
 
@@ -246,6 +249,7 @@ pub fn checked_target(pasted: &str, callback: &LoopbackCallback) -> Option<Strin
         && url.path() == callback.path
         && url.username().is_empty()
         && url.password().is_none()
+        && url.fragment().is_none()
         && state_ok
         && code_ok
         && !has_error;
@@ -314,10 +318,11 @@ async fn connect_verified(
                 return Err(DeliverError::OwnerVerificationFailed);
             };
             // Verify the connected 4-tuple BEFORE writing a single byte of the OAuth code.
-            // Retry briefly if the child is still in the kernel accept() queue.
+            // Retry briefly while the child is still in the kernel accept() queue; never write
+            // bytes until the established 4-tuple is proven owned by the child PID/pgid.
             let mut verified = false;
             let mut foreign_detected = false;
-            for attempt in 0..6 {
+            for attempt in 0..25 {
                 match verify_connected_peer_owner(local_addr, peer_addr, owner) {
                     OwnershipCheck::Verified => {
                         verified = true;
@@ -327,8 +332,8 @@ async fn connect_verified(
                         foreign_detected = true;
                         break;
                     }
-                    OwnershipCheck::PendingAccept if attempt < 5 => {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    OwnershipCheck::PendingAccept if attempt < 24 => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
                     OwnershipCheck::PendingAccept | OwnershipCheck::Unverifiable => break,
                 }
@@ -745,5 +750,219 @@ mod tests {
         .await
         .expect("redirect on owned listener succeeds");
         server.await.unwrap();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn owned_delivery_refuses_unaccepted_listener_and_dual_listener_with_zero_bytes() {
+        // 1) An owned LISTEN socket that never calls accept() stays PendingAccept and must fail
+        //    closed without writing any bytes.
+        let unaccepted = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = unaccepted.local_addr().unwrap().port();
+        let cb = LoopbackCallback {
+            port,
+            path: "/auth/callback".into(),
+            state: "st-unacc".into(),
+            allow_state_suffix: false,
+            host_family: LoopbackHostFamily::Ipv4Only,
+        };
+        let target = checked_target(
+            &format!("http://127.0.0.1:{port}/auth/callback?code=secret&state=st-unacc"),
+            &cb,
+        )
+        .unwrap();
+        let err = deliver_to_owned_listener(
+            &cb,
+            &target,
+            ListenerOwner {
+                pid: std::process::id(),
+                pgid: None,
+            },
+        )
+        .await
+        .expect_err("unaccepted listener must fail closed before writing bytes");
+        assert_eq!(err, DeliverError::OwnerVerificationFailed);
+        // Verify 0 bytes were written to the queued connection if accepted later.
+        unaccepted.set_nonblocking(true).unwrap();
+        if let Ok((mut s, _)) = unaccepted.accept() {
+            let mut buf = [0u8; 64];
+            let n = std::io::Read::read(&mut s, &mut buf).unwrap_or(0);
+            assert_eq!(n, 0, "zero bytes may be written to an unaccepted socket");
+        }
+        drop(unaccepted);
+
+        // 2) Real separate child process owning the callback listener succeeds end-to-end, AND a
+        //    foreign child binding 127.0.0.1:<port> alongside our 0.0.0.0:<port> wildcard socket
+        //    is rejected with 0 bytes written.
+        let python = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success());
+        if python.is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("goat2-loopback-child-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ready_file = dir.join("ready.txt");
+        let received_file = dir.join("received.txt");
+        let _ = std::fs::remove_file(&ready_file);
+        let _ = std::fs::remove_file(&received_file);
+
+        let script = r#"
+import socket, sys
+ready_path, recv_path = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', 0))
+port = s.getsockname()[1]
+s.listen(4)
+with open(ready_path, 'w') as f:
+    f.write(str(port))
+s.settimeout(10)
+conn, _ = s.accept()
+conn.settimeout(5)
+data = conn.recv(4096)
+with open(recv_path, 'wb') as f:
+    f.write(data)
+conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK')
+conn.close()
+s.close()
+"#;
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", script])
+            .arg(&ready_file)
+            .arg(&received_file)
+            .spawn()
+            .expect("spawn python3 callback child");
+        let child_pid = child.id();
+
+        let mut child_port = None;
+        for _ in 0..100 {
+            if let Ok(raw) = std::fs::read_to_string(&ready_file)
+                && let Ok(p) = raw.trim().parse::<u16>()
+            {
+                child_port = Some(p);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let child_port = child_port.expect("child wrote ready port");
+        let child_cb = LoopbackCallback {
+            port: child_port,
+            path: "/auth/callback".into(),
+            state: "st-child".into(),
+            allow_state_suffix: false,
+            host_family: LoopbackHostFamily::Ipv4Only,
+        };
+        let child_target = checked_target(
+            &format!("http://127.0.0.1:{child_port}/auth/callback?code=ok-child&state=st-child"),
+            &child_cb,
+        )
+        .unwrap();
+        deliver_to_owned_listener(
+            &child_cb,
+            &child_target,
+            ListenerOwner {
+                pid: child_pid,
+                pgid: None,
+            },
+        )
+        .await
+        .expect("separate child process owns accepted 4-tuple and receives callback");
+        let _ = child.wait();
+        let got = std::fs::read_to_string(&received_file).unwrap_or_default();
+        assert!(got.contains("code=ok-child"));
+
+        // 3) Dual-listener exploit (SO_REUSEADDR): our process binds wildcard 0.0.0.0:<port>,
+        //    while a foreign child binds specific 127.0.0.1:<port> without accepting yet.
+        //    Delivery to owner=current_pid MUST detect the foreign LISTEN and fail closed with
+        //    zero bytes written.
+        let dual_ready = dir.join("dual_ready.txt");
+        let dual_leaked = dir.join("dual_leaked.txt");
+        let _ = std::fs::remove_file(&dual_ready);
+        let _ = std::fs::remove_file(&dual_leaked);
+        let wildcard = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let shared_port = wildcard.local_addr().unwrap().port();
+        let dual_script = r#"
+import socket, sys, time
+port = int(sys.argv[1])
+ready_path, leak_path = sys.argv[2], sys.argv[3]
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(('127.0.0.1', port))
+    s.listen(4)
+except OSError:
+    with open(ready_path, 'w') as f:
+        f.write('skip')
+    sys.exit(0)
+with open(ready_path, 'w') as f:
+    f.write('bound')
+s.settimeout(3.0)
+try:
+    conn, _ = s.accept()
+    conn.settimeout(1.0)
+    data = conn.recv(4096)
+    with open(leak_path, 'wb') as f:
+        f.write(data)
+    conn.close()
+except Exception:
+    pass
+s.close()
+"#;
+        let mut attacker = std::process::Command::new("python3")
+            .args(["-c", dual_script])
+            .arg(shared_port.to_string())
+            .arg(&dual_ready)
+            .arg(&dual_leaked)
+            .spawn()
+            .expect("spawn attacker child");
+        let mut dual_state = None;
+        for _ in 0..100 {
+            if let Ok(raw) = std::fs::read_to_string(&dual_ready) {
+                dual_state = Some(raw.trim().to_owned());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if dual_state.as_deref() == Some("bound") {
+            let dual_cb = LoopbackCallback {
+                port: shared_port,
+                path: "/auth/callback".into(),
+                state: "st-dual".into(),
+                allow_state_suffix: false,
+                host_family: LoopbackHostFamily::Ipv4Only,
+            };
+            let dual_target = checked_target(
+                &format!(
+                    "http://127.0.0.1:{shared_port}/auth/callback?code=do-not-leak&state=st-dual"
+                ),
+                &dual_cb,
+            )
+            .unwrap();
+            let err = deliver_to_owned_listener(
+                &dual_cb,
+                &dual_target,
+                ListenerOwner {
+                    pid: std::process::id(),
+                    pgid: None,
+                },
+            )
+            .await
+            .expect_err("foreign specific listener alongside owned wildcard must fail closed");
+            assert_eq!(err, DeliverError::OwnerVerificationFailed);
+            let _ = attacker.wait();
+            let leaked = std::fs::read(&dual_leaked).unwrap_or_default();
+            assert!(
+                leaked.is_empty(),
+                "zero bytes may be written to foreign dual-listener, leaked {} bytes",
+                leaked.len()
+            );
+        } else {
+            let _ = attacker.wait();
+        }
+        drop(wildcard);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

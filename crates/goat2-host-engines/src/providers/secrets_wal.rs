@@ -15,6 +15,8 @@ pub(super) const SECRETS_WAL_FILE: &str = "provider-secrets.json.wal";
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SecretsWal {
+    #[serde(default)]
+    pub(super) previous_providers_sha256: Option<String>,
     pub(super) expected_providers_sha256: String,
     pub(super) previous_secrets: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) previous_secrets_existed: bool,
@@ -38,8 +40,13 @@ fn sync_parent_dir(path: &Path) {
 }
 
 /// Reconcile any leftover two-phase WAL between `provider-secrets.json` and `provider-instances.json`.
-/// Returns `Ok(())` when no WAL remains or recovery succeeded; returns `Err(())` (fail closed) if the
-/// WAL is corrupt or restoring the previous secrets file failed.
+///
+/// Strict 3-way check:
+/// - `current == expected_providers_sha256`: commit succeeded; remove the WAL.
+/// - `current == previous_providers_sha256`: commit never happened; restore `previous_secrets` and
+///   remove the WAL.
+/// - Anything else (diverged `providers.json`, unreadable/corrupt WAL, failed restore, or failed
+///   WAL unlink): fail closed (`Err(())`) without modifying `provider-secrets.json`.
 pub(super) fn recover_secrets_wal(
     instances_path: &Path,
     secrets_path: &Path,
@@ -56,10 +63,20 @@ pub(super) fn recover_secrets_wal(
     let wal: SecretsWal = serde_json::from_slice(&bytes).map_err(|_| {
         tracing::error!("provider secrets recovery journal is corrupt; blocking credential writes");
     })?;
-    let committed = std::fs::read(instances_path)
-        .map(|inst_bytes| sha256_hex(&inst_bytes) == wal.expected_providers_sha256)
-        .unwrap_or(false);
-    if !committed {
+    let current_providers_sha256 = match std::fs::read(instances_path) {
+        Ok(inst_bytes) => Some(sha256_hex(&inst_bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            tracing::error!(
+                "provider instances file is unreadable during WAL recovery; blocking writes"
+            );
+            return Err(());
+        }
+    };
+    if current_providers_sha256.as_deref() == Some(wal.expected_providers_sha256.as_str()) {
+        // Commit succeeded; only remove the WAL below.
+    } else if current_providers_sha256 == wal.previous_providers_sha256 {
+        // Commit did not land; restore the pre-commit secrets snapshot.
         if wal.previous_secrets_existed {
             settings::save_private(secrets_path, &wal.previous_secrets).map_err(|_| {
                 tracing::error!(
@@ -78,6 +95,11 @@ pub(super) fn recover_secrets_wal(
                 }
             }
         }
+    } else {
+        tracing::error!(
+            "provider instances hash matches neither pre-commit nor expected WAL digest; refusing rollback and blocking writes"
+        );
+        return Err(());
     }
     std::fs::remove_file(wal_path).map_err(|_| {
         tracing::error!("could not remove completed provider secrets recovery journal");

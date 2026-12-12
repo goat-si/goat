@@ -54,8 +54,8 @@ const MAX_TOTAL_REQUESTS: usize = 32;
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Maximum time allowed to read an HTTP request head.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
-/// Maximum lifetime of an armed relay listener.
-const SLOT_TTL: Duration = Duration::from_secs(600);
+/// Maximum lifetime of an armed relay listener (6 minutes).
+const SLOT_TTL: Duration = Duration::from_secs(360);
 /// Upper bound waiting for the remote machine's `ProviderAuthComplete` RPC reply.
 const REMOTE_COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -96,12 +96,21 @@ impl SlotInner {
     }
 
     fn cancel_now(&self) {
-        let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
-        if matches!(*phase, SlotPhase::Armed | SlotPhase::PortBusy) {
-            *phase = SlotPhase::Cancelled;
-            self.cancel.notify_waiters();
-        }
-        if let Some(handle) = self.task.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let should_abort = {
+            let mut phase = self.phase.lock().unwrap_or_else(|p| p.into_inner());
+            if matches!(*phase, SlotPhase::Armed | SlotPhase::PortBusy) {
+                *phase = SlotPhase::Cancelled;
+                self.cancel.notify_waiters();
+                true
+            } else {
+                // Never abort a task that is already `Delivering`: let the in-flight remote RPC
+                // and browser HTTP response finish cleanly (it calls `cleanup_slot` on exit).
+                false
+            }
+        };
+        if should_abort
+            && let Some(handle) = self.task.lock().unwrap_or_else(|p| p.into_inner()).take()
+        {
             handle.abort();
         }
     }
@@ -431,7 +440,11 @@ fn prune_stale_authorized(state: &mut RelayState) {
 
 fn callback_accepting_url(auth: &ProviderAuthState) -> Option<&str> {
     match auth.interaction.as_ref().and_then(Option::as_ref) {
-        Some(ProviderAuthInteraction::Browser { url, .. }) => Some(url.as_str()),
+        Some(ProviderAuthInteraction::Browser {
+            url,
+            accepts_callback: Some(true),
+            ..
+        }) => Some(url.as_str()),
         Some(ProviderAuthInteraction::Terminal {
             accepts_callback: Some(true),
             ..
@@ -506,6 +519,7 @@ async fn run_listener_task(
     listeners: Vec<TcpListener>,
 ) {
     let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
+    let (claim_tx, mut claim_rx) = tokio::sync::mpsc::channel::<(TcpStream, String)>(1);
     let mut handled_requests: usize = 0;
     let deadline = tokio::time::sleep(SLOT_TTL);
     tokio::pin!(deadline);
@@ -514,58 +528,60 @@ async fn run_listener_task(
         if slot.phase() != SlotPhase::Armed || handled_requests >= MAX_TOTAL_REQUESTS {
             break None;
         }
-        let accepted = tokio::select! {
+        tokio::select! {
             _ = &mut deadline => break None,
             _ = slot.cancel.notified() => break None,
-            res = accept_any(&listeners) => res,
-        };
-        let Ok(mut stream) = accepted else {
-            break None;
-        };
-        let Ok(_permit) = conn_sem.clone().try_acquire_owned() else {
-            let _ = write_html_response(
-                &mut stream,
-                "429 Too Many Requests",
-                "Too many sign-in callback attempts.",
-            )
-            .await;
-            continue;
-        };
-        handled_requests += 1;
-
-        let parsed = match read_and_validate_request(&mut stream, &callback).await {
-            RequestCheck::Valid(reconstructed_url) => Some(reconstructed_url),
-            RequestCheck::Reject { status, message } => {
-                let _ = write_html_response(&mut stream, status, message).await;
-                continue;
+            maybe_won = claim_rx.recv() => break maybe_won,
+            res = accept_any(&listeners) => {
+                let Ok(mut stream) = res else {
+                    break None;
+                };
+                let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                    let _ = write_html_response(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        "Too many sign-in callback attempts.",
+                    )
+                    .await;
+                    continue;
+                };
+                handled_requests += 1;
+                let cb_clone = callback.clone();
+                let slot_clone = Arc::clone(&slot);
+                let tx_clone = claim_tx.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let reconstructed_url = match read_and_validate_request(&mut stream, &cb_clone).await {
+                        RequestCheck::Valid(url) => url,
+                        RequestCheck::Reject { status, message } => {
+                            let _ = write_html_response(&mut stream, status, message).await;
+                            return;
+                        }
+                        RequestCheck::Drop => return,
+                    };
+                    // Atomic single-use claim: Armed -> Delivering.
+                    let won = {
+                        let mut phase = slot_clone.phase.lock().unwrap_or_else(|p| p.into_inner());
+                        if *phase == SlotPhase::Armed {
+                            *phase = SlotPhase::Delivering;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !won {
+                        let _ = write_html_response(
+                            &mut stream,
+                            "409 Conflict",
+                            "This sign-in flow is no longer waiting for a browser callback.",
+                        )
+                        .await;
+                        return;
+                    }
+                    let _ = tx_clone.send((stream, reconstructed_url)).await;
+                });
             }
-            RequestCheck::Drop => continue,
-        };
-
-        let Some(reconstructed_url) = parsed else {
-            continue;
-        };
-
-        // Atomic single-use claim: Armed -> Delivering.
-        let won = {
-            let mut phase = slot.phase.lock().unwrap_or_else(|p| p.into_inner());
-            if *phase == SlotPhase::Armed {
-                *phase = SlotPhase::Delivering;
-                true
-            } else {
-                false
-            }
-        };
-        if !won {
-            let _ = write_html_response(
-                &mut stream,
-                "409 Conflict",
-                "This sign-in flow is no longer waiting for a browser callback.",
-            )
-            .await;
-            break None;
         }
-        break Some((stream, reconstructed_url));
     };
 
     // Release listening port(s) immediately before awaiting remote RPC.
@@ -603,6 +619,7 @@ async fn run_listener_task(
         serde_json::Value::String(callback_url),
     ) else {
         let _ = write_html_response(&mut stream, "400 Bad Request", "Invalid callback URL.").await;
+        cleanup_slot(&relay_state, &key, &slot, SlotPhase::Cancelled);
         return;
     };
     let complete_frame = ClientFrame::ProviderAuthComplete {
@@ -829,10 +846,14 @@ async fn read_and_validate_request(
         LoopbackHostFamily::Ipv6Only => "[::1]",
     };
     let reconstructed = format!("http://{canonical_host}:{}{target}", callback.port);
-    if checked_target(&reconstructed, callback).is_some()
-        || is_matching_error_callback(&reconstructed, callback)
-    {
+    if checked_target(&reconstructed, callback).is_some() {
         RequestCheck::Valid(reconstructed)
+    } else if is_matching_error_callback(&reconstructed, callback) {
+        // Non-consuming rejection: never burn the one-shot slot before a valid code arrives.
+        RequestCheck::Reject {
+            status: "400 Bad Request",
+            message: "Sign-in was denied or returned an error. Return to GOAT to try again.",
+        }
     } else if target.starts_with("/favicon.ico") {
         RequestCheck::Reject {
             status: "404 Not Found",

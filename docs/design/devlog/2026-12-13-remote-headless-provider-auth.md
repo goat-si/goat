@@ -35,9 +35,9 @@ Make signing into coding-agent providers (Codex, Claude Code, Antigravity/Gemini
 1. **SSRF, Fake-Listener & Zero-TOCTOU Port-Hijack Prevention (Post-Connect 4-Tuple Ownership Proof):**
    - Callback metadata `(port, path, state, allow_state_suffix, host_family)` is extracted **strictly** from the running provider flow's own `authorization_url` (never from arbitrary client input).
    - `deliver()` eliminates the check-then-connect TOCTOU race by connecting **first with zero bytes written**, reading the established socket's exact TCP 4-tuple `(our_local_addr, peer_addr)`, and verifying **before writing a single byte of the OAuth code** that the connected peer socket belongs to the flow's child PID / process group (re-checked identically on any single same-port redirect connection!):
-     - **macOS (`libproc`):** inspects socket FDs of the child PID and its process-group members via `proc_listpids` + `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`, requiring either an `ESTABLISHED` TCP socket matching `(local == peer_addr && remote == our_local_addr)` in the child/pgid, OR (while still in kernel accept queue before `accept()`) a `LISTEN` socket owned by the child/pgid on that exact `(ip_family, port)` AND zero foreign PIDs holding the `ESTABLISHED` 4-tuple.
-     - **Linux (`/proc`):** inspects `/proc/net/tcp` (IPv4) or `/proc/net/tcp6` (IPv6) for the exact `ESTABLISHED` 4-tuple `(local == peer_addr && rem == our_local_addr)` -> socket inode, verifying that inode is open in `/proc/<pid>/fd/*` for the child PID or a member of its process group (or, if still in SYN/accept queue with inode 0, that the child/pgid owns the `LISTEN` socket on that exact `(ip_family, port)`).
-     - **Windows / unsupported OS:** fails closed when owner verification cannot be established on the connected 4-tuple (Windows `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS)` / `TCP_TABLE_OWNER_PID_LISTENER` check or fail-closed).
+     - **macOS (`libproc`):** inspects socket FDs of the child PID and its process-group members via `proc_listpids` + `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`, returning `Verified` ONLY once the child/pgid owns the `ESTABLISHED` TCP 4-tuple `(local == peer_addr && remote == our_local_addr)`. Rejects unconditionally (`ForeignOwner`) if any foreign PID holds the established 4-tuple OR holds any `LISTEN` socket on that `(ip_family, port)` (blocking `SO_REUSEADDR` specific-address steals and `SO_REUSEPORT`). While still in the kernel accept queue before `accept()`, returns `PendingAccept` (never `Verified`), retrying briefly and dropping with zero bytes written if unaccepted.
+     - **Linux (`/proc`):** inspects `/proc/net/tcp` (IPv4) or `/proc/net/tcp6` (IPv6) for the exact `ESTABLISHED` 4-tuple -> non-zero socket inode in `/proc/<pid>/fd/*` of the child PID/pgid; rejects if any foreign `LISTEN` inode exists on that `(ip_family, port)`, and treats inode 0 (accept queue) strictly as `PendingAccept` until accepted.
+     - **Windows / unsupported OS:** `owner_verification_supported()` returns `false` and `deliver_to_owned_listener()` fails closed (`Unverifiable`); Claude/Cursor/ACP gate `accepts_callback` on `child_pid != 0 && owner_verification_supported()`, while Codex preserves existing Windows manual callback paste parity (`verify_callback_owner: owner_verification_supported()`, `true` on macOS/Linux; Windows `GetExtendedTcpTable` ownership proof tracked as follow-up).
      - If verification fails (foreign process hijacked the port, listener swapped right before connect, or address-family mismatch), `stream` is dropped immediately with **zero bytes written** and delivery fails closed.
    - Both home-host relay and owner-host `deliver()` strictly enforce `scheme == "http"`, loopback host (`localhost` / `127.0.0.0/8` / `::1`), explicit port `>= 1024`, exact port & path match, no userinfo, no fragment, no `\r`/`\n` in request target, single `state`, single non-empty `code`, and no `error` alongside `code`.
    - `state` validation uses constant-time byte comparison. Suffixes are permitted **only** when `allow_state_suffix == true` (Codex ChatGPT), with the prefix checked in constant time and the suffix restricted to 1–64 ASCII `[A-Za-z0-9_-]` characters.
@@ -49,27 +49,27 @@ Make signing into coding-agent providers (Codex, Claude Code, Antigravity/Gemini
      (a) the initiating WS connection is local-UI (`phone.is_none()`, served on loopback behind `http_guard`), AND
      (b) `ProviderAuthStart` on that connection succeeded with `auth_flow_created == Some(true)` (a second connection receiving `auth_flow_created == Some(false)` NEVER claims or arms a relay for another connection's flow!).
    - Paired phones and remote temporary web sessions (`phone.is_some()`) never arm a home-host loopback listener and receive `loopback_relay: Some(Unsupported)` on loopback-callback flows.
-   - Dropping the owner WS connection calls `relay.release_connection(conn_id)`, immediately aborting and unbinding all listeners owned by `conn_id`. Before forwarding a received callback over Pen 2 (`remote_settings_rpc`), the relay re-checks `caller_authority::still_allowed()`, and the owner peer re-enforces `PeerCapability::ControlThreads` on `PeerRpcBody::UiProviderFlow`.
+   - Dropping the owner WS connection calls `relay.release_connection(conn_id)`, immediately aborting and unbinding all armed listeners owned by `conn_id`. Before forwarding a received callback over Pen 2 (`remote_settings_rpc`), the relay re-checks that `authorized` still binds `(peer, instance, flow)` to `owner_conn_id`, and the owner peer re-enforces `PeerCapability::ControlThreads` on `PeerRpcBody::UiProviderFlow`.
 3. **Host-Shared Atomic Relay State Machine, Owner Single-Completion Admission & Lost-Reply Recovery:**
-   - Because `ProviderOAuthRelay` is host-shared on `App`, **any** connection sending manual `ProviderAuthComplete`, `ProviderAuthCancel`, or `ProviderAuthLogout` for `(peer_node_id, instance_id)` atomically transitions the matching slot to `Cancelled` and tears down its listeners before/upon forwarding — eliminating cross-connection relay vs manual-paste races.
-   - On the owner host, `Providers::auth_complete` serializes under `self.auth_gate(instance_id)` and enforces single-completion admission per `(instance_id, flow_id)`: once accepted (or once the flow transitions to `Verifying`/terminal via cancel/logout/manual-complete), any concurrent/second completion from another connection or relay is rejected without double-delivering to the driver.
+   - Because `ProviderOAuthRelay` is host-shared on `App`, **any** connection sending manual `ProviderAuthComplete`, `ProviderAuthCancel`, or `ProviderAuthLogout` for `(peer_node_id, instance_id)` atomically cancels armed slots (`Armed`/`PortBusy`) without aborting an already-`Delivering` RPC/response.
+   - On the owner host, `Providers::auth_complete` and `Providers::auth_cancel` both serialize under `self.auth_gate(instance_id)`, and `auth_complete` enforces single-completion admission per `(instance_id, flow_id)` so concurrent completions or cancels never race or prematurely drop an in-flight session barrier.
    - On unknown outcome / lost RPC reply during `Delivering`: the relay does **not** blindly replay the consumed callback; it transitions the slot to `Completed`, triggers a best-effort remote `RefreshProviders` reconciliation so the UI reflects the owner's authoritative state, and returns a fixed CSP-locked HTML page instructing the user to return to GOAT to check status or retry.
    - Dual bind for `localhost`: binds `127.0.0.1:<port>`, then `[::1]:<port>`. If IPv6 is unavailable (`AddrNotAvailable`/`Unsupported`), keeps IPv4; if `[::1]:<port>` returns `AddrInUse`, drops IPv4 immediately and reports `PortBusy` (fail-closed).
-   - Per-listener DoS bounds: max **8** active listeners per host, max **4** concurrent connections per listener, max **32** total HTTP requests per listener, **3s** per-connection read timeout, **16 KiB** max request bytes, TTL `min(expires_at, 6 minutes)`.
-   - DNS-rebinding defense: requires `GET` and **exactly one** `Host` header (rejecting duplicate `Host` headers) matching `localhost:<port>`, `127.0.0.1:<port>`, or `[::1]:<port>`. Invalid `Host`, wrong path (`/favicon.ico`), or mismatched `state` return `400`/`403`/`404` without consuming the single-use slot (while counting against the 32-request cap).
+   - Per-listener DoS bounds: max **8** active listeners per host, max **4** concurrent connections spawned per listener (so an idle preconnect never blocks the real callback), max **32** total HTTP requests per listener, **3s** per-connection read timeout, **16 KiB** max request bytes, TTL **360s** (6 minutes).
+   - DNS-rebinding defense: requires `GET` and **exactly one** `Host` header (rejecting duplicate `Host` headers) matching `localhost:<port>`, `127.0.0.1:<port>`, or `[::1]:<port>`. Invalid `Host`, wrong path (`/favicon.ico`), mismatched `state`, or OAuth `error=` callbacks return `400`/`404` **without** consuming the single-use slot (while counting against the 32-request cap).
 4. **Session Admission Barrier on `auth_complete`:**
    - `Providers::auth_complete` mirrors `Providers::auth_respond`: when `recycles_sessions_on_auth_change(&instance.driver)` is true, it acquires `acquire_flow_auth_barrier`, releases only if `acquired_here` on driver error/mismatch, and releases immediately on terminal state (or via `watch_auth`/`auth_cancel` if `Verifying`).
 5. **Crash-Safe Two-Phase WAL Credential Persistence & User-Env Precedence:**
    - Claude (`setup-token`, `api-key`) and Cursor (`api-key`) refuse to start if the user already has a manually configured or inherited env var (`CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` / `CURSOR_API_KEY`) outside GOAT's `sign_in_environment`.
-   - New credentials are verified in-memory via a temporary launch environment (`claude auth status` / `cursor-agent status`) **before** calling `store_sign_in_environment`.
+   - New Claude credentials (`api-key` -> `x-api-key`, `setup-token` -> `Authorization: Bearer` + `anthropic-beta: oauth-2025-04-20`) are verified remotely against Anthropic's zero-token `/v1/models` endpoint (with redirects disabled, honoring `https://` `ANTHROPIC_BASE_URL` if configured) **before** calling `store_sign_in_environment`; Cursor `api-key` is verified via temporary `cursor-agent status` before storing.
    - `Providers::store_sign_in_environment` and `forget_sign_in_environment` refuse to overwrite user-managed env vars (`instance.environment` contains key but `instance.sign_in_environment` does not), and persist via a crash-safe 2-phase WAL file (`<secrets_path>.wal`, mode 0600, atomic rename):
-     1. Serialize target `providers.json` bytes and compute its SHA-256 commit digest.
-     2. Write `{ expectedProvidersSha256, previousSecrets }` to `<secrets_path>.wal` (0600, fsync, atomic rename).
+     1. Record `previousProvidersSha256` (current `providers.json` SHA-256 or `None`) and compute `expectedProvidersSha256` of target `providers.json`.
+     2. Write `{ previousProvidersSha256, expectedProvidersSha256, previousSecrets, previousSecretsExisted }` to `<secrets_path>.wal` (0600, fsync, atomic rename).
      3. Write `new_secrets` to `secrets_path` (0600, fsync, atomic rename).
      4. Write `providers.json` (fsync, atomic rename) — the atomic commit point.
-     5. Remove `<secrets_path>.wal`.
-     - If Step 4 fails in-process, immediately restore `previousSecrets` to `secrets_path` and remove `<secrets_path>.wal` only if restoration succeeds (otherwise leave `.wal` in place for restart recovery and fail closed).
-     - On `Providers::open` (restart after crash at any step): if `<secrets_path>.wal` exists, hash current `providers.json`; if it matches `expectedProvidersSha256`, Step 4 committed so remove `.wal`; otherwise atomically restore `previousSecrets` to `secrets_path` before loading secrets, failing closed (quarantining unrecovered secrets rather than loading inconsistent state) if restoration fails.
+     5. Remove `<secrets_path>.wal` (if removal fails, mark `secrets_recovery_blocked = true` so no subsequent write can diverge while the WAL remains).
+     - Every `providers.json` / `provider-secrets.json` writer (`store_sign_in_environment`, `forget_sign_in_environment`, `set_instance`, `patch_existing_instance`, `delete_instance`, `save_decided`) gates on `ensure_secrets_wal_clear()` under `self.writer` (reloading recovered `secrets` from disk if recovery succeeds) and refuses while blocked.
+     - Strict 3-way recovery on `Providers::open` / `ensure_secrets_wal_clear`: `current == expected` -> committed (remove `.wal`); `current == previous` -> uncommitted (restore `previousSecrets` & remove `.wal`); anything else -> **diverged / fail closed** without touching `provider-secrets.json`.
    - Logout forgets ONLY `sign_in_environment` keys (preserving all user-managed env vars) and runs CLI logout when CLI OAuth is active.
 6. **Credential & Code Confidentiality:**
    - `ClientFrame::ProviderAuthComplete` (with redacted `SignInCallbackUrl`) is the sole authorized wire transport carrying the OAuth callback URL over the local UI WS and Noise-encrypted Pen 2 channel. Callback URLs, OAuth codes, setup tokens, API keys, and raw CLI stderr are never logged, never echoed in HTML pages (`Content-Security-Policy: default-src 'none'`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`), never placed in provider-feed frames or error strings, and never persisted outside GOAT's private 0600 `sign_in_environment` store or the provider's own home.
@@ -99,32 +99,39 @@ Make signing into coding-agent providers (Codex, Claude Code, Antigravity/Gemini
 |---|---|---|---|
 | `goat/e355d813` | Remote & Headless Provider Auth (C4) | Implementation complete + all local verification green; ready for Dual C-Gate review | base `a99696f0cce65a4350d5891b24f428d52a780ad8` (2026-12-13) |
 
+## Dual C-Gate Audit History
+
+- **Round 1 (`acc9f36b92180e1ccbb631b02b3fd36233b9b867`, 2026-12-13):**
+  - `anthropic/claude-opus-5-5 xhigh` (`thr_38e21479c3fb17cdfc3078188b97a27e`): `CHANGES_REQUIRED` — 2 P1s (Claude `claude auth status` accepts fake tokens without remote verification; WAL-blocked state didn't gate `set_instance`/`delete_instance`), plus P2/P3 notes.
+  - `xai/grok-4.7 xhigh` (`thr_6cedd0c0e8fdb36da794db5428341362`): `CHANGES_REQUIRED` — 1 P1 (pre-accept socket ownership accepted child `LISTEN` without waiting for `accept()` or rejecting foreign `SO_REUSEADDR`/`SO_REUSEPORT` listeners), plus P2/P3 notes.
+  - **Resolution:** Fixed all 3 P1s and P2s (strict `PendingAccept` + unconditional foreign-LISTEN rejection + separate-PID & dual-listener tests; remote Anthropic `/v1/models` verification with redirect refusal; 3-way WAL hash check + gating all `set_instance`/`patch_existing_instance`/`delete_instance`/`save_decided` writers + reloading recovered secrets; `auth_gate` on `auth_cancel`; `Delivering`-safe relay cancel, concurrent connection tasks, non-consuming `error=`, `accepts_callback` gate, 360s TTL; Windows `owner_verification_supported()` gating). Entering Round 2 (`continueFrom`).
+
 ## Verification Proofs (Fresh Local Runs)
 
 - `scripts/disk-preflight.sh` -> ok, 379 GB free, kache 2.4.0 healthy (2026-12-13).
 - `python3 scripts/check-layers.py --manifests` -> PASS (61 crates, 0 violations).
 - `cargo fmt --check` -> PASS (exit 0).
 - `cargo clippy -j 4 --all-targets -p goat2-engine-api -p goat2-contracts -p goat2-engine-codex -p goat2-engine-claude -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-engine-acp -p goat2-host-engines -p goat2-host-ws -p goat2-host-core -p goat2-host -- -D warnings` -> PASS (0 errors, 0 warnings).
-- `cargo test -p goat2-engine-api` -> PASS (108 passed, 0 failed).
+- `cargo test -j 4 -p goat2-engine-api` -> PASS (109 passed, 0 failed — includes separate-PID child, unaccepted socket, and `0.0.0.0` vs `127.0.0.1` `SO_REUSEADDR` dual-listener zero-byte tests).
 - `cargo test -p goat2-contracts --test generated --test rc3_forward_compat` -> PASS (6 + 22 passed, 0 failed).
-- `cargo test -p goat2-engine-codex --lib auth_callback` -> PASS (2 passed, 0 failed); `--test auth` -> PASS (25 passed, 0 failed).
-- `cargo test -j 4 -p goat2-engine-claude --test auth` -> PASS (9 passed, 0 failed).
+- `cargo test -j 4 -p goat2-engine-codex --test auth` -> PASS (25 passed, 0 failed).
+- `cargo test -j 4 -p goat2-engine-claude --test auth` -> PASS (9 passed, 0 failed — real local HTTP `/v1/models` verification rejecting fake `setup-token` 401 and `302` redirect).
 - `cargo test -j 4 -p goat2-engine-cursor --lib auth::tests` -> PASS (6 passed, 0 failed).
 - `cargo test -j 4 -p goat2-engine-opencode --lib factory::tests` -> PASS (8 passed, 0 failed).
 - `cargo test -j 4 -p goat2-engine-acp --test acp_auth` -> PASS (8 passed, 0 failed).
-- `cargo test -j 4 -p goat2-host-engines --lib providers::auth` -> PASS (5 passed, 0 failed).
+- `cargo test -j 4 -p goat2-host-engines --lib providers::auth` -> PASS (5 passed, 0 failed — includes diverged-WAL fail-closed and blocked `set_instance`/`patch_existing_instance`/`delete_instance` byte-identical tests).
 - `cargo test -j 4 -p goat2-host-ws --lib provider_oauth_relay` -> PASS (2 passed, 0 failed).
 - `cargo test -j 4 -p goat2-host-core --lib remote_settings` -> PASS (11 passed, 0 failed).
-- `cargo test -j 4 -p goat2-host --test remote_provider_flows` -> PASS (7 passed, 0 failed — includes two-host Pen 2 automatic loopback relay E2E).
+- `cargo test -j 4 -p goat2-host --test remote_provider_flows` -> PASS (7 passed, 0 failed).
 - `cargo test -j 4 -p goat2-host --test core_behaviour provider_auth_barrier` -> PASS (3 passed, 0 failed).
 - `pnpm -r typecheck` -> PASS (all workspace packages, 0 errors).
 - `pnpm check:i18n` -> PASS (9 languages, 10265 keys, 0 missing, 0 problems, 0 hard-coded UI text).
-- `pnpm check:ratchets` -> PASS (10637 source files scanned, 0 regressions).
+- `pnpm check:ratchets` -> PASS (10638 source files scanned, 0 regressions).
 - `pnpm check:frontend --changed origin/goat2` -> PASS (0 findings).
 - `node scripts/check-surface-parity.ts` -> PASS (0 findings).
 - `pnpm --filter @goat2/web exec vitest run src/providers/ProviderDetail.remoteAuth.test.tsx src/providers/ProviderDetail.lifecycle.test.tsx src/providers/ProvidersMode.remoteScope.test.tsx src/lib/sanitize.url.test.ts` -> PASS (4 files, 28 passed, 0 failed).
 - `pnpm --filter @goat2/web exec vitest run --project browser src/providers/ProviderDetail.remoteAuth.browser.test.tsx` -> PASS (1 passed, 0 failed; Light & Dark PNGs captured and visually verified).
-- `NOT RUN:` `apps/mobile` tests / iOS Simulator / `ci:mobile` (`apps/mobile` intentionally untouched); Linux `/proc` and Windows OS-level post-connect socket-owner paths (verified on macOS `libproc` locally; cross-OS compile/tests run on CI).
+- `NOT RUN:` `apps/mobile` tests / iOS Simulator / `ci:mobile` (`apps/mobile` intentionally untouched); Linux `/proc` socket-owner path (verified on macOS `libproc` locally); Windows `GetExtendedTcpTable` ownership proof (tracked as follow-up).
 
 ## Open Gaps
 

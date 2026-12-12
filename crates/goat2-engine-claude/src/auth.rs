@@ -11,9 +11,10 @@
 //! verified socket (`deliver_to_owned_listener`).
 //!
 //! Remote/headless credential methods (`setup-token` -> `CLAUDE_CODE_OAUTH_TOKEN`, `api-key` ->
-//! `ANTHROPIC_API_KEY`) verify the submitted token in-memory with `claude auth status` BEFORE
-//! persisting to `provider-secrets.json` via `SignInEnvironmentStore`, never clobber user-managed
-//! environment variables, and remove only GOAT-managed variables on logout.
+//! `ANTHROPIC_API_KEY`) verify the submitted credential against Anthropic's `/v1/models` endpoint
+//! (with redirects disabled) BEFORE persisting to `provider-secrets.json` via
+//! `SignInEnvironmentStore`, never clobber user-managed environment variables, and remove only
+//! GOAT-managed variables on logout.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ use goat2_contracts::{
 use goat2_engine_api::headless_auth::classify_headless_auth_error;
 use goat2_engine_api::loopback_callback::{
     ListenerOwner, LoopbackCallback, checked_target, deliver_to_owned_listener,
-    parse_loopback_callback_for_hosts,
+    owner_verification_supported, parse_loopback_callback_for_hosts,
 };
 use goat2_engine_api::{EngineError, ProviderTarget, SignInEnvironmentStore};
 use tokio::sync::mpsc;
@@ -39,6 +40,7 @@ use crate::launch::LaunchOptions;
 mod capture;
 #[allow(unused_imports, reason = "the parent re-exports what capture defines")]
 pub(crate) use capture::*;
+mod verify;
 
 #[cfg(test)]
 mod tests;
@@ -189,6 +191,7 @@ impl Flow {
     #[cfg(any(unix, windows))]
     fn offer_link(&self) {
         let FlowKind::Terminal {
+            terminal,
             capture,
             printed,
             linked,
@@ -207,7 +210,11 @@ impl Flow {
         });
         let Some(url) = url else { return };
         linked.store(true, Ordering::SeqCst);
-        let parsed_cb = parse_loopback_callback_for_hosts(&url, SIGN_IN_HOSTS, false);
+        let parsed_cb = if terminal.pid() != 0 && owner_verification_supported() {
+            parse_loopback_callback_for_hosts(&url, SIGN_IN_HOSTS, false)
+        } else {
+            None
+        };
         let accepts_cb = parsed_cb.as_ref().map(|_| true);
         if let Ok(mut cb_slot) = callback.lock() {
             *cb_slot = parsed_cb;
@@ -643,6 +650,18 @@ impl AuthFlows {
         interaction_id: &str,
         response: ProviderAuthResponse,
     ) -> Result<ProviderAuthState, EngineError> {
+        self.respond_with_verify_base(target, flow_id, interaction_id, response, None)
+            .await
+    }
+
+    pub(crate) async fn respond_with_verify_base(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: ProviderAuthResponse,
+        verify_base_url: Option<&str>,
+    ) -> Result<ProviderAuthState, EngineError> {
         let flow = self.flow(target, flow_id)?;
         match &flow.kind {
             #[cfg(any(unix, windows))]
@@ -730,27 +749,21 @@ impl AuthFlows {
                     s.interaction = Some(None);
                     s.message = Some("Verifying credentials with Claude…".into());
                 });
-                // Verify in-memory BEFORE committing to provider-secrets.json (P1-4).
-                let mut verify_launch = launch.clone();
-                verify_launch.env.retain(|(k, _)| k != env_name);
-                verify_launch
-                    .env
-                    .push(((*env_name).to_owned(), secret.clone()));
-                let verified = match crate::probe::run(&verify_launch, &["auth", "status"]).await {
-                    Ok((_, stdout)) => {
-                        crate::probe::parse_auth_status(&stdout).status
-                            == ServerProviderAuthStatus::Authenticated
-                    }
-                    Err(_) => false,
-                };
-                if !verified {
+                // Authoritatively verify against Anthropic's `/v1/models` BEFORE committing to
+                // `provider-secrets.json` (P1-1 / P1-4): `claude auth status` alone reports
+                // `loggedIn: true` for arbitrary fake env tokens.
+                if let Err(reason) = verify::verify_claude_credential(
+                    env_name,
+                    &secret,
+                    &launch.env,
+                    verify_base_url,
+                )
+                .await
+                {
                     drop(secret);
                     let end = flow
                         .publish(|s| {
-                            failed(
-                                s,
-                                "Claude rejected the provided credentials. Check the value and try again.",
-                            );
+                            failed(s, &reason);
                         })
                         .unwrap_or_else(|| flow.current());
                     self.remove(target.instance_id.as_str(), flow_id);

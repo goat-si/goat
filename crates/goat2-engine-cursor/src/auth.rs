@@ -12,7 +12,6 @@ use goat2_contracts::{
 use goat2_engine_api::headless_auth::classify_headless_auth_error;
 use goat2_engine_api::loopback_callback::{
     ListenerOwner, LoopbackCallback, checked_target, deliver_to_owned_listener,
-    parse_loopback_callback,
 };
 use goat2_engine_api::{EngineError, ProviderTarget, SignInEnvironmentStore};
 use goat2_engine_sdk::process::ChildProcess;
@@ -248,7 +247,17 @@ impl CursorAuth {
                 "Could not obtain the Cursor sign-in URL.".into(),
             ));
         };
-        let parsed_cb = parse_loopback_callback(&url, false);
+        let parsed_cb = if child.pid() != 0
+            && goat2_engine_api::loopback_callback::owner_verification_supported()
+        {
+            goat2_engine_api::loopback_callback::parse_loopback_callback_for_hosts(
+                &url,
+                &["cursor.com", "cursor.sh"],
+                false,
+            )
+        } else {
+            None
+        };
         let accepts_callback = parsed_cb.as_ref().map(|_| true);
         let id = uuid::Uuid::new_v4().to_string();
         let mut initial = state(

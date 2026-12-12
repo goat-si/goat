@@ -22,8 +22,16 @@ impl Providers {
     ) -> Result<(), String> {
         let instances_bytes = serde_json::to_vec_pretty(&for_file(next_instances))
             .map_err(|_| "Could not serialize the provider instance.".to_owned())?;
+        let previous_providers_sha256 = match std::fs::read(&self.path) {
+            Ok(bytes) => Some(sha256_hex(&bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err("Could not read current provider instances before saving.".to_owned());
+            }
+        };
         let previous_secrets_existed = std::fs::symlink_metadata(&self.secrets_path).is_ok();
         let wal = SecretsWal {
+            previous_providers_sha256,
             expected_providers_sha256: sha256_hex(&instances_bytes),
             previous_secrets: previous_secrets.clone(),
             previous_secrets_existed,
@@ -58,32 +66,56 @@ impl Providers {
             );
         }
         if std::fs::remove_file(&self.secrets_wal_path).is_err() {
+            // Leave the store marked blocked so subsequent writers cannot diverge `providers.json`
+            // while an old WAL remains on disk (prevents rollback over newer edits on restart).
+            self.state
+                .lock()
+                .expect("providers")
+                .secrets_recovery_blocked = true;
             tracing::warn!(
-                "could not remove committed provider secrets WAL; next startup will clean it up"
+                "could not remove committed provider secrets WAL; blocking further writes until recovery clears it"
             );
         }
         Ok(())
     }
 
-    /// Ensure no unrecovered WAL blocks credential persistence; retries recovery once under the
-    /// writer mutex before failing closed.
-    fn ensure_secrets_wal_clear(&self) -> Result<(), String> {
+    /// Ensure no unrecovered WAL blocks secrets or instances persistence; retries recovery once
+    /// under the writer mutex (and reloads recovered secrets from disk) before failing closed.
+    pub(super) fn ensure_secrets_wal_clear(&self) -> Result<(), String> {
         let blocked = self
             .state
             .lock()
             .expect("providers")
             .secrets_recovery_blocked;
-        if !blocked {
+        let wal_present = std::fs::symlink_metadata(&self.secrets_wal_path).is_ok();
+        if !blocked && !wal_present {
             return Ok(());
         }
         if recover_secrets_wal(&self.path, &self.secrets_path, &self.secrets_wal_path).is_ok() {
-            self.state
-                .lock()
-                .expect("providers")
-                .secrets_recovery_blocked = false;
+            // Reload recovered secrets from disk so an initially-blocked empty in-memory map
+            // never overwrites `provider-secrets.json` on the first write after recovery succeeds.
+            let reloaded = match std::fs::read(&self.secrets_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                    "Recovered provider secrets file is unreadable; blocking writes.".to_owned()
+                })?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(_) => {
+                    return Err(
+                        "Could not read recovered provider secrets file; blocking writes."
+                            .to_owned(),
+                    );
+                }
+            };
+            let mut state = self.state.lock().expect("providers");
+            state.secrets = reloaded;
+            state.secrets_recovery_blocked = false;
             return Ok(());
         }
-        Err("Provider credential store needs recovery before saving new credentials.".to_owned())
+        self.state
+            .lock()
+            .expect("providers")
+            .secrets_recovery_blocked = true;
+        Err("Provider credential store needs recovery before saving changes.".to_owned())
     }
 
     /// Keep a sign-in's values as the instance's environment variables (v1 keeps an env_var
@@ -463,6 +495,8 @@ impl Providers {
         instance_id: &str,
         flow_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let gate = self.auth_gate(instance_id);
+        let _guard = gate.lock().await;
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
@@ -1519,7 +1553,9 @@ mod barrier_tests {
         assert!(!dir.path().join(SECRETS_WAL_FILE).exists());
 
         // Simulate crash between writing secrets and writing provider-instances.json:
-        // WAL expects a different instances SHA, so Providers::open MUST restore previous secrets!
+        // WAL carries the pre-commit instances SHA and a different expected SHA, so
+        // Providers::open MUST restore previous secrets!
+        let current_instances_sha = sha256_hex(&std::fs::read(dir.path().join(FILE)).unwrap());
         let prev_secrets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::from([(
             "claudeAgent".to_owned(),
             BTreeMap::from([(
@@ -1528,6 +1564,7 @@ mod barrier_tests {
             )]),
         )]);
         let wal = SecretsWal {
+            previous_providers_sha256: Some(current_instances_sha),
             expected_providers_sha256:
                 "0000000000000000000000000000000000000000000000000000000000000000".into(),
             previous_secrets: prev_secrets.clone(),
@@ -1542,10 +1579,34 @@ mod barrier_tests {
         let recovered_secrets = reopened.state.lock().unwrap().secrets.clone();
         assert_eq!(recovered_secrets, prev_secrets);
 
-        // Simulate corrupt WAL: Providers::open must fail closed and block new writes!
+        // Diverged WAL (current providers.json hash matches NEITHER previous nor expected) MUST
+        // fail closed without rolling secrets backward!
+        let secrets_before_diverged = std::fs::read(dir.path().join(SECRETS_FILE)).unwrap();
+        let diverged_wal = SecretsWal {
+            previous_providers_sha256: Some(
+                "1111111111111111111111111111111111111111111111111111111111111111".into(),
+            ),
+            expected_providers_sha256:
+                "2222222222222222222222222222222222222222222222222222222222222222".into(),
+            previous_secrets: BTreeMap::new(),
+            previous_secrets_existed: true,
+        };
+        settings::save_private(&dir.path().join(SECRETS_WAL_FILE), &diverged_wal).unwrap();
+        let diverged = Providers::open(dir.path(), factories.clone());
+        assert!(diverged.state.lock().unwrap().secrets_recovery_blocked);
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            secrets_before_diverged,
+            "diverged WAL must not roll provider-secrets.json backward"
+        );
+
+        // Simulate corrupt WAL: Providers::open must fail closed and block EVERY writer
+        // (sign-in store, set_instance, patch_existing_instance, remove_instance) while leaving
+        // provider-secrets.json byte-identical!
         std::fs::write(dir.path().join(SECRETS_WAL_FILE), b"{not valid json").unwrap();
         let blocked = Providers::open(dir.path(), factories);
         assert!(blocked.state.lock().unwrap().secrets_recovery_blocked);
+        let secrets_before_blocked = std::fs::read(dir.path().join(SECRETS_FILE)).unwrap();
         let write_err = blocked
             .store_sign_in_environment(
                 &*host,
@@ -1554,6 +1615,51 @@ mod barrier_tests {
             )
             .unwrap_err();
         assert!(write_err.contains("needs recovery"), "{write_err}");
+
+        let set_err = blocked
+            .set_instance(
+                &*host,
+                ProviderInstance {
+                    instance_id: "claudeAgent".into(),
+                    driver: "claudeAgent".into(),
+                    acp_agent_id: None,
+                    display_name: None,
+                    enabled: true,
+                    auto_enabled: None,
+                    config: BTreeMap::new(),
+                    secret_config: Vec::new(),
+                    environment: vec!["OTHER_ENV".into()],
+                    sign_in_environment: Vec::new(),
+                },
+                &goat2_contracts::ProviderConfigPatch::default(),
+                &[goat2_contracts::ProviderEnvironmentPatch {
+                    name: "OTHER_ENV".into(),
+                    value: Some("123456".into()),
+                    sensitive: None,
+                }],
+            )
+            .unwrap_err();
+        assert!(
+            format!("{set_err:?}").contains("needs recovery"),
+            "{set_err:?}"
+        );
+        let patch_err = blocked
+            .patch_existing_instance(&*host, "claudeAgent", Some(false), None)
+            .unwrap_err();
+        assert!(
+            format!("{patch_err:?}").contains("needs recovery"),
+            "{patch_err:?}"
+        );
+        let remove_err = blocked.delete_instance(&*host, "claudeAgent").unwrap_err();
+        assert!(
+            format!("{remove_err:?}").contains("needs recovery"),
+            "{remove_err:?}"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            secrets_before_blocked,
+            "blocked writers must leave provider-secrets.json byte-identical"
+        );
     }
 
     #[tokio::test]

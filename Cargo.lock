@@ -1430,6 +1430,7 @@ dependencies = [
  "goat2-secret-redaction",
  "json5",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1438,6 +1439,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

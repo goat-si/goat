@@ -32,6 +32,12 @@ pub enum OwnershipCheck {
     Unverifiable,
 }
 
+/// Returns true when the current OS implements post-connect TCP 4-tuple socket ownership
+/// verification (macOS `libproc`, Linux `/proc`). Unsupported OSes fail closed.
+pub fn owner_verification_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
 /// Verify that the peer side of the established loopback TCP connection `(our_local, peer)` is
 /// owned by `owner`.
 pub fn verify_connected_peer_owner(
@@ -276,28 +282,24 @@ mod macos {
                 owner_listens = true;
             }
         }
-        // Check if any OTHER process holds the established 4-tuple (or listens on this port).
-        let self_pid = std::process::id() as libc::c_int;
+        // Check if any OTHER process holds the established 4-tuple OR listens on this (family, port).
+        // Even if the child owns a LISTEN socket (e.g. wildcard 0.0.0.0:<port>), any foreign LISTEN
+        // socket on the same family and port (e.g. specific 127.0.0.1:<port> via SO_REUSEADDR or
+        // SO_REUSEPORT) could receive the handshake — reject unconditionally.
         for pid in all_user_pids() {
             if owned_pids.contains(&pid) {
                 continue;
             }
-            // Note: our own process holds the CLIENT side `(our_local -> peer)`, NOT `(peer -> our_local)`;
-            // if our own process IS also running a foreign server on `peer.port()` (as in tests),
-            // inspecting `self_pid` will accurately detect it as a foreign holder when `owner.pid != self_pid`!
-            let _ = self_pid;
             let m = inspect_pid(pid, our_local, peer);
-            if m.owns_established {
-                return OwnershipCheck::ForeignOwner;
-            }
-            if !owner_listens && m.owns_listen {
+            if m.owns_established || m.owns_listen {
                 return OwnershipCheck::ForeignOwner;
             }
         }
         if owner_listens {
-            // Owner holds LISTEN on this exact (family, port) and no foreign process holds the
-            // established 4-tuple: either accepted in kernel backlog or still calling accept().
-            OwnershipCheck::Verified
+            // The child is the sole listener on this (family, port), but has not yet called
+            // accept() to own the established 4-tuple. Return PendingAccept so the caller retries
+            // briefly and NEVER writes bytes before the established 4-tuple is proven owned.
+            OwnershipCheck::PendingAccept
         } else {
             OwnershipCheck::ForeignOwner
         }
@@ -451,25 +453,21 @@ mod linux {
             }
         }
         let owned = socket_inodes_for_pids(&owner_pids(owner));
-        if let Some(inode) = established_inode {
-            if inode == 0 {
-                // Still in kernel SYN/accept queue before accept() assigned an fd/inode.
-                return if listen_inodes.iter().any(|i| owned.contains(i)) {
-                    OwnershipCheck::Verified
-                } else {
-                    OwnershipCheck::ForeignOwner
-                };
-            }
+        if let Some(inode) = established_inode
+            && inode != 0
+        {
             return if owned.contains(&inode) {
                 OwnershipCheck::Verified
             } else {
                 OwnershipCheck::ForeignOwner
             };
         }
-        if listen_inodes.iter().any(|i| owned.contains(i)) {
-            OwnershipCheck::PendingAccept
-        } else {
-            OwnershipCheck::ForeignOwner
+        // Reject if ANY foreign process holds a LISTEN socket on this (family, port) (e.g.
+        // SO_REUSEADDR specific-address steal or SO_REUSEPORT). Never return Verified before
+        // accept() assigns a non-zero inode owned by the child.
+        if listen_inodes.is_empty() || listen_inodes.iter().any(|i| !owned.contains(i)) {
+            return OwnershipCheck::ForeignOwner;
         }
+        OwnershipCheck::PendingAccept
     }
 }

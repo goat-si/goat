@@ -511,6 +511,9 @@ impl Providers {
     /// the person's own settings; such a host decides again at each start.
     pub(super) fn save_decided(&self) {
         let _writer = self.writer.lock().expect("provider settings writer");
+        if self.ensure_secrets_wal_clear().is_err() {
+            return;
+        }
         if std::fs::symlink_metadata(&self.path).is_err() {
             return;
         }

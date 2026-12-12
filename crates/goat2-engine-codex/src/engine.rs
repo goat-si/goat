@@ -142,7 +142,8 @@ impl Default for CodexEngineOptions {
             auth_timeout: Duration::from_secs(300),
             diagnostics: None,
             terminal_recheck: terminal_watch::RECHECK,
-            verify_callback_owner: true,
+            verify_callback_owner:
+                goat2_engine_api::loopback_callback::owner_verification_supported(),
         }
     }
 }
