@@ -88,6 +88,10 @@ goat2-host-testkit (`crates/goat2-host/tests/goat1_import.rs`, `2735a30d0e`). Af
 (`3a99c08ee4`), `host-core-src-lines` measured 119820/119810 (upstream host-core growth plus this slice's arm);
 `46f73b9dea` reuses `goat2_host_service::config::home_dir` for three HOME/USERPROFILE lookups in goat2-host-core
 (instructions, worktree removal, Dev import) and shortens the import arm: 119810/119810.
+`goat2` `84b11b74ad` (`cccc1a89a6`) and `8829770dfd` (`92afe33471`; conflicts in the contract root list, the
+client-request-id match and the generated fixtures, resolved and regenerated with `GOAT2_CONTRACTS_BLESS=1`) were merged
+in. For headroom (owner 2026-12-13, ceiling unchanged): one `Host::caller_live` for the grant, control and scheduled task
+gates, and `goat2_engine_api::time::now_ms` in the completion gate (`183e8b659e`). `pnpm check:ratchets`: 119790/119810.
 
 ## Verification Proofs
 Recorded in the PR description with the exact head and commands.
