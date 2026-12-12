@@ -562,7 +562,7 @@ describe("DeviceAuthModal management", () => {
     try {
       await vi.waitFor(() =>
         expect(document.body.textContent).toContain(
-          "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.",
+          "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, connect the iPhone or iPad by USB, then select Refresh.",
         ),
       );
       answer = () => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 });

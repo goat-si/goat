@@ -407,7 +407,7 @@ describe("Settings > Devices on another machine", () => {
       return found!;
     });
     expect(step.textContent).toBe(
-      "mac-studio can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd on mac-studio, check that it’s running and that GOAT can use it, then select Refresh.",
+      "mac-studio can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd on mac-studio, check that it’s running and that GOAT can use it, connect the iPhone or iPad to mac-studio by USB, then select Refresh.",
     );
     expect(configureBodies).toHaveLength(0);
   });

@@ -91,6 +91,8 @@ Local, on `ecc9ac35a6` (macOS arm64 build Mac), 2026-12-13:
 - `apps/web` `pnpm run typecheck` and workspace `pnpm -r typecheck` -> exit 0.
 - `cargo test -p goat2-host-core` -> 812 passed, 0 failed, 2 ignored.
 
+- `pnpm --filter @goat2/web build:prototype` -> emits `dist/favicon.ico` (byte-identical to `public/favicon.ico`) and `<link rel="icon" href="./favicon.ico" sizes="16x16 32x32" />` (relative base). `build:hosted` -> `dist-hosted/favicon.ico` identical, link `/favicon.ico`, SRI and CSP checks OK, `_headers` carries the `/favicon.ico` 1-day rule. Both output folders removed after the check.
+
 RED proofs (each new test against the old behavior, then restored):
 
 - Web: baseline production files from `a99696f0cce6` with the new tests -> 17 failed / 126 (every new favicon, recovery and IME test; two PR-059 failures were a cascade from the new modal test not unmounting, fixed with try/finally).
@@ -100,7 +102,12 @@ RED proofs (each new test against the old behavior, then restored):
 
 NOT RUN: real CJK IME on hardware, a real Linux host without usbmuxd (covered by the injected probe and the CI Linux runners), Windows.
 
+## C-gate (2026-12-13)
+
+- xai/grok-4.7 xhigh on `ecc9ac35a6`: PASS, 0 P0/P1. P2 `DeviceAuthModal` background scan never cleared its own error after a later success -> fixed (`scanErrorRef`, clears only the scan's own message; mutation-checked test). P3 ko "이 기기" -> "이 컴퓨터". P3 "test hook ships in the host binary" -> rebutted: `test-support` is enabled only under `[dev-dependencies]` and the workspace uses `resolver = "3"`, so normal builds never unify it.
+- anthropic/claude-opus-5-5 xhigh on `ecc9ac35a6`: PASS, 0 P0/P1. P2 the UI step omitted "connect the iPhone or iPad by USB" (udev starts usbmuxd on Debian/Ubuntu only when an Apple device is attached) -> added in all 9 locales. P3 zh "先进的诊断" -> "高级诊断" (title and step), de Sie form, pt-BR run-on, doc comment order in `native_backend.rs` and a test-only doc link in `device/mod.rs` -> fixed. P3 the stale test could not catch a recovery set outside the sequence guard -> reworked (newer reply is a generic 503; mutation moving the setter before the guard now fails). P3 devlog proofs -> recorded above.
+
 ## Open Gaps
 
-- IME guard on Escape handlers outside onboarding (settings dialogs, fleet decommission and graph, routines search): follow-up issue.
+- IME guard on Escape handlers outside first-run and machine onboarding: `apps/web/src/fleet/FleetDecommissionDialog.tsx:88`, `apps/web/src/fleet/FleetHostMenu.tsx:94`, `apps/web/src/fleet/FleetGraphCard.tsx:212`, the runtime takeover dialog in `apps/web/src/device/DeviceAuthModal.tsx`, settings dialogs and routines search; a ratchet like `ime-enter-guard-missing` for Escape would keep them from coming back. Follow-up.
 - Specific recovery steps for macOS and Windows usbmuxd failures: follow-up once each platform's step is verified.

@@ -274,7 +274,7 @@ pub type HumanInputSink = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
-    /// Builds the physical iOS service on first use; tests swap it ([DeviceService::set_physical_ios_factory_for_test]).
+    /// Builds the physical iOS service on first use; tests swap it (`set_physical_ios_factory_for_test`).
     physical_ios_factory: StdRwLock<PhysicalIosFactory>,
     physical_ios_injected: bool,
     #[cfg(feature = "native-rust-ios")]

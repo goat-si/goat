@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 const USBMUXD_STEP =
-  "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.";
+  "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, connect the iPhone or iPad by USB, then select Refresh.";
 
 const state = {
   hosts: [{ id: "local", kind: "local", label: "This machine", platforms: [{ platform: "ios", available: true }, { platform: "android", available: true }], hubInstalled: true, agentDeviceInstalled: true }],

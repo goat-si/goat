@@ -73,11 +73,6 @@ pub(super) enum DaemonLink {
     Fixed(DaemonWsEndpoint),
 }
 
-/// [`PhysicalIosBackend`] implementation backed by [`Goat2PhoneAdapter`].
-///
-/// Supports both the default `PhysicalIosDriver` (via [`Self::new`] / [`Self::with_config`])
-/// and injected mock or contract [`PhoneDriver`] instances (via [`Self::from_adapter`] /
-/// [`Self::with_driver`]) for deterministic host-handler and router tests.
 /// Answers whether usbmuxd lists an attached iPhone (`None` when usbmuxd cannot be reached).
 pub(super) type UsbmuxdProbe =
     fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>>;
@@ -87,6 +82,11 @@ fn system_usbmuxd_probe()
     Box::pin(crate::device::usbmuxd_attached_ios_devices())
 }
 
+/// [`PhysicalIosBackend`] implementation backed by [`Goat2PhoneAdapter`].
+///
+/// Supports both the default `PhysicalIosDriver` (via [`Self::new`] / [`Self::with_config`])
+/// and injected mock or contract [`PhoneDriver`] instances (via [`Self::from_adapter`] /
+/// [`Self::with_driver`]) for deterministic host-handler and router tests.
 pub struct NativeRustIosBackend {
     adapter: Arc<Goat2PhoneAdapter>,
     auto_discover: bool,

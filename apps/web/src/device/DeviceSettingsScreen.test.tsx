@@ -553,7 +553,7 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
 });
 describe("physical iPhone discovery recovery (issue 5564)", () => {
   const USBMUXD_STEP =
-    "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.";
+    "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, connect the iPhone or iPad by USB, then select Refresh.";
   const RETRY_STEP = "Select Refresh to try again. If it keeps failing, open Advanced diagnostics below for details.";
   const usbmuxd503 = () =>
     Response.json(
@@ -610,12 +610,14 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
     expect(unknown.textContent).not.toContain("usbmuxd");
   });
 
-  it("never lets an older failed discovery bring the step back after a newer one succeeded", async () => {
+  it("never lets an older usbmuxd reply replace a newer reply's step", async () => {
     let releaseFirst: ((response: Response) => void) | null = null;
     let calls = 0;
     serve(() => {
       calls += 1;
-      return calls === 1 ? new Promise<Response>((resolve) => { releaseFirst = resolve; }) : Response.json({ devices: [] });
+      return calls === 1
+        ? new Promise<Response>((resolve) => { releaseFirst = resolve; })
+        : Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 });
     });
     const container = mountScreen();
     await vi.waitFor(() => expect(releaseFirst).not.toBeNull());
@@ -625,7 +627,7 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
       return found!;
     });
     await act(async () => refreshAll.click());
-    await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull());
+    await vi.waitFor(() => expect(container.querySelector('[data-physical-recovery="retry"]')).not.toBeNull());
     expect(calls).toBe(2);
     // The older reply is dropped silently, so wait for the screen to read its body, then let its promise chain finish.
     const stale = usbmuxd503();
@@ -642,7 +644,7 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
       await read;
       for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
     });
-    expect(container.querySelector("[data-physical-recovery]")).toBeNull();
-    expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-physical-recovery]")?.dataset.physicalRecovery).toBe("retry");
+    expect(container.textContent).not.toContain("usbmuxd");
   });
 });
