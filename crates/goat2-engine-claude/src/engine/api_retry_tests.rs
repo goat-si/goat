@@ -38,3 +38,58 @@ fn an_api_retry_is_classed_and_counted_as_v1_does() {
     assert_eq!(failure.message, "Claude API unknown error.");
     assert!(!format!("{failure:?}").contains("SECRET"));
 }
+
+#[test]
+fn structured_credit_error_identifies_billing_without_forwarding_provider_text() {
+    let (failure, retry) = api_retry(&json!({
+        "attempt": 1,
+        "error_status": 400,
+        "error": {
+            "type": "invalid_request_error",
+            "message": "Your credit balance is too low to access the Anthropic API. Fixture-only provider detail."
+        }
+    }));
+    assert_eq!(
+        failure.class,
+        goat2_contracts::ProviderFailureClass::ProviderError
+    );
+    assert_eq!(failure.code.as_deref(), Some("billing_error"));
+    assert!(failure.message.contains("credits"), "{failure:?}");
+    assert!(!failure.message.contains("Fixture-only"));
+    assert_eq!(failure.retryable, Some(false));
+    assert_eq!(failure.reset_at, None);
+    assert_eq!(retry.attempt, 1);
+}
+
+#[test]
+fn claude_credit_exhaustion_finishes_with_billing_guidance() {
+    let (inner, mut rx) = tool_redaction_tests::test_inner_with_events("fixture", &[]);
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-credit".into(), None, None, None));
+    // These are the frames emitted by Claude CLI for a local HTTP 400 Anthropic credit response.
+    inner.on_message(&mut state, &json!({
+        "type": "assistant",
+        "error": "billing_error",
+        "api_error_status": 400,
+        "message": {"model":"<synthetic>", "content":[{"type":"text", "text":"Credit balance is too low"}]}
+    }));
+    assert!(state.turn.as_ref().unwrap().billing_failure);
+    inner.on_message(&mut state, &json!({
+        "type": "result", "subtype": "success", "is_error": true,
+        "terminal_reason": "api_error", "api_error_status": 400, "result": "Credit balance is too low"
+    }));
+    let events = tool_redaction_tests::drain_events(&mut rx);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, EngineEvent::UsageLimited { .. }))
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }
+            if reason.contains("credits") && reason.contains("Plans & Billing")
+        )),
+        "{events:?}"
+    );
+}

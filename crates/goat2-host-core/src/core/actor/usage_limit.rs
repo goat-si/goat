@@ -91,10 +91,10 @@ impl Actor {
         };
         let request = active_usage_limit_request(&fold.open_requests);
         if !matches!(self.phase, Phase::Idle) {
-            if request.is_some_and(|r| parse_usage_limit_run_id(&r.request_id).is_none()) {
+            if request.is_some() {
                 return Err(Refusal::new(
                     Reason::NotAllowed,
-                    "A session usage limit can be retried only when the thread is idle and its latest run failed.",
+                    "Wait for the active run to finish before retrying the usage limit.",
                 ));
             }
             return Ok(None);

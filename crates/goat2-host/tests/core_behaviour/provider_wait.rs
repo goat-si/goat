@@ -10,12 +10,12 @@ use std::cell::RefCell;
 
 use super::*;
 use goat2_contracts::{
-    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState,
+    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState, Reason,
     TurnItemBody, TurnItemStatus,
 };
 use goat2_host::api::CardUpdate;
 use goat2_host::core::provider_wait::WaitBudgets;
-use goat2_host::engine::EngineEvent;
+use goat2_host::engine::{EngineEvent, TurnOutcome};
 
 /// The latest `providerWait` the host published for one thread. The actor republishes the card
 /// (`Refreshed`, the same cardSeq) with its overlay whenever the wait changes; a store change
@@ -83,6 +83,67 @@ fn retry(t: &T, id: &ThreadId, class: ProviderFailureClass, attempt: u32, delay_
             },
         },
     ));
+}
+
+#[tokio::test]
+async fn usage_limit_retry_waits_for_the_active_run_to_finish() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "ul-active-start", Some("retry me")).await;
+    eventually("run active", || running(&t, &id)).await;
+    retry(&t, &id, ProviderFailureClass::UsageLimit, 1, None);
+    eventually("usage limit is open", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::UsageLimit)
+    })
+    .await;
+    let run_id = t.host.store().card(&id).unwrap().active_run_id.unwrap();
+    let retry_thread = |key: &str| ClientFrame::RetryThread {
+        machine: None,
+        req_id: key.into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        skip_setup: None,
+        expected_run_id: Some(run_id.clone()),
+    };
+
+    let error = t
+        .host
+        .command(retry_thread("ul-retry-active"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, Reason::NotAllowed);
+    assert!(
+        error.message.contains("active run") && error.message.contains("usage limit"),
+        "{error:?}"
+    );
+
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::TurnFinished {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            outcome: TurnOutcome::Failed {
+                reason: "limit".to_owned()
+            },
+        },
+    ));
+    eventually("run finished", || {
+        finished(&t, &id).iter().any(|run| run.run_id == run_id)
+    })
+    .await;
+    t.host
+        .command(retry_thread("ul-retry-finished"))
+        .await
+        .unwrap();
+    eventually("retry starts", || {
+        running(&t, &id)
+            && t.host.store().card(&id).unwrap().active_run_id.as_ref() != Some(&run_id)
+    })
+    .await;
 }
 
 /// The stored retry rows of a thread: (status, attempt, failure message).

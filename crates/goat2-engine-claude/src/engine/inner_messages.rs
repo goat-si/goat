@@ -17,6 +17,7 @@ impl Inner {
                 turn.usage_limit = true;
             }
             if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+                turn.billing_failure = error == "billing_error";
                 return;
             }
         }
@@ -655,11 +656,12 @@ impl Inner {
                 .get("result")
                 .and_then(Value::as_str)
                 .is_some_and(results::is_account_switch_refusal);
-        let usage_limit = turn.usage_limit;
+        let billing_failure = is_billing_failure(message, turn.billing_failure);
+        let usage_limit = turn.usage_limit && !billing_failure;
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
-        let mut outcome = result_outcome(message, interrupted, usage_limit);
+        let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
         if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
             // The login Claude has now belongs to another account than this session's. Asking for
             // sign-in lets the host open a sign-in request and re-probe the provider, so signing
