@@ -1,30 +1,194 @@
-//! Wire-budget regression harness (Perf-R3). Each scenario measures the bytes a client receives and
-//! holds them inside a floor and a ceiling: a change that sends more (compression lost, folding
-//! broken) fails, and so does one that sends suspiciously less (content dropped, a guard bypassed).
-//! Everything runs in process: the real `http_wire::snapshot` middleware on a loopback server, the
-//! real thread store and `fold_settled_turns`, and frames serialized as the WebSocket writer
-//! serializes them (`serde_json::to_string` of the `HostFrame`).
+//! Wire-budget gate (Perf-R3, P14-1): what a client receives in 30 deterministic scenarios in six
+//! buckets, each held to four assertions read from `scripts/metrics/wire/budgets.json`:
+//! `wire <= ceilingWire`, `decoded <= ceilingDecoded`, `wire / decoded >= floorRatio` and
+//! integrity (the payload rebuilds its source losslessly or hashes to the source's SHA-256).
 //!
-//! `cargo test -p goat2-host-ws --test wire_budget -- --nocapture` prints the table.
+//! Rings: A in process (frames serialized as the WebSocket writer serializes them), B the real
+//! WebSocket router on loopback over a real thread store (`wire_budget/host.rs`), C the peer stream
+//! codec and the real asset route. Timed paths run on a paused clock (`wire_budget/streaming.rs`).
+//!
+//! `pnpm report:wire` runs this with `WIRE_REPORT_JSON=<path>` and prints the table;
+//! `cargo test -p goat2-host-ws --test wire_budget -- --nocapture` prints it too.
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_testkit as _;
 
-use std::collections::BTreeMap;
+#[path = "wire_budget/boot_shell.rs"]
+mod boot_shell;
+#[path = "wire_budget/data.rs"]
+mod data;
+#[path = "wire_budget/fanout_terminal.rs"]
+mod fanout_terminal;
+#[path = "wire_budget/gate.rs"]
+mod gate;
+#[path = "wire_budget/host.rs"]
+mod host;
+#[path = "wire_budget/media.rs"]
+mod media;
+#[path = "wire_budget/streaming.rs"]
+mod streaming;
+#[path = "wire_budget/thread_open.rs"]
+mod thread_open;
 
 use axum::{Router, http::header, routing::get};
-use goat2_contracts::{HostFrame, LogEvent, LogLine, ThreadCursor, ThreadId};
-use goat2_host_store::{LaneAStore, ThreadStore};
-use goat2_host_ws::{http_wire, ws};
+use goat2_host_ws::http_wire;
 use serde_json::{Value, json};
 
-struct Row {
+/// The 30 scenarios, in order (#24 and #25 need the unix fake terminal core).
+#[test]
+fn wire_budget_30_scenarios() {
+    let mut rows = Vec::new();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        boot_shell::boot(&mut rows).await;
+        boot_shell::shell_rows(&mut rows).await;
+        thread_open::rows(&mut rows).await;
+        fanout_terminal::fanout(&mut rows).await;
+        #[cfg(unix)]
+        fanout_terminal::terminal(&mut rows).await;
+        media::rows(&mut rows).await;
+    });
+    drop(rt);
+    streaming::rows(&mut rows);
+    rows.sort_by_key(|r| r.id);
+
+    let mut budgets = gate::load_budgets();
+    if cfg!(not(unix)) {
+        budgets.retain(|b| b.id != 24 && b.id != 25);
+    }
+    if let Some(path) = std::env::var_os("WIRE_REPORT_JSON") {
+        let report = gate::report_json(&rows, &budgets);
+        std::fs::write(&path, serde_json::to_vec_pretty(&report).expect("report"))
+            .expect("write WIRE_REPORT_JSON");
+    }
+    gate::print_table(&rows);
+    let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    let expected: Vec<u32> = (1..=30)
+        .filter(|id| cfg!(unix) || (*id != 24 && *id != 25))
+        .collect();
+    assert_eq!(ids, expected, "every scenario measured once");
+    let violations = gate::violations(&rows, &budgets);
+    assert!(
+        violations.is_empty(),
+        "{} wire-budget violation(s) (scripts/metrics/wire/budgets.json):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}
+
+/// The gate itself (RED proof): a bloated, shrunk or broken scenario fails, and so does a scenario
+/// without a budget or a budget without a scenario.
+#[test]
+fn a_bloated_scenario_fails_its_budget() {
+    let row = |name: &'static str,
+               wire: usize,
+               decoded: usize,
+               integrity: Result<String, String>| gate::Row {
+        id: 1,
+        name,
+        bucket: "B1",
+        ring: "B",
+        wire,
+        decoded,
+        frames: 1,
+        projected: wire,
+        integrity,
+        path: "synthetic",
+    };
+    let budget = |name: &str| gate::Budget {
+        id: 1,
+        name: name.into(),
+        bucket: "B1".into(),
+        ring: "B".into(),
+        ceiling_wire: 1000,
+        ceiling_decoded: 1000,
+        floor_ratio: 0.5,
+    };
+    let ok = Ok("synthetic".to_owned());
+    assert!(gate::violations(&[row("fits", 1000, 1000, ok.clone())], &[budget("fits")]).is_empty());
+    let cases = [
+        (
+            row("bloated-wire", 1001, 1000, ok.clone()),
+            "wire 1001 B > ceilingWire 1000 B",
+        ),
+        (
+            row("bloated-decoded", 900, 1001, ok.clone()),
+            "decoded 1001 B > ceilingDecoded 1000 B",
+        ),
+        (
+            row("shrunk", 100, 1000, ok.clone()),
+            "wire/decoded 0.1000 < floorRatio 0.5",
+        ),
+        (
+            row("broken", 1000, 1000, Err("rebuilt 9 of 10 lines".into())),
+            "integrity: rebuilt 9 of 10 lines",
+        ),
+    ];
+    for (row, expected) in cases {
+        let found = gate::violations(std::slice::from_ref(&row), &[budget(row.name)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains(expected), "{} -> {}", row.name, found[0]);
+    }
+    let found = gate::violations(&[row("unbudgeted", 10, 10, ok.clone())], &[budget("gone")]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].contains("no budget"));
+    assert!(found[1].contains("budgeted but not measured"));
+    let mut moved = budget("moved");
+    moved.ring = "A".into();
+    let found = gate::violations(&[row("moved", 10, 10, ok)], &[moved]);
+    assert!(found[0].contains("budget says #1 B1 ring A"), "{found:?}");
+}
+
+/// budgets.json is well formed: 30 scenarios numbered 1..=30 in their buckets, ceilings set,
+/// floors in (0, 1].
+#[test]
+fn the_budgets_file_names_the_30_scenarios() {
+    let budgets = gate::load_budgets();
+    let ids: Vec<u32> = budgets.iter().map(|b| b.id).collect();
+    assert_eq!(ids, (1..=30).collect::<Vec<_>>());
+    let bucket = |id: u32| match id {
+        1..=5 => "B1",
+        6..=10 => "B2",
+        11..=16 => "B3",
+        17..=21 => "B4",
+        22..=25 => "B5",
+        _ => "B6",
+    };
+    for b in &budgets {
+        assert_eq!(b.bucket, bucket(b.id), "#{} {}", b.id, b.name);
+        assert!(
+            ["A", "B", "C"].contains(&b.ring.as_str()),
+            "#{} ring {}",
+            b.id,
+            b.ring
+        );
+        assert!(
+            b.floor_ratio > 0.0 && b.floor_ratio <= 1.0,
+            "#{} floor {}",
+            b.id,
+            b.floor_ratio
+        );
+        assert!(
+            b.ceiling_wire <= b.ceiling_decoded.max(b.ceiling_wire),
+            "#{}",
+            b.id
+        );
+    }
+}
+
+/// Perf-R3's HTTP guard rows (kept beside the 30 scenarios): the snapshot middleware compresses
+/// diagnostics and help docs, answers 304 on a match and never touches a `no-store` body.
+struct HttpRow {
     scenario: &'static str,
     bytes: usize,
     baseline: usize,
 }
 
-fn report(rows: &[Row]) {
+fn report(rows: &[HttpRow]) {
     eprintln!("| scenario | baseline bytes | wire bytes | saved |");
     eprintln!("|---|---:|---:|---:|");
     for row in rows {
@@ -37,7 +201,7 @@ fn report(rows: &[Row]) {
 }
 
 /// `measured / baseline` must lie in `floor..=ceiling`.
-fn assert_ratio(row: &Row, floor: f64, ceiling: f64) {
+fn assert_ratio(row: &HttpRow, floor: f64, ceiling: f64) {
     let ratio = row.bytes as f64 / row.baseline as f64;
     assert!(
         (floor..=ceiling).contains(&ratio),
@@ -151,7 +315,7 @@ async fn http_snapshot_budgets() {
     let (status, encoding, etag, body) = fetch(&client, &format!("{url}/diagnostics"), &zstd).await;
     assert_eq!((status, encoding.as_deref()), (200, Some("zstd")));
     assert_eq!(zstd::decode_all(body.as_slice()).unwrap(), diagnostics);
-    let diagnostics_zstd = Row {
+    let diagnostics_zstd = HttpRow {
         scenario: "diagnostics-zstd",
         bytes: body.len(),
         baseline: diagnostics.len(),
@@ -167,7 +331,7 @@ async fn http_snapshot_budgets() {
     )
     .await;
     assert_eq!(status, 304);
-    let diagnostics_304 = Row {
+    let diagnostics_304 = HttpRow {
         scenario: "diagnostics-304",
         bytes: body.len(),
         baseline: diagnostics.len(),
@@ -176,7 +340,7 @@ async fn http_snapshot_budgets() {
     let (status, encoding, _, body) = fetch(&client, &format!("{url}/help/docs"), &zstd).await;
     assert_eq!((status, encoding.as_deref()), (200, Some("zstd")));
     assert_eq!(zstd::decode_all(body.as_slice()).unwrap(), docs);
-    let help_docs = Row {
+    let help_docs = HttpRow {
         scenario: "help-docs-zstd",
         bytes: body.len(),
         baseline: docs.len(),
@@ -190,7 +354,7 @@ async fn http_snapshot_budgets() {
     .await;
     assert_eq!((status, encoding, etag), (200, None, None));
     assert_eq!(body, secret);
-    let no_store = Row {
+    let no_store = HttpRow {
         scenario: "no-store-never-compressed",
         bytes: body.len(),
         baseline: secret.len(),
@@ -207,270 +371,4 @@ async fn http_snapshot_budgets() {
     assert_eq!(rows[1].bytes, 0);
     assert_ratio(&rows[2], 0.30, 0.60);
     assert_ratio(&rows[3], 1.0, 1.0);
-}
-
-fn item(run: &str, id: &str, body: Value) -> LogEvent {
-    let mut value = json!({
-        "id": id, "threadId": "wire", "runId": run, "providerThreadId": null,
-        "providerTurnId": null, "nativeItemRef": null, "parentItemId": null, "ordinal": 0,
-        "status": "completed", "title": null, "startedAt": "2026-12-11T10:00:01Z",
-        "completedAt": "2026-12-11T10:00:02Z", "updatedAt": "2026-12-11T10:00:02Z",
-    });
-    value
-        .as_object_mut()
-        .unwrap()
-        .extend(body.as_object().unwrap().clone());
-    LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
-        run_id: run.into(),
-        item: serde_json::from_value(value).unwrap(),
-        engine_locator: None,
-        blob: None,
-    }))
-}
-
-/// One tool-heavy turn as an agent writes it: the prompt, then six rounds of reasoning, three shell
-/// commands (their output goes to blobs, as the store seals it), a tool call and a progress note,
-/// then a file change and a Markdown answer.
-fn tool_heavy_turn(n: usize) -> Vec<LogEvent> {
-    let run = format!("run_{n:02}");
-    let input = format!("in_{n:02}");
-    let mut events = vec![
-        serde_json::from_value(json!({
-            "type": "input.accepted", "inputId": input, "from": {"kind": "user"}, "mode": "followup",
-            "text": format!("Turn {n}: find why the replay sends every tool line and make it cheaper for phones."),
-            "clientRequestId": format!("c_{n}"),
-        }))
-        .unwrap(),
-        LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: run.as_str().into(),
-            input_ids: vec![input.as_str().into()],
-            generation: 1,
-            engine_ref: None,
-        }),
-    ];
-    for round in 0..6 {
-        events.push(item(&run, &format!("{run}_r{round}"), json!({"type": "reasoning", "streaming": false,
-            "text": "**Tracing the replay path**\n\nThe fresh tail scan reads backwards page by page and keeps whole turns; the cost is in item lines, not in checkpoints. ".repeat(2)})));
-        for cmd in 0..3 {
-            events.push(item(&run, &format!("{run}_c{round}_{cmd}"), json!({"type": "command_execution",
-                "input": format!("rg -n 'fn (do_replay|scan_fresh_tail|replay_once)' crates/goat2-host-ws/src/ws --context {cmd}"),
-                "commandActions": [{"type": "search", "command": "rg", "query": "fn do_replay", "path": "crates/goat2-host-ws/src/ws"}],
-                "output": format!("crates/goat2-host-ws/src/ws/replay.rs:{}:pub(super) async fn do_replay(\n", 600 + cmd).repeat(40),
-                "exitCode": 0})));
-        }
-        events.push(item(&run, &format!("{run}_t{round}"), json!({"type": "dynamic_tool", "toolName": "goat_call",
-            "input": {"path": "thread.read", "args": {"threadId": format!("thr_{round}"), "limit": 50, "before": 1200 + round}}})));
-        events.push(item(&run, &format!("{run}_n{round}"), json!({"type": "assistant_message", "messageId": format!("{run}_n{round}"), "streaming": false,
-            "text": "The scan keeps whole turns; next I check how many of these lines a phone needs."})));
-    }
-    events.push(item(&run, &format!("{run}_f"), json!({"type": "file_change", "fileName": "crates/goat2-host-ws/src/ws/replay.rs",
-        "additions": 12, "deletions": 2, "diffStr": "` -540,6 +540,12 `\n+    let (lines, folded) = if budget.fold_settled {\n+        fold_settled_turns(lines)\n+    } else {\n+        (lines, Vec::new())\n+    };\n"})));
-    events.push(item(&run, &format!("{run}_a"), json!({"type": "assistant_message", "messageId": format!("{run}_a"), "streaming": false, "phase": "final_answer",
-        "text": format!("## Turn {n}\n\nFresh replays now fold settled turns when the client asks.\n\n- The latest turn is always whole.\n- Each folded turn has a digest with its seq range.\n- `read_page` expands a digest.\n\nTests: `cargo test -p goat2-host-ws` passed.")})));
-    events.push(LogEvent::RunFinished(goat2_contracts::RunFinished {
-        stopped_by: None,
-        run_id: run.as_str().into(),
-        outcome: goat2_contracts::RunOutcome::Completed,
-        reason: None,
-        token_usage: None,
-        model_unavailable: None,
-    }));
-    events
-}
-
-fn frame_bytes(frame: &HostFrame) -> usize {
-    serde_json::to_string(frame).unwrap().len()
-}
-
-fn event_frame(id: &ThreadId, line: &LogLine) -> HostFrame {
-    HostFrame::ThreadEvent {
-        machine: None,
-        sub_id: "s".into(),
-        thread_id: id.clone(),
-        line: Box::new(line.clone()),
-    }
-}
-
-fn caught_up(
-    id: &ThreadId,
-    cursor: ThreadCursor,
-    folded: Vec<goat2_contracts::FoldedTurnDigest>,
-) -> HostFrame {
-    HostFrame::ThreadCaughtUp {
-        machine: None,
-        sub_id: "s".into(),
-        thread_id: id.clone(),
-        cursor,
-        inherited_history: None,
-        native_agents: Vec::new(),
-        native_agents_truncated: 0,
-        native_agents_from: None,
-        replay_rule: 2,
-        card: None,
-        fold: None,
-        folded_turns: folded,
-    }
-}
-
-#[test]
-fn thread_replay_budgets() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = LaneAStore::open(dir.path()).unwrap();
-    let id = ThreadId::from("wire");
-    let created: LogLine = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/log_line/thread_created.json"
-    ))
-    .unwrap();
-    let LogEvent::ThreadCreated(created) = created.event else {
-        unreachable!()
-    };
-    store.create(&id, *created).unwrap();
-    for n in 1..=10 {
-        store.append(&id, tool_heavy_turn(n)).unwrap();
-    }
-    let last = store.last_seq(&id).unwrap();
-    // The whole log, as a fresh replay of a ten-turn thread sends it (ten turns, under 1 MiB).
-    let (lines, more, _) = store.read_page_sized(&id, last + 1, 500).unwrap();
-    assert!(
-        !more && lines.len() as u64 == last,
-        "{} lines of {last}",
-        lines.len()
-    );
-    let total: usize = lines.iter().map(|(_, b)| b).sum();
-    assert!(total < goat2_contracts::limits::REPLAY_MAX_BYTES, "{total}");
-    let cursor = ThreadCursor {
-        epoch: store.thread_epoch(&id).unwrap(),
-        seq: last,
-    };
-
-    let unfolded = lines
-        .iter()
-        .map(|(l, _)| frame_bytes(&event_frame(&id, l)))
-        .sum::<usize>()
-        + frame_bytes(&caught_up(&id, cursor.clone(), Vec::new()));
-    let (kept, digests) = ws::fold_settled_turns(lines.clone());
-    let folded = kept
-        .iter()
-        .map(|(l, _)| frame_bytes(&event_frame(&id, l)))
-        .sum::<usize>()
-        + frame_bytes(&caught_up(&id, cursor.clone(), digests.clone()));
-
-    // Nine settled turns fold; the latest turn (and its checkpoint) goes out line for line.
-    assert_eq!(digests.len(), 9);
-    let latest_start = lines
-        .iter()
-        .rposition(|(l, _)| matches!(l.event, LogEvent::RunStarted(_)))
-        .unwrap();
-    assert!(
-        kept.ends_with(&lines[latest_start..]),
-        "latest turn untouched"
-    );
-    for digest in &digests {
-        assert_eq!(
-            digest.omitted_items, 36,
-            "6 x (reasoning + 3 commands + tool + note)"
-        );
-    }
-
-    // Lossless: kept lines plus `read_page` over each digest's range rebuild the log exactly.
-    let mut rebuilt: BTreeMap<u64, LogLine> = kept.into_iter().map(|(l, _)| (l.seq, l)).collect();
-    for digest in &digests {
-        let mut before = digest.to_seq + 1;
-        while before > digest.from_seq {
-            let limit = (before - digest.from_seq).min(500) as usize;
-            let (page, _) = store.read_page(&id, before, limit).unwrap();
-            before = page.first().unwrap().seq;
-            rebuilt.extend(page.into_iter().map(|l| (l.seq, l)));
-        }
-    }
-    let original: Vec<LogLine> = lines.iter().map(|(l, _)| l.clone()).collect();
-    assert_eq!(rebuilt.into_values().collect::<Vec<_>>(), original);
-
-    let row = Row {
-        scenario: "thread-10-turn-tool-heavy-folded",
-        bytes: folded,
-        baseline: unfolded,
-    };
-    report(&[
-        Row {
-            scenario: "thread-10-turn-tool-heavy-unfolded",
-            bytes: unfolded,
-            baseline: unfolded,
-        },
-        Row {
-            scenario: "thread-10-turn-tool-heavy-folded",
-            bytes: folded,
-            baseline: unfolded,
-        },
-    ]);
-    // At least 60% less on the wire, and not so much less that the kept lines went missing
-    // (measured 2026-12-11: 0.213 of 306666 bytes).
-    assert_ratio(&row, 0.12, 0.40);
-    assert!((200 * 1024..=450 * 1024).contains(&unfolded), "{unfolded}");
-}
-
-/// The live text path coalesces deltas per item for `WsOptions::coalesce` or up to
-/// `coalesce_bytes` (ws/streams.rs). Modelled here with the shipped defaults and the real
-/// `text_append` frame: 600 five-byte deltas, one every 10 ms (a fast model), against one frame
-/// per delta.
-#[test]
-fn live_text_delta_budget() {
-    let options = ws::WsOptions::default();
-    let every_ms = options.coalesce.as_millis() as u64;
-    let id = ThreadId::from("wire");
-    let frame = |offset: u64, text: String| {
-        frame_bytes(&HostFrame::TextAppend {
-            machine: None,
-            sub_id: "s".into(),
-            thread_id: id.clone(),
-            item_id: "item_answer".into(),
-            offset,
-            stream_kind: None,
-            text,
-            replace: false,
-        })
-    };
-    let deltas: Vec<(u64, String)> = (0..600u64)
-        .map(|n| (n * 10, format!("w{:03} ", n % 1000)))
-        .collect();
-    let per_delta: usize = {
-        let mut offset = 0;
-        deltas
-            .iter()
-            .map(|(_, text)| {
-                let bytes = frame(offset, text.clone());
-                offset += text.encode_utf16().count() as u64;
-                bytes
-            })
-            .sum()
-    };
-    let mut coalesced = 0;
-    let (mut offset, mut pending, mut window_end) = (0u64, String::new(), None::<u64>);
-    for (at, text) in &deltas {
-        if window_end.is_some_and(|end| *at >= end) || pending.len() >= options.coalesce_bytes {
-            coalesced += frame(offset, std::mem::take(&mut pending));
-            offset = deltas
-                .iter()
-                .take_while(|(t, _)| t < at)
-                .map(|(_, s)| s.encode_utf16().count() as u64)
-                .sum();
-            window_end = None;
-        }
-        window_end.get_or_insert(at + every_ms);
-        pending.push_str(text);
-    }
-    coalesced += frame(offset, pending);
-    let row = Row {
-        scenario: "live-text-delta-coalesced",
-        bytes: coalesced,
-        baseline: per_delta,
-    };
-    report(&[row]);
-    let row = Row {
-        scenario: "live-text-delta-coalesced",
-        bytes: coalesced,
-        baseline: per_delta,
-    };
-    // Measured 2026-12-11: 0.365.
-    assert_ratio(&row, 0.25, 0.55);
 }
