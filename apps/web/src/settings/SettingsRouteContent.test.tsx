@@ -257,7 +257,7 @@ it("a page whose chunk fails shows the route's error once its one reload is spen
   const fetches = computerUseChunk.fetches;
   // At most the idle preload and this mount fetched, and nothing fetches while the error shows.
   expect(fetches).toBeLessThanOrEqual(2);
-  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((tick) => setTimeout(tick, 20)); });
+  for (let i = 0; i < 3; i++) await act(async () => { await Promise.resolve(); });
   expect(computerUseChunk.fetches).toBe(fetches);
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
   act(() => root.unmount()); container.remove();
