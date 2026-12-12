@@ -305,6 +305,40 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector<HTMLElement>('[data-settings-page="slack"]')?.textContent).not.toContain("T7777777777");
   });
 
+  it("reloads the dedicated Slack snapshot when a unified workspace linked user is unlinked", async () => {
+    setWebLocaleForTest("en");
+    const configured = config({ connectionId: "slack-ws-1", teamId: "T7777777777", botUserId: "U7777777777", status: "disabled", enabled: false });
+    const linked = { slackUserId: "U_LINKED_A", teamId: "T7777777777", goatAccountId: "acct-dummy", linkedAt: "2026-12-12T10:00:00Z" };
+    const load = vi.fn()
+      .mockResolvedValueOnce({ kind: "ready", config: configured, linkedUsers: [linked] })
+      .mockResolvedValue({ kind: "ready", config: configured, linkedUsers: [] });
+    const slackPort = { ...slackPortMock({ kind: "ready", config: configured, linkedUsers: [linked] }), load };
+    const baseBotPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", externalScopeId: "T7777777777" })],
+    });
+    const botChannelPort = {
+      ...baseBotPort,
+      getConnection: vi.fn(async () => ({
+        connection: channelConn({ connectionId: "slack-ws-1", externalScopeId: "T7777777777" }),
+        linkedUsers: [{ externalUserId: "U_LINKED_A", goatAccountId: "acct-dummy", linkedAt: "2026-12-12T10:00:00Z" }],
+      })),
+    };
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort, botChannelPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    await act(async () => { await Promise.resolve(); });
+    expect(host.querySelector('[data-linked-channel-user="U_LINKED_A"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-linked-channel-user="U_LINKED_A"] button')?.click());
+    await act(async () => { await Promise.resolve(); });
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-linked-channel-user="U_LINKED_A"]')).toBeNull();
+  });
+
   it("renders Korean localized copy for unified channels and Connect CTA", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
