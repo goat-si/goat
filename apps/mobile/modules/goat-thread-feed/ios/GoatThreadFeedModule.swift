@@ -17,6 +17,14 @@ public class GoatThreadFeedModule: Module {
         view.setContentInsets(bottom: CGFloat(value))
       }
 
+      Prop("contentPaddingLeft") { (view: GoatThreadFeedView, value: Double) in
+        view.setContentPadding(left: CGFloat(value))
+      }
+
+      Prop("contentPaddingRight") { (view: GoatThreadFeedView, value: Double) in
+        view.setContentPadding(right: CGFloat(value))
+      }
+
       Prop("keyboardDismissMode") { (view: GoatThreadFeedView, mode: String) in
         view.setKeyboardDismissMode(mode)
       }
@@ -38,7 +46,10 @@ public class GoatThreadFeedModule: Module {
         "onCopyCode",
         "onToggleRow",
         "onWebViewMessage",
-        "onScrollPositionChange"
+        "onScrollPositionChange",
+        "onVisibleRangeChange",
+        "onBackgroundTap",
+        "onRowAction"
       )
 
       // Batches are JSON strings through an async call: a Fabric prop would be compared on the main
@@ -49,6 +60,10 @@ public class GoatThreadFeedModule: Module {
 
       AsyncFunction("scrollToBottom") { (view: GoatThreadFeedView, animated: Bool) in
         view.scrollToBottom(animated: animated)
+      }
+
+      AsyncFunction("scrollToRow") { (view: GoatThreadFeedView, rowId: String, position: String, animated: Bool) -> Bool in
+        view.scrollToRow(rowId, position: position, animated: animated)
       }
 
       AsyncFunction("evaluateInWebView") { (view: GoatThreadFeedView, rowId: String, script: String, promise: Promise) in

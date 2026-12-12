@@ -696,6 +696,12 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = thread_id;
         (Vec::new(), tokio::sync::mpsc::unbounded_channel().1)
     }
+    /// The thread's current next-prompt suggestion, sent to a UI subscriber after its replay;
+    /// later changes arrive as [crate::api::ThreadLive::PromptSuggestion]. Default: none.
+    fn prompt_suggestion(&self, thread_id: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
+        let _ = thread_id;
+        None
+    }
     /// Live desktop computer-use preview frames hub (`subscribe_preview_frames`);
     /// `None` when live frame capture is not wired on this host.
     fn preview_frames(&self) -> Option<Arc<crate::cua::live_frames::LiveFramesHub>> {

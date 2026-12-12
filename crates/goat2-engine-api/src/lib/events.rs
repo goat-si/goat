@@ -142,6 +142,11 @@ pub enum EngineEvent {
     GoalUpdated {
         goal: Option<goat2_contracts::ProviderGoal>,
     },
+    /// The engine's own predicted next prompt for the person, sent after the turn named by
+    /// `turn_id` finished (Claude `prompt_suggestion`, only when the session asked for them,
+    /// [crate::SessionSpec::prompt_suggestions]). Never stored by the driver; the host filters it
+    /// and shows it only while that turn's run is still the thread's last one.
+    PromptSuggestion { turn_id: String, text: String },
     /// Assistant text shorthand for ContentDelta with AssistantText. Never stored.
     TextDelta {
         turn_id: String,

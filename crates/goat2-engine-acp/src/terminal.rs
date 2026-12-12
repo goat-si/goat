@@ -43,6 +43,7 @@ pub(crate) fn launch(
         instance: Some(target.clone()),
         external_mcp_servers: Vec::new(),
         native_subagent_limit: None,
+        prompt_suggestions: false,
         skills: Default::default(),
     };
     let launch = crate::engine::launch_for(flavor, &spec)?;

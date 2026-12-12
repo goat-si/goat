@@ -823,6 +823,15 @@ pub struct MemoryDreamReport {
     #[serde(default)]
     pub watermarks: Vec<MemoryDreamWatermark>,
     pub bounded: bool,
+    /// Execution tier that ran for this dream cycle (`tier0_deterministic`, `tier1_auto_provider:...`,
+    /// or `tier2_pinned_override:...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub executed_tier: Option<String>,
+    /// Reason Tier 1 / Tier 2 semantic consolidation did not run or fell back to Tier 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback_reason: Option<String>,
 }
 
 /// A staged MEMORY.md dreaming update awaiting a person's review.

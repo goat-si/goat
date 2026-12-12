@@ -4,6 +4,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use base64::Engine as _;
+use sha2::{Digest as _, Sha256};
+
 /// Which Pen 2 node a host talks to: the release node or the GOAT 2 (Dev) node (owner 2026-11-29).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PenChannel {
@@ -120,6 +123,128 @@ impl PenNode {
             Err(e) => Err(NodeError::Read(path.display().to_string(), e.to_string())),
         }
     }
+
+    /// Reads `<dir>/mesh.json` and returns the 26-character Pen `nodeId` of the mesh's founder
+    /// (the Pen Hub that created `expected_mesh_id`), cryptographically verified against
+    /// `expected_mesh_id = base32(SHA-256(found_body)[0..16])` and `nodeId = base32(SHA-256(signPub)[0..16])`.
+    /// Returns `None` if `mesh.json` is absent, unreadable, or does not hold the verified `found`
+    /// record for `expected_mesh_id`.
+    pub fn founder_node_id(&self, expected_mesh_id: &str) -> Option<String> {
+        let raw = std::fs::read_to_string(self.dir.join("mesh.json")).ok()?;
+        parse_founder_node_id_from_mesh_json(&raw, expected_mesh_id)
+    }
+}
+
+/// Parses a Pen 2 `mesh.json` payload and returns the verified 26-character Pen `nodeId` of the
+/// mesh founder (Pen Hub) for `expected_mesh_id`.
+///
+/// Every member of a Pen mesh holds the same `found` record; `expected_mesh_id` is verified as
+/// `base32_lower(SHA-256(found_body)[0..16])` and the founder's `nodeId` is verified as
+/// `base32_lower(SHA-256(signPub)[0..16])` matching both the record's `by` and embedded card.
+pub fn parse_founder_node_id_from_mesh_json(raw: &str, expected_mesh_id: &str) -> Option<String> {
+    if !is_pen_id(expected_mesh_id) {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let records = root.get("records")?.as_array()?;
+    if records.len() > 4096 {
+        return None;
+    }
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    for rec in records {
+        let Some(body_b64) = rec.get("body").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Ok(body_bytes) = b64.decode(body_b64) else {
+            continue;
+        };
+        if body_bytes.len() > 2048 {
+            continue;
+        }
+        let body_digest = Sha256::digest(&body_bytes);
+        let mut mesh_prefix = [0u8; 16];
+        mesh_prefix.copy_from_slice(&body_digest[..16]);
+        if encode_base32_lower_16(&mesh_prefix) != expected_mesh_id {
+            continue;
+        }
+        let Ok(body_val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
+            continue;
+        };
+        if body_val.get("type").and_then(serde_json::Value::as_str) != Some("found")
+            || body_val.get("mesh").and_then(serde_json::Value::as_str) != Some("-")
+        {
+            continue;
+        }
+        let Some(by) = body_val.get("by").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Ok(sign_pub) = b64.decode(by) else {
+            continue;
+        };
+        if sign_pub.len() != 32 {
+            continue;
+        }
+        let Some(card_b64) = body_val
+            .get("card")
+            .and_then(|c| c.get("body"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let Ok(card_bytes) = b64.decode(card_b64) else {
+            continue;
+        };
+        if card_bytes.len() > 2048 {
+            continue;
+        }
+        let Ok(card_val) = serde_json::from_slice::<serde_json::Value>(&card_bytes) else {
+            continue;
+        };
+        if card_val.get("mesh").and_then(serde_json::Value::as_str) != Some("-")
+            || card_val.get("inviter").and_then(serde_json::Value::as_str) != Some("-")
+            || card_val.get("signPub").and_then(serde_json::Value::as_str) != Some(by)
+        {
+            continue;
+        }
+        let Some(node_id) = card_val.get("nodeId").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let pub_digest = Sha256::digest(&sign_pub);
+        let mut node_prefix = [0u8; 16];
+        node_prefix.copy_from_slice(&pub_digest[..16]);
+        let derived = encode_base32_lower_16(&node_prefix);
+        if node_id == derived && is_pen_id(node_id) {
+            return Some(derived);
+        }
+    }
+    None
+}
+
+fn is_pen_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
+/// RFC 4648 lowercase base32 without padding over 16 bytes -> 26 characters (matches Pen's
+/// `ident.NodeID` and `mesh.MeshID`).
+fn encode_base32_lower_16(bytes: &[u8; 16]) -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut out = String::with_capacity(26);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in bytes {
+        buf = (buf << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(ALPHABET[((buf >> bits) & 0x1f) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(ALPHABET[((buf << (5 - bits)) & 0x1f) as usize] as char);
+    }
+    out
 }
 
 /// Go's filepath.Clean (which filepath.Abs applies): "." dropped, ".." removes the part before it
@@ -215,5 +340,45 @@ mod tests {
         };
         assert_eq!(release.check_channel(), Ok(()));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn founder_node_id_verifies_against_pen_protocol_vector_and_rejects_mismatch() {
+        let vector_raw = include_str!("../../../../pen/protocol/vectors/mesh.json");
+        let vector: serde_json::Value = serde_json::from_str(vector_raw).unwrap();
+        let mesh_id = vector["meshId"].as_str().unwrap();
+        let founder_id = vector["identities"][0]["nodeId"].as_str().unwrap();
+        let records = &vector["view"]["arrival"];
+        let mesh_json = serde_json::json!({
+            "meshId": mesh_id,
+            "records": records,
+        })
+        .to_string();
+
+        // Matches official Pen protocol vector cryptographically.
+        assert_eq!(
+            parse_founder_node_id_from_mesh_json(&mesh_json, mesh_id).as_deref(),
+            Some(founder_id)
+        );
+        // Wrong mesh id -> refused.
+        assert_eq!(
+            parse_founder_node_id_from_mesh_json(&mesh_json, "aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            None
+        );
+        // Invalid mesh id format -> refused.
+        assert_eq!(
+            parse_founder_node_id_from_mesh_json(&mesh_json, "not-a-valid-pen-id"),
+            None
+        );
+
+        // Disk read via PenNode::founder_node_id works and returns None when absent.
+        let dir = tempfile::tempdir().unwrap();
+        let node = PenNode {
+            dir: dir.path().to_path_buf(),
+            channel: PenChannel::Dev,
+        };
+        assert_eq!(node.founder_node_id(mesh_id), None);
+        std::fs::write(dir.path().join("mesh.json"), &mesh_json).unwrap();
+        assert_eq!(node.founder_node_id(mesh_id).as_deref(), Some(founder_id));
     }
 }

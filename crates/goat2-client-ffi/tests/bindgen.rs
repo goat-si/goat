@@ -1,0 +1,138 @@
+//! Swift and Kotlin bindings generate from the built library, deterministically, with the names the mobile module
+//! expects (`uniffi.toml`) and the full engine surface. `cargo test` builds this crate's cdylib next to the test
+//! executables (target/<profile>/deps), so no nested cargo build runs here.
+
+use camino::{Utf8Path, Utf8PathBuf};
+use std::collections::BTreeMap;
+use uniffi::{GenerateOptions, TargetLanguage};
+
+fn cdylib() -> Utf8PathBuf {
+    let exe = std::env::current_exe().expect("test executable path");
+    let deps = exe.parent().expect("deps folder");
+    let name = if cfg!(target_os = "macos") {
+        "libgoat2_client_ffi.dylib"
+    } else if cfg!(windows) {
+        "goat2_client_ffi.dll"
+    } else {
+        "libgoat2_client_ffi.so"
+    };
+    let path = deps.join(name);
+    assert!(
+        path.is_file(),
+        "cargo test should have built {} (crate-type cdylib)",
+        path.display()
+    );
+    Utf8PathBuf::from_path_buf(path).expect("UTF-8 target path")
+}
+
+fn generate(out: &Utf8Path) -> BTreeMap<String, String> {
+    uniffi::generate(GenerateOptions {
+        languages: vec![TargetLanguage::Swift, TargetLanguage::Kotlin],
+        source: cdylib(),
+        out_dir: out.to_owned(),
+        // Formatting shells out to swiftformat/ktlint and differs by machine.
+        format: false,
+        crate_filter: Some("goat2_client_ffi".to_owned()),
+        metadata_no_deps: true,
+        features: Vec::new(),
+        all_features: false,
+        no_default_features: false,
+        target: None,
+        config_override: None,
+    })
+    .expect("bindings generate");
+    let mut files = BTreeMap::new();
+    let mut stack = vec![out.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in dir.read_dir_utf8().expect("read out dir") {
+            let entry = entry.expect("dir entry");
+            let path = entry.path().to_owned();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let relative = path.strip_prefix(out).expect("under out").to_string();
+                files.insert(
+                    relative,
+                    std::fs::read_to_string(&path).expect("UTF-8 binding"),
+                );
+            }
+        }
+    }
+    files
+}
+
+fn temp() -> (tempfile::TempDir, Utf8PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().to_owned()).expect("UTF-8 temp path");
+    (dir, path)
+}
+
+#[test]
+fn swift_and_kotlin_bindings_generate_deterministically() {
+    let (_a, first_dir) = temp();
+    let (_b, second_dir) = temp();
+    let first = generate(&first_dir);
+    let second = generate(&second_dir);
+    assert_eq!(first, second, "two generations are byte-identical");
+
+    let names: Vec<&str> = first.keys().map(String::as_str).collect();
+    for expected in [
+        "GoatClientCore.swift",
+        "GoatClientCoreFFI.h",
+        "GoatClientCoreFFI.modulemap",
+        "expo/modules/goatpenrs/core/goat_client_core.kt",
+    ] {
+        assert!(
+            names.contains(&expected),
+            "{expected} missing from {names:?}"
+        );
+    }
+
+    let swift = &first["GoatClientCore.swift"];
+    for symbol in [
+        "open class ClientCoreEngine: ClientCoreEngineProtocol, @unchecked Sendable",
+        "public protocol ChangeListener: AnyObject, Sendable",
+        "func ingestBatch(scope: StreamScope, frames: [IngestFrame]) throws  -> IngestReport",
+        "func drainChanges(byteBudget: UInt64) throws  -> ChangeBatch",
+        "func snapshotWindow(",
+        "func subscribe(listener: ChangeListener) throws  -> UInt64",
+        "func subscribeActivity(listener: ActivityListener) throws  -> UInt64",
+        "func unsubscribe(id: UInt64) throws  -> Bool",
+        "func takeTransportActivity() throws  -> TransportActivity?",
+        "func onChangesAvailable(signal: ChangeSignal) throws",
+        "func onTransportActivity(activity: TransportActivity) throws",
+        "case textAppended(scope: StreamScope, item: ItemKey, lane: StreamLane, kind: StreamKind, offset: UInt64, text: String, base: UInt64, rev: UInt64",
+        "public enum StreamKind",
+        "case other(name: String",
+        "public struct ThreadKey",
+        "extension ChangeBatch: Sendable {}",
+    ] {
+        assert!(swift.contains(symbol), "Swift bindings lack {symbol:?}");
+    }
+
+    let kotlin = &first["expo/modules/goatpenrs/core/goat_client_core.kt"];
+    for symbol in [
+        "package expo.modules.goatpenrs.core",
+        "open class ClientCoreEngine: Disposable, AutoCloseable, ClientCoreEngineInterface",
+        "interface ChangeListener",
+        "@Throws(ListenerException::class)override fun `onChangesAvailable`(`signal`: ChangeSignal)",
+        "fun `ingestBatch`(`scope`: StreamScope, `frames`: List<IngestFrame>): IngestReport",
+        "fun `drainChanges`(`byteBudget`: kotlin.ULong): ChangeBatch",
+        "fun `subscribe`(`listener`: ChangeListener): kotlin.ULong",
+        "fun `subscribeActivity`(`listener`: ActivityListener): kotlin.ULong",
+        "interface ActivityListener",
+        "sealed class Change",
+        "sealed class StreamKind",
+        "data class ThreadKey",
+        "sealed class ClientCoreException",
+        "\"goat2_client_ffi\"",
+    ] {
+        assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
+    }
+    // minSdk 24: java_8_compatible must keep Reference.reachabilityFence (API 28) out of the bindings. UniFFI
+    // ignores unknown config keys, so a typo would otherwise only show up as a crash on Android 7-8.
+    assert!(
+        !kotlin.contains("Reference.reachabilityFence("),
+        "Kotlin bindings call reachabilityFence; is java_8_compatible set in uniffi.toml?"
+    );
+}

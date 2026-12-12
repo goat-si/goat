@@ -415,6 +415,11 @@ impl Inner {
         if !append.is_empty() {
             initialize.insert("appendSystemPrompt".into(), json!(append.join("\n\n")));
         }
+        // The SDK's switch for `prompt_suggestion` messages after each turn (the CLI's
+        // `--prompt-suggestions` in print mode); off by default, so only a session that asked.
+        if self.prompt_suggestions {
+            initialize.insert("promptSuggestions".into(), json!(true));
+        }
         // P0-01.8: the request that carries the session's instructions (frozen memory included),
         // written only under a permit of the session's gate.
         self.control_gated(

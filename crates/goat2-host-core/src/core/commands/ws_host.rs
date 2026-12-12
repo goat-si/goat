@@ -956,4 +956,7 @@ impl WsHost for Host {
     ) {
         self.inner.screen.cursor().subscribe(thread_id)
     }
+    fn prompt_suggestion(&self, thread_id: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
+        Host::prompt_suggestion(self, thread_id)
+    }
 }

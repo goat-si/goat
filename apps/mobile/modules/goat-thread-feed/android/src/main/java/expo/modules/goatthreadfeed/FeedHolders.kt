@@ -227,13 +227,11 @@ abstract class FeedHolder(val root: ViewGroup, protected val host: FeedHolderHos
   }
 
   protected fun linkHandler(): (String, Boolean) -> Unit = { url, image ->
-    val lower = url.lowercase()
-    when {
-      image -> emit("onOpenLink", mapOf("url" to url))
-      lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:") -> emit("onOpenLink", mapOf("url" to url))
-      lower.startsWith("file://") -> emit("onOpenFileLink", mapOf("path" to url.substring(7)))
-      lower.contains(":") && !lower.startsWith("/") && !lower.startsWith(".") -> emit("onOpenLink", mapOf("url" to url))
-      else -> emit("onOpenFileLink", mapOf("path" to url))
+    val target = FeedLinkTarget.classify(url, image)
+    when (target.kind) {
+      "web", "media", "goat" -> emit("onOpenLink", mapOf("url" to target.value))
+      "file" -> emit("onOpenFileLink", mapOf("path" to target.value))
+      "thread" -> emit("onOpenThread", mapOf("threadId" to target.value))
     }
   }
 
@@ -279,6 +277,12 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
   private val bubble = FeedBubble(context)
   val body = FeedMarkdownBlocks(context)
   private var renderedRowId: String? = null
+  /** Meta text and action buttons under user and assistant messages. */
+  private val footer = LinearLayout(context).apply {
+    orientation = LinearLayout.HORIZONTAL
+    gravity = Gravity.CENTER_VERTICAL
+  }
+  private var footerKey: String? = null
 
   init {
     val shell = root as LinearLayout
@@ -293,6 +297,9 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
       shell.addView(bubble, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     } else {
       shell.addView(body)
+    }
+    if (kind == FeedKind.USER || kind == FeedKind.ASSISTANT) {
+      shell.addView(footer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
   }
 
@@ -319,6 +326,37 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
     val same = !full && renderedRowId == row.id
     body.render(blocks, theme, palette, if (same) prefix else 0, force = !same)
     renderedRowId = row.id
+    if (kind == FeedKind.USER || kind == FeedKind.ASSISTANT) renderFooter(row, full)
+  }
+
+  private fun renderFooter(row: FeedRow, full: Boolean) {
+    val actions = row.fields["actions"]?.array ?: emptyList()
+    val meta = row.string("meta")
+    val key = row.id + "|" + meta + "|" + actions.joinToString(",") { (it["id"]?.string ?: "") + ":" + (it["label"]?.string ?: "") }
+    // Streamed tokens rebind the row; the footer only changes with its own fields (or a full rebind).
+    if (!full && key == footerKey) return
+    footerKey = key
+    footer.removeAllViews()
+    for (action in actions) {
+      val id = action["id"]?.string ?: continue
+      val label = action["label"]?.string ?: continue
+      footer.addView(TextView(context).apply {
+        text = label
+        contentDescription = label
+        applyText(theme, theme.small.first - 2f, theme.small.second, theme.color("iconSubtle"))
+        setPadding(context.dp(6f), context.dp(6f), context.dp(6f), context.dp(6f))
+        isClickable = true
+        setOnClickListener { emit("onRowAction", mapOf("actionId" to id)) }
+      })
+    }
+    if (!meta.isNullOrEmpty()) {
+      footer.addView(TextView(context).apply {
+        text = meta
+        applyText(theme, theme.small.first - 2f, theme.small.second, theme.color("foregroundSecondary"))
+        setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(6f))
+      })
+    }
+    footer.visibility = if (footer.childCount == 0) View.GONE else View.VISIBLE
   }
 
   companion object {

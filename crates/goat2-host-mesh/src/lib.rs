@@ -56,6 +56,7 @@ pub mod memory {
     pub(crate) use goat2_host_memory::*;
 
     pub mod dream;
+    pub mod sync;
 }
 
 /// The Pen-backed federated search client; the `PeerSearchClient` trait it implements stays in
