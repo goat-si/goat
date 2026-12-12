@@ -34,6 +34,7 @@ import {
 import type {
   GitActionResult,
   GitStatusResult,
+  MachineRef,
   PullRequestSummary,
 } from "@goat2/contracts-rs";
 import { normalizePullRequestState } from "@goat2/client";
@@ -241,13 +242,16 @@ function toStackedActionResult(result: GitActionResult): GitRunStackedActionResu
 
 export function listGoat2VcsRefs(
   wire: Wire,
-  input: VcsListRefsInput & { readonly threadId?: string },
+  // machine: a project of another machine of the paired host's fleet, before any thread runs there (New Thread on a
+  // fleet machine). The host lists its refs through the peer (ui_list_refs); the phone socket allows list_refs.
+  input: VcsListRefsInput & { readonly threadId?: string; readonly machine?: MachineRef },
 ): Effect.Effect<VcsListRefsResult, GitCommandError> {
   return wire
     .command({
       type: "list_refs",
       cwd: input.cwd,
       ...(input.threadId ? { threadId: input.threadId } : {}),
+      ...(input.machine && !input.threadId ? { machine: input.machine } : {}),
       ...(input.query !== undefined ? { query: input.query } : {}),
       ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
       ...(input.includeMatchingRemoteRefs !== undefined

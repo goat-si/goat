@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { timelineHostAtom } from "../timeline/hostItems";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

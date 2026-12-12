@@ -3,7 +3,7 @@ import type {
   OrchestrationV2SearchThreadResult,
   ScopedThreadRef,
 } from "@goat2/contracts";
-import { scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import {
   findSearchTokenRanges,
   messagePhrase,

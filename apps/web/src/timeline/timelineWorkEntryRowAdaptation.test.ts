@@ -265,12 +265,12 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
   ["e.target === e.currentTarget && !isImeComposingEvent(e) && (e.key", "e.target === e.currentTarget && (e.key"],
 ];
 
-// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/), and
-// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift; map both back before comparing with the
-// GOAT 1 bytes.
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
+// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 imports the scoped-ref
+// helpers from @goat2/client; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
-    .replaceAll('"~/runtime-overrides/client-runtime/environment/index.ts"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client/scoped-refs"', '"@goat2/client-runtime/environment"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 

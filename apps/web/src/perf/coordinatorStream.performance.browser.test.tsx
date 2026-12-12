@@ -19,7 +19,7 @@ import { buildLiveStreamingScript, makeLongThreadHostDouble, type LiveStreamingS
 import { delta, quiet, rendererMetrics, until } from './ownerLoadProbe'
 import { frames, longTaskRecorder, startProfile } from './mainThreadProbe'
 import { rememberTimelinePosition } from '../components/chat/timelineScrollAnchoring'
-import { scopedThreadKey, scopeThreadRef } from '~/runtime-overrides/client-runtime/environment/index.ts'
+import { scopedThreadKey, scopeThreadRef } from '@goat2/client/scoped-refs'
 import { ThreadId } from '@goat2/contracts'
 import { GOAT2_ENVIRONMENT_ID } from '../environment.ts'
 

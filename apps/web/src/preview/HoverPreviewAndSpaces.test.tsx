@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { act, useRef } from "react";

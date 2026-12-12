@@ -183,7 +183,11 @@ describe("React Compiler coverage", () => {
   it("caches the new-task model options and host environments", () => {
     const file = "src/features/threads/new-task-flow-provider.tsx";
     expect(compilerCachedCalls(file, "buildModelOptions")).toEqual([true]);
-    expect(compilerCachedCalls(file, "repositoryGroupingKeyOf")).toEqual([true, true]);
+    // The host environments moved to new-task-environment-options.ts; the provider's call to it stays cached.
+    expect(compilerCachedCalls(file, "newTaskEnvironmentOptions")).toEqual([true]);
+    expect(
+      compilerCachedCalls("src/features/threads/use-new-task-fleet.ts", "listNewTaskFleetMachines"),
+    ).toEqual([true]);
   });
 
   it("lists only files that exist", () => {

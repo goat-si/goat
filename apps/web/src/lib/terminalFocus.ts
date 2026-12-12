@@ -1,4 +1,4 @@
-import { scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ScopedThreadRef } from "@goat2/contracts";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";

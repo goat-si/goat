@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveDeviceShape } from "~/runtime-overrides/client-runtime/device/shapeProfile.ts";
+import { resolveDeviceShape } from "~/features/phone/viewer/shapeProfile.ts";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
 import { DevicePhoneViewport } from "../components/device/DevicePhoneViewport";
 import { deviceKeyboard, deviceModel } from "../components/device/deviceModels";
@@ -183,7 +183,7 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
   });
 
   it("rotates 3D phoneViewer without calling texImage2D on Three.js immutable CanvasTexture (zero WebGL2 errors)", async () => {
-    const { createPhoneViewer } = await import("~/runtime-overrides/client-runtime/device/phoneViewer.ts");
+    const { createPhoneViewer } = await import("~/features/phone/viewer/phoneViewer.ts");
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "width:360px;height:640px";
     document.body.append(canvas);
@@ -234,5 +234,38 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
     expect(viewer.presentFrame(landscapeFrame, 844, 390)).toBe(true);
     expect(gl!.getError()).toBe(gl!.NO_ERROR);
     expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it("hands the GPU snapshot of a directly uploaded frame to the injected frame renderer upload on dispose", async () => {
+    const { createPhoneViewer } = await import("~/features/phone/viewer/phoneViewer.ts");
+    const canvas = document.createElement("canvas");
+    canvas.style.cssText = "width:360px;height:640px";
+    document.body.append(canvas);
+    cleanups.push(() => canvas.remove());
+    const source = makeTestSourceCanvas(); // 390x844 portrait
+    const presentRgbaSnapshot = vi.fn((_canvas: HTMLCanvasElement, _pixels: Uint8Array, _width: number, _height: number, _flipY: boolean) => true);
+    const viewer = createPhoneViewer({
+      canvas,
+      source,
+      onUnavailable: vi.fn(),
+      presentRgbaSnapshot,
+      profile: resolveDeviceShape({ platform: "ios", name: "iPhone 18 Pro", portraitAspect: 390 / 844 }),
+    });
+    viewer.resize(360, 640, 1);
+    viewer.setScreen({ width: 390, height: 844, orientation: "portrait" });
+    viewer.frameUpdated();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    // A matching-size frame takes the direct texSubImage2D path, so the source canvas lags behind the GPU texture.
+    expect(viewer.presentFrame(makeTestSourceCanvas(), 390, 844)).toBe(true);
+    viewer.dispose();
+
+    // Disposing flushes that texture back to the source through the shell's frame renderer (frame.ts), as before P13-2.
+    expect(presentRgbaSnapshot).toHaveBeenCalledTimes(1);
+    const [target, pixels, width, height, flipY] = presentRgbaSnapshot.mock.calls[0]!;
+    expect(target).toBe(source);
+    expect([width, height, flipY]).toEqual([390, 844, true]);
+    expect(pixels).toBeInstanceOf(Uint8Array);
+    expect(pixels.length).toBe(390 * 844 * 4);
   });
 });
