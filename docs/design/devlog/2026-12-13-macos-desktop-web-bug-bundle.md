@@ -265,3 +265,22 @@ form props is not seen by the ratchet.
 - NOT RUN: a packaged, signed Nightly opening `goat2-nightly://threads/<id>` on macOS (needs a Nightly build of this head;
   protocol, classifier and renderer are covered by the tests above); a real Korean IME in a browser (event sequences are
   unit-tested); Rust (no Rust change); the goat-cloud changes for #5659/#5670 (other repository).
+
+### Fast CI: web entry bundle over the first-frame ceiling (merge of `origin/goat2` `dda50f1b05`)
+
+Fast CI on `964c672a43` failed "Check the web entry bundle": the "threads with a terminal drawer" first frame was
+2,962,974 B gzip against its 2,960,000 B ceiling (`apps/web/scripts/check-entry-bundle.mjs`). `origin/goat2` alone was
+264 B under it; this bundle's link parsing, IME form guard, notification and deep-link code add about 2.6 KB, all of it
+on paths the first frame runs. The ceiling stays as it is. Instead the account mesh join panel
+(`apps/web/src/auth/AccountMeshJoinPanel.tsx`, 32 KB raw in the entry chunk), which shows only while an account join
+runs, is now a `deferredSurface` in `CloudAuthGate.tsx`: starting a sign-in prefetches it, a gate opened on a join already
+running fetches it on mount, and a chunk that fails to load shows `DeferredLoadFailedNotice` with a retry in its place.
+`apps/web/entryIsolation.ts` now forbids it in the entry closure. Settings > Account keeps its static import (that page is
+already its own chunk). The no-provider picker panel stays in the picker's chunk, so it renders with the picker.
+
+- Before (merged tree, panel static): `node apps/web/scripts/check-entry-bundle.mjs` failed at 2,962,974 B gzip, the same
+  number CI measured on the merge ref.
+- After: passed, "threads with a terminal drawer" 2,958,876 B gzip (1,124 B under), "threads" 2,913,196 B, "bots"
+  2,568,476 B.
+- `AccountMeshJoinPanel.test.tsx` mounts the gate mid-join, so it preloads the chunk in `beforeAll` (as the command
+  palette tests do); src/auth + HostedLiveAuth + onboardingO1Pitfalls + AccountSettingsPage: 13 files, 97/97.

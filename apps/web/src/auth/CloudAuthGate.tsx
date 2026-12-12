@@ -9,7 +9,8 @@ import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSig
 import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
 import { StatusPill } from "../settings/projects/styles.tsx";
-import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
@@ -60,6 +61,15 @@ import {
   type CloudAuthProvider,
   type CloudEarlyAccessInfo,
 } from "./cloudAccountClient.ts";
+
+// The mesh join panel shows only while an account join runs, so it is its own chunk, off every first frame
+// (apps/web/scripts/check-entry-bundle.mjs). Starting a sign-in fetches it ahead of the join; a gate that opens on a join
+// already running fetches it on mount. A chunk that did not load says so in the panel's place, with a retry.
+const AccountMeshJoinPanel = deferredSurface(() => import("./AccountMeshJoinPanel.tsx").then((m) => m.AccountMeshJoinPanel), {
+  failed: ({ retry }) => <DeferredLoadFailedNotice retry={retry} />,
+});
+/** Fetch the mesh join panel ahead of use. Never rejects: a failed fetch shows where the panel goes. */
+export const prefetchAccountMeshJoinPanel = (): Promise<void> => AccountMeshJoinPanel.preload().catch(() => undefined);
 
 function unlockedTierLabelKey(tier: CloudEarlyAccessInfo["tier"] | string | null | undefined): WebTranslationKey {
   switch (tier) {
@@ -220,6 +230,7 @@ export function CloudAuthGate({
   const handleStart = (provider: CloudAuthProvider) => {
     if (provider === "github" && !githubEnabled) return;
     if (provider === "google" && !googleEnabled) return;
+    void prefetchAccountMeshJoinPanel();
     if (onHostedSignIn) {
       onHostedSignIn(provider);
       return;
