@@ -1,0 +1,152 @@
+# P12-9a: Rust RowBatch projector in `goat2-client-core`
+
+Lane: PRD Part 12, Wave E, P12-9a (PABCD). Base: `origin/goat2` @ `eb5dc02e0db2` (P12-11 `goat-thread-feed` #5481 and
+P12-14 `goat2-client-markdown` #5482 merged). Branch: `feat/p12-9a-rust-row-projector`. Class: C2 (new pure-logic module in
+a layer-0 crate; no wire, store, permission or app change). Owned paths: `crates/goat2-client-core/src/projection/**`,
+`crates/goat2-client-core/src/lib.rs` (re-exports), `crates/goat2-client-core/Cargo.toml` (path dep on
+`goat2-client-markdown`), `crates/goat2-client-core/tests/projection_*.rs` plus their support and fixtures, this devlog.
+Plus the core follow-up P12-8 asked for: `TextSnapshot.base_utf16` in `src/stream.rs`. Not touched: `goat2-client-ffi`,
+`goat2-client-cache`, `apps/mobile/**`.
+
+## Plan
+
+### What the contract really is
+`apps/mobile/modules/goat-thread-feed/src/contract.ts` and `reducer.ts` (the reference reducer Swift and Kotlin match):
+15 kinds; lanes `text` (user, assistant, reasoning, status) and `output` (tool) as `{ base, value }`; ops `insert {afterId|null,
+rows}`, `appendText {id, lane, offset, text, base}`, `replaceText {id, lane, base, text}`, `updateItem {row}` (absent lanes
+keep their text), `remove {ids}`, `resetWindow {rows}`; `RowBatch {fromRevision, revision > fromRevision, ops, hasMore}`.
+There is no `updateTail` op: the brief's "streaming tokens emit only updateTail" is `appendText` / `replaceText` on the reply
+row's `text` lane and nothing else.
+
+### Module `crates/goat2-client-core/src/projection/`
+- `row.rs`: `FeedRowKind` (15, wire names, lanes per kind), `RowBody` (one variant per kind with the contract's required and
+  optional fields), `FeedRow {id, body, text, output}`, `TextLane`, `RowOp`, `RowBatch`, enums for work status, tone, plan
+  item state, media kind and approval decision. `FeedRow::validate` ports `validateRow` (incl. `isHttpUrl`, positive
+  heights, unique non-empty decisions, one label per decision, lanes only where the kind has them), so the projector refuses
+  an entry the native side would reject instead of sending a batch that fails.
+- `json.rs`: `RowBatch::to_json` / `FeedRow::to_json`, a dependency-free writer in the contract's field names
+  (camelCase), so the native view's existing `applyRowBatch(json)` takes the output unchanged.
+- `projector.rs`: `RowProjector`, one per `StreamScope` (`Thread` and `GoatBot` share all code). Inputs:
+  1. `set_entries(entries, &CardIndexes)`: the ordered structural list from the caller. `FeedEntry::Row {key, body, text,
+     output}`, `FeedEntry::ChildCards {parent_thread_id, steer_label}` (expands to `subagent` rows from
+     `CardIndexes::child_cards`) and `FeedEntry::FollowedThreads {bot_id, fallback_title}` (expands to `botActivity` rows from
+     `followed_threads`). A keyed diff against the held order emits `remove` for rows gone or moved (moves chosen by a longest
+     increasing subsequence, so kept rows stay put), grouped `insert`s with `afterId`, and `updateItem` only for rows whose
+     fields changed. An unchanged list emits nothing.
+  2. `apply_change_batch(&ChangeBatch)`: core changes of this scope. `TextAppended` -> `appendText` with the core's
+     offset/base arithmetic; `TextReplaced` -> `replaceText`; `ToolOutputFinished` -> `updateItem` with `finished: true`;
+     `ItemCleared` settles the lane (the row keeps showing the last text until the next structural entry supplies the
+     committed text, so completion does not flash); `SourceReset` / `ScopeRemoved` drop live lanes (rows fall back to their
+     committed text, projector-made rows are removed); `ResyncNeeded` emits nothing. Appends already held (a replay after
+     `seed_streams`) are skipped or trimmed to the units past the held end, the P12-8 snapshot rule. A revision gap is an
+     error, so the caller re-seeds.
+  3. `apply_index_notifications(&CardIndexes, &IndexNotifications)`: re-reads only the told child lists and bots that
+     have a section here; per row, `HeldCard::rev` equality skips the row, and the row is updated only when its projected
+     fields changed (a running child's excerpt is not shown, matching `childCardViewEqual`: excerpt-only ticks emit 0 ops).
+  4. `seed_streams(&ClientCore)`: resume live lanes from the core snapshot (`texts()` with the new `base_utf16`, and
+     `tool_outputs()`), for a feed opened while a reply streams.
+- Row ids, deterministic and collision-free (`:` and `%` escaped in each part): `item:<source>:<item>` for item rows (so a
+  reply that streams before its structural row is that same row), `row:<key>` for named rows, `child:<list>:<node>:<thread>`
+  (a re-parented card gets a new id, so a move never collides within one batch), `follow:<bot>:<env>:<thread>:<task>`.
+- Item rows not yet in the structural list (P12-3 hold): an assistant or reasoning stream becomes a projector-made row at the
+  end of the window once its text is non-blank (`js_trim`), and leaves if it goes blank again; tool output for an unlisted
+  item is held and shown when its row arrives. Plan and widget streams have no lane in the contract and are not shown.
+- Queue and batches: ops queue in order; consecutive text ops of one row lane fold (append+append, replace+append,
+  any+replace) until an op names that row; `drain(byte_budget)` returns the ops that fit, splitting a large `insert` or
+  `resetWindow` by rows (`resetWindow(head)` + `insert(after head)`), with `revision = fromRevision + 1` and `hasMore`.
+  `reset_window()` (after a native rejection) drops the queue and queues one `resetWindow` with every row.
+- `markdown.rs`: optional (`ProjectorOptions { markdown: true }`) per-row `goat2_client_markdown::MarkdownStream` for assistant
+  and reasoning rows, fed by the same lane ops (append for a pure append from base 0, `set_text` otherwise, `finish` on
+  settle), read through `RowProjector::markdown(row_id)`. The RowBatch contract carries plain lanes, so this never changes
+  the batches.
+- `TextSnapshot.base_utf16` (additive): the UTF-16 units dropped before the held live text. P12-8's `#[uniffi::remote]`
+  mirror of `TextSnapshot` must add the same field when both land.
+
+### Verification plan
+- RED first: `tests/projection_*.rs` against the missing module; `base_utf16` test against the missing field.
+- `tests/support/feed_reducer.rs`: a Rust port of `applyRowBatch` / `validateRow` / `summarizeRows`, proven against the
+  feed's shared fixture `apps/mobile/modules/goat-thread-feed/tests/fixtures/row-batches.json` (every case, rows, diff and
+  rejection). Every projector test applies every drained batch (as JSON) through it and checks it is accepted and that the
+  rebuilt rows equal `RowProjector::rows()`.
+- Golden: `tests/fixtures/projection-row-batches.json` holds the exact batch JSON of small Thread and GoatBot scenarios
+  (all 15 kinds, every op), regenerated only with `GOAT2_UPDATE_GOLDEN=1`.
+- Stress: a Rust port of `apps/mobile/src/perf/stressWorkload.ts` (mulberry32, same seed) that must reproduce its pinned
+  fingerprint `004178b7`; replayed in 8 ms frames through `ClientCore` + `CardIndexes` + projector for both scopes:
+  the 28,000-line transcript, the 100-chunk reply (only text ops on the reply row, 0 structural ops while it streams), 15
+  tools, 47 children (one insert for the burst, 0 ops for running children's excerpt ticks), bot follow updates.
+- Gates: `cargo fmt --all --check`, `cargo test -p goat2-client-core`, `cargo clippy -p goat2-client-core --all-targets
+  --no-deps -- -D warnings`, `python3 scripts/check-layers.py --manifests`, `pnpm check:ratchets`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD`.
+
+### Out of scope
+FFI exposure (P12-8 #5476), wiring into `apps/mobile` (P12-12 thread / P12-13 bot), the cache (P12-10). The structural list is
+built by the caller (today `buildThreadFeed` / `buildGoatBotTimeline` in TS); porting those builders is not this slice.
+
+## A gate: FAIL (Terra) and "not ready" (Opus advisor); the plan was revised as follows
+
+Codex `gpt-6.1-terra` xhigh (review task) returned FAIL with five P1s. The `aside exec` Opus 5.5 advisor (reading the files on
+disk) returned "not ready" with two P0s. Each finding was checked against the source; all were accepted except where noted.
+Where this section and the Plan above differ, this section wins.
+
+- **Seeding** (Terra P1, advisor P1): trimming replayed appends after a snapshot cannot undo older replaces, clears and
+  resets still queued. `seed_streams` refuses unless the core queue is drained (`pending_changes() == 0`) and records
+  `core.revision()` as the cut, so nothing older replays. The append-trimming replay rule is dropped.
+- **Item identity / input model** (Terra P1, advisor P0): fixed `item:<source>:<item>` ids lose `run_id` and cannot express the
+  bot's `run-reply:<run>:<n>` keys, activity groups or inline children. Now the caller owns row keys (`row:<key>`), and a row
+  opts into live text with an explicit `LiveBinding { source_thread, item_id, run_id? }` (a `None` run on either side
+  matches, the newest matching stream shows). Projector-made rows are opt-in (`show_unlisted_replies`, assistant text only,
+  ids `live:<source>:<run>:<item>`); reasoning, worker and bot streams nobody binds never show. `hide_while_blank` gives the
+  P12-3 "first non-blank text" rule to caller rows. Children can also be placed one by one (`FeedEntry::ChildCard`), and a
+  section leaves out cards placed elsewhere.
+- **Recovery after a refusal** (Terra P1, advisor P1): `reset_window(native_revision)` drops the queue and every batch drained
+  after the refused one and sends `resetWindow` from the revision the refusal reported; a late refusal of an in-flight batch
+  does the same again and converges.
+- **Kinds and lanes** (Terra P1, advisor P0): a kind change is `remove` + `insert` with lanes; `updateItem` never carries a
+  lane; every lane change is `appendText` / `replaceText`. The append fast path requires the shown lane to mirror exactly
+  that stream (a per-lane `seq` record), otherwise the row gets a full look.
+- **Queue consistency** (Terra P1): ops are built against, and immediately applied to, the projector's model of the native
+  rows; text ops fold only while no later op names the row (including an `insert` anchored on it). A move's `remove` and the
+  rest of its pass always ship in one batch; large `insert` / `resetWindow` split tail-first (advisor: a pinned chat must
+  not jump).
+- **Completion and resets** (advisor P1): "whichever changed last wins": a live stream shows while it streams; once settled,
+  the committed text shows only if it changed after the last streamed text. So the completion and the final text can arrive
+  in either order without a flash, and a caller that never updates keeps the streamed text. `SourceReset` settles the
+  source's streams (keeps what is shown); `ScopeRemoved` makes the projector inert; `finished` is latched per stream.
+- **Statuses** (advisor P1): card and follow statuses map totally (unknown follow status: running).
+- **Followed-thread titles** (advisor P1): follow rows carry no title; the section takes a caller `titles` map plus a fallback,
+  so a card change never needs to reach a follow row.
+- **Core batches** (Terra P2): gap tracking accepts equal watermarks and empty batches; every batch goes to every projector.
+- **Layering** (Terra P2, advisor P2): `goat2-client-markdown` is in `same_layer_deps`. Markdown stays, off by default.
+- **FFI** (Terra P2): `TextSnapshot.base_utf16` is a new required field: P12-8's `#[uniffi::remote]` mirror
+  (`crates/goat2-client-ffi/src/types.rs` on its branch) must add it in whichever PR lands second. It is not source-compatible
+  for that mirror. `base_utf16` is 0 today: the reducer restarts a live text at offset 0 on every replace (advisor P2).
+- Not taken: per-op revisions inside a batch (the contract needs `revision > fromRevision`, so a batch counter is used).
+
+## Build (B)
+
+- `src/projection/`: `row.rs` (15 kinds, bodies, ops, `validate` port), `json.rs` (dependency-free writer),
+  `ids.rs`, `queue.rs` (fold, budget, tail-first split, move groups), `projector.rs`, `mod.rs` (rules). `lib.rs` re-exports;
+  `stream.rs` gains `TextSnapshot.base_utf16`.
+- `RowProjector::wanted_rows()` works the rows out from scratch; every test pump asserts the incremental rows equal it
+  (lanes `None` and `{0, ""}` compare equal, as the contract reads them).
+- Tests: `tests/projection_contract.rs` (the Rust port of `reducer.ts` replays the feed's shared fixture step for step; every
+  kind serializes to a row the feed accepts), `tests/projection_projector.rs` (19 behaviour tests including 12 random
+  500-step interleavings with refusals and random budgets that hit all six ops), `tests/projection_golden.rs` (exact batch
+  JSON for a Thread and a GOAT Bot scenario using all 15 kinds, `tests/fixtures/projection-row-batches.json`, which also
+  replays itself through the feed), `tests/projection_stress.rs` (the stress workload port and its replay).
+
+### Proofs
+- RED: the kind-change test failed on the first build (an unchanged id order hid a kind change: no op at all); fixed in
+  `diff_order`. The from-scratch check then failed the random test (empty vs absent lane, a contract equivalence). A
+  hand-built batch exposed a resumed settled stream not refreshing its rows' `streaming`; fixed.
+- Mutations, each caught by a named test: fast-path mirror guard removed (`an_append_never_lands_on_text_from_another_source`),
+  move groups not kept together (`moves_and_kind_changes_carry_their_lanes`), running excerpts shown
+  (`a_burst_of_47_children_is_one_insert_and_running_ticks_are_silent`), committed text never winning after settle
+  (`final_text_before_completion_waits_for_the_completion`), finished latch removed (`command_output_tail_and_finish`).
+- Stress port: reproduces the TS `PINNED_FINGERPRINT` `004178b7` (after one RED: the first port drew two words per count).
+  Replay, pinned in `tests/fixtures/projection-stress.json`: 228 frames; thread scope 617 rows, 17 inserts (transcript,
+  the 47-child burst as one insert, 15 tools), 114 appends, 16 replaces (one first delta per stream), 30 updates (tool status
+  and finish), 0 removes, 0 resets; the reply row is only appended to after its insert; each child row is named once (its
+  insert) through 20 running children ticking; bot scope 8 rows, the reply inserted at its first non-blank text then 99
+  appends, six follow rows each named once. The two surrogate-pair chunks are fed with the half pair moved to the next
+  chunk (a Rust string cannot hold it).

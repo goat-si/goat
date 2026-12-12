@@ -1,0 +1,590 @@
+{
+  "description": "RowProjector output for small Thread and GOAT Bot scenarios. Apply each scenario's batches in order from an empty feed at revision 0 with applyRowBatch: every batch is accepted and the rows end as summarized (id, kind, lanes as [base, value]).",
+  "domain": "projection-row-batches",
+  "scenarios": [
+    {
+      "batches": [
+        {
+          "fromRevision": 0,
+          "hasMore": true,
+          "ops": [
+            {
+              "afterId": null,
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:u1",
+                  "kind": "user",
+                  "pending": false,
+                  "text": {
+                    "base": 0,
+                    "value": "Build it 🚀"
+                  },
+                  "timestamp": "09:00"
+                },
+                {
+                  "collapsed": true,
+                  "id": "row:think",
+                  "kind": "reasoning",
+                  "label": "Thinking"
+                },
+                {
+                  "id": "row:cmd",
+                  "kind": "tool",
+                  "status": "running",
+                  "title": "cargo test"
+                },
+                {
+                  "additions": 12,
+                  "deletions": 3,
+                  "id": "row:diff",
+                  "kind": "diff",
+                  "path": "src/lib.rs",
+                  "turnId": "run1"
+                },
+                {
+                  "id": "row:plan",
+                  "items": [
+                    {
+                      "state": "done",
+                      "text": "Read"
+                    },
+                    {
+                      "state": "active",
+                      "text": "Build"
+                    }
+                  ],
+                  "kind": "plan",
+                  "title": "Plan"
+                },
+                {
+                  "command": "cargo test",
+                  "decisions": [
+                    "accept",
+                    "decline"
+                  ],
+                  "id": "row:ask",
+                  "kind": "approval",
+                  "labels": [
+                    "Allow",
+                    "Deny"
+                  ],
+                  "requestId": "req-1",
+                  "title": "Run cargo?"
+                },
+                {
+                  "artifactId": "a-1",
+                  "id": "row:art",
+                  "kind": "artifact",
+                  "templateId": "tpl",
+                  "templateLabel": "Use template",
+                  "title": "Report"
+                },
+                {
+                  "id": "row:media",
+                  "items": [
+                    {
+                      "id": "img",
+                      "kind": "image",
+                      "label": "shot.png"
+                    }
+                  ],
+                  "kind": "media"
+                },
+                {
+                  "id": "row:warn",
+                  "kind": "status",
+                  "text": {
+                    "base": 0,
+                    "value": "Context compacted"
+                  },
+                  "tone": "warning"
+                },
+                {
+                  "height": 240,
+                  "id": "row:chart",
+                  "kind": "htmlRender",
+                  "restoreLabel": "Show again",
+                  "title": "Chart",
+                  "uri": "https://host.local/render/chart"
+                },
+                {
+                  "appUri": "https://app.example/pr",
+                  "document": "<html></html>",
+                  "frameDomains": [
+                    "https://cdn.example"
+                  ],
+                  "height": 320,
+                  "id": "row:app",
+                  "kind": "mcpApp",
+                  "title": "PR"
+                }
+              ]
+            }
+          ],
+          "revision": 1
+        },
+        {
+          "fromRevision": 1,
+          "hasMore": false,
+          "ops": [
+            {
+              "afterId": null,
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:sep",
+                  "kind": "separator",
+                  "label": "Today"
+                }
+              ]
+            }
+          ],
+          "revision": 2
+        },
+        {
+          "fromRevision": 2,
+          "hasMore": false,
+          "ops": [
+            {
+              "afterId": "row:ask",
+              "op": "insert",
+              "rows": [
+                {
+                  "canSteer": true,
+                  "id": "child:t1:-:kid-1",
+                  "kind": "subagent",
+                  "status": "running",
+                  "steerLabel": "Steer",
+                  "threadId": "kid-1",
+                  "title": "title kid-1"
+                },
+                {
+                  "detail": "done ✅",
+                  "id": "child:t1:-:kid-2",
+                  "kind": "subagent",
+                  "status": "waiting",
+                  "threadId": "kid-2",
+                  "title": "title kid-2"
+                }
+              ]
+            }
+          ],
+          "revision": 3
+        },
+        {
+          "fromRevision": 3,
+          "hasMore": false,
+          "ops": [
+            {
+              "base": 0,
+              "id": "row:think",
+              "lane": "text",
+              "op": "replaceText",
+              "text": "Let me look… "
+            },
+            {
+              "base": 0,
+              "id": "row:cmd",
+              "lane": "output",
+              "op": "replaceText",
+              "text": "running 3 tests\n"
+            }
+          ],
+          "revision": 4
+        },
+        {
+          "fromRevision": 4,
+          "hasMore": false,
+          "ops": [
+            {
+              "afterId": "row:app",
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:reply",
+                  "kind": "assistant",
+                  "model": "gpt",
+                  "streaming": true,
+                  "text": {
+                    "base": 0,
+                    "value": "Done"
+                  }
+                }
+              ]
+            }
+          ],
+          "revision": 5
+        },
+        {
+          "fromRevision": 5,
+          "hasMore": false,
+          "ops": [
+            {
+              "base": 0,
+              "id": "row:reply",
+              "lane": "text",
+              "offset": 4,
+              "op": "appendText",
+              "text": ": all "
+            }
+          ],
+          "revision": 6
+        },
+        {
+          "fromRevision": 6,
+          "hasMore": false,
+          "ops": [
+            {
+              "base": 0,
+              "id": "row:reply",
+              "lane": "text",
+              "offset": 10,
+              "op": "appendText",
+              "text": "tests pass 😀"
+            }
+          ],
+          "revision": 7
+        },
+        {
+          "fromRevision": 7,
+          "hasMore": false,
+          "ops": [
+            {
+              "ids": [
+                "row:sep",
+                "row:diff"
+              ],
+              "op": "remove"
+            },
+            {
+              "afterId": "row:reply",
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:sep",
+                  "kind": "separator",
+                  "label": "Today"
+                }
+              ]
+            },
+            {
+              "op": "updateItem",
+              "row": {
+                "command": "cargo test",
+                "decisions": [
+                  "accept",
+                  "decline"
+                ],
+                "id": "row:ask",
+                "kind": "approval",
+                "labels": [
+                  "Allow",
+                  "Deny"
+                ],
+                "requestId": "req-1",
+                "resolved": true,
+                "title": "Run cargo?"
+              }
+            },
+            {
+              "op": "updateItem",
+              "row": {
+                "id": "row:cmd",
+                "kind": "tool",
+                "status": "done",
+                "title": "cargo test"
+              }
+            },
+            {
+              "op": "updateItem",
+              "row": {
+                "id": "row:warn",
+                "kind": "status",
+                "tone": "info"
+              }
+            },
+            {
+              "base": 0,
+              "id": "row:cmd",
+              "lane": "output",
+              "offset": 16,
+              "op": "appendText",
+              "text": "ok\n"
+            },
+            {
+              "op": "updateItem",
+              "row": {
+                "finished": true,
+                "id": "row:cmd",
+                "kind": "tool",
+                "status": "done",
+                "title": "cargo test"
+              }
+            }
+          ],
+          "revision": 8
+        },
+        {
+          "fromRevision": 8,
+          "hasMore": false,
+          "ops": [
+            {
+              "op": "updateItem",
+              "row": {
+                "id": "row:reply",
+                "kind": "assistant",
+                "model": "gpt",
+                "streaming": false
+              }
+            }
+          ],
+          "revision": 9
+        }
+      ],
+      "name": "thread",
+      "rows": [
+        {
+          "id": "row:u1",
+          "kind": "user",
+          "text": [
+            0,
+            "Build it 🚀"
+          ]
+        },
+        {
+          "id": "row:think",
+          "kind": "reasoning",
+          "text": [
+            0,
+            "Let me look… "
+          ]
+        },
+        {
+          "id": "row:cmd",
+          "kind": "tool",
+          "output": [
+            0,
+            "running 3 tests\nok\n"
+          ]
+        },
+        {
+          "id": "row:plan",
+          "kind": "plan"
+        },
+        {
+          "id": "row:ask",
+          "kind": "approval"
+        },
+        {
+          "id": "child:t1:-:kid-1",
+          "kind": "subagent"
+        },
+        {
+          "id": "child:t1:-:kid-2",
+          "kind": "subagent"
+        },
+        {
+          "id": "row:art",
+          "kind": "artifact"
+        },
+        {
+          "id": "row:media",
+          "kind": "media"
+        },
+        {
+          "id": "row:warn",
+          "kind": "status",
+          "text": [
+            0,
+            "Context compacted"
+          ]
+        },
+        {
+          "id": "row:chart",
+          "kind": "htmlRender"
+        },
+        {
+          "id": "row:app",
+          "kind": "mcpApp"
+        },
+        {
+          "id": "row:reply",
+          "kind": "assistant",
+          "text": [
+            0,
+            "Done: all tests pass 😀"
+          ]
+        },
+        {
+          "id": "row:sep",
+          "kind": "separator"
+        }
+      ]
+    },
+    {
+      "batches": [
+        {
+          "fromRevision": 0,
+          "hasMore": false,
+          "ops": [
+            {
+              "afterId": null,
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:q",
+                  "kind": "user",
+                  "pending": true,
+                  "text": {
+                    "base": 0,
+                    "value": "How is CI?"
+                  }
+                },
+                {
+                  "detail": "#12",
+                  "id": "follow:bot1:env-local:t1:task-t1",
+                  "kind": "botActivity",
+                  "status": "running",
+                  "threadId": "t1",
+                  "title": "Followed"
+                },
+                {
+                  "detail": "#12",
+                  "id": "follow:bot1:env-local:t2:task-t2",
+                  "kind": "botActivity",
+                  "status": "waiting",
+                  "threadId": "t2",
+                  "title": "Followed"
+                }
+              ]
+            }
+          ],
+          "revision": 1
+        },
+        {
+          "fromRevision": 1,
+          "hasMore": false,
+          "ops": [
+            {
+              "op": "updateItem",
+              "row": {
+                "id": "row:q",
+                "kind": "user",
+                "pending": false
+              }
+            },
+            {
+              "afterId": "row:q",
+              "op": "insert",
+              "rows": [
+                {
+                  "id": "row:run-reply%3Ar1%3A0",
+                  "kind": "assistant",
+                  "streaming": true,
+                  "text": {
+                    "base": 0,
+                    "value": " CI is green."
+                  }
+                }
+              ]
+            }
+          ],
+          "revision": 2
+        },
+        {
+          "fromRevision": 2,
+          "hasMore": false,
+          "ops": [
+            {
+              "op": "updateItem",
+              "row": {
+                "detail": "#12",
+                "id": "follow:bot1:env-local:t2:task-t2",
+                "kind": "botActivity",
+                "status": "done",
+                "threadId": "t2",
+                "title": "Followed"
+              }
+            }
+          ],
+          "revision": 3
+        },
+        {
+          "fromRevision": 3,
+          "hasMore": false,
+          "ops": [
+            {
+              "op": "resetWindow",
+              "rows": [
+                {
+                  "id": "row:q",
+                  "kind": "user",
+                  "pending": false,
+                  "text": {
+                    "base": 0,
+                    "value": "How is CI?"
+                  }
+                },
+                {
+                  "id": "row:run-reply%3Ar1%3A0",
+                  "kind": "assistant",
+                  "streaming": true,
+                  "text": {
+                    "base": 0,
+                    "value": " CI is green."
+                  }
+                },
+                {
+                  "detail": "#12",
+                  "id": "follow:bot1:env-local:t1:task-t1",
+                  "kind": "botActivity",
+                  "status": "running",
+                  "threadId": "t1",
+                  "title": "Followed"
+                },
+                {
+                  "detail": "#12",
+                  "id": "follow:bot1:env-local:t2:task-t2",
+                  "kind": "botActivity",
+                  "status": "done",
+                  "threadId": "t2",
+                  "title": "Followed"
+                }
+              ]
+            }
+          ],
+          "revision": 4
+        }
+      ],
+      "name": "goatBot",
+      "rows": [
+        {
+          "id": "row:q",
+          "kind": "user",
+          "text": [
+            0,
+            "How is CI?"
+          ]
+        },
+        {
+          "id": "row:run-reply%3Ar1%3A0",
+          "kind": "assistant",
+          "text": [
+            0,
+            " CI is green."
+          ]
+        },
+        {
+          "id": "follow:bot1:env-local:t1:task-t1",
+          "kind": "botActivity"
+        },
+        {
+          "id": "follow:bot1:env-local:t2:task-t2",
+          "kind": "botActivity"
+        }
+      ]
+    }
+  ],
+  "schema": "goat2-golden/1"
+}
