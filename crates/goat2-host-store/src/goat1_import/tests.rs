@@ -183,24 +183,17 @@ impl V1 {
         .unwrap();
     }
 
-    fn message(
-        &self,
-        conn: &Connection,
-        id: &str,
-        thread: &str,
-        run: &str,
-        role: &str,
-        text: &str,
-        at: &str,
-    ) {
+    /// A person's conversation message of `run` (the messages table).
+    fn user_message_row(&self, conn: &Connection, id: &str, thread: &str, run: &str, text: &str) {
+        let at = "2025-01-02T04:00:00.000Z";
         let payload = json!({
-            "id": id, "threadId": thread, "runId": run, "nodeId": null, "role": role,
+            "id": id, "threadId": thread, "runId": run, "nodeId": null, "role": "user",
             "text": text, "attachments": [], "streaming": false, "createdBy": "user",
             "creationSource": "web", "createdAt": at, "updatedAt": at,
         });
         conn.execute(
-            "INSERT INTO orchestration_v2_projection_messages VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?5, ?6)",
-            params![id, thread, run, role, at, payload.to_string()],
+            "INSERT INTO orchestration_v2_projection_messages VALUES (?1, ?2, ?3, NULL, 'user', 0, ?4, ?4, ?5)",
+            params![id, thread, run, at, payload.to_string()],
         )
         .unwrap();
     }
@@ -307,15 +300,7 @@ fn sample() -> V1 {
         9,
         user("", "msg-2", json!([])),
     );
-    v1.message(
-        &conn,
-        "msg-2",
-        "thread-main",
-        "run-2",
-        "user",
-        "And the docs",
-        "2025-01-02T04:00:00.000Z",
-    );
+    v1.user_message_row(&conn, "msg-2", "thread-main", "run-2", "And the docs");
     v1.item(&conn, "thread-main", Some("run-2"), "item-9", 10, json!({"type": "error", "failure": {"class": "provider_error", "message": "boom", "code": null, "retryable": false}}));
     v1.run(
         &conn,
