@@ -627,9 +627,20 @@ describe("physical iPhone discovery recovery (issue 5564)", () => {
     await act(async () => refreshAll.click());
     await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull());
     expect(calls).toBe(2);
+    // The older reply is dropped silently, so wait for the screen to read its body, then let its promise chain finish.
+    const stale = usbmuxd503();
+    const readBody = stale.text.bind(stale);
+    let bodyRead: () => void = () => {};
+    const read = new Promise<void>((resolve) => { bodyRead = resolve; });
+    stale.text = async () => {
+      const body = await readBody();
+      bodyRead();
+      return body;
+    };
     await act(async () => {
-      releaseFirst!(usbmuxd503());
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      releaseFirst!(stale);
+      await read;
+      for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
     });
     expect(container.querySelector("[data-physical-recovery]")).toBeNull();
     expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull();
