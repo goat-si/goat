@@ -1737,6 +1737,7 @@
   "src/keybindingsStore.ts",
   "src/latestRef.ts",
   "src/lib/copyThreadReference.ts",
+  "src/lib/deviceStream.types.ts",
   "src/lib/discardComposerDraft.ts",
   "src/lib/goatProjectFileDefaults.ts",
   "src/lib/highlightLruCache.test.ts",

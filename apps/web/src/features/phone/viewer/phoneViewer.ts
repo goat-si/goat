@@ -1,7 +1,8 @@
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/phoneViewer.ts,
 // moved unchanged from the former web copy of packages/client-runtime (src/device/phoneViewer.ts) except its relative imports,
 // which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
-// Web only: GPU snapshot upload through the web frame renderer (presentCanvasRgbaSnapshot), which packages/client-runtime has no counterpart for.
+// Web only: GPU snapshot upload through the web frame renderer (frame.ts presentCanvasRgbaSnapshot, passed in by the shell as
+// presentRgbaSnapshot since Part 13 P13-2 made this an L3 feature), which packages/client-runtime has no counterpart for.
 // Lifted files load it through the phone feature barrel (~/features/phone, loadPhoneViewer); packages/client-runtime keeps no copy.
 import {
   AmbientLight,
@@ -30,12 +31,11 @@ import {
   DEFAULT_FOLD_INNER_ASPECT,
   isFoldInnerAspect,
 } from "./androidFoldScene.ts";
-import { presentCanvasRgbaSnapshot } from "~/runtime-overrides/client-runtime/device/frame.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
 import { createDeviceMotion } from "./deviceMotion.ts";
 import { createDeviceFraming } from "./deviceFraming.ts";
 import { nearestDeviceView } from "./deviceViewSnap.ts";
-import type { DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize } from "~/lib/deviceStream.types.ts";
 import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "./shapeProfile.ts";
 
 export interface PhoneViewer {
@@ -71,6 +71,11 @@ export function createPhoneViewer(options: {
   readonly model?: DeviceModelSource | null;
   readonly accessory?: DeviceAccessorySource | null;
   readonly foldAngle?: number | null;
+  /**
+   * Uploads a GPU snapshot into the source canvas's web frame renderer (frame.ts presentCanvasRgbaSnapshot); true when it
+   * did. Without it, or when it returns false, the snapshot is drawn through the source canvas's 2D context.
+   */
+  readonly presentRgbaSnapshot?: (canvas: HTMLCanvasElement, pixels: Uint8Array, width: number, height: number, flipY: boolean) => boolean;
 }): PhoneViewer {
   const renderer = new WebGLRenderer({
     canvas: options.canvas,
@@ -113,7 +118,7 @@ export function createPhoneViewer(options: {
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return;
       const pixels = new Uint8Array(textureWidth * textureHeight * 4);
       gl.readPixels(0, 0, textureWidth, textureHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      if (presentCanvasRgbaSnapshot(options.source, pixels, textureWidth, textureHeight, true)) {
+      if (options.presentRgbaSnapshot?.(options.source, pixels, textureWidth, textureHeight, true)) {
         directUploaded = false;
         return;
       }

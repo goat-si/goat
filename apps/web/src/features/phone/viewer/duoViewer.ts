@@ -28,7 +28,7 @@ import { createDeviceFraming } from "./deviceFraming.ts";
 import { createDeviceMotion } from "./deviceMotion.ts";
 import { duoViewSnaps, nearestDuoView, type DuoRestFace } from "./duoSnap.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
-import type { DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize } from "~/lib/deviceStream.types.ts";
 import { duoScreenSettled, type DuoPose } from "../../../../../../packages/client-runtime/src/device/duoControl.ts";
 
 export interface DuoViewer {

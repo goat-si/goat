@@ -2,6 +2,7 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { presentCanvasRgbaSnapshot } from "~/runtime-overrides/client-runtime/device/frame.ts";
 import { DevicePhoneViewport } from "./DevicePhoneViewport";
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +11,14 @@ const mocks = vi.hoisted(() => ({
   end: vi.fn(),
   cancel: vi.fn(),
   useRealMount: false,
+  createPhoneViewer: vi.fn((_options: Record<string, unknown>) => {
+    const viewer: Record<string | symbol, unknown> = {};
+    // Any viewer method the viewport calls is a no-op; "then" stays undefined so the viewer is not a thenable.
+    return new Proxy(viewer, { get: (target, key) => (key === "then" ? undefined : (target[key] ??= vi.fn())) });
+  }),
 }));
+// The viewer chunk the phone feature barrel loads lazily (loadPhoneViewer); jsdom has no WebGL.
+vi.mock("~/features/phone/viewer/phoneViewer.ts", () => ({ createPhoneViewer: mocks.createPhoneViewer, preloadDeviceModel: vi.fn() }));
 vi.mock("./mountDeviceViewer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./mountDeviceViewer")>();
   return {
@@ -63,6 +71,27 @@ it("maps pointer movement using the current bounds after layout moves", async ()
   expect(mocks.cancel).toHaveBeenNthCalledWith(2, 1);
   expect(mocks.end).not.toHaveBeenCalled();
   await act(async () => root.unmount());
+});
+
+it("passes the web frame renderer's GPU snapshot upload to the 3D viewer", async () => {
+  // Part 13 P13-2: the phone viewer is an L3 feature and no longer imports the shell's frame.ts; the viewport injects it.
+  mocks.useRealMount = true;
+  mocks.createPhoneViewer.mockClear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const props = {
+    profile: {}, model: null, accessory: null, source: document.createElement("canvas"),
+    screen: null, foldAngle: null, client: { sendTouch: vi.fn() }, onFrameListener: vi.fn(), onResetReady: vi.fn(),
+    onInputCancel: vi.fn(), onUnavailable: vi.fn(),
+  } as unknown as ComponentProps<typeof DevicePhoneViewport>;
+  try {
+    await act(async () => root.render(createElement(DevicePhoneViewport, props)));
+    await vi.waitFor(() => expect(mocks.createPhoneViewer).toHaveBeenCalledTimes(1));
+    expect(mocks.createPhoneViewer.mock.calls[0]?.[0].presentRgbaSnapshot).toBe(presentCanvasRgbaSnapshot);
+  } finally {
+    await act(async () => root.unmount());
+    mocks.useRealMount = false;
+  }
 });
 
 it("cancels active touch via onInputCancel cleanup callback instead of ending it", async () => {

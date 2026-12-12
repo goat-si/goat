@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import { presentCanvasRgbaSnapshot, type DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
 import {
   loadPhoneViewer,
   type createPhoneInteraction,
@@ -113,6 +113,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
                   model: modelRef.current,
                   accessory: accessoryRef.current,
                   foldAngle: foldAngleRef.current,
+                  presentRgbaSnapshot: presentCanvasRgbaSnapshot,
                 }),
           ),
         touch: (phase, point) => clientRef.current.sendTouch(phase, point.x, point.y),

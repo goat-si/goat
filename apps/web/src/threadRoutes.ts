@@ -4,8 +4,9 @@ import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts"
 import * as Option from "effect/Option";
 import type { DraftId } from "./composerDraftStore";
 
-// v1 packages/client-runtime/src/state/shell.ts:59, verbatim. That module is the environment shell runtime (connections
-// and the v1 rpc stream), outside the web's type graph, so the web keeps the one status type it reads here.
+// v1 packages/client-runtime/src/state/shell.ts:49 @ 916b5ccc1b2 (line 59 of the lifted copy), verbatim. That module is the
+// environment shell runtime (connections and the v1 rpc stream), outside the web's type graph, so the web keeps the one
+// status type it reads here.
 type EnvironmentShellStatus = "empty" | "cached" | "synchronizing" | "live";
 
 export type ThreadRouteTarget =

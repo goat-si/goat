@@ -21,7 +21,7 @@ import {
   type BufferGeometry,
   type Texture,
 } from "three";
-import type { DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
+import type { DeviceScreenSize } from "~/lib/deviceStream.types.ts";
 import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "./shapeProfile.ts";
 
 const SCREEN_HEIGHT = 2.2;
