@@ -28,7 +28,7 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "./lib/attachmentUploadQueue";
-import { isHeicImageFile, prepareImageForAttachment } from "./lib/imageCompression";
+import { isHeicImageFile } from "./lib/heicImageFile";
 import type { ComposerImageAttachment } from "./composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "./state/attachments";
 import {
@@ -355,6 +355,9 @@ export function useComposerAttachmentUploads({
 
   /** One image at a time (GOAT 1 compresses sequentially); a tile removed meanwhile is dropped. */
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
+    // Image decode/resize is needed only after the person stages an image; keep its worker orchestration and canvas
+    // machinery out of the composer's first frame.
+    const { prepareImageForAttachment } = await import("./lib/imageCompression.ts");
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
       if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;

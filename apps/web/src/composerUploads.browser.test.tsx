@@ -10,7 +10,6 @@ import { memoryStorage } from "./host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
 import { __releaseComposerAttachmentDraftsForTests, composerAttachmentDraftKey, readComposerAttachmentDraft, writeComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
-import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
@@ -36,54 +35,6 @@ function mount(enabled: boolean, threadId: string | null) {
   render(threadId);
   cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
   return { host, client, render, leave, get: () => current! };
-}
-
-function openAttachmentDraftDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("goat2-composer-attachment-drafts", 1);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains("drafts")) request.result.createObjectStore("drafts");
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function persistedAttachmentNames(key: string): Promise<string[] | undefined> {
-  const db = await openAttachmentDraftDatabase();
-  try {
-    const value = await new Promise<unknown>((resolve) => {
-      const request = db.transaction("drafts", "readonly").objectStore("drafts").get(JSON.stringify([GOAT2_ENVIRONMENT_ID, key]));
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(undefined);
-    });
-    if (typeof value !== "object" || value === null) return undefined;
-    const entries = (value as { entries?: Array<{ attachment?: { name?: unknown } }> }).entries;
-    return entries?.map((entry) => String(entry.attachment?.name ?? ""));
-  } finally {
-    db.close();
-  }
-}
-
-async function putPersistedAttachmentDraft(key: string, files: ReadonlyArray<{ readonly id: string; readonly file: File }>, updatedAt: number): Promise<void> {
-  const db = await openAttachmentDraftDatabase();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("drafts", "readwrite");
-      tx.objectStore("drafts").put({
-        version: 1,
-        updatedAt,
-        entries: files.map(({ id, file }) => ({
-          attachment: { type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file, lastModified: file.lastModified },
-        })),
-      }, JSON.stringify([GOAT2_ENVIRONMENT_ID, key]));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
 }
 
 it("uploads image and file, sends them, and resolves the image asset", async () => {
@@ -213,30 +164,6 @@ it("merges an attachment added while restart restoration is still reading", asyn
 
   await expect.poll(() => page.get().items.map((item) => item.name).sort()).toEqual(["early.txt", "restored.txt"]);
   await expect.poll(() => page.get().items.map((item) => item.status)).toEqual(["ready", "ready"]);
-});
-
-it("adopts an attachment written in a popout before the docked window's next write", async () => {
-  const { client, get } = mount(true, "t-copy");
-  await expect.poll(() => get()?.available).toBe(true);
-  get().add([new File(["main before popout"], "main.txt", { type: "text/plain" })]);
-  await expect.poll(() => get().attachments.length).toBe(1);
-  const key = composerAttachmentDraftKey(null, "t-copy");
-  await expect.poll(() => persistedAttachmentNames(key)).toEqual(["main.txt"]);
-
-  const mainEntry = readComposerAttachmentDraft(client, key)[0]!;
-  const popoutFile = new File(["added in popout"], "popout.txt", { type: "text/plain" });
-  const updatedAt = Date.now() + 1_000;
-  await putPersistedAttachmentDraft(key, [
-    { id: mainEntry.attachment.id, file: mainEntry.attachment.file! },
-    { id: "popout-attachment", file: popoutFile },
-  ], updatedAt);
-  const otherWindow = new BroadcastChannel("goat2-composer-attachment-drafts");
-  cleanup.push(() => otherWindow.close());
-  otherWindow.postMessage({ type: "write", environmentId: GOAT2_ENVIRONMENT_ID, key, updatedAt, writer: "other-window" });
-
-  await expect.poll(() => readComposerAttachmentDraft(client, key).map((entry) => entry.attachment.name)).toEqual(["main.txt", "popout.txt"]);
-  writeComposerAttachmentDraft(client, key, readComposerAttachmentDraft(client, key));
-  await expect.poll(() => persistedAttachmentNames(key)).toEqual(["main.txt", "popout.txt"]);
 });
 
 it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {

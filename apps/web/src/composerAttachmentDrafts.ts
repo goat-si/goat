@@ -7,15 +7,8 @@
 // browser profile; removal and send write an empty draft, which deletes the record.
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
-import type { ComposerFileAttachment, ComposerImageAttachment, ComposerThreadTarget } from "./composerDraftStore";
-import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import {
-  readAttachmentUpload,
-  releaseDraftAttachment,
-  startAttachmentUpload,
-  subscribeAttachmentUploadReady,
-} from "./lib/attachmentUploadQueue";
+import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
+import { releaseDraftAttachment } from "./lib/attachmentUploadQueue";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { installTimelineHost } from "./timeline/hostItems";
 
@@ -47,9 +40,6 @@ const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, Readon
  */
 const sendingByClient = new Map<HostClient, Set<string>>();
 const listeners = new Set<() => void>();
-let hydrationStarted = new WeakMap<HostClient, Set<string>>();
-let writesSinceHydration = new WeakMap<HostClient, Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>>();
-const knownClients = new Set<HostClient>();
 
 function notify(): void {
   for (const listener of listeners) listener();
@@ -61,265 +51,17 @@ export function composerAttachmentDraftKey(draftKey: string | null, threadId: st
   return JSON.stringify([draftKey, threadId, machineNodeId]);
 }
 
-const DB_NAME = "goat2-composer-attachment-drafts";
-const DB_VERSION = 1;
-const STORE = "drafts";
+let persistencePromise: Promise<typeof import("./composerDraftIdb.ts")> | undefined;
+const persistence = () => persistencePromise ??= import("./composerDraftIdb.ts");
 
-type StoredAttachmentDraft = {
-  readonly version: 1;
-  readonly updatedAt: number;
-  readonly entries: ReadonlyArray<StoredEntry>;
-};
+const persistenceHost = { drafts: draftsByClient, write: writeComposerAttachmentDraft };
 
-type StoredEntry = {
-  readonly attachment: Record<string, unknown> & {
-    readonly type: "image" | "file";
-    readonly id: string;
-    readonly name: string;
-    readonly mimeType: string;
-    readonly sizeBytes: number;
-    readonly file?: Blob;
-    readonly lastModified?: number;
-  };
-  readonly hadFilePreview?: boolean;
-  readonly error?: string;
-  readonly snapShotContext?: DesktopSnapShotContext;
-  readonly pasteChipId?: string;
-  readonly contentHash?: string;
-};
-
-const persistenceKey = (key: string): string => JSON.stringify([GOAT2_ENVIRONMENT_ID, key]);
-
-function settle<T>(request: IDBRequest<T>): Promise<T | null> {
-  return new Promise((resolve) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => resolve(null);
-  });
+function withPersistence(run: (module: Awaited<ReturnType<typeof persistence>>) => void): void {
+  void persistence().then(run).catch(() => {});
 }
 
-function committed(transaction: IDBTransaction): Promise<boolean> {
-  return new Promise((resolve) => {
-    transaction.oncomplete = () => resolve(true);
-    transaction.onerror = () => resolve(false);
-    transaction.onabort = () => resolve(false);
-  });
-}
-
-let databasePromise: Promise<IDBDatabase | null> | null = null;
-function openDatabase(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  databasePromise ??= new Promise((resolve) => {
-    let request: IDBOpenDBRequest;
-    try {
-      request = indexedDB.open(DB_NAME, DB_VERSION);
-    } catch {
-      resolve(null);
-      return;
-    }
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE)) request.result.createObjectStore(STORE);
-    };
-    request.onsuccess = () => {
-      const db = request.result;
-      db.onversionchange = () => {
-        db.close();
-        databasePromise = null;
-      };
-      db.onclose = () => {
-        databasePromise = null;
-      };
-      resolve(db);
-    };
-    request.onerror = () => resolve(null);
-    request.onblocked = () => resolve(null);
-  });
-  return databasePromise;
-}
-
-async function readPersistedDraft(key: string): Promise<StoredAttachmentDraft | null | undefined> {
-  const db = await openDatabase();
-  if (db === null) return undefined;
-  let tx: IDBTransaction;
-  try {
-    tx = db.transaction(STORE, "readonly");
-  } catch {
-    return undefined;
-  }
-  const done = committed(tx);
-  const value = await settle<unknown>(tx.objectStore(STORE).get(persistenceKey(key)));
-  if (!(await done)) return undefined;
-  if (typeof value !== "object" || value === null) return null;
-  const record = value as StoredAttachmentDraft;
-  return record.version === 1 && Array.isArray(record.entries) ? record : null;
-}
-
-function storedEntries(entries: ReadonlyArray<ComposerAttachmentDraftEntry>): ReadonlyArray<StoredEntry> {
-  const stored: StoredEntry[] = [];
-  for (const entry of entries) {
-    // A quit exactly while compression runs cannot resume that compression honestly; it is not persisted half-done.
-    if (entry.preparing === true) continue;
-    const file = entry.attachment.file;
-    if (!(file instanceof Blob)) continue;
-    const attachment: StoredEntry["attachment"] = {
-      ...entry.attachment,
-      type: entry.attachment.type,
-      id: entry.attachment.id,
-      name: entry.attachment.name,
-      mimeType: entry.attachment.mimeType,
-      sizeBytes: entry.attachment.sizeBytes,
-      file,
-      lastModified: file.lastModified,
-    };
-    if (entry.attachment.type === "image") delete attachment["previewUrl"];
-    stored.push({
-      attachment,
-      ...(entry.attachment.type === "file" && entry.previewUrl ? { hadFilePreview: true } : {}),
-      ...(entry.error !== undefined ? { error: entry.error } : {}),
-      ...(entry.snapShotContext !== undefined ? { snapShotContext: entry.snapShotContext } : {}),
-      ...(entry.pasteChipId !== undefined ? { pasteChipId: entry.pasteChipId } : {}),
-      ...(entry.contentHash !== undefined ? { contentHash: entry.contentHash } : {}),
-    });
-  }
-  return stored;
-}
-
-function revivedFile(stored: StoredEntry["attachment"]): File | null {
-  if (!(stored.file instanceof Blob)) return null;
-  const type = typeof stored.mimeType === "string" ? stored.mimeType : "";
-  const name = typeof stored.name === "string" ? stored.name : "file";
-  const lastModified = typeof stored.lastModified === "number" && Number.isFinite(stored.lastModified) ? stored.lastModified : Date.now();
-  if (stored.file instanceof File && stored.file.name === name && stored.file.type === type) return stored.file;
-  return new File([stored.file], name, { type, lastModified });
-}
-function reviveEntries(record: StoredAttachmentDraft): ReadonlyArray<ComposerAttachmentDraftEntry> {
-  const entries: ComposerAttachmentDraftEntry[] = [];
-  for (const stored of record.entries) {
-    const file = revivedFile(stored.attachment);
-    if (file === null) continue;
-    const base = {
-      ...stored.attachment,
-      file,
-    } as ComposerImageAttachment | ComposerFileAttachment;
-    if (base.type === "image") {
-      base.previewUrl = URL.createObjectURL(file);
-    }
-    const entry: ComposerAttachmentDraftEntry = {
-      attachment: base,
-      ...(base.type === "file" && stored.hadFilePreview === true ? { previewUrl: URL.createObjectURL(file) } : {}),
-      ...(stored.error !== undefined ? { error: stored.error } : {}),
-      ...(stored.snapShotContext !== undefined ? { snapShotContext: stored.snapShotContext } : {}),
-      ...(stored.pasteChipId !== undefined ? { pasteChipId: stored.pasteChipId } : {}),
-      ...(stored.contentHash !== undefined ? { contentHash: stored.contentHash } : {}),
-    };
-    entries.push(entry);
-  }
-  return entries;
-}
-
-type PendingWrite = {
-  readonly entries: ReadonlyArray<ComposerAttachmentDraftEntry>;
-  readonly updatedAt: number;
-};
-
-const pendingWrites = new Map<string, PendingWrite>();
-const localWriteRevision = new Map<string, number>();
-let writeChain: Promise<void> = Promise.resolve();
-let writeClock = 0;
-
-function nextWriteRevision(): number {
-  writeClock = Math.max(writeClock + 1, Date.now());
-  return writeClock;
-}
-
-const WRITE_CHANNEL = "goat2-composer-attachment-drafts";
-const writerId = Math.random().toString(36).slice(2, 12);
-
-type DraftWriteMessage = {
-  readonly type: "write";
-  readonly environmentId: string;
-  readonly key: string;
-  readonly updatedAt: number;
-  readonly writer: string;
-};
-
-let channel: BroadcastChannel | null | undefined;
-
-function writeMessage(value: unknown): DraftWriteMessage | null {
-  if (typeof value !== "object" || value === null) return null;
-  const raw = value as Partial<DraftWriteMessage>;
-  return raw.type === "write" &&
-    typeof raw.environmentId === "string" &&
-    typeof raw.key === "string" &&
-    typeof raw.updatedAt === "number" &&
-    Number.isFinite(raw.updatedAt) &&
-    typeof raw.writer === "string"
-    ? raw as DraftWriteMessage
-    : null;
-}
-
-function writeChannel(): BroadcastChannel | null {
-  if (typeof BroadcastChannel === "undefined") return null;
-  if (channel === undefined) {
-    try {
-      channel = new BroadcastChannel(WRITE_CHANNEL);
-      channel.onmessage = (event) => {
-        const message = writeMessage(event.data);
-        if (message !== null && message.writer !== writerId) void adoptRemoteWrite(message);
-      };
-    } catch {
-      channel = null;
-    }
-  }
-  return channel;
-}
-
-function broadcastWrites(batch: ReadonlyArray<readonly [string, PendingWrite]>): void {
-  const target = writeChannel();
-  if (target === null) return;
-  for (const [key, write] of batch) {
-    try {
-      target.postMessage({ type: "write", environmentId: GOAT2_ENVIRONMENT_ID, key, updatedAt: write.updatedAt, writer: writerId } satisfies DraftWriteMessage);
-    } catch {
-      // Cross-window adoption is best-effort, like the persistence it announces.
-    }
-  }
-}
-
-async function drainPersistenceWrites(): Promise<void> {
-  while (pendingWrites.size > 0) {
-    const batch = [...pendingWrites.entries()];
-    pendingWrites.clear();
-    const db = await openDatabase();
-    if (db === null) continue;
-    let tx: IDBTransaction;
-    try {
-      tx = db.transaction(STORE, "readwrite", { durability: "strict" });
-    } catch {
-      continue;
-    }
-    const done = committed(tx);
-    try {
-      const store = tx.objectStore(STORE);
-      for (const [key, write] of batch) {
-        const stored = storedEntries(write.entries);
-        if (stored.length === 0) store.delete(persistenceKey(key));
-        else {
-          const record: StoredAttachmentDraft = { version: 1, updatedAt: write.updatedAt, entries: stored };
-          store.put(record, persistenceKey(key));
-        }
-      }
-    } catch {
-      tx.abort();
-    }
-    if (await done) broadcastWrites(batch);
-  }
-}
-
-function persistDraft(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
-  const updatedAt = nextWriteRevision();
-  localWriteRevision.set(key, updatedAt);
-  pendingWrites.set(key, { entries, updatedAt });
-  writeChain = writeChain.then(drainPersistenceWrites, drainPersistenceWrites);
+function persistDraft(client: HostClient, key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
+  withPersistence((module) => module.writeDraftPersistence(persistenceHost, client, key, entries));
 }
 
 function ensureHeld(client: HostClient): { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void } {
@@ -329,47 +71,6 @@ function ensureHeld(client: HostClient): { readonly drafts: Map<string, Readonly
     draftsByClient.set(client, held);
   }
   return held;
-}
-
-function draftUploadTarget(key: string): { readonly draftTarget?: ComposerThreadTarget } {
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (!Array.isArray(parsed)) return {};
-    const [, threadId, machineNodeId] = parsed;
-    return typeof threadId === "string" && machineNodeId === null
-      ? { draftTarget: scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) }
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Rehydrated bytes have no in-memory upload job after a process restart; verify their persisted id or upload again. */
-function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAttachmentDraftEntry>): void {
-  const target = draftUploadTarget(key);
-  for (const entry of entries) {
-    if (entry.error || entry.preparing || !entry.attachment.file) continue;
-    if (readAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID) !== undefined) continue;
-    startAttachmentUpload({
-      environmentId: GOAT2_ENVIRONMENT_ID,
-      image: entry.attachment,
-      ...target,
-    });
-  }
-}
-
-function mergeRestoredEntries(
-  restored: ReadonlyArray<ComposerAttachmentDraftEntry>,
-  current: ReadonlyArray<ComposerAttachmentDraftEntry>,
-): ReadonlyArray<ComposerAttachmentDraftEntry> {
-  if (current.length === 0) return restored;
-  const currentIds = new Set(current.map((entry) => entry.attachment.id));
-  return [...restored.filter((entry) => !currentIds.has(entry.attachment.id)), ...current];
-}
-
-function revokeEntryPreview(entry: ComposerAttachmentDraftEntry): void {
-  if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
-  else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
 }
 
 function removeHeldDraft(client: HostClient, key: string): boolean {
@@ -382,92 +83,10 @@ function removeHeldDraft(client: HostClient, key: string): boolean {
   return true;
 }
 
-/** Another window on this browser profile committed a draft. Adopt it unless this window wrote a newer revision meanwhile. */
-async function adoptRemoteWrite(message: DraftWriteMessage): Promise<void> {
-  if (message.environmentId !== GOAT2_ENVIRONMENT_ID) return;
-  const newerLocalWrite = () => (localWriteRevision.get(message.key) ?? 0) > message.updatedAt;
-  if (newerLocalWrite()) return;
-  const record = await readPersistedDraft(message.key);
-  if (record === undefined || newerLocalWrite()) return;
-  const hasStoredEntries = record !== null && record.entries.length > 0;
-  let changed = false;
-  for (const client of knownClients) {
-    const held = draftsByClient.get(client);
-    const observesKey = held?.drafts.has(message.key) === true || hydrationStarted.get(client)?.has(message.key) === true;
-    if (!observesKey) continue;
-    const previous = held?.drafts.get(message.key) ?? EMPTY;
-    if (!hasStoredEntries) {
-      if (!removeHeldDraft(client, message.key)) continue;
-    } else if (record !== null) {
-      const entries = reviveEntries(record);
-      ensureHeld(client).drafts.set(message.key, entries);
-      restartRecoveredUploads(message.key, entries);
-    }
-    for (const entry of previous) revokeEntryPreview(entry);
-    changed = true;
-  }
-  localWriteRevision.set(message.key, message.updatedAt);
-  if (changed) notify();
-}
-
-// Upload completion can happen while the composer is unmounted. Keep the upload id with the draft entries as soon as
-// it is ready, rather than waiting for a mounted React effect that a quit may beat.
-subscribeAttachmentUploadReady((imageId, upload) => {
-  for (const [client, held] of draftsByClient) {
-    for (const [key, entries] of held.drafts) {
-      let changed = false;
-      const next = entries.map((entry) => {
-        if (entry.attachment.id !== imageId) return entry;
-        if (
-          entry.attachment.uploadedAttachmentId === upload.attachmentId &&
-          entry.attachment.uploadEnvironmentId === upload.environmentId
-        ) {
-          return entry;
-        }
-        changed = true;
-        return {
-          ...entry,
-          attachment: {
-            ...entry.attachment,
-            uploadedAttachmentId: upload.attachmentId,
-            uploadEnvironmentId: upload.environmentId,
-          },
-        };
-      });
-      if (changed) writeComposerAttachmentDraft(client, key, next);
-    }
-  }
-});
-
 function hydrate(client: HostClient, key: string): void {
-  writeChannel();
-  knownClients.add(client);
-  let started = hydrationStarted.get(client);
-  if (!started) {
-    started = new Set();
-    hydrationStarted.set(client, started);
-  }
-  if (started.has(key)) return;
-  started.add(key);
-  void readPersistedDraft(key).then((record) => {
-    if (record == null) return;
-    const restored = reviveEntries(record);
-    if (restored.length === 0) return;
-    // An attachment added before the restart read returned could not have been a deliberate removal of the restored
-    // files: merge it with them. An empty write is a clear/send and still wins outright.
-    const written = writesSinceHydration.get(client)?.get(key);
-    if (written !== undefined && written.length === 0) return;
-    const entries = written === undefined ? restored : mergeRestoredEntries(restored, draftsByClient.get(client)?.drafts.get(key) ?? written);
-    if (entries.length === 0) return;
-    if (written === undefined) {
-      ensureHeld(client).drafts.set(key, entries);
-      restartRecoveredUploads(key, entries);
-      notify();
-    } else {
-      writeComposerAttachmentDraft(client, key, entries);
-      restartRecoveredUploads(key, entries);
-    }
-  });
+  // An attachment added before the restart read returns could not have been a deliberate removal of the restored
+  // files: the persistence side merges it with them. An empty write is a clear/send and still wins outright.
+  withPersistence((module) => module.hydrateDraft(persistenceHost, client, key));
 }
 
 export function readComposerAttachmentDraft(client: HostClient, key: string): ReadonlyArray<ComposerAttachmentDraftEntry> {
@@ -481,16 +100,7 @@ export function writeComposerAttachmentDraft(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
-  writeChannel();
-  knownClients.add(client);
-  hydrationStarted.get(client)?.add(key);
-  let written = writesSinceHydration.get(client);
-  if (!written) {
-    written = new Map();
-    writesSinceHydration.set(client, written);
-  }
-  written.set(key, entries);
-  persistDraft(key, entries);
+  persistDraft(client, key, entries);
   if (entries.length === 0) {
     if (!removeHeldDraft(client, key)) return;
   } else {
@@ -527,18 +137,6 @@ export function subscribeComposerAttachmentDrafts(listener: () => void): () => v
   };
 }
 
-async function clearComposerAttachmentDraftPersistence(): Promise<void> {
-  const db = await openDatabase();
-  if (db === null) return;
-  try {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).clear();
-    await committed(tx);
-  } catch {
-    // Best effort, as persistence itself is.
-  }
-}
-
 /**
  * Tests: a test's staged uploads would otherwise keep running into the next test's host client. The one export also
  * waits for persistence and can simulate process teardown (`releaseUploads: false`) without dropping the host's copy.
@@ -547,7 +145,8 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   readonly releaseUploads?: boolean;
   readonly clearPersistence?: boolean;
 }): Promise<void> {
-  await writeChain;
+  const persistenceModule = await persistence();
+  await persistenceModule.flushDraftPersistence();
   if (options?.releaseUploads !== false) {
     for (const { drafts, uninstallHost } of draftsByClient.values()) {
       uninstallHost();
@@ -562,10 +161,7 @@ export async function __releaseComposerAttachmentDraftsForTests(options?: {
   }
   draftsByClient.clear();
   sendingByClient.clear();
-  hydrationStarted = new WeakMap();
-  writesSinceHydration = new WeakMap();
-  knownClients.clear();
-  localWriteRevision.clear();
-  if (options?.clearPersistence !== false) await clearComposerAttachmentDraftPersistence();
+  persistenceModule.resetDraftPersistenceForTests();
+  if (options?.clearPersistence !== false) await persistenceModule.clearDraftPersistence();
   notify();
 }
