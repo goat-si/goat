@@ -1,0 +1,77 @@
+# ci:full Linux unblock: phone hello caps, feed footer port, sandbox passwd home
+
+## Goal
+
+The Linux Rust jobs of `ci:full` run 48977416452 (the first full run with all 61 crates, #5497) go green: the three
+tests that failed there pass on `goat2`, with no check weakened.
+
+## Baseline & Audit Evidence
+
+Baseline: `origin/goat2` 7df4a53066987be17f386dc6913fe5c206ba3dd4 (2026-12-12).
+
+- Observed (CI job logs of run 48977416452): `Rust tests (core)` failed
+  `goat2-client-core --test projection_contract` ("message footer: meta and actions" step 1, `accepted` true where
+  the fixture says false) and `goat2-sandbox --test sandbox_exec` (`sandbox_exec.rs:796`, "must reject user home even
+  with HOME unset (stdout=\"ok\")"); `Rust tests (host-it-2-of-3)` failed `goat2-host --test phone_ws` at
+  `phone_ws.rs:374` (hello capabilities end with `client_ws.zstd/1` and `dict:09b78446ef28d6cc`, the expected list
+  does not).
+- Observed (same core job log, rustup step): on the self-hosted Linux runners `$HOME` is a per-slot folder and differs
+  from the runner user's passwd home ("$HOME differs from euid-obtained home directory").
+- Inferred from code at 7df4a53:
+  1. `crates/goat2-host-ws/src/ws/phone.rs:1048` appends `CLIENT_WS_ZSTD_CAP` and `CLIENT_WS_ZSTD_DICT_CAP` to every
+     phone hello while `WsOptions.client_ws_zstd` is on (`GOAT2_CLIENT_WS_ZSTD`, on unless `0`/`false`/`off`, #5500
+     P14-3). The end-to-end phone test's expected list predates it.
+  2. #5493 gave user and assistant rows an optional `meta` string and `actions` list (non-empty `id`, string `label`,
+     optional string `symbol`) in `apps/mobile/modules/goat-thread-feed/src/reducer.ts` and the shared fixture. The
+     Rust port `crates/goat2-client-core/tests/support/feed_reducer.rs` missed the rule. The production
+     `goat2_client_core::projection::FeedRow` has no footer fields, so the projector cannot emit one; only the port
+     needed it.
+  3. `candidate_home_dirs` (`crates/goat2-sandbox/src/unix_paths.rs:341`) protects `$HOME` and the passwd home of
+     the real and effective uid. Test cases 2 and 3 removed `HOME` but still wrote to the test's `$HOME`; where that is
+     not the passwd home, nothing names the folder a home once `HOME` is gone, so the launcher was right to accept it.
+     A test bug: a dev machine stays green only because its `$HOME` equals its passwd home.
+
+## Decisions
+
+- No production change (this lane, from the findings above): the three failures are stale or wrong expectations.
+- `phone_ws.rs` expects the zstd pair behind the same env switch the host reads
+  (`goat2_host::ws::client_ws_zstd_from_env`), as it already does for `push/1`.
+- `feed_reducer.rs` takes the TS rule as written; a present `symbol` (null included) must be a string, like
+  `=== undefined` in the TS.
+- `sandbox_exec.rs`: the HOME-unset cases (direct and symlink) target the passwd home read with `getpwuid_r` in the
+  test, and a new case 5 rejects the passwd home while `HOME` names another folder, so every machine exercises the CI
+  runner's condition.
+- No independent review: no production code changed (brief: review only when non-test code in `goat2-sandbox` or
+  `goat2-client-core` changes).
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat2_ci_full_linux_unblock` | ci-unblock thread | the three test fixes | PR head (2026-12-12), base 7df4a53 |
+
+## Verification Proofs
+
+On baseline 7df4a53, Linux lane machine (observed):
+
+- `cargo test --locked -p goat2-host --test phone_ws` -> FAILED at `phone_ws.rs:374`, same left/right as CI.
+- `cargo test --locked -p goat2-client-core --test projection_contract` -> FAILED, same step as CI.
+- `sandbox_exec rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env` -> ok with `HOME` equal to
+  the passwd home; FAILED at `sandbox_exec.rs:796` (`stdout="ok"`) with `HOME` set to a scratch folder, as on CI.
+
+On this branch (observed):
+
+- `cargo test --locked -p goat2-sandbox --test sandbox_exec` -> 12 passed; the same with `HOME` set to a scratch folder
+  -> 12 passed.
+- `cargo test --locked -p goat2-client-core --test projection_contract` -> 5 passed.
+- `cargo test --locked -p goat2-host --test phone_ws` -> 22 passed.
+- Mutation: with the passwd lookup dropped from `candidate_home_dirs`, the sandbox test fails at case 2 ("must reject
+  user home even with HOME unset", `stdout="ok"`); restored, it passes.
+- `cargo clippy --locked -p goat2-host -p goat2-client-core -p goat2-sandbox --all-targets -- -D warnings`,
+  `cargo fmt --all --check`, `node scripts/check-discipline.ts` and `pnpm check:ratchets`: results in the PR body.
+
+NOT RUN: `sandbox_exec` on macOS (the test is `cfg(unix)`; the next `ci:full` macOS job covers it).
+
+## Open Gaps
+
+None known. The next `ci:full` on the `goat2` tip after this lands confirms the Linux Rust jobs.
