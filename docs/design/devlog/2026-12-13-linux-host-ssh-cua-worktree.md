@@ -42,6 +42,10 @@ Baseline `6561eb7f60` (origin/goat2, 2026-12-13). Observed by reading code at th
   `reason`; the not-ready error never carries the record's pid, port or data folder.
 - Fast CI only, no `ci:*` opt-in labels: the owner's brief for this lane (2026-12-13) says so explicitly; the
   equivalent suites ran locally (below).
+- #5677 already-ready with no port (C-gate opus P2, kept as a decision): a healthy host found behind the data
+  folder is admitted as it runs, without reinstalling, the rule an explicit-port host always had; the fleet join's
+  feed tag is resolved only when it installs. Before this change such a host was reinstalled only because the 3773
+  probe could not see it. Upgrading members stays the fleet updater's job.
 - #5679: `readinessKind` stays `ready` (enablement and wire unchanged); a separate `linuxGaps` flag drives the
   pill and summary. `waiting` is not a gap (Wayland portals ask on first use).
 
@@ -91,5 +95,5 @@ tests run the real probe, install and health scripts); Windows and macOS runs; `
    the first run right after a cold build (suite took 8 s instead of 2 s) and passed in the next 8 runs; its activation
    and health path is untouched here. Next: check whether its 5 s poll is too short under load.
 4. The Linux card still titles its diagnostic box "Helper diagnostic" (not part of #5679).
-
-
+5. On git before 2.36 every listing starts three git processes (the refused `-z`, the line form, `rev-parse`); a
+   per-`Git` "no `-z`" cache would save one (C-gate opus P3, follow-up).

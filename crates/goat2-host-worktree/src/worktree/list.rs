@@ -126,6 +126,12 @@ async fn list_worktrees_line_form(
                 &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             )
             .await?;
+        // git before 2.31 prints the unknown --path-format back; its line form also lacks the lock lines GOAT's own
+        // worktree locks need, so it is refused at once.
+        if !Path::new(&common).is_absolute() {
+            why = "git 2.31 or newer is needed";
+            break;
+        }
         match registered_paths(Path::new(&common))
             .and_then(|(main, linked)| accept_line_form(&out.stdout, &main, &linked))
         {

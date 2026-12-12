@@ -266,6 +266,12 @@ export function ComputerUseSettingsMain({
       : platform === "linux"
         ? "settings.computerUse.helper.revealNoPathFiles"
         : "settings.computerUse.helper.finderNoPath";
+  const revealNoBridgeKey: WebTranslationKey =
+    platform === "windows"
+      ? "settings.computerUse.helper.revealDesktopWindows"
+      : platform === "linux"
+        ? "settings.computerUse.helper.revealDesktopLinux"
+        : "settings.computerUse.helper.finderNoBridge";
   const pageDescriptionKey: WebTranslationKey =
     platform === "macos"
       ? "settings.computerUse.description"
@@ -892,7 +898,7 @@ export function ComputerUseSettingsMain({
                       ? t("settings.computerUse.helper.revealDesktopLinux")
                       : t("settings.computerUse.helper.revealLocalOnly")
                 : typeof desktopBridge?.revealInFinder !== "function"
-                  ? t("settings.computerUse.helper.finderNoBridge")
+                  ? t(revealNoBridgeKey)
                   : t(revealNoPathKey)}
             </p>
           ) : null}

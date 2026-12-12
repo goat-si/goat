@@ -596,7 +596,12 @@ fn the_health_reading_follows_what_goat2_host_status_prints() {
     .unwrap();
     assert_eq!(read(0, &forged).running.as_deref(), Some("0.6.0"));
     // Exit 0 without running true, or no JSON at all, is not a running host.
-    assert!(!read(0, &serde_json::json!({"running": false})).healthy);
+    let reading = read(0, &serde_json::json!({"running": false}));
+    assert!(!reading.healthy);
+    assert_eq!(
+        reading.not_ready.as_deref(),
+        Some("goat2-host status did not report a running host")
+    );
     let reading = parse_health_output("HOST_STATUS_EXIT=2\nHOST_STATUS_JSON=\n", None);
     assert!(!reading.healthy);
     assert_eq!(

@@ -233,3 +233,27 @@ async fn a_failed_listing_with_z_is_not_retried() {
         "{calls}"
     );
 }
+
+/// git 2.25-2.30 prints the unknown `--path-format=absolute` back: the line form is refused at once, naming the git
+/// version needed (that line form also lacks the lock lines GOAT's own worktree locks need).
+#[tokio::test]
+async fn a_git_before_2_31_is_refused_without_z() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let program = f.tmp.path().join("git-2.25");
+    let script = format!(
+        "#!/bin/sh\nwt=0; z=0; pf=0\nfor a in \"$@\"; do case $a in worktree) wt=1;; -z) z=1;; --path-format=absolute) pf=1;; esac; done\nif [ $wt = 1 ] && [ $z = 1 ]; then\n printf 'usage: git worktree list [<options>]\\n' >&2\n exit 129\nfi\nif [ $pf = 1 ]; then\n printf -- '--path-format=absolute\\n.git\\n'\n exit 0\nfi\nexec '{}' \"$@\"\n",
+        system_git()
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let err = list_worktrees(&Git::new(program), "test.list", &f.main)
+        .await
+        .expect_err("refused");
+
+    assert!(
+        err.detail.contains("git 2.31 or newer is needed"),
+        "{err:?}"
+    );
+}

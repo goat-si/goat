@@ -480,6 +480,7 @@ pub(super) fn parse_health_output(stdout: &str, join_code: Option<&str>) -> Heal
         } else if !reading.missing {
             reading.not_ready = Some(match text("reason").filter(|r| !r.trim().is_empty()) {
                 Some(reason) => command_output_text(reason, join_code, MAX_STATUS_REASON_BYTES),
+                None if code == 0 => "goat2-host status did not report a running host".to_owned(),
                 None => format!("goat2-host status exited {code}"),
             });
         }
@@ -530,9 +531,7 @@ pub(super) async fn wait_for_remote_health<T: SshTransport + ?Sized>(
                         "the host still runs {running}, not the installed {installed}"
                     )),
                     (Some(_), Some(_)) => None,
-                    (None, _) => {
-                        Some("the host does not report the version it runs in /health".to_owned())
-                    }
+                    (None, _) => Some("the host does not report the version it runs".to_owned()),
                     (Some(_), None) => {
                         Some("the installed goat2-host does not report its version".to_owned())
                     }
