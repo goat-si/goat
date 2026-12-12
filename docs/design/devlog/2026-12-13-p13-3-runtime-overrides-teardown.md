@@ -60,7 +60,7 @@ Batches, each its own commit (`git mv`, then only the lines a move needs):
    keep their path and behavior. A unit test in `@goat2/client` pins the key; a test in `client-runtime` pins that its old
    path re-exports the same function (`@goat2/client` may not import `client-runtime`, tests included:
    `scripts/lib/ratchet-client-core.ts`).
-3. Providers (19) -> `lib/providers/<name>/` (`core`, `acp-registry`, `claude-cloud`, `cursor`, `devin-cloud`, `fx`,
+3. Providers (20) -> `lib/providers/<name>/` (`core`, `acp-registry`, `claude-cloud`, `cursor`, `devin-cloud`, `fx`,
    `grok`, `muse`, `opencode`, `pi`), same file names; the clients import `../core/client.ts`.
 4. Client-state seams -> `lib/`: `state/runtime` -> `atomCommands`, `state/assets` -> `assetUrl`, `state/attachments` ->
    `attachmentUpload` (the draft target becomes a type parameter, no shell import), `state/connections` ->
@@ -104,12 +104,65 @@ Round 1 on `6f34755cf2` (Codex `gpt-6.1-terra` xhigh, read-only): FAIL, one P1. 
 - P1 (fixed in the plan, item 2): the re-export test sat in `@goat2/client`, which may not import `@goat2/client-runtime`
   even from tests (`scripts/lib/ratchet-client-core.ts:39-42`), and `client-runtime` already depends on `client`. The
   helper's unit test stays in `@goat2/client`; the re-export identity test moves to `client-runtime`.
-- Verified by the gate (static): the `pullRequests` seam has one importer, which reads only the converter; no phone
-  feature or kit file imports `frame`/`stream`; the structural provider type keeps assignability when its optional fields
-  keep the contract's types; `v1-seam-pkg-v1-imports` counts files once, so 106 holds with the manifest moves; the
-  retired-path existence check catches any file in the folder.
+- Checked by the gate (static reading, no runs): the `pullRequests` seam has one importer, which reads only the
+  converter; no phone feature or kit file imports `frame`/`stream`; the retired-path existence check catches any file in
+  the folder. Two claims were predictions until the build checked them: the structural provider type keeps assignability
+  if its optional fields keep the contract's types, and `v1-seam-pkg-v1-imports` stays 106 if the manifest moves with the
+  files (round 2 P2, wording fixed here; both confirmed in C below).
 - Carried into the build: the GOAT 1 pin tests hash normalized source, so any pinned file whose import line changes gets
   a narrow, documented normalization (checked by running every pin test).
+
+Round 2 on `41547d4f0f`: PASS (the P1 resolved, no new P0/P1; one P2, the wording above).
+
+## B: build
+
+Commits on `a99696f0cc`: `675578f191` goatBot barrel, `ae3f0e4c8d` refresh key into `@goat2/client`, `ef3b173999`
+providers, `22fbb6bff6` client state to `lib/`, `083efe4fee` device stack, `338750a50c` guards and ceilings. A scripted
+mover rewrote every specifier that resolved to a moved file (alias or relative style and the `.ts` suffix kept as
+written, moved files' own relative imports recomputed), then ran `git mv`; manifest entries and full repo paths in the
+side lists followed the same map. `git diff -M --summary origin/goat2`: 51 renames (35 at 95-100%, the six-line provider
+`client.ts` files 79-87% for their one import line, `frame.ts` 85% and `pullRequestVcsStatus.ts` 83% for header lines),
+one deletion (`goatBot/index.ts`), four new files (the `@goat2/client` helper, two tests, this devlog).
+
+| From `apps/web/src/runtime-overrides/` | To |
+|---|---|
+| `provider-<name>/{client,settings,omoClient,omoSettings}.ts` (20) | `lib/providers/<name>/` (`provider-` prefix dropped) |
+| `client-runtime/state/runtime.ts` | `lib/atomCommands.ts` |
+| `client-runtime/state/assets.ts` | `lib/assetUrl.ts` |
+| `client-runtime/state/attachments.ts` | `lib/attachmentUpload.ts` |
+| `client-runtime/state/connections.ts` | `lib/environmentCatalog.ts` |
+| `client-runtime/connection/index.ts` | `lib/environmentConnection.ts` |
+| `client-runtime/connection/presentation.ts` | `lib/environmentPresentation.ts` |
+| `client-runtime/state/decisionInbox.ts` | `lib/decisionInboxAtoms.ts` |
+| `client-runtime/state/threadDetail.ts` | `lib/threadDetailAtoms.ts` |
+| `client-runtime/state/threadRequests.ts` | `lib/threadRequests.ts` |
+| `client-runtime/state/threads.ts` | `lib/threadState.ts` |
+| `client-runtime/state/filesystem.ts` | `lib/filesystemBrowse.ts` |
+| `client-runtime/state/review.ts` | `lib/reviewScopes.ts` |
+| `client-runtime/state/pullRequests.ts` | `lib/pullRequestVcsStatus.ts` |
+| `client-runtime/providerSkills.ts` | `lib/providerSkills.ts` |
+| `client-runtime/clock.ts` (+ test) | `lib/clock.ts` |
+| `shared/threadLinks.ts` | `lib/threadLinks.ts` (and `src/markdownPipeline.ts` -> `lib/markdownPipeline.ts`) |
+| `client-runtime/device/{frame,stream,stream.testkit}.ts` (+ four tests) | `device/` |
+| `client-runtime/goatBot/index.ts` | deleted: `@goat2/client/bot-face-{head,motion}`, `bot-pull-request-chips`, `@goat2/client-runtime/goatBot/face` |
+
+RED -> GREEN, each run on the head with the base file swapped in and restored:
+
+- `packages/client-runtime/src/providerWorkspaceRefreshKey.test.ts` "is @goat2/client's function under the package's old
+  path" (`pnpm exec vp test run`): with the base file it fails (`Object.is` on two functions), with the shim it passes.
+- `apps/web/scripts/check-web-flat.test.mjs` "the retired runtime-overrides folder may not come back, test files
+  included": failed on the checker without `RETIRED_FOLDERS` (no problem reported), passes with it.
+- The ceilings (0, 46, 1935, 463) fail on the base's 40, 62, 1943, 464 and pass on the head. No ceiling rose and no
+  test was loosened; the seven pruned allowlist entries were STALE (their sites were the kit's imports of this folder).
+
+Decisions made in the build:
+
+- `check-web-flat.mjs` gets its own `RETIRED_FOLDERS` list with a Part 13 message, since `RETIRED_PATHS` documents the
+  Stage 3 lift plumbing.
+- The unwired-seams baseline renames only the two `stream.testkit` keys. `--update-baseline` would also re-sort all 254
+  items and lock in a base-side gain (`V1ThreadTerminal.tsx#V1ThreadProjectScripts`, removed before this branch), a
+  192-line diff another lane can take.
+- Only this slice's four ceilings change; `--lower` would also lower Rust and prompt ceilings other lanes improved.
 
 ## Open Gaps
 
