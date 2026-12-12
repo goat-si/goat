@@ -211,7 +211,10 @@ impl PendingChannelOAuthStore {
             )));
         }
         drop(file);
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        // Waits out a reader that holds the store without delete sharing on Windows (#5574,
+        // docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner). A rename that still
+        // fails takes its temporary along and leaves the old store in place.
+        if let Err(e) = goat2_host_secrets::store::replace_file(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(BridgeError::Storage(format!(
                 "rename pending OAuth store: {e}"
@@ -1054,6 +1057,57 @@ mod tests {
             ),
             (16, true, true)
         );
+    }
+
+    /// #5574 (docs/design/windows-landmine-audit.md atomic-rename-loses-to-scanner): a reader that holds the
+    /// store open without delete sharing (a scanner or the search indexer reading the value just written)
+    /// makes Windows refuse the replace with os error 5 for a moment. A pending OAuth issue waits that reader
+    /// out instead of failing at once; a hold that never clears still fails, keeps the old store and its
+    /// in-memory entries, and leaves no temporary behind.
+    #[cfg(windows)]
+    #[test]
+    fn pending_oauth_store_waits_out_a_reader_without_delete_sharing() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending_oauth.json");
+        let st = PendingChannelOAuthStore::open(path.clone()).unwrap();
+        st.issue(S, "s0", None, "cb", false).unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE.
+        let hold = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 2)
+                .open(&path)
+                .unwrap()
+        };
+        let reader = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(reader);
+        });
+        let issued = st.issue(S, "s1", None, "cb", true);
+        release.join().unwrap();
+        let issued = issued.unwrap();
+        assert_eq!(
+            PendingChannelOAuthStore::open(path.clone()).unwrap().len(),
+            2
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let reader = hold();
+        let refused = st.issue(D, "d1", None, "cb", false);
+        drop(reader);
+        assert!(
+            matches!(&refused, Err(Storage(e)) if e.starts_with("rename pending OAuth store")),
+            "{refused:?}"
+        );
+        assert_eq!(st.len(), 2);
+        assert_eq!(
+            PendingChannelOAuthStore::open(path.clone()).unwrap().len(),
+            2
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(st.take(&issued.state, S).is_ok());
     }
 
     #[tokio::test]

@@ -53,17 +53,21 @@ function Test-InstalledShim([string]$dir, [string]$v) {
   $hostExe = Join-Path $dir "versions\$v\goat2-host.exe"
   $cliExe = Join-Path $dir "versions\$v\goat2.exe"
   $hasCli = Test-Path -LiteralPath $cliExe
-  foreach ($name in @('goat2-host', 'goat2')) {
+  # A version without goat2.exe has no goat2 launcher (#5546): goat2-host.exe answers none of the goat2 CLI's commands.
+  if (-not $hasCli -and (Test-Path -LiteralPath (Join-Path $dir 'bin\goat2.cmd'))) { Fail "a goat2 shim exists, but version $v has no goat2.exe" }
+  $names = if ($hasCli) { @('goat2-host', 'goat2') } else { @('goat2-host') }
+  foreach ($name in $names) {
     $shim = Join-Path $dir "bin\$name.cmd"
-    $exe = if ($name -eq 'goat2' -and $hasCli) { $cliExe } else { $hostExe }
-    $probeArg = if ($name -eq 'goat2' -and $hasCli) { '--help' } else { 'version' }
+    $exe = if ($name -eq 'goat2') { $cliExe } else { $hostExe }
+    $probeArg = if ($name -eq 'goat2') { '--help' } else { 'version' }
     if (-not (Test-Path -LiteralPath $shim) -or -not (Test-Path -LiteralPath $exe)) { Fail 'shim or version executable is missing' }
     $expected = & $exe $probeArg
     if ($LASTEXITCODE -ne 0) { Fail 'version executable failed' }
     $actual = & $shim $probeArg
     if ($LASTEXITCODE -ne 0 -or (($actual | Out-String) -cne ($expected | Out-String))) { Fail "$name shim did not run the expected executable" }
   }
-  Write-Host 'Both shims ran the selected binaries successfully.'
+  if ($hasCli) { Write-Host 'Both shims ran the selected binaries successfully.' }
+  else { Write-Host "The goat2-host shim ran the selected binary successfully; version $v has no goat2.exe and no goat2 shim." }
 }
 if ($SelfCheckShim) { Test-InstalledShim $Prefix $Version; return }
 if ($Archive -and $Binary) { Fail 'choose either -Archive or -Binary' }
@@ -414,15 +418,25 @@ try {
     }
   }
   foreach ($name in @('goat2-host', 'goat2')) { Assert-OwnedShim (Join-Path $bin "$name.cmd") }
-  foreach ($name in @('goat2-host', 'goat2')) {
+  # goat2.cmd runs goat2.exe only: goat2-host.exe answers none of the goat2 CLI's commands (#5546). A version without
+  # goat2.exe (-Binary installs goat2-host.exe alone) gets no goat2 launcher, and the one this installer wrote goes.
+  $shimNames = if ($hasCliExe) { @('goat2-host', 'goat2') } else { @('goat2-host') }
+  foreach ($name in $shimNames) {
     $shim = Join-Path $bin "$name.cmd"; $new = Join-Path $bin ('.' + $name + '-' + [Guid]::NewGuid().ToString('N') + '.cmd')
-    $targetExeName = if ($name -eq 'goat2' -and $hasCliExe) { 'goat2.exe' } else { 'goat2-host.exe' }
     # The validated version is ASCII, while %~dp0 expands the Unicode prefix at runtime.
-    [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\$targetExeName`" %*`r`n", [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText($new, "$marker`r`n@echo off`r`n`"%~dp0..\versions\$Version\$name.exe`" %*`r`n", [Text.Encoding]::ASCII)
     try {
       Assert-OwnedShim $shim
       Invoke-LockRetry { if (Test-Path -LiteralPath $shim) { [IO.File]::Replace($new, $shim, [NullString]::Value) } else { [IO.File]::Move($new, $shim) } }
     } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
+  }
+  if (-not $hasCliExe) {
+    $cliShim = Join-Path $bin 'goat2.cmd'
+    if (Test-Path -LiteralPath $cliShim) {
+      Assert-OwnedShim $cliShim
+      Invoke-LockRetry { [IO.File]::Delete($cliShim) }
+    }
+    Write-Host "No goat2 command: version $Version has no goat2.exe (the goat2 CLI comes with a GOAT 2 server archive)."
   }
   if (Test-Path -LiteralPath (Join-Path $target 'goat2-pen.exe')) {
     $penShim = Join-Path $bin 'goat2-pen.cmd'
@@ -525,17 +539,17 @@ try {
     }
     $verified = $false
     if ($pen) {
-      # A surplus positional identity argument prints usage before opening or creating state.
-      # Redirect to a file because native stderr is an error record in Windows PowerShell 5.1.
-      $probeFile = Join-Path $work 'pen-probe.txt'
+      # A surplus positional identity argument prints usage before opening or creating state. Windows PowerShell 5.1
+      # turns each native stderr line into an error record, and a 2> file redirect writes that record formatted
+      # ("goat2-pen.exe : usage: ... NativeCommandError", #5567), so the output is captured here and each record read
+      # back as its line, as pen_join_command does (crates/goat2-host-service/src/ssh/host_prepare_windows.rs). Under
+      # Stop the first stderr line would throw instead.
       $oldErrorPreference = $ErrorActionPreference
       try {
         $ErrorActionPreference = 'Continue'
-        & $penPath identity --json goat2-installer-probe 2> $probeFile | Out-Null
+        $probe = ((@(& $penPath identity --json goat2-installer-probe 2>&1) | ForEach-Object { "$_" }) -join "`n").Trim()
         $probeCode = $LASTEXITCODE
       } finally { $ErrorActionPreference = $oldErrorPreference }
-      $probe = [string](Get-Content -LiteralPath $probeFile -Raw)
-      $probe = $probe.Trim()
       $verified = $probeCode -eq 2 -and $probe -ceq 'usage: goat2-pen identity [--json]'
     }
     if ($verified) {

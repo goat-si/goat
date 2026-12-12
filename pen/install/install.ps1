@@ -87,12 +87,24 @@ Write-Output "installed $pen ($Version)"
 
 $cmd = $Bin
 if (-not $env:GOAT2_PEN_INSTALL_DIR -and $env:GOAT2_PEN_NO_MODIFY_PATH -ne '1') {
-	$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-	$parts = @(); if ($userPath) { $parts = $userPath -split ';' | Where-Object { $_ } }
-	if ($parts -notcontains $dir) {
-		[Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User')
-		Write-Output "added $dir to your PATH (new terminals see it)"
-	}
+	# The user Path is read and written raw, as scripts/install-goat2-server.ps1 does (#5569): [Environment]::GetEnvironmentVariable
+	# expands %VAR% entries and SetEnvironmentVariable writes REG_SZ, which froze every %USERPROFILE%-style entry. A
+	# REG_EXPAND_SZ value (the default for a new one) stays REG_EXPAND_SZ and a REG_SZ value stays REG_SZ. The entries are
+	# an array even when there is one, so the folder is never glued onto it.
+	$envKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+	try {
+		$userPath = [string]$envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+		$pathKind = if ($envKey.GetValueNames() -contains 'Path') { $envKey.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+		if ($pathKind -notin @([Microsoft.Win32.RegistryValueKind]::ExpandString, [Microsoft.Win32.RegistryValueKind]::String)) { Fail "the user Path is not a string value ($pathKind); add $dir to it by hand" }
+		$parts = @($userPath -split ';' | Where-Object { $_ })
+		if ($parts -notcontains $dir) {
+			$envKey.SetValue('Path', (($parts + $dir) -join ';'), $pathKind)
+			# Setting and clearing a user variable broadcasts the settings change, so new terminals see the Path.
+			[Environment]::SetEnvironmentVariable('GOAT2_PEN_PATH_CHANGED', '1', 'User')
+			[Environment]::SetEnvironmentVariable('GOAT2_PEN_PATH_CHANGED', $null, 'User')
+			Write-Output "added $dir to your PATH (new terminals see it)"
+		}
+	} finally { $envKey.Close() }
 	if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
 } else {
 	$cmd = $pen

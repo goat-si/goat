@@ -547,3 +547,7 @@ impl Platform {
 #[cfg(test)]
 #[path = "host_prepare_windows_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "windows_installers_tests.rs"]
+mod windows_installers_tests;
