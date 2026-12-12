@@ -1,7 +1,8 @@
 // Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
 import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
 import { useEffect, useEffectEvent, useState } from "react";
-import { firstHealthyProviderSelection, useLastUsedModelSelection, useNewThreadTarget, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { firstHealthyProviderSelection, useLastUsedModelSelection, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { useNewThreadTarget } from "../../surfaces.threads.ts";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";

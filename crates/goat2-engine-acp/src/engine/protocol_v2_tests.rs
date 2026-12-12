@@ -2163,6 +2163,7 @@ fn usage_update_does_not_bump_deferred_finalize_generation() {
             prompt_rpc_ids: HashMap::new(),
             steered_inputs: Vec::new(),
             permission_decline: None,
+            last_message_id: None,
             steps: SteerSteps::default(),
         });
     }

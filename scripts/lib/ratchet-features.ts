@@ -86,8 +86,8 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "confirmDialog.ts",
   WEB + "uiHelpersEntry.ts",
   // ui-state
+  WEB + "ui-state/ime.ts",
   WEB + "ui-state/shortcuts.ts",
-
 ];
 
 /** Modules a feature may take only these named exports from (the v1 surfaces barrel, the Settings path constants). */

@@ -25,6 +25,7 @@ import {
   TrashIcon,
 } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { downloadMediaItem } from "../../media-gen/api.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
 
@@ -150,7 +151,7 @@ function MediaTile({
       style={{ aspectRatio: String(aspect) }}
       onClick={open}
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
+        if (e.target !== e.currentTarget || isImeComposingEvent(e)) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           open();

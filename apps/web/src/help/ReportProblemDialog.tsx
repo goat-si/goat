@@ -2,6 +2,8 @@
 // Calls `POST /diagnostics/problem-report` on the authenticated local host for double-scrubbed
 // diagnostics, thread outline, and opt-in redacted transcript; offline/demo fallback NEVER
 // attaches raw local transcripts.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/help.ts";
 import { useId, useRef, useState } from "react";
 import {
   buildOfflineProblemReport,
