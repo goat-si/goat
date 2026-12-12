@@ -360,6 +360,35 @@ fn members_inherit_scripts_and_secrets_unless_they_set_their_own() {
             .unwrap()
             .primary
     );
+
+    // A symlinked folder is matched by its real path.
+    #[cfg(unix)]
+    {
+        let link = env.repos.join("web-link");
+        std::os::unix::fs::symlink(&web, &link).unwrap();
+        assert_eq!(member_for_path(&project, &link).unwrap().id, "web");
+    }
+
+    // Sending the members again without their overrides keeps them; an empty override ends one.
+    let again = set_members(&projects, "p1", vec![member(&web.display().to_string())]).unwrap();
+    let kept = again.member_roots.iter().find(|m| m.id == "web").unwrap();
+    assert_eq!(kept.scripts, web_member.scripts);
+    assert_eq!(kept.secrets, web_member.secrets);
+    let cleared = set_members(
+        &projects,
+        "p1",
+        vec![TaskFolderMemberInput {
+            scripts: Some(Vec::new()),
+            secrets: Some(ProjectSecrets::default()),
+            ..member(&web.display().to_string())
+        }],
+    )
+    .unwrap();
+    let web_member = cleared.member_roots.iter().find(|m| m.id == "web").unwrap();
+    assert_eq!(
+        (web_member.scripts.as_ref(), web_member.secrets.as_ref()),
+        (None, None)
+    );
 }
 
 #[test]

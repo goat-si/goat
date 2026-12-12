@@ -198,6 +198,24 @@ impl McpSurface {
                 );
             }
         };
+        // P15-PR5: once a project has secrets, its scripts (a member's included) get them when they
+        // run; an agent that rewrote one could hand them on. A person changes them then.
+        let has_secrets = |project: &goat2_contracts::Project| {
+            project.secrets.as_ref().is_some_and(|s| !s.env.is_empty())
+                || (project.member_roots.iter())
+                    .any(|m| m.secrets.as_ref().is_some_and(|s| !s.env.is_empty()))
+        };
+        if (args.input.scripts.is_some() || args.input.member_roots.is_some())
+            && projects
+                .get(&args.input.project_id, false)
+                .is_some_and(|project| has_secrets(&project))
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change the scripts or folders of a project that has secrets",
+            );
+        }
         let digest = Sha256::digest(
             serde_json::to_vec(&(
                 caller.thread_id.as_str(),

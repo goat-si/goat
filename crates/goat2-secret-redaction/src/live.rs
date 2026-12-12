@@ -9,10 +9,11 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, RwLock};
 
-/// Values shorter than this many bytes are not registered: replacing a two-letter value in every
-/// text would wreck unrelated output. Matches the four-character floor the host CLI uses for
-/// secret environment values.
-pub const MIN_LIVE_SECRET_BYTES: usize = 4;
+/// Values shorter than this many bytes are not registered: every redaction call in the process
+/// replaces a registered value, so a short one (`root`, `true`, a port) would rewrite unrelated
+/// text of every thread while it is registered. Shorter values still reach the child; the shared
+/// ruleset is all that redacts them.
+pub const MIN_LIVE_SECRET_BYTES: usize = 8;
 
 struct Entry {
     id: u64,
@@ -81,6 +82,12 @@ pub fn live_secret_count() -> usize {
     LIVE_COUNT.load(Ordering::SeqCst)
 }
 
+/// `text` with only the registered values replaced (no ruleset): for output that another redactor
+/// already passed, to be sure a live value never survives its early returns.
+pub fn redact_live_values(text: &str, replacement: &str) -> String {
+    redact_live(text, replacement.as_bytes()).unwrap_or_else(|| text.to_owned())
+}
+
 /// `text` with every registered value replaced by `replacement`; `None` when nothing is registered
 /// or nothing matched. Registered values are valid UTF-8 and start on a character boundary, so a match
 /// never splits a character and the result stays UTF-8.
@@ -130,7 +137,7 @@ mod tests {
         const LONGER: &str = "live-canary-Qx7Lm2-and-more";
         let before = live_secret_count();
         assert!(
-            register_live_secret("abc").is_none(),
+            register_live_secret("seven77").is_none(),
             "short values are refused"
         );
         assert!(!crate::redact_text(&format!("a {VALUE} b")).contains("[REDACTED]"));
@@ -141,6 +148,7 @@ mod tests {
         let redacted = crate::redact_text(&format!("x={VALUE}; y={VALUE}"));
         assert_eq!(redacted, "x=[REDACTED]; y=[REDACTED]");
         assert!(!crate::redact_diagnostic(&format!("failed: {VALUE}")).contains(VALUE));
+        assert_eq!(redact_live_values(&format!("<{VALUE}>"), "***"), "<***>");
         assert_eq!(
             crate::redact_text_with_replacement(&format!("é{VALUE}é"), "***"),
             "é***é"

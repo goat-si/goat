@@ -152,7 +152,13 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
     let Some(project) = projects.get(&project_id, false) else {
         return;
     };
-    let stop_script_ids: HashSet<String> = stop_on_settle_scripts(&project.scripts)
+    // P15-PR5: the scripts of the task folder member the worktree belongs to (the primary's).
+    use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
+    let config = effective_config(
+        &project,
+        member_for_path(&project, Path::new(&worktree_path)),
+    );
+    let stop_script_ids: HashSet<String> = stop_on_settle_scripts(&config.scripts)
         .into_iter()
         .map(|s| s.id.as_str().to_owned())
         .collect();
@@ -161,7 +167,7 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         .forge
         .project_scripts()
         .has_stop_on_settle_candidates(thread_id, &worktree_path, &stop_script_ids);
-    let settle_script = settle_project_script(&project.scripts).cloned();
+    let settle_script = settle_project_script(&config.scripts).cloned();
     if !has_tracked_stop && stop_script_ids.is_empty() && settle_script.is_none() {
         return;
     }
@@ -254,7 +260,14 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         .unwrap_or_else(default_shell);
     let project_root = PathBuf::from(project.workspace_root.as_str());
     let wt_path = PathBuf::from(&worktree_path);
-    match run_shell_script(
+    let secret_env = match secret_env_for(&project, &wt_path, host.secret_reader().as_ref()).await {
+        Ok(secret_env) => secret_env,
+        Err(not_ready) => {
+            tracing::warn!(thread = %thread_id, script_id = %script.id.as_str(), reason = %not_ready, "settle script skipped");
+            return;
+        }
+    };
+    match run_shell_script_with_env(
         &shell,
         script.command.as_str(),
         &project_root,
@@ -262,8 +275,8 @@ pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &Thread
         &wt_path,
         &host.inner.opts.data_dir,
         None,
-        None,
-        false,
+        (None, false),
+        secret_env,
     )
     .await
     {
@@ -400,17 +413,24 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
         claim_not_run();
         return;
     };
-    let Some(script) = check_project_script(&project.scripts).cloned() else {
-        claim_not_run();
-        return;
-    };
-
     let worktree_path = card
         .workspace
         .as_ref()
         .and_then(|w| w.worktree_path.as_deref())
         .filter(|p| !p.trim().is_empty())
         .map(str::to_owned);
+    // P15-PR5: the check script of the task folder member the run worked in.
+    use crate::projects::task_folder::{effective_config, member_for_path, secret_env_for};
+    let run_dir = PathBuf::from(
+        worktree_path
+            .as_deref()
+            .unwrap_or(project.workspace_root.as_str()),
+    );
+    let config = effective_config(&project, member_for_path(&project, &run_dir));
+    let Some(script) = check_project_script(&config.scripts).cloned() else {
+        claim_not_run();
+        return;
+    };
 
     let skip_reason = match worktree_path.as_deref() {
         None => {
@@ -488,18 +508,24 @@ async fn observe_completed_run(host: &Host, thread_id: &ThreadId, run_id: &RunId
     let timeout = host.inner.opts.observed_check_timeout;
     let timeout_after_output = host.inner.opts.observed_check_timeout_after_output;
 
-    let outcome = run_shell_script(
-        &shell,
-        script.command.as_str(),
-        &project_root,
-        env_worktree.as_deref(),
-        &cwd,
-        &host.inner.opts.data_dir,
-        Some(on_line),
-        Some(timeout),
-        timeout_after_output,
-    )
-    .await;
+    // A secret this machine cannot read ends the check as interrupted (the reason is value-free).
+    let outcome = match secret_env_for(&project, &cwd, host.secret_reader().as_ref()).await {
+        Ok(secret_env) => {
+            run_shell_script_with_env(
+                &shell,
+                script.command.as_str(),
+                &project_root,
+                env_worktree.as_deref(),
+                &cwd,
+                &host.inner.opts.data_dir,
+                Some(on_line),
+                (Some(timeout), timeout_after_output),
+                secret_env,
+            )
+            .await
+        }
+        Err(not_ready) => Err(std::io::Error::other(not_ready.to_string())),
+    };
 
     let output_tail = {
         let lines = tail.lock().unwrap_or_else(|p| p.into_inner());

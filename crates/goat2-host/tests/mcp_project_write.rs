@@ -331,4 +331,41 @@ async fn updates_use_bot_scoped_receipts_and_project_frames() {
     }
     let read = value(host.mcp().project_read(&bot, read_input()).await);
     assert!(read["value"].get("secrets").is_none(), "{read}");
+
+    // A person sets secrets (the update_project frame); from then on an agent cannot change the
+    // scripts or folders that would get them, while other edits still work.
+    host.command(
+        serde_json::from_value(json!({
+            "type": "update_project", "reqId": "r", "clientRequestId": "person-secrets",
+            "projectId": id,
+            "secrets": {"env": [{"key": "API_KEY", "reference": "op://v/i/f"}]}
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let read = value(host.mcp().project_read(&bot, read_input()).await);
+    assert_eq!(
+        read["value"]["secrets"]["env"][0]["key"], "API_KEY",
+        "{read}"
+    );
+    for (key, change) in [
+        ("scripts", json!({"scripts": []})),
+        ("members", json!({"memberRoots": [{"path": root}]})),
+    ] {
+        let mut input = change;
+        input["projectId"] = json!(id);
+        input["clientRequestId"] = json!(format!("after-secrets-{key}"));
+        let refused = value(host.mcp().project_update(&bot, decode(input)).await);
+        assert_eq!(refused["error"]["reason"], "person_only", "{refused}");
+    }
+    let renamed = value(
+        host.mcp()
+            .project_update(
+                &bot,
+                decode(json!({"projectId": id, "title": "still editable", "clientRequestId": "rename"})),
+            )
+            .await,
+    );
+    assert_eq!(renamed["status"], "ok", "{renamed}");
 }

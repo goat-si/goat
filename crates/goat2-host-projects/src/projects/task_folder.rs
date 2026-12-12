@@ -173,24 +173,27 @@ pub fn resolve_members(
             label,
             is_git: is_git(&path),
             primary,
-            scripts: input.scripts.clone(),
-            secrets: input.secrets.clone(),
+            // An override left out of the input stays as it was; an empty one ends it.
+            scripts: (input.scripts.clone())
+                .or_else(|| before.and_then(|b| b.scripts.clone()))
+                .filter(|own| !own.is_empty()),
+            secrets: (input.secrets.clone())
+                .or_else(|| before.and_then(|b| b.secrets.clone()))
+                .filter(|own| !own.is_empty()),
         });
     }
     if !members.iter().any(|m| m.primary) {
+        let before = current.iter().find(|m| m.primary);
         members.insert(
             0,
             TaskFolderMember {
                 id: String::new(),
                 path: root.to_owned(),
-                label: current
-                    .iter()
-                    .find(|m| m.primary)
-                    .map_or_else(|| folder_name(root), |m| m.label.clone()),
+                label: before.map_or_else(|| folder_name(root), |m| m.label.clone()),
                 is_git: is_git(root),
                 primary: true,
-                scripts: None,
-                secrets: None,
+                scripts: before.and_then(|m| m.scripts.clone()),
+                secrets: before.and_then(|m| m.secrets.clone()),
             },
         );
     }
@@ -287,6 +290,9 @@ pub fn effective_config(project: &Project, member: Option<&TaskFolderMember>) ->
 /// member (a worktree lives outside every member and is the primary's). `None` for a single-folder
 /// project.
 pub fn member_for_path<'a>(project: &'a Project, path: &Path) -> Option<&'a TaskFolderMember> {
+    // Member paths are real paths; so is the folder compared with them (a symlinked cwd).
+    let real = std::fs::canonicalize(path).ok();
+    let path = real.as_deref().unwrap_or(path);
     (project.member_roots.iter())
         .filter(|m| path.starts_with(&m.path))
         .max_by_key(|m| Path::new(&m.path).components().count())

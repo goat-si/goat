@@ -32,6 +32,8 @@ impl ValueCache {
 
     pub(crate) fn put(&self, key: String, value: SecretValue) {
         let mut entries = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        entries.retain(|_, (_, at)| now.duration_since(*at) < VALUE_CACHE_TTL);
         if entries.len() >= MAX_ENTRIES
             && !entries.contains_key(&key)
             && let Some(oldest) = (entries.iter())

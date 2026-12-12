@@ -1445,6 +1445,18 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
             "broken",
             format!("touch '{}/broken-ran'", out_dir.display()),
         ),
+        // The settle script (P15-PR5): it gets the project's secrets too.
+        ProjectScript {
+            run_on_settle: Some(true),
+            stop_on_settle: None,
+            ..script(
+                "settle",
+                format!(
+                    "printf '%s\\n' \"$API_KEY\" > '{}'",
+                    out_dir.join("settled").display()
+                ),
+            )
+        },
     ]);
     let projects = host.inner.forge.projects().as_ref().unwrap().clone();
     projects.create(create_input).unwrap();
@@ -1563,6 +1575,10 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
     );
     assert!(!out_dir.join("broken-ran").exists(), "nothing started");
 
+    // Back to a secret this machine can read, so the settle script runs with it.
+    let mut patch = crate::projects::ProjectPatch::new(pid("p-secret-script"));
+    patch.secrets = Some(Some(secrets(&[("API_KEY", "op://v/i/key")])));
+    projects.update(patch).unwrap();
     host.organize(
         &tid,
         crate::thread_actions::OrganizeOp::Settle {
@@ -1572,6 +1588,19 @@ async fn run_project_script_injects_project_secrets_in_memory_and_refuses_unread
     )
     .await
     .unwrap();
+    let settled = out_dir.join("settled");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline
+        && !std::fs::read_to_string(&settled).is_ok_and(|s| s.ends_with('\n'))
+    {
+        // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child or host reports, never a fixed-sleep read
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    assert_eq!(
+        std::fs::read_to_string(&settled).unwrap().trim(),
+        VALUE,
+        "the settle script's env had it"
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline
         && !host

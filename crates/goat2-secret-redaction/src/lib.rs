@@ -21,7 +21,9 @@ use spans::{
 
 /// Exact values handed to running children, redacted by every call below while registered.
 pub mod live;
-pub use live::{LiveSecret, MIN_LIVE_SECRET_BYTES, live_secret_count, register_live_secret};
+pub use live::{
+    LiveSecret, MIN_LIVE_SECRET_BYTES, live_secret_count, redact_live_values, register_live_secret,
+};
 
 /// The ruleset, as committed (workspace-relative path, checked by a test).
 pub const RULES_JSON: &str = include_str!("../../../packages/secret-redaction/rules.json");

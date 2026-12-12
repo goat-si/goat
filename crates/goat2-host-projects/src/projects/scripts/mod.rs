@@ -43,7 +43,7 @@ mod ledger;
 mod runner;
 
 use runner::stop_tracked_child;
-pub use runner::{LineSink, ScriptOutcome, run_shell_script};
+pub use runner::{LineSink, ScriptOutcome, run_shell_script, run_shell_script_with_env};
 
 /// v1 `OBSERVED_CHECK_TIMEOUT_MS` (`ObservedCheckService.ts:30`): 10 minutes.
 pub const OBSERVED_CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
