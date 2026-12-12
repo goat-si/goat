@@ -144,12 +144,13 @@ test("form-ime-submit-guard-missing: <form onSubmit> without the IME form props,
     "    <div onSubmit={submit} />,",
     "    <form {...imeForm} onKeyDown={keys} onSubmit={submit}><input /></form>,",
     "    <form onKeyDown={keys} {...imeForm} onSubmit={submit}><input /></form>,",
+    "    <form {...imeForm} onBlurCapture={keys} onSubmit={submit}><input /></form>,",
     "  ];",
     "}",
   ].join("\n");
-  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", source), [7, 10, 11, 12, 15]);
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", source), [7, 10, 11, 12, 15, 17]);
   const lookalike = source.replace('"../ui-state/imeForm.ts"', '"./myImeForm"');
-  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", lookalike), [7, 8, 9, 10, 11, 12, 15, 16], "the props must come from the IME form module");
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", lookalike), [7, 8, 9, 10, 11, 12, 15, 16, 17], "the props must come from the IME form module");
   assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/mobile/src/Box.tsx", source), []);
   assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.test.tsx", source), []);
 });

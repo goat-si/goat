@@ -246,3 +246,22 @@ forgotten and re-added could alert an old completion again; a second launch with
   2/2 (Light, Dark).
 - Desktop full `node --test`: 1784/1792 with 2 load-sensitive failures (`DesktopShellEnvironment` real login shell,
   `updaterHardening` relaunch helper) that pass alone (40/40); not touched by this diff.
+
+### C-gate round 2 on `7fdce2ee8c` (fold `1634980b2d` + clean merge of `origin/goat2` `868bcae59b`): grok PASS, opus PASS
+
+No P0/P1. Folded after: the form ratchet's override list also covers the `...Capture` handler props (opus P3). Fix-forward
+(P3): a failed remote provider read shows "still loading" rather than the read's error; a second spread after the IME
+form props is not seen by the ratchet.
+
+### Gates on the merged head (`7fdce2ee8c`, plus the ratchet capture fold)
+
+- `pnpm -r typecheck` exit 0; `node scripts/check-ratchets.ts` exit 0 (`form-ime-submit-guard-missing` 37/37,
+  `ime-enter-guard-missing` 0/0, `file-lines-over-1000` 0/0); `pnpm check:i18n` 0 missing; `pnpm check:frontend --changed
+  origin/goat2` ok; `pnpm check:parity` 0 findings; `node scripts/check-discipline.ts origin/goat2` 0 findings;
+  `pnpm lint:oxlint` exit 0, nothing in changed files.
+- apps/web unit + unit-compiled: 1193 files, 8098 passed, 0 failed. Browser project `popupPolish`, `RemoteDescendantOpen`:
+  7/7. apps/desktop `node --test`: 1792 tests, 0 failed. packages/goat2-client: 2182/2182. apps/mobile
+  `pastedThreadChips.test.ts` 4/4. `ratchet-perf-safety.test.ts` 12/12.
+- NOT RUN: a packaged, signed Nightly opening `goat2-nightly://threads/<id>` on macOS (needs a Nightly build of this head;
+  protocol, classifier and renderer are covered by the tests above); a real Korean IME in a browser (event sequences are
+  unit-tested); Rust (no Rust change); the goat-cloud changes for #5659/#5670 (other repository).

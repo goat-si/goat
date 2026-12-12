@@ -396,7 +396,7 @@ function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.
     ts.forEachChild(node, collect);
   };
   collect(source);
-  const overrides = new Set(["onKeyDown", "onKeyUp", "onCompositionEnd", "onBlur", "onPointerDown", "onKeyDownCapture"]);
+  const overrides = new Set(["onKeyDown", "onKeyUp", "onCompositionEnd", "onBlur", "onPointerDown"].flatMap((name) => [name, name + "Capture"]));
   const findings: RatchetFinding[] = [];
   const visit = (node: ts.Node): void => {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && node.tagName.text === "form") {
