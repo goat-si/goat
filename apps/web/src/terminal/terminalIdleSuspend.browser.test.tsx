@@ -82,12 +82,17 @@ function screenText(surface: GhosttyTerminalSurface | undefined): string {
 
 async function reclaimPass(atMs: number) {
   const now = vi.spyOn(Date, "now").mockReturnValue(atMs);
+  // The pass waits for an idle period, which a loaded parallel run may not give for seconds: run it as a microtask.
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => {
+    queueMicrotask(() => run({ didTimeout: false, timeRemaining: () => 50 }));
+    return 1;
+  });
   try {
     window.dispatchEvent(new Event("blur"));
-    // The pass runs in the next idle callback.
-    await new Promise<void>((resolve) => requestIdleCallback(() => resolve()));
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
   } finally {
     now.mockRestore();
+    vi.unstubAllGlobals();
   }
   await frames(2);
 }

@@ -14,9 +14,18 @@ import { getSyntaxHighlighterPromise } from "./syntaxHighlighting.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// The pass waits for an idle period, which a loaded parallel run may not give for seconds: run it as a microtask.
+function runIdleCallbacksAsMicrotasks(): void {
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => {
+    queueMicrotask(() => run({ didTimeout: false, timeRemaining: () => 50 }));
+    return 1;
+  });
+}
+
 async function reclaimPass(): Promise<void> {
+  runIdleCallbacksAsMicrotasks();
   noteIdleReclaimCandidate("window-blur");
-  await new Promise<void>((resolve) => requestIdleCallback(() => resolve()));
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
 }
 
 afterEach(() => {
