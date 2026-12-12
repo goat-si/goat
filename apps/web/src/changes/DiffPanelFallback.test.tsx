@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { DiffList } from "../host/wire.ts";
 import { useDiffPanelStore } from "../diffPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

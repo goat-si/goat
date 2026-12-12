@@ -5,6 +5,7 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { readMachineNewThreadOptionsCommand } from "./machine-new-thread-options";
 import { environmentSnapshotAtom } from "./shell";
 import { serverEnvironment } from "./server";
 import { GOAT2_NO_PROJECT_ROOT } from "@goat2/client";
@@ -27,6 +28,12 @@ export const environmentProjects = createEnvironmentProjectAtoms({
   snapshotAtom: environmentSnapshotAtom,
   serverConfigValueAtom: projectScratchConfigAtom,
 });
-export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRuntime, {
-  projectAtom: environmentProjects.projectAtom,
-});
+export const projectEnvironment = Object.assign(
+  createProjectEnvironmentAtoms(connectionAtomRuntime, {
+    projectAtom: environmentProjects.projectAtom,
+  }),
+  {
+    /** A machine of the environment's fleet: its projects and models for a new thread there. */
+    readMachineNewThreadOptions: readMachineNewThreadOptionsCommand,
+  },
+);

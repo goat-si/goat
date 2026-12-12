@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { TerminalSummary } from "../host/wire.ts";
 import { adoptDrawerTerminalIds } from "../state/threadTerminals";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";

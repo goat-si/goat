@@ -10,7 +10,7 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
 } from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./lib/themePaletteColors.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 

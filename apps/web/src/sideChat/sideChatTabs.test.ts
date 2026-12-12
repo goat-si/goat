@@ -1,6 +1,6 @@
 // sideChatTabs.ts and the side chat tab actions of the adapted rightPanelStore.ts (P3-T, PRD part3/side-chat.md sections 4, 7).
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeThreadFixture } from "../test-fixtures";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";

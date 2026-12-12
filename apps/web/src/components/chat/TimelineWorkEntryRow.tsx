@@ -18,7 +18,7 @@ import {
   type EnvironmentId,
   ThreadId,
 } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
 import {

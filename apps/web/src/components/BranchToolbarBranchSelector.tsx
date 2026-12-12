@@ -6,7 +6,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
 import { useRightPanelStore } from "../rightPanelStore";
-import { scopeProjectRef, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

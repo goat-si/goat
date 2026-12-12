@@ -3,7 +3,7 @@ import {
   resolveDeviceModelId,
   type DeviceAccessorySource,
   type DeviceModelSource,
-} from "~/runtime-overrides/client-runtime/device/model.ts";
+} from "~/features/phone";
 import type { DevicePlatform } from "@goat2/contracts";
 import iphone18Pro from "./models/iphone-18-pro.glb?url";
 import iphone18ProMax from "./models/iphone-18-pro-max.glb?url";

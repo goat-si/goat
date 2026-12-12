@@ -19,16 +19,16 @@
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
-import * as v1 from "../../../../../packages/shared/src/markdownPipeline.ts";
+import * as v1 from "@goat2/shared/markdownPipeline";
 import {
   COMPOSER_THREAD_LINK_PREFIX,
   CONVERSATION_LINK_HREF_PREFIX,
   CONVERSATION_LINK_PROTOCOL,
   parseComposerThreadLinkHref,
   parseConversationLinkHref,
-} from "./threadLinks.ts";
+} from "./runtime-overrides/shared/threadLinks.ts";
 
-export * from "../../../../../packages/shared/src/markdownPipeline.ts";
+export * from "@goat2/shared/markdownPipeline";
 
 export function shouldPreserveAssistantLineBreaks(_text: string): boolean {
   return true;

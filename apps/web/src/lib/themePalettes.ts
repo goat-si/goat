@@ -6,6 +6,6 @@
 // its Phase 2 design pass (DESIGN.md 10.2). Lifted files import this module by path in place of
 // @goat2/shared/themePalettes, and the theme CSS sanitizer beside it imports it directly; packages/shared keeps its own module, and its
 // htmlRender.ts takes default Visualize palettes from the caller (Stage 3 PR-5 retired the package bridges).
-export * from "../../../../../packages/shared/src/themePalettes.ts";
+export * from "@goat2/shared/themePalettes";
 
-export { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../themePaletteColors.ts";
+export { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./themePaletteColors.ts";

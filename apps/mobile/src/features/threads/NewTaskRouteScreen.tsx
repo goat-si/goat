@@ -54,6 +54,8 @@ type NewTaskRouteParams = {
   readonly pr?: string | string[];
   readonly provider?: string | string[];
   readonly model?: string | string[];
+  /** A fleet machine picked for the new task without a copy of its project: list that machine's projects. */
+  readonly machine?: string | string[];
 };
 
 function deriveProjectEmptyState(
@@ -123,7 +125,7 @@ function NewTaskHeader(props: {
   readonly subtitle: string | null;
   readonly canAddProject: boolean;
   /** Add project opens on the machine the new task runs on (owner P0 2026-12-07). */
-  readonly addProjectParams: { readonly environmentId: string } | undefined;
+  readonly onAddProject: () => void;
   readonly searchText: string;
   readonly onSearchTextChange: (text: string) => void;
 }) {
@@ -148,7 +150,7 @@ function NewTaskHeader(props: {
                 {
                   accessibilityLabel: gt("Add project"),
                   icon: "plus",
-                  onPress: () => navigation.dispatch(StackActions.push("AddProject", props.addProjectParams)),
+                  onPress: props.onAddProject,
                 },
               ]
             : []
@@ -175,12 +177,39 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const threads = useQuietThreadShells();
   const [searchText, setSearchText] = useState("");
   const searchInputRef = useRef<TextInputInstance | null>(null);
-  const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
+  const { projectScopes, selectedEnvironmentId, setProject, environments, fleetTarget } =
+    useNewTaskFlow();
   // Owner P0 2026-12-07: Add project opened on whichever connected machine sorted first, so a
   // project meant for the machine the new task runs on landed elsewhere. Its route names that
   // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
   const addProjectParams =
     selectedEnvironmentId === null ? undefined : { environmentId: String(selectedEnvironmentId) };
+  const routeMachineId = Array.isArray(route.params?.machine)
+    ? route.params.machine[0]
+    : route.params?.machine;
+  // A fleet machine picked without its copy of the draft's project: only its projects, starting there.
+  const choosingOn =
+    environments.find(
+      (environment) =>
+        environment.fleet !== undefined && String(environment.environmentId) === routeMachineId,
+    ) ??
+    null;
+  // A phone adds projects only on machines it reaches itself (phone_policy.rs keeps browse_directory, create_project
+  // and open_project_folder with machine desktop-only), so on a fleet machine Add project says where to do it.
+  const addProject = () => {
+    const fleetLabel = fleetTarget?.label ?? choosingOn?.environmentLabel ?? null;
+    if (fleetLabel !== null) {
+      Dialog.alert(
+        gt("Add the project on {machine} from a computer", { machine: fleetLabel }),
+        gt(
+          "This phone adds projects only on machines it is paired with. Add it on {machine} from GOAT on a computer, or pair this phone with {machine}.",
+          { machine: fleetLabel },
+        ),
+      );
+      return;
+    }
+    navigation.dispatch(StackActions.push("AddProject", addProjectParams));
+  };
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const connectHubLabel = useConnectHubEntryLabel();
@@ -212,13 +241,21 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             })
     : null;
   const screenTitle = incomingShare ? gt("Start a task") : gt("Choose project");
+  const screenSubtitle =
+    incomingShareSubtitle ??
+    (choosingOn === null
+      ? null
+      : gt("Projects on {machine}", { machine: choosingOn.environmentLabel }));
+  const preferredEnvironmentId = choosingOn?.environmentId ?? selectedEnvironmentId;
   const projectEmptyState = deriveProjectEmptyState(catalogState, gt);
   const serverConfigs = useServerConfigs();
   const listScopes = pickableProjectGroups(projectScopes).filter(
     (scope) =>
       !scope.projects.every((project) =>
         isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
-      ),
+      ) &&
+      (choosingOn === null ||
+        scope.projects.some((project) => project.environmentId === choosingOn.environmentId)),
   );
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const connectedEnvironmentIds = new Set(
@@ -226,17 +263,22 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       .filter((environment) => environment.connectionState === "connected")
       .map((environment) => environment.environmentId),
   );
+  // New Thread's fleet machine counts as reachable here, so its copy of a project is the one picked while it runs it.
+  if (fleetTarget !== null) connectedEnvironmentIds.add(fleetTarget.environmentId);
+  if (choosingOn !== null) connectedEnvironmentIds.add(choosingOn.environmentId);
   const projectRows = buildProjectPickerRows({
     scopes: listScopes,
     threads,
-    environmentLabels: new Map(
-      connectedEnvironments.map((environment) => [
-        environment.environmentId,
-        environment.environmentLabel,
-      ]),
-    ),
+    environmentLabels: new Map([
+      ...connectedEnvironments.map(
+        (environment) => [environment.environmentId, environment.environmentLabel] as const,
+      ),
+      ...environments
+        .filter((environment) => environment.fleet !== undefined)
+        .map((environment) => [environment.environmentId, environment.environmentLabel] as const),
+    ]),
     startsOn: (scope) =>
-      getProjectScopeSelectionTarget(scope, selectedEnvironmentId, connectedEnvironmentIds)
+      getProjectScopeSelectionTarget(scope, preferredEnvironmentId, connectedEnvironmentIds)
         .environmentId,
   });
   const visibleRows = filterProjectPickerRows(projectRows, searchText);
@@ -264,7 +306,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     ) ??
     scratchEnvironments[0] ??
     null;
-  const canStartScratch = scratchEnvironment !== null && reservedDestinationProject === null;
+  // A fleet machine's project list offers no paired machine's folder for threads without a project.
+  const canStartScratch =
+    scratchEnvironment !== null && reservedDestinationProject === null && choosingOn === null;
   const scratchStartInFlightRef = useRef(false);
 
   async function selectProject(project: EnvironmentProject): Promise<void> {
@@ -382,9 +426,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     <View collapsable={false} className="flex-1 bg-sheet">
       <NewTaskHeader
         title={screenTitle}
-        subtitle={incomingShareSubtitle}
+        subtitle={screenSubtitle}
         canAddProject={catalogState.hasReadyEnvironment}
-        addProjectParams={addProjectParams}
+        onAddProject={addProject}
         searchText={searchText}
         onSearchTextChange={setSearchText}
       />
@@ -497,7 +541,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     tone="primary"
                     onPress={() =>
                       catalogState.hasReadyEnvironment
-                        ? navigation.dispatch(StackActions.push("AddProject", addProjectParams))
+                        ? addProject()
                         : navigation.navigate("ConnectionsNew")
                     }
                   />
@@ -523,7 +567,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                     <Button
                       label={gt("Add new project")}
                       tone="primary"
-                      onPress={() => navigation.dispatch(StackActions.push("AddProject", addProjectParams))}
+                      onPress={addProject}
                     />
                   </View>
                   {canStartScratch ? (
@@ -558,7 +602,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 const scope = row.scope;
                 const selectionTarget = getProjectScopeSelectionTarget(
                   scope,
-                  selectedEnvironmentId,
+                  preferredEnvironmentId,
                   connectedEnvironmentIds,
                 );
                 if (Platform.OS === "android") {

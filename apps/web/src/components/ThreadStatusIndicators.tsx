@@ -1,4 +1,4 @@
-import { scopeProjectRef, scopedThreadKey, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef, scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
