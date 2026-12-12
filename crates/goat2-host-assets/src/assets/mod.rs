@@ -644,6 +644,9 @@ const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 mod tests;
 
 #[cfg(test)]
+mod rc_doc_img_closure_matrix;
+
+#[cfg(test)]
 mod xml_csp_regression_tests {
     use super::XML_CSP;
 

@@ -383,6 +383,43 @@ fn is_env_secret_name(seg: &str) -> bool {
     (seg == ".env" || seg.starts_with(".env.")) && !ENV_ALLOWED.contains(&seg)
 }
 
+/// A Windows 8.3 alias segment (`ssh~1`, `id_ed2~1.pub`, `env~1.loc`, lowercased): its stem (at
+/// most six characters before `~`) and extension (at most three characters).
+fn windows_short_name(seg: &str) -> Option<(&str, &str)> {
+    let (base, ext) = seg.split_once('.').unwrap_or((seg, ""));
+    let (stem, number) = base.rsplit_once('~')?;
+    let valid = !stem.is_empty()
+        && stem.len() <= 6
+        && !number.is_empty()
+        && number.len() <= 6
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && ext.len() <= 3
+        && !ext.contains('.');
+    valid.then_some((stem, ext))
+}
+
+/// Whether an 8.3 alias could stand for a secret directory or file name (NTFS opens `SSH~1` as
+/// `.ssh`). Windows keeps the first six characters left after dropping dots and spaces, so the
+/// alias of `.git-credentials` is `GIT-CR~1` and that of `.env.local` is `ENV~1.LOC`; the `.env`
+/// templates (`.EXA`, `.SAM`, `.TEM`) stay readable and `.env` itself follows [AccessPurpose].
+fn short_name_could_be_secret(stem: &str, ext: &str, block_env: bool) -> bool {
+    let abbreviates = |long: &str| {
+        long.chars()
+            .filter(|c| !matches!(c, '.' | ' '))
+            .take(6)
+            .eq(stem.chars())
+    };
+    if SECRET_DIRS
+        .iter()
+        .chain(SECRET_FILES)
+        .chain(SECRET_PREFIXES)
+        .any(|name| abbreviates(name))
+    {
+        return true;
+    }
+    block_env && abbreviates(".env") && !matches!(ext, "exa" | "sam" | "tem")
+}
+
 fn is_always_secret_filename(seg: &str) -> bool {
     if SECRET_FILES.contains(&seg) || SECRET_PREFIXES.iter().any(|p| seg.starts_with(p)) {
         return true;
@@ -492,6 +529,11 @@ pub fn is_sensitive_path(path: &Path, purpose: AccessPurpose) -> bool {
             continue;
         }
         if SECRET_DIRS.contains(&seg) {
+            return true;
+        }
+        if let Some((stem, ext)) = windows_short_name(seg)
+            && short_name_could_be_secret(stem, ext, block_env)
+        {
             return true;
         }
         if seg == ".config"
@@ -806,6 +848,61 @@ mod tests {
                 AccessPurpose::ExternalDocumentRead
             ));
             assert!(!is_sensitive_path(Path::new(ok), AccessPurpose::MediaAsset));
+        }
+    }
+
+    /// RC-DOC (Windows normalization, before realpath): NTFS answers an 8.3 alias (`SSH~1` for
+    /// `.ssh`, `ID_ED2~1.PUB` for `id_ed25519.pub`) as the long name, so the lexical check refuses an
+    /// alias that could stand for a secret name instead of leaving it to the canonical check (which
+    /// would make the refusal an existence oracle). Segments are lowercased before the check.
+    #[test]
+    fn windows_short_name_aliases_of_secrets_are_refused_before_realpath() {
+        for path in [
+            "/Users/u/SSH~1/config",
+            "/Users/u/ssh~2/known_hosts",
+            "/Users/u/AWS~1/credentials",
+            "/Users/u/GNUPG~1/pubring.kbx",
+            "/Users/u/DOCKER~1/config.json",
+            "/Users/u/PASSWO~1/x.gpg",
+            "/Users/u/1PASSW~1/data",
+            "/tmp/ID_ED2~1",
+            "/tmp/ID_ED2~1.PUB",
+            "/tmp/ID_ECD~1",
+            "/Users/u/GIT-CR~1",
+            "/Users/u/NETRC~1",
+            "/repo/GIT~2/config",
+            "/other/ENV~1.LOC",
+            "/other/ENV~1",
+        ] {
+            for purpose in [
+                AccessPurpose::ExternalDocumentRead,
+                AccessPurpose::MediaAsset,
+            ] {
+                assert!(
+                    is_sensitive_path(Path::new(path), purpose),
+                    "expected alias blocked: {path} {purpose:?}"
+                );
+            }
+        }
+        // An in-workspace `.env` alias reads like the `.env` it names; template aliases stay readable.
+        assert!(!is_sensitive_path(
+            Path::new("/repo/ENV~1.LOC"),
+            AccessPurpose::WorkspaceDocumentRead
+        ));
+        for ok in [
+            "/Users/u/PROGRA~1/x.png",
+            "/Users/u/DOCUME~1/report.txt",
+            "/tmp/README~1.MD",
+            "/tmp/name~x/a.png",
+            "/tmp/SSHFOO~1/a.png",
+            "/other/ENV~1.EXA",
+            "/other/ENV~1.SAM",
+            "/other/ENV~1.TEM",
+        ] {
+            assert!(
+                !is_sensitive_path(Path::new(ok), AccessPurpose::MediaAsset),
+                "unexpected block: {ok}"
+            );
         }
     }
 
