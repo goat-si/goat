@@ -125,9 +125,17 @@ tracked there.
   `crates/goat2-contracts/tests/fixtures/` (a spawn batch, a person's empty section, a rolled-back spawn, a stopped and
   an already-stopped force stop) and `packages/contracts-rs/test/fixtures.gen.ts` is regenerated.
 
-## Verification (local, code at b353fde6b1)
+## Second merge (origin/goat2 bacee9f1e0)
 
-Everything below ran on b353fde6b1 (origin/goat2 e4d2a513d2 merged); the commit after it changes only this file.
+- Conflicts only in two lists both sides added to (`apps/web/entryIsolation.ts`, Stage Mode beside this slice's
+  entries; `apps/web/src/i18n/coreCatalog.ts`, the lazy `stage`/`stageMode` and `orchestration` groups): both kept.
+- `host-core-src-lines` read 119811 / 119810 (upstream added 3); the three clamp arms of
+  `truncate_log_line_text` became one-line arms: 119805 / 119810.
+- Every gate below was run again on the merged code (ace628b4f4); the PR description has those results.
+
+## Verification (local, code at b353fde6b1, before the second merge)
+
+Everything below ran on b353fde6b1 (origin/goat2 e4d2a513d2 merged).
 
 - `cargo fmt --all --check`: clean. `cargo clippy --locked --all-targets -- -D warnings` on the 14 touched crates
   (contracts, engine-acp, engine-api, engine-claude, engine-sdk, goat2-host, host-core, host-engines, host-mcp,
