@@ -1056,3 +1056,199 @@ fn an_append_never_lands_on_text_from_another_source() {
     assert_eq!(w.text_of(&id("a1")), "abcdef");
     assert_eq!(w.text_of(&id("a2")), "abcdef");
 }
+
+#[test]
+fn an_unlisted_reply_survives_its_completion_until_a_row_adopts_it() {
+    let opts = ProjectorOptions {
+        show_unlisted_replies: true,
+        ..Default::default()
+    };
+    let mut w = World::new(thread_scope("t1"), opts);
+    w.run_started("t1", "run1");
+    w.set(vec![user("u", "hi")]);
+    w.pump();
+    // The first text and the completion in one core batch.
+    w.say("t1", "r1", "Whole answer");
+    w.item_completed("t1", "run1", "r1");
+    w.pump();
+    assert_eq!(w.ids().len(), 2, "{:?}", w.ids());
+    let live = w.ids()[1].clone();
+    assert_eq!(w.text_of(&live), "Whole answer");
+    assert_eq!(w.row(&live)["streaming"], false);
+    // An unrelated structural change keeps it.
+    w.set(vec![user("u", "hi"), separator("s", "now")]);
+    w.pump();
+    assert_eq!(w.ids(), [id("u"), id("s"), live.clone()]);
+    // A row adopts it before its committed text is known: the streamed text stays.
+    w.set(vec![
+        user("u", "hi"),
+        separator("s", "now"),
+        reply("a", "t1", "r1", "", None).into(),
+    ]);
+    w.pump();
+    assert_eq!(w.ids(), [id("u"), id("s"), id("a")]);
+    assert_eq!(w.text_of(&id("a")), "Whole answer");
+    // Then the final text arrives.
+    w.set(vec![
+        user("u", "hi"),
+        separator("s", "now"),
+        reply("a", "t1", "r1", "Whole answer.", None).into(),
+    ]);
+    w.pump();
+    assert_eq!(w.text_of(&id("a")), "Whole answer.");
+}
+
+#[test]
+fn a_placed_card_outside_any_list_still_updates() {
+    let mut w = World::thread("p");
+    let placed = FeedEntry::ChildCard {
+        parent_thread_id: "p".into(),
+        thread_id: "solo".into(),
+        node_id: None,
+        steer_label: None,
+    };
+    w.set(vec![user("u", "x"), placed]);
+    w.pump();
+    assert_eq!(w.ids(), [id("u")]);
+    // A parentless card is in no child list: recording it tells no list.
+    let told = w.cards(vec![card("solo", None, "running", true, "")]);
+    assert!(told.child_lists.is_empty());
+    w.pump();
+    let row = child_row_id(&child_list_key("p"), None, "solo");
+    assert_eq!(w.ids(), [id("u"), row.clone()]);
+    let mut done = card("solo", None, "idle", false, "finished it");
+    done.latest_run_outcome = Some("completed".into());
+    w.cards(vec![done]);
+    w.pump();
+    assert_eq!(w.row(&row)["status"], "done");
+    let told = w.indexes.remove_card("solo", None);
+    w.proj.apply_index_notifications(&w.indexes, &told);
+    w.pump();
+    assert_eq!(w.ids(), [id("u")]);
+}
+
+#[test]
+fn finished_belongs_to_one_stream_and_one_binding() {
+    let mut w = World::thread("t1");
+    w.run_started("t1", "run1");
+    w.set(vec![tool("cmd", "t1", "c1", WorkStatus::Running).into()]);
+    w.frame("t1", "c1", 0, "first run\n", StreamKind::CommandOutput);
+    w.item_completed("t1", "run1", "c1");
+    w.pump();
+    assert_eq!(w.row(&id("cmd"))["finished"], true);
+    // The log is rewritten and the same item streams again: a new stream, not finished.
+    w.core.reset_source(&thread_scope("t1"), "t1");
+    w.run_started("t1", "run1");
+    w.frame("t1", "c1", 0, "again\n", StreamKind::CommandOutput);
+    w.pump();
+    assert_eq!(w.text_of_lane(&id("cmd"), "output"), "again\n");
+    assert!(
+        w.row(&id("cmd")).get("finished").is_none(),
+        "{}",
+        w.row(&id("cmd"))
+    );
+    // Finished again, then the row binds another item: the latch does not follow it.
+    w.item_completed("t1", "run1", "c1");
+    w.pump();
+    assert_eq!(w.row(&id("cmd"))["finished"], true);
+    w.set(vec![tool("cmd", "t1", "c2", WorkStatus::Running).into()]);
+    w.pump();
+    assert!(w.row(&id("cmd")).get("finished").is_none());
+}
+
+#[test]
+fn numbers_past_the_largest_safe_integer_are_refused() {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    let mut w = World::thread("t1");
+    let at_limit = EntryRow::new(
+        "ok",
+        RowBody::User {
+            pending: None,
+            timestamp: None,
+        },
+    )
+    .with_output(TextLane::new(0, ""));
+    assert!(
+        w.proj
+            .set_entries(vec![at_limit.into()], &w.indexes)
+            .is_err(),
+        "a user row has no output lane"
+    );
+    let lane = |base: u64, text: &str| {
+        let mut row = EntryRow::new(
+            "s",
+            RowBody::Status {
+                tone: StatusTone::Info,
+            },
+        );
+        row.text = Some(TextLane::new(base, text));
+        FeedEntry::from(row)
+    };
+    let diff = |n: u64| {
+        FeedEntry::from(EntryRow::new(
+            "d",
+            RowBody::Diff {
+                path: "a".into(),
+                additions: n,
+                deletions: 0,
+                turn_id: None,
+            },
+        ))
+    };
+    w.set(vec![
+        lane(MAX_SAFE_INTEGER - 1, "x"),
+        diff(MAX_SAFE_INTEGER),
+    ]);
+    w.pump();
+    assert_eq!(w.row(&id("s"))["text"]["base"], MAX_SAFE_INTEGER - 1);
+    for bad in [
+        vec![lane(MAX_SAFE_INTEGER, "x")],
+        vec![lane(u64::MAX, "")],
+        vec![diff(MAX_SAFE_INTEGER + 1)],
+    ] {
+        assert!(matches!(
+            w.proj.set_entries(bad, &w.indexes),
+            Err(ProjectionError::InvalidRow(_))
+        ));
+    }
+    assert_eq!(w.pump(), 0);
+}
+
+#[test]
+fn markdown_reads_each_streamed_byte_once() {
+    let opts = ProjectorOptions {
+        markdown: true,
+        ..Default::default()
+    };
+    let mut w = World::new(thread_scope("t1"), opts);
+    w.check_every = 50;
+    w.set(vec![reply("a", "t1", "m", "", Some(true)).into()]);
+    let mut text = String::new();
+    let mut i = 0;
+    while text.encode_utf16().count() < 28_000 {
+        let token = match i % 9 {
+            0 => "\n\n## Part ".to_owned(),
+            3 => "\n- item 😀 ".to_owned(),
+            5 => "\u{60}code\u{60} ".to_owned(),
+            _ => format!("word{i} 한국어 "),
+        };
+        text.push_str(&token);
+        w.say("t1", "m", &token);
+        if i % 4 == 0 {
+            w.pump();
+            w.proj.drain_markdown(&id("a"));
+        }
+        i += 1;
+    }
+    w.pump();
+    w.proj.drain_markdown(&id("a"));
+    let md = w.proj.markdown(&id("a")).unwrap();
+    assert_eq!(md.source(), text);
+    let stats = md.stats();
+    assert_eq!(stats.resets, 0);
+    assert!(stats.bytes_fed <= text.len() as u64, "{stats:?}");
+    assert!(
+        stats.tail_bytes < 40 * text.len() as u64,
+        "tail renders stay bounded: {stats:?}"
+    );
+}

@@ -46,7 +46,7 @@ pub use projector::{
 };
 pub use queue::{OP_OVERHEAD_BYTES, op_cost};
 pub use row::{
-    ApprovalDecision, FeedRow, FeedRowKind, InvalidRow, MediaItem, MediaItemKind, PlanItem,
-    PlanItemState, RowBatch, RowBody, RowOp, StatusTone, TextLane, TextLaneName, WorkStatus,
-    is_http_url,
+    ApprovalDecision, FeedRow, FeedRowKind, InvalidRow, MAX_SAFE_INTEGER, MediaItem, MediaItemKind,
+    PlanItem, PlanItemState, RowBatch, RowBody, RowOp, StatusTone, TextLane, TextLaneName,
+    WorkStatus, is_http_url,
 };

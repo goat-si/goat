@@ -349,6 +349,12 @@ impl RowBody {
                 }
                 (labels.len() != decisions.len()).then_some("approval needs one label per decision")
             }
+            Self::Diff {
+                additions,
+                deletions,
+                ..
+            } => (*additions > MAX_SAFE_INTEGER || *deletions > MAX_SAFE_INTEGER)
+                .then_some("diff counts past the largest safe integer"),
             Self::HtmlRender { uri, height, .. } => {
                 if !is_http_url(uri) {
                     Some("htmlRender uri is not an http(s) URL")
@@ -409,12 +415,21 @@ impl FeedRow {
         if self.output.is_some() && !kind.has_lane(TextLaneName::Output) {
             return fail("kind has no output lane");
         }
+        for lane in [&self.text, &self.output].into_iter().flatten() {
+            let end = lane.base.checked_add(crate::cursor::utf16_len(&lane.value));
+            if end.is_none_or(|end| end > MAX_SAFE_INTEGER) {
+                return fail("lane offsets past the largest safe integer");
+            }
+        }
         match self.body.invalid_reason() {
             Some(reason) => fail(reason),
             None => Ok(()),
         }
     }
 }
+
+/// `Number.MAX_SAFE_INTEGER`: the largest count the feed accepts (`isCount`).
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// A row the native feed would refuse, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]

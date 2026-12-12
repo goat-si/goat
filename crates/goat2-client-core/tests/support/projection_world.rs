@@ -286,6 +286,10 @@ impl World {
         self.row(id)["text"]["value"].clone()
     }
 
+    pub fn text_of_lane(&self, id: &str, lane: &str) -> Value {
+        self.row(id)[lane]["value"].clone()
+    }
+
     pub fn ops(&self) -> OpCounts {
         self.proj.stats().ops
     }

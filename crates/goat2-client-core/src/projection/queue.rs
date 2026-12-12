@@ -33,7 +33,9 @@ fn body_cost(row: &FeedRow) -> u64 {
     }
 }
 
-/// An op's budget cost: its strings plus [OP_OVERHEAD_BYTES] (per row for row-carrying ops).
+/// An op's budget cost: an estimate of its JSON size. Ids, lane text, scripts and documents count by their UTF-8 bytes;
+/// every other field is short and covered by [OP_OVERHEAD_BYTES] per op and per row. A drain budget is a target, not
+/// a bound: the first op of a batch always goes, and the ops of a move go together.
 pub fn op_cost(op: &RowOp) -> u64 {
     match op {
         RowOp::Insert { rows, .. } | RowOp::ResetWindow { rows } => {

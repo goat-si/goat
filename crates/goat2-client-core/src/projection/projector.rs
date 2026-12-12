@@ -488,8 +488,9 @@ pub struct RowProjector {
     markdown: HashMap<String, MarkdownStream>,
     /// Shown lanes that hold exactly a stream's text, by the stream's `seq` (the append fast path needs it).
     mirrors: HashMap<(String, TextLaneName), u64>,
-    /// Tool rows shown finished for the stream with this `seq`: they stay finished after the stream is forgotten.
-    finished_latch: HashMap<String, u64>,
+    /// Tool rows shown finished for the stream with this `seq` under this binding: they stay finished after the stream
+    /// is forgotten, while the row keeps the binding.
+    finished_latch: HashMap<String, (u64, Option<LiveBinding>)>,
     counts: OpCounts,
     order_diffs: u64,
 }
@@ -657,10 +658,14 @@ impl RowProjector {
                     }
                     .validate()
                     .map_err(ProjectionError::InvalidRow)?;
+                    // Empty committed text never replaces streamed text (a row that adopts a reply before its text).
+                    let empty =
+                        |lane: &Option<TextLane>| lane.as_ref().is_none_or(|l| l.value.is_empty());
                     let committed_tick = match self.listed.get(&id) {
                         Some(old) if old.text == row.text && old.output == row.output => {
                             old.committed_tick
                         }
+                        _ if empty(&row.text) && empty(&row.output) => 0,
                         _ => tick,
                     };
                     let committed_nonblank = row.text.as_ref().is_some_and(|t| nonblank(&t.value));
@@ -776,7 +781,8 @@ impl RowProjector {
         self.bindings = bindings;
         self.placed_cards = placed;
         let listed = &self.listed;
-        self.finished_latch.retain(|id, _| listed.contains_key(id));
+        self.finished_latch
+            .retain(|id, (_, binding)| listed.get(id).is_some_and(|row| &row.live == binding));
         self.collect_settled();
         self.structure = true;
         self.flush();
@@ -890,10 +896,12 @@ impl RowProjector {
         rows
     }
 
-    /// Re-read the child lists and bots `told` names that this projector shows (P12-7 notifications). Only rows whose
-    /// card instance changed are rebuilt, and only rows whose fields changed are updated.
+    /// Re-read the child lists and bots `told` names that this projector shows (P12-7 notifications), and every card
+    /// placed one by one ([FeedEntry::ChildCard]: a card outside any child list changes without telling a list, so call
+    /// this after every index change, even one that told nothing). Only rows whose card instance changed are rebuilt,
+    /// and only rows whose fields changed are updated.
     pub fn apply_index_notifications(&mut self, indexes: &CardIndexes, told: &IndexNotifications) {
-        if self.inert || told.is_empty() {
+        if self.inert {
             return;
         }
         let told_lists: HashSet<&str> = told.child_lists.iter().map(String::as_str).collect();
@@ -925,7 +933,7 @@ impl RowProjector {
                     id,
                     held,
                     ..
-                } if !told.child_lists.is_empty() => {
+                } => {
                     let mut listed = HashMap::new();
                     let now = self.card_row(
                         indexes,
@@ -1088,7 +1096,8 @@ impl RowProjector {
         }
     }
 
-    /// Forget settled streams nothing shows any more: unbound ones, and bound ones whose rows' committed text is newer.
+    /// Forget settled streams nothing shows any more: unbound ones (an unlisted reply stays until a row adopts it), and
+    /// bound ones whose rows' committed text is newer.
     fn collect_settled(&mut self) {
         let settled: Vec<StreamKey> = self
             .streams
@@ -1098,10 +1107,11 @@ impl RowProjector {
             .collect();
         for key in settled {
             let rows = self.rows_showing(&key);
-            let stream_tick = self.streams[&key].tick;
+            let stream = &self.streams[&key];
             let wanted = rows
                 .iter()
-                .any(|id| self.listed[id].committed_tick < stream_tick);
+                .any(|id| self.listed[id].committed_tick < stream.tick)
+                || self.unlisted_reply(&key, stream);
             if !wanted {
                 self.drop_stream(&key);
             }
@@ -1219,6 +1229,12 @@ impl RowProjector {
                 let key = (item.clone(), *lane);
                 match self.streams.get_mut(&key) {
                     Some(stream) => {
+                        if stream.settled {
+                            // A new stream for the same key (a re-stream after a reset): a new generation, not finished.
+                            self.next_seq += 1;
+                            stream.seq = self.next_seq;
+                            stream.finished = false;
+                        }
                         stream.text = Utf16Text::new(*base, text);
                         stream.kind = kind.clone();
                         stream.tick = tick;
@@ -1288,7 +1304,8 @@ impl RowProjector {
                 if self.streams.contains_key(&key) {
                     self.touch_stream_rows(&key);
                     let shown_anywhere = !self.rows_showing(&key).is_empty()
-                        || self.shown.contains_key(&live_row_id(item));
+                        || self.shown.contains_key(&live_row_id(item))
+                        || self.unlisted_reply(&key, &self.streams[&key]);
                     if !shown_anywhere {
                         self.drop_stream(&key);
                     }
@@ -1300,7 +1317,8 @@ impl RowProjector {
                     stream.finished = true;
                     let seq = stream.seq;
                     for id in self.rows_showing_bound(&key) {
-                        self.finished_latch.insert(id, seq);
+                        let binding = self.listed.get(&id).and_then(|row| row.live.clone());
+                        self.finished_latch.insert(id, (seq, binding));
                     }
                     self.touch_stream_rows(&key);
                 }
@@ -1414,9 +1432,13 @@ impl RowProjector {
                 .bound_stream(id)
                 .map(|(key, lane)| (lane, &self.streams[key]));
             let showing = self.showing_stream(id).map(|(s, lane)| (lane, s));
-            let latched = self.finished_latch.get(id);
+            let latched = self
+                .finished_latch
+                .get(id)
+                .filter(|(_, binding)| binding == &listed.live)
+                .map(|(seq, _)| *seq);
             let tool_finished = match bound {
-                Some((_, stream)) => stream.finished || latched == Some(&stream.seq),
+                Some((_, stream)) => stream.finished || latched == Some(stream.seq),
                 None => latched.is_some(),
             };
             match (&mut body, bound, showing) {

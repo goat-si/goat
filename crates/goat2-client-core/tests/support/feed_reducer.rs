@@ -1,6 +1,9 @@
 //! A Rust port of the native feed's reference reducer (`apps/mobile/modules/goat-thread-feed/src/reducer.ts`:
 //! `applyRowBatch`, `validateRow`, `summarizeRows`), over JSON values, so projector tests apply every batch exactly as
 //! the TS, Swift and Kotlin feeds do. `tests/projection_contract.rs` proves it against the feed's shared fixture.
+//!
+//! Its domain is narrower than JavaScript's, and the Rust projector never leaves it: numbers must be JSON integers
+//! (`1.0` is refused where `Number.isSafeInteger` takes it) and strings are well-formed UTF-16 (no lone surrogates).
 
 #![allow(dead_code)] // discipline-allow: suppression-reason each test binary uses a different subset of these helpers
 
