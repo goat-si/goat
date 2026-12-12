@@ -82,11 +82,8 @@ impl Host {
         }
         self.spawn_secret_sweep();
         self.spawn_live_sweep();
-        // #5560: MCP OAuth records of servers removed or retargeted in the settings are signed out, at start (edits
-        // made while the host was down) and after every settings change.
         if let Some(broker) = self.inner.mcp.oauth() {
-            let reconcile = broker.spawn_record_reconcile();
-            self.track(&reconcile);
+            self.track(&broker.spawn_record_reconcile()); // MCP OAuth record cleanup (#5560)
         }
         self.spawn_phone_wait_requests();
         if let Ok(projects) = self.inner.forge.projects() {
