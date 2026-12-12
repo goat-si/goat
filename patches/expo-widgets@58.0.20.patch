@@ -302,3 +302,150 @@ index 690d069..c60dd79 100644
    getInstances(): NativeLiveActivity[];
 +  dismissEnded(): void;
  }
+diff --git a/android/src/main/java/expo/modules/widgets/ExpoWidgetEmittableTree.kt b/android/src/main/java/expo/modules/widgets/ExpoWidgetEmittableTree.kt
+index 3df9e4a..3558005 100644
+--- a/android/src/main/java/expo/modules/widgets/ExpoWidgetEmittableTree.kt
++++ b/android/src/main/java/expo/modules/widgets/ExpoWidgetEmittableTree.kt
+@@ -295,8 +295,11 @@ private fun ImageContentScale.toGlanceContentScale(): ContentScale {
+ private fun ReadableMap.toPeekButton(converterContext: WidgetConverterContext, source: InteractionSource): Emittable {
+   val props = props<WidgetButtonProps>(converterContext)
+   val children = children()
+-  val action =
++  val action = if (source is InteractionSource.Widget && props.widgetURL != null) {
++    widgetOpenAppAction(converterContext.applicationContext, props.widgetURL)
++  } else {
+     props.target?.let { target -> WidgetInteraction(source, target).toGlanceAction(converterContext.applicationContext) }
++  }
+   val modifier = props.buttonModifier(converterContext)
+   val contentColor = props.contentColorProvider()
+   val textContent = children.textContent(converterContext) ?: props.label
+@@ -680,7 +683,9 @@ internal data class WidgetButtonProps(
+   val enabled: Boolean = true,
+   val label: String? = null,
+   val modifiers: ModifierList = emptyList(),
+-  val target: String? = null
++  val target: String? = null,
++  /** A widget Button with widgetURL starts the app itself instead of messaging a running app (widgetOpenAppAction). */
++  val widgetURL: String? = null
+ ) : ComposeProps
+ 
+ @OptimizedComposeProps
+diff --git a/android/src/main/java/expo/modules/widgets/WidgetLayoutChoice.kt b/android/src/main/java/expo/modules/widgets/WidgetLayoutChoice.kt
+new file mode 100644
+index 0000000..fc2f35c
+--- /dev/null
++++ b/android/src/main/java/expo/modules/widgets/WidgetLayoutChoice.kt
+@@ -0,0 +1,18 @@
++package expo.modules.widgets
++
++/**
++ * Which layout renders a widget. The layout the app stored (createWidget, also after an over-the-air JS update) wins
++ * while the native build that stored it is still installed. After an app update the stored layout can still carry the
++ * old build's behavior until the app runs again, so the new build's embedded layout renders until the app stores
++ * its own. A widget without an embedded layout keeps the stored one.
++ */
++internal fun chooseWidgetLayout(
++  stored: String?,
++  storedInstall: String?,
++  currentInstall: String?,
++  embedded: String?
++): String? {
++  if (stored == null) return embedded
++  if (embedded == null) return stored
++  return if (currentInstall != null && storedInstall == currentInstall) stored else embedded
++}
+diff --git a/android/src/main/java/expo/modules/widgets/WidgetObject.kt b/android/src/main/java/expo/modules/widgets/WidgetObject.kt
+index 881ad3b..ac1a22d 100644
+--- a/android/src/main/java/expo/modules/widgets/WidgetObject.kt
++++ b/android/src/main/java/expo/modules/widgets/WidgetObject.kt
+@@ -10,7 +10,7 @@ internal class WidgetObject(
+   initialProps: Map<String, Any?>?
+ ) : SharedObject() {
+   init {
+-    WidgetsStorage.set(context, "__expo_widgets_${name}_layout", layout)
++    WidgetsLayoutRegistry.storeLayout(context, name, layout)
+     if (initialProps != null) {
+       WidgetsStorage.set(context, "__expo_widgets_${name}_initial_props", initialProps)
+     } else {
+diff --git a/android/src/main/java/expo/modules/widgets/WidgetOpenAppAction.kt b/android/src/main/java/expo/modules/widgets/WidgetOpenAppAction.kt
+new file mode 100644
+index 0000000..065bfa7
+--- /dev/null
++++ b/android/src/main/java/expo/modules/widgets/WidgetOpenAppAction.kt
+@@ -0,0 +1,35 @@
++package expo.modules.widgets
++
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.net.Uri
++import androidx.glance.action.Action
++import androidx.glance.appwidget.action.actionStartActivity
++
++/**
++ * A widget Button's widgetURL. The tap starts the app's launcher activity directly through an activity PendingIntent
++ * (Glance makes it immutable), so it works when no app process runs, e.g. right after a reboot. The URL travels as an
++ * ACTION_VIEW deep link only when that launcher activity itself claims it; any other or empty URL opens the app.
++ */
++internal fun widgetOpenAppAction(context: Context, url: String): Action? {
++  val packageManager = context.packageManager
++  val launch = packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
++  val activity = launch.component ?: return null
++  val deepLink = url.trim()
++    .takeIf { it.isNotEmpty() }
++    ?.let(Uri::parse)
++    ?.takeIf { uri -> !uri.scheme.isNullOrEmpty() && claimsDeepLink(packageManager, activity, uri) }
++  val intent = if (deepLink != null) Intent(Intent.ACTION_VIEW, deepLink).setComponent(activity) else launch
++  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++  return actionStartActivity(intent)
++}
++
++@Suppress("DEPRECATION") // queryIntentActivities(Intent, ResolveInfoFlags) needs API 33.
++private fun claimsDeepLink(packageManager: PackageManager, activity: ComponentName, uri: Uri): Boolean {
++  val view = Intent(Intent.ACTION_VIEW, uri).setPackage(activity.packageName)
++  return packageManager.queryIntentActivities(view, 0).any { match ->
++    match.activityInfo?.let { it.packageName == activity.packageName && it.name == activity.className } == true
++  }
++}
+diff --git a/android/src/main/java/expo/modules/widgets/WidgetsLayoutRegistry.kt b/android/src/main/java/expo/modules/widgets/WidgetsLayoutRegistry.kt
+index 0591e9e..e2e9155 100644
+--- a/android/src/main/java/expo/modules/widgets/WidgetsLayoutRegistry.kt
++++ b/android/src/main/java/expo/modules/widgets/WidgetsLayoutRegistry.kt
+@@ -14,8 +14,34 @@ internal object WidgetsLayoutRegistry {
+   private var embeddedWidgets: Map<String, EmbeddedWidget>? = null
+ 
+   fun layout(context: Context, name: String): String? {
+-    return WidgetsStorage.getString(context, storageKey(name, "layout"))?.takeIf { it.isNotEmpty() }
+-      ?: embeddedWidget(context, name)?.layout
++    return chooseWidgetLayout(
++      stored = WidgetsStorage.getString(context, storageKey(name, "layout"))?.takeIf { it.isNotEmpty() },
++      storedInstall = WidgetsStorage.getString(context, storageKey(name, "layout_install")),
++      currentInstall = installStamp(context),
++      embedded = embeddedWidget(context, name)?.layout
++    )
++  }
++
++  /** Stores the layout the app registered, marked with the native build that stored it (chooseWidgetLayout). */
++  fun storeLayout(context: Context, name: String, layout: String) {
++    WidgetsStorage.set(context, storageKey(name, "layout"), layout)
++    val install = installStamp(context)
++    if (install != null) {
++      WidgetsStorage.set(context, storageKey(name, "layout_install"), install)
++    } else {
++      WidgetsStorage.remove(context, storageKey(name, "layout_install"))
++    }
++  }
++
++  // Changes with every install or update of the app's native build, never with an over-the-air JS update.
++  @Volatile
++  private var installStampCache: String? = null
++
++  @Suppress("DEPRECATION") // getPackageInfo(String, PackageInfoFlags) needs API 33.
++  private fun installStamp(context: Context): String? {
++    return installStampCache ?: runCatching {
++      context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
++    }.getOrNull()?.also { installStampCache = it }
+   }
+ 
+   fun props(context: Context, name: String): Map<String, Any?>? {
