@@ -148,8 +148,12 @@ describe("goat-pen-rs linking", () => {
 
   it("fails an Xcode build that compiles the pod without its artifacts, and passes one that has them", () => {
     const dir = moduleWithoutArtifacts();
-    const check = (env: NodeJS.ProcessEnv = {}) =>
-      spawnSync("/bin/sh", [NodePath.join(dir, "scripts/check-ios-artifacts.sh"), dir], { encoding: "utf8", env: { ...env, PATH: "/usr/bin:/bin" } });
+    // A fresh environment: nothing of the parent shell reaches the script.
+    const check = () =>
+      spawnSync("/bin/sh", [NodePath.join(dir, "scripts/check-ios-artifacts.sh"), dir], {
+        encoding: "utf8",
+        env: { NODE_ENV: "test", PATH: "/usr/bin:/bin" },
+      });
     const missing = check();
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain(
