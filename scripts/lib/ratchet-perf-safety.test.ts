@@ -109,10 +109,13 @@ test("ime-enter-guard-missing: Enter checks in DOM code need an IME composition 
     "  return [onA, onB, onC, onD, onE, onF, onG, onH, onI, onJ, onK, onL, onM, onN, onO, onP, onQ];",
     "}",
   ].join("\n");
-  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", source), [2, 8, 12, 18, 19, 20, 21, 22, 23, 25, 26]);
-  assert.deepEqual(lines("ime-enter-guard-missing", "packages/bot-face/src/Box.tsx", source).length, 11);
-  const aliased = 'import { isImeComposingEvent as imeBusy } from "~/ui-state/ime";\n' + source;
+  // Without the import from the IME helper module, isImeComposingEvent (line 3) is an unknown local name, not a guard.
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", source), [2, 3, 8, 12, 18, 19, 20, 21, 22, 23, 25, 26]);
+  assert.deepEqual(lines("ime-enter-guard-missing", "packages/bot-face/src/Box.tsx", source).length, 12);
+  const aliased = 'import { isImeComposingEvent, isImeComposingEvent as imeBusy } from "~/ui-state/ime";\n' + source;
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", aliased), [3, 9, 13, 19, 20, 21, 22, 23, 24, 26], "an imported alias is the guard");
+  const lookalike = 'import { isImeComposingEvent } from "./myIme";\n' + source;
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", lookalike).length, 12, "a helper of the same name from another module is not the guard");
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/mobile/src/Box.tsx", source), []);
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.test.tsx", source), []);
 });

@@ -834,13 +834,24 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
         run: |
           set -euo pipefail
           node --test scripts/lib/frontend-layers.test.ts
           base='HEAD^1'
           if [ "$EVENT_NAME" = "push" ] && [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            git fetch --no-tags --quiet --deepen=50 origin "$GITHUB_REF" || echo "lattice: could not deepen; comparing with HEAD^1"
-            if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then base="$PUSH_BEFORE"; fi
+            for depth in 50 500 5000; do
+              if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then base="$PUSH_BEFORE"; break; fi
+              git fetch --no-tags --quiet --deepen="$depth" origin "$GITHUB_REF" || break
+            done
+            if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
+              base="$PUSH_BEFORE"
+            elif [ "${PUSH_FORCED:-false}" = "true" ]; then
+              echo "lattice: forced push, the commit before it is not an ancestor; comparing with HEAD^1"
+            else
+              echo "lattice: the commit before this push is not in its history; cannot compare the frozen lists" >&2
+              exit 1
+            fi
           fi
           if git rev-parse --verify -q "$base" >/dev/null; then
             python3 scripts/check-frontend-layers.py --changed "$base"

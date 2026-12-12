@@ -62,7 +62,8 @@ IGNORED_DIRS = re.compile(r"(?:^|/)(?:dist|dist-electron|node_modules|build|cove
 # scripts/lib/ratchet-lattice.ts compares every file with TypeScript's own pre-processor and fails when TypeScript
 # reads a workspace import this reader missed.
 GAP = rb"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*(?:\n|$))*"
-SPEC = rb"(['\"`])([^'\"`\n$]+)\1"
+# A specifier: no quote, newline or template substitution; a "$" is allowed when no "{" follows it.
+SPEC = rb"(['\"`])((?:[^'\"`\n$]|\$(?!\{))[^'\"`\n$]*(?:\$(?!\{)[^'\"`\n$]*)*)\1"
 BRACES = rb"\{(?:[^}/'\"]|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n|/(?![*/])|\"[^\"\n]*\"|'[^'\n]*')*\}"
 STATIC_AT = re.compile(
     rb"(?:import|export)" + GAP + rb"(?:type(?![\w$])" + GAP + rb")?(?:[\w$]+" + GAP + rb"(?:," + GAP + rb")?)?"
@@ -269,7 +270,9 @@ def read_imports(text):
             end = pos + len(keyword)
             before = text[pos - 1] if pos > 0 else 32
             after = text[end] if end < len(text) else 32
-            if before not in NAME_BYTES and before != 46 and after not in NAME_BYTES:  # 46: "." (vi.importActual)
+            # 46 is ".": a member call (vi.importActual, x.require) is not a keyword, a spread (...require) is.
+            member = before == 46 and text[max(0, pos - 3):pos] != b"..."
+            if before not in NAME_BYTES and not member and after not in NAME_BYTES:
                 hits.append((pos, keyword))
             pos = text.find(keyword, end)
     if not hits:
@@ -473,13 +476,19 @@ def changed_files(root, merge_base):
 
 
 def unit_moves(moved, lattice):
-    """new unit -> old unit for every feature folder a rename moved (features/<old>/x -> features/<new>/x)."""
-    out = {}
+    """new unit -> old unit for every feature folder a rename moved whole: features/<old>/ has no file left and every
+    file that left it landed in one new feature. Moving one file between two features that both stay, or splitting a
+    feature in two, lends no allowlist budget."""
+    destinations = {}
     for old, new in moved.items():
         before, after = lattice.unit_of(old), lattice.unit_of(new)
-        if before and after and before[1] == "L3" and after[1] == "L3" and before[0] != after[0]:
-            out[after[0]] = before[0]
-    return out
+        if before and after and before[1] == "L3" and before[0] != after[0]:
+            destinations.setdefault(before[0], set()).add(after[0] if after[1] == "L3" else None)
+    if not destinations:
+        return {}
+    live = {u[0] for u in (lattice.unit_of(p) for p in lattice.files) if u}
+    return {next(iter(news)): old for old, news in destinations.items()
+            if old not in live and len(news) == 1 and None not in news}
 
 
 def previous_keys(entry, moved, units):

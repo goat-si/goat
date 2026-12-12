@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { fileURLToPath } from "node:url";
 import { layersPython } from "./layers-python.ts";
+import { importReaderMisses } from "./ratchet-lattice.ts";
 
 // scripts/check-frontend-layers.py on small fixture repositories: every rule fails on a tree that breaks it.
 const CHECKER = fileURLToPath(new URL("../check-frontend-layers.py", import.meta.url));
@@ -533,4 +534,60 @@ test("an app missing from the config is reported, and an app's own module packag
   assert.equal(status, 1, out);
   assert.match(out, /^@goat2\/extra: workspace package without a layer/mu);
   assert.match(out, /NEW {3}layer packages\/icons\/src\/index\.ts -> mobile:shell/u);
+});
+
+test("--changed: moving one file between two features that both stay does not lend the old feature's allowlist budget", () => {
+  const root = fixture({
+    "apps/mobile/src/App.tsx": 'import { Home } from "./features/home/Home";\nexport const App = Home;\n',
+    "apps/mobile/src/features/home/Extra.ts": "export const extra = 1;\n",
+  });
+  assert.equal(check(root, "--init").status, 0);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "freeze");
+  const base = git(root, "rev-parse", "HEAD").trim();
+  git(root, "mv", "apps/mobile/src/features/home/Extra.ts", "apps/mobile/src/features/chat/Extra.ts");
+  write(root, { "apps/mobile/src/App.tsx": 'import { Home } from "./features/home/Home";\nimport { Chat } from "./features/chat/Chat";\nexport const App = [Home, Chat];\n' });
+  allowlist(root, { "barrel apps/mobile/src/App.tsx -> mobile:features/home": 1, "barrel apps/mobile/src/App.tsx -> mobile:features/chat": 1 });
+  const out = check(root, "--changed", base);
+  assert.equal(out.status, 1, out.out);
+  assert.match(out.out, /ADDED barrel apps\/mobile\/src\/App\.tsx -> mobile:features\/chat \(1 import sites, base allows 0\)/u);
+});
+
+test("the TypeScript backstop reports a workspace import the Python reader missed, and nothing when they agree", () => {
+  const text = 'import { a } from "./a";\nexport * as B from "./b";\nimport React from "react";\n';
+  const read = () => text;
+  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./a", "./b", "react"] }, read), []);
+  assert.deepEqual(importReaderMisses({ "apps/web/src/x.ts": ["./b"] }, read).map((f) => [f.file, f.detail]), [
+    ["apps/web/src/x.ts", "scripts/check-frontend-layers.py read_imports missed ./a, which TypeScript reads"],
+  ]);
+});
+
+test("--changed: splitting a feature folder in two lends neither half the old feature's allowlist budget", () => {
+  const root = fixture({ "apps/mobile/src/App.tsx": 'import { Home } from "./features/home/Home";\nexport const App = Home;\n' });
+  assert.equal(check(root, "--init").status, 0);
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "freeze");
+  const base = git(root, "rev-parse", "HEAD").trim();
+  NodeFS.mkdirSync(NodePath.join(root, "apps/mobile/src/features/start"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(root, "apps/mobile/src/features/lobby"), { recursive: true });
+  git(root, "mv", "apps/mobile/src/features/home/Home.tsx", "apps/mobile/src/features/start/Home.tsx");
+  git(root, "mv", "apps/mobile/src/features/home/index.ts", "apps/mobile/src/features/lobby/index.ts");
+  write(root, {
+    "apps/mobile/src/features/start/index.ts": 'export { Home } from "./Home";\n',
+    "apps/mobile/src/App.tsx": 'import { Home } from "./features/start/Home";\nexport const App = Home;\n',
+  });
+  allowlist(root, { "barrel apps/mobile/src/App.tsx -> mobile:features/start": 1 });
+  const out = check(root, "--changed", base);
+  assert.equal(out.status, 1, out.out);
+  assert.match(out.out, /ADDED barrel apps\/mobile\/src\/App\.tsx -> mobile:features\/start \(1 import sites, base allows 0\)/u);
+});
+
+test("a specifier with a dollar sign is read", () => {
+  const root = fixture({
+    "packages/client/src/$x.ts": "export const x = 1;\n",
+    "packages/icons/src/index.ts": 'import { x } from "@goat2/client/src/$x.ts";\nexport const icon = x;\n',
+  });
+  const { status, out } = check(root);
+  assert.equal(status, 1, out);
+  assert.match(out, /NEW {3}layer packages\/icons\/src\/index\.ts -> @goat2\/client/u);
 });

@@ -157,6 +157,19 @@ Fixed, each with a fixture test:
 - The allowlist was regenerated with the final reader (841 entries, 1940 import sites: `sentFromNavigation.ts` augments a
   web shell module); every importer in it is unchanged since `origin/goat2`.
 
+## Code review round 2 (on 9704dcc06f; Opus via aside exec: PASS; grok-4.7 xhigh: FAIL, one P1)
+
+- P1 (grok; Opus rated it P2), introduced by the round-1 rename fix: moving one file from feature A to feature B let
+  allowlist keys aimed at B borrow A's budget. Fixed after the round (the review rules allow two rounds): a feature
+  counts as renamed only when `features/<old>/` has no file left and every file that left it landed in one new
+  feature; fixture tests cover a one-file move and a split, both ADDED.
+- P3s taken: `isImeComposingEvent` counts only when imported from the IME helper module (`ui-state/ime`) or inside it;
+  `...require(` is read; a `$` inside a specifier is read; Repo Hygiene deepens in steps (50, 500, 5000) until the commit
+  before a push is found and fails unless the push was forced; a unit test for the TypeScript backstop.
+- Follow-ups (P2/P3, fix forward): build the backstop on `ts.createSourceFile` plus an AST walk, so a stray `/*` in a
+  regex literal or JSX text cannot hide an import from both readers (Opus P2; 0 such cases today by its AST walk);
+  count `*Index` collections other than `tabIndex`/`zIndex` in `hot-map-subscriptions` (Opus P3).
+
 ## Decisions
 
 - The checker is Python (stdlib) to mirror `check-layers.py` and run in Repo Hygiene without a pnpm install; its
@@ -175,11 +188,18 @@ Fixed, each with a fixture test:
 ## Verification Proofs
 
 - RED first (observed): `scripts/lib/frontend-layers.test.ts` 13/13 failed with the checker absent;
-  `scripts/lib/ratchet-perf-safety.test.ts` failed (modules absent); the relative-path seam test failed on the old
+  `scripts/lib/ratchet-perf-safety.test.ts` failed with its modules absent; the relative-path seam test failed on the old
   `ratchet-part-hot-w4.ts`; `isBudgetedFile` of a new client-runtime file was false on the old `ratchet-source.ts`.
-- GREEN (observed): frontend-layers 22/22, ratchet-perf-safety 8/8, ratchet-part-hot-w4 9/9.
-- `pnpm check:ratchets`: exit 0 (every scripts/lib test, the MCP catalog check, the unwired-seams audit, all ratchets
-  PASS at their new baselines).
-- `python3 scripts/check-frontend-layers.py --changed origin/goat2`: ok, 840 allowlisted, 0 new, 0 added; 1.1 s warm
-  with the machine at load 3 to 6 (1.8 to 1.9 s on the slowest runs).
-- `pnpm --filter @goat2/client typecheck`: exit 0.
+- GREEN on the head (observed, fresh): frontend-layers, ratchet-perf-safety and ratchet-part-hot-w4 node tests 47/47;
+  the web `src/lib/ratchets.test.ts` 9/9; `pnpm check:ratchets` exit 0 (all ratchets PASS, the import backstop and the
+  `--changed origin/goat2` comparison included); `pnpm check:frontend --changed origin/goat2` ok (841 allowlisted, 0 new,
+  0 added, 0 loosened, 0 grown); `pnpm -r typecheck` exit 0; `pnpm --filter @goat2/client typecheck` exit 0;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Timing: the full scan with `--changed` takes 1.0 to 1.2 s at load 3 to 6 on the 16-core lane Mac, and 1.8 to 2.9 s at load
+  11 to 25 (about 1.3 s of its own CPU time).
+- NOT RUN: Repo Hygiene's new step on GitHub (runs on the PR); Windows run of `pnpm check:frontend`.
+
+## Open Gaps
+
+- Later P13 slices move runtime-overrides and components and lower the countdowns; this slice only freezes them.
+- The two follow-ups listed under code review round 2.

@@ -122,8 +122,15 @@ function importedNames(source: ts.SourceFile, from: RegExp, exported: string): S
 /** useShallow imported from zustand, under any local name. */
 const useShallowNames = (source: ts.SourceFile) => importedNames(source, /^zustand(?:\/|$)/u, "useShallow");
 
-/** isImeComposingEvent under any local name it is imported as (from any module), and its own name where it is defined. */
-const imeGuardNames = (source: ts.SourceFile) => new Set(["isImeComposingEvent", ...importedNames(source, /./u, "isImeComposingEvent")]);
+/** The IME helper module (apps/web/src/ui-state/ime.ts) by any specifier that names it. */
+const IME_MODULE = /(?:^|\/)ui-state\/ime(?:\.[cm]?[jt]sx?)?$/u;
+
+/** isImeComposingEvent imported from the IME helper module (under any local name), or its own name inside that module. */
+const imeGuardNames = (source: ts.SourceFile) => {
+  const names = importedNames(source, IME_MODULE, "isImeComposingEvent");
+  if (/(?:^|\/)ui-state\/ime\.ts$/u.test(source.fileName)) names.add("isImeComposingEvent");
+  return names;
+};
 
 function returnedExpressions(fn: ts.ArrowFunction | ts.FunctionExpression): ts.Expression[] {
   if (!ts.isBlock(fn.body)) return [fn.body];
