@@ -430,6 +430,36 @@ GOAT2_RELEASE_FEED_BASE_URL="file://$scratch/feeds"; export GOAT2_RELEASE_FEED_B
 install --channel nightly --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'host-nightly.json feed did not install expected tag' >&2; exit 1;; esac
 
+# The default Stable channel reports a missing feed without attempting a Nightly download.
+mkdir -p "$scratch/http-bin"
+cat > "$scratch/http-bin/curl" <<'EOF'
+#!/bin/sh
+for arg; do
+ case $arg in
+  https://fixtures.invalid/feeds/host-latest.json) printf '%s\n' "${FAKE_FEED_HTTP_STATUS:-404}"; exit 22;;
+  https://fixtures.invalid/feeds/host-nightly.json) printf '%s\n' 'unexpected Nightly fallback' >&2; exit 1;;
+ esac
+done
+exit 1
+EOF
+chmod +x "$scratch/http-bin/curl"
+if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds install --no-service; then
+ echo 'missing stable feed accepted' >&2; exit 1
+fi
+grep -q 'no Stable host release is available yet; retry with --channel nightly' "$scratch/out"
+if grep -q 'unexpected Nightly fallback' "$scratch/out"; then exit 1; fi
+if PATH="$scratch/http-bin:$PATH" GOAT2_RELEASE_FEED_BASE_URL=https://fixtures.invalid/feeds FAKE_FEED_HTTP_STATUS=503 install --no-service; then
+ echo 'broken stable feed accepted' >&2; exit 1
+fi
+grep -q 'could not fetch release feed' "$scratch/out"
+if grep -q 'no Stable host release' "$scratch/out"; then exit 1; fi
+
+stable_tag=goat2-v0.1.0
+sed "s/$nightly_tag/$stable_tag/g; s/0\.1\.0-nightly\.20261203\.1/0.1.0/g; s/\"channel\": \"nightly\"/\"channel\": \"stable\"/g" \
+ "$scratch/feeds/host-nightly.json" > "$scratch/feeds/host-latest.json"
+install --no-service
+case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$stable_tag"/goat2-host) ;; *) echo 'default install did not select the stable feed' >&2; exit 1;; esac
+
 # 3. Test explicit --version tag via GitHub Releases API fixture.
 cat > "$scratch/api/repos/goat-si/goat2-releases/releases/tags/$nightly_tag" <<EOF
 {

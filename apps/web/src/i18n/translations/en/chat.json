@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "Open source conversation",
   "chat.openSubagent": "Open subagent: {title}",
   "chat.openThread": "Open thread: {title}",
+  "chat.openUncInExplorerDescription": "Paste the project path into File Explorer’s address bar to open the share.",
+  "chat.openUncInExplorerTitle": "Open this network path in File Explorer",
   "chat.openWith": "Open with",
   "chat.outputDisplayTruncated": "Showing the end of the output ({size} bytes in total). The beginning is hidden; use the copy button to copy all of it.",
   "chat.outputLoadError": "Couldn't load output: {error}",

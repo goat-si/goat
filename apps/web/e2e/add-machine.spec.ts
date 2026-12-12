@@ -91,6 +91,36 @@ async function seedAddMachineScene(page: Page) {
   });
 }
 
+test("links to official Tailscale and OpenSSH setup guidance for Windows", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32" });
+  });
+  await seedAddMachineScene(page);
+  await page.evaluate(() => {
+    const host = (window as unknown as {
+      __goat2FakeHost: { serveTailnetPeers(list: unknown): void };
+    }).__goat2FakeHost;
+    host.serveTailnetPeers({ tailscale: "missing", peers: [] });
+  });
+
+  await page.locator("[data-machines-add]").click();
+  const dialog = page.locator("[data-add-machine-dialog]");
+  await dialog.locator('[data-add-machine-tab="tailscale"]').click();
+  const download = dialog.getByRole("link", { name: "Download Tailscale" });
+  await expect(download).toHaveAttribute("href", "https://tailscale.com/download/windows");
+  await download.focus();
+  await expect(download).toBeFocused();
+  await saveShot(page, "tailscale-windows-download.png");
+
+  await dialog.locator('[data-add-machine-tab="ssh"]').click();
+  await expect(dialog.getByText(/Install and start OpenSSH Server on that PC/)).toBeVisible();
+  await expect(dialog.getByRole("link", { name: "Windows OpenSSH setup guide" })).toHaveAttribute(
+    "href",
+    "https://learn.microsoft.com/windows-server/administration/openssh/openssh_install_firstuse",
+  );
+  await saveShot(page, "ssh-windows-setup.png");
+});
+
 for (const scheme of ["light", "dark"] as const) {
   test(`${scheme}: Add a machine never clips at 720p/800p/900p, scrolls 22 tailnet peers, and wires Pen 2 + Tailscale + SSH`, async ({ page }) => {
     const errors: string[] = [];
