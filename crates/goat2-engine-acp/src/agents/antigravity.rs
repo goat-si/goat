@@ -877,6 +877,30 @@ impl AcpFlavor for Antigravity {
     fn instructions_in_session_meta(&self, init: &InitializeInfo) -> bool {
         appends_system_prompt(init)
     }
+    fn supports_strict_mcp_session(&self) -> bool {
+        true
+    }
+    fn strict_mcp_disabled_tools(&self) -> &'static [&'static str] {
+        &[
+            "read_file",
+            "write_file",
+            "edit_file",
+            "run_command",
+            "manage_task",
+            "search_web",
+            "run_workflow",
+            "schedule",
+            "define_subagent",
+            "invoke_subagent",
+            "manage_subagents",
+            "send_message",
+            "ask_question",
+            "update_steps",
+            "swarm",
+            "list_resources",
+            "read_resource",
+        ]
+    }
     /// v1 `antigravitySteersWithPrompt` (:105-110).
     fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= PROMPT_STEERING_RELEASE)

@@ -2,6 +2,7 @@ import ts from "typescript";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { fileURLToPath } from "node:url";
 import type { RatchetFinding, RatchetId } from "./ratchets.ts";
 import { SPAWN_GUARD_ALLOWLIST } from "./spawn-guard-allowlist.ts";
 import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
@@ -66,8 +67,21 @@ export const LIFT_SPLIT_SEAM_FOLDERS: ReadonlySet<string> = new Set([
   "apps/web/src/timeline/messages-timeline/",
 ]);
 
-/** The lifted GOAT 1 workspace packages (formerly packages/v1/<pkg>), outside the code budget like the rest of the lift. */
-const LIFTED_V1_PACKAGE_PATTERN = /^packages\/(?:contracts|shared|client-runtime|pen-protocol)\//;
+/**
+ * The lifted GOAT 1 workspace package files (formerly packages/v1/<pkg>), outside the code budget like the rest of the
+ * lift: the list frozen in scripts/lifted-v1-package-files.json, not the folders, so a new or split file in
+ * packages/(contracts|shared|client-runtime|pen-protocol) is budgeted (Part 13 P13-0).
+ */
+export const LIFTED_V1_PACKAGE_FILES_JSON = "scripts/lifted-v1-package-files.json";
+export const LIFTED_V1_PACKAGE_FILES: ReadonlySet<string> = new Set(
+  Object.entries(
+    (
+      JSON.parse(
+        NodeFS.readFileSync(NodePath.join(NodePath.dirname(fileURLToPath(import.meta.url)), "../..", LIFTED_V1_PACKAGE_FILES_JSON), "utf8"),
+      ) as { files: Record<string, string[]> }
+    ).files,
+  ).flatMap(([dir, files]) => files.map((file) => dir + file)),
+);
 
 export function isBudgetedFile(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
@@ -76,7 +90,7 @@ export function isBudgetedFile(filePath: string): boolean {
   if (IGNORED_DIRS_PATTERN.test(file) || GENERATED_PATTERN.test(file)) return false;
   // The lifted GOAT 1 trees (docs/PROVENANCE.md "Lift lock graduated") stay outside the budget: the packages, and the
   // web files apps/web/v1-lift-manifest.json lists as lifted. The seam files it lists are GOAT 2 authored and stay in scope.
-  if (LIFTED_V1_PACKAGE_PATTERN.test(file)) return false;
+  if (LIFTED_V1_PACKAGE_FILES.has(file)) return false;
   if (LIFTED_WEB_FILES.has(file)) return false;
   if (MIGRATED_LIFT_SEAM_FILES.has(file)) return false;
   for (const folder of LIFT_SPLIT_SEAM_FOLDERS) {

@@ -14,7 +14,7 @@ import {
   type RatchetFinding,
   type RatchetId,
 } from "../../../../scripts/lib/ratchets.ts";
-import { LIFT_SPLIT_SEAM_FOLDERS, MIGRATED_LIFT_SEAM_FILES } from "../../../../scripts/lib/ratchet-source.ts";
+import { LIFT_SPLIT_SEAM_FOLDERS, LIFTED_V1_PACKAGE_FILES, MIGRATED_LIFT_SEAM_FILES } from "../../../../scripts/lib/ratchet-source.ts";
 
 function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
   return {
@@ -56,6 +56,18 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "host-client-lines": [],
     "goat2-client-impure-imports": [],
     "v1-seam-pkg-v1-imports": [],
+    "react-effect-hooks-justified": [],
+    "hot-map-subscriptions": [],
+    "loop-string-concat": [],
+    "ime-enter-guard-missing": [],
+    "mobile-unsafe-dynamic-imports": [],
+    "frontend-layer-violations": [],
+    "frontend-layer-allowlist": [],
+    "web-runtime-overrides": [],
+    "web-components-dir-files": [],
+    "client-runtime-nonshim-prod-files": [],
+    "deep-relative-package": [],
+    "lifted-v1-package-stale-files": [],
   };
 }
 
@@ -79,9 +91,13 @@ describe("ratchets scope & AST analyzer", () => {
     expect(isBudgetedFile("scripts/check-ratchets.ts")).toBe(true);
 
     expect(isBudgetedFile("apps/web/src/components/chat/MessagesTimeline.tsx")).toBe(false);
-    // The lifted GOAT 1 packages (formerly packages/v1/<pkg>) stay outside the budget.
+    // The lifted GOAT 1 package files (formerly packages/v1/<pkg>) frozen in scripts/lifted-v1-package-files.json stay
+    // outside the budget; a new or split file in those packages is budgeted.
     for (const pkg of ["contracts", "shared", "client-runtime", "pen-protocol"]) {
-      expect(isBudgetedFile(`packages/${pkg}/src/index.ts`)).toBe(false);
+      const listed = [...LIFTED_V1_PACKAGE_FILES].find((file) => file.startsWith(`packages/${pkg}/`));
+      expect(listed).toBeDefined();
+      expect(isBudgetedFile(listed ?? "")).toBe(false);
+      expect(isBudgetedFile(`packages/${pkg}/src/p13NewSplitFile.ts`)).toBe(true);
     }
     expect(isBudgetedFile("packages/contracts-rs/src/generated/index.ts")).toBe(false);
     expect(isBudgetedFile("apps/mobile/src/App.tsx")).toBe(false);
@@ -149,6 +165,7 @@ describe("ratchets scope & AST analyzer", () => {
     expect(findings.map((f) => f.ratchet)).toEqual([
       "manual-memo-directives",
       "react-effect-hooks",
+      "react-effect-hooks-justified",
       "manual-memo-hooks",
       "manual-memo-hooks",
       "raw-resize-observer",

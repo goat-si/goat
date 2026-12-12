@@ -7,7 +7,8 @@
 
 import type { EvalTok } from "./evaluateGuardTokenizer.ts";
 
-export const GLOBAL_HOSTS: ReadonlySet<string> = new Set(["window", "self", "globalThis", "top", "parent", "frames"]);
+/** Names that hold a window: `this` is the window in a page-level evaluate (anything else it can be is treated as one, failing closed); `opener` opened this one. */
+export const GLOBAL_HOSTS: ReadonlySet<string> = new Set(["window", "self", "globalThis", "top", "parent", "frames", "this", "opener"]);
 export const DOC_PROTOTYPE_TARGETS: ReadonlySet<string> = new Set(["document", "Document", "HTMLDocument"]);
 export const SENSITIVE_PROTO_TARGETS: ReadonlySet<string> = new Set([
   "document",

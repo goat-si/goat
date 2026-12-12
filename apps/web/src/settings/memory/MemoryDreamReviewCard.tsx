@@ -22,9 +22,19 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
     );
   }
   if (!review.proposal) return null;
+  const approvals =
+    review.proposal.approvals && review.proposal.approvals.length > 0
+      ? review.proposal.approvals
+      : [review.proposal];
+  const hasMultiple = approvals.length > 1;
+  const headingTitle = hasMultiple
+    ? webT("settings.memory.dreamReview.titleMulti", { count: String(approvals.length) })
+    : approvals[0]?.path === "USER.md"
+      ? webT("settings.memory.dreamReview.titleUser")
+      : webT("settings.memory.dreamReview.title");
   return (
     <section
-      aria-label={webT("settings.memory.dreamReview.title")}
+      aria-label={headingTitle}
       data-memory-dream-review=""
       style={{
         border: "1px solid var(--goat2-border, #ECECEC)",
@@ -49,27 +59,61 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
         >
           {webT("settings.memory.dreamReview.pendingBadge")}
         </span>
-        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{webT("settings.memory.dreamReview.title")}</h2>
+        {approvals.map((item, idx) =>
+          item.path ? (
+            <span
+              key={`${item.path}-${idx}`}
+              data-memory-dream-review-path={item.path}
+              style={{
+                ...text(12, INK, 500),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: 6,
+                padding: "2px 7px",
+              }}
+            >
+              {item.path}
+            </span>
+          ) : null,
+        )}
+        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{headingTitle}</h2>
       </div>
       <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.memory.dreamReview.description")}</p>
-      <pre
-        data-memory-dream-review-diff=""
-        style={{
-          ...text(12, INK),
-          fontFamily: "var(--font-mono, ui-monospace, monospace)",
-          margin: 0,
-          maxHeight: 320,
-          overflow: "auto",
-          padding: 12,
-          borderRadius: 8,
-          backgroundColor: "var(--goat2-surface-muted, #F7F7F7)",
-          border: "1px solid var(--goat2-border, #ECECEC)",
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {review.proposal.unifiedDiff}
-      </pre>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {approvals.map((item, idx) => (
+          <div key={`${item.path ?? "l1"}-${idx}`} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            {hasMultiple && item.path ? (
+              <span
+                style={{
+                  ...text(11, MUTED, 600),
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                }}
+              >
+                {item.path}
+              </span>
+            ) : null}
+            <pre
+              data-memory-dream-review-diff={item.path ?? ""}
+              style={{
+                ...text(12, INK),
+                fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                margin: 0,
+                maxHeight: 320,
+                overflow: "auto",
+                padding: 12,
+                borderRadius: 8,
+                backgroundColor: "var(--goat2-surface-muted, #F7F7F7)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                whiteSpace: "pre-wrap",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {item.unifiedDiff}
+            </pre>
+          </div>
+        ))}
+      </div>
       {review.error ? (
         <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>
           {review.error}

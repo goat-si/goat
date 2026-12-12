@@ -729,6 +729,13 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       dreamLastRunAt: null,
       dreamStage: null,
       hasGitDir: false,
+      dreamModel: { mode: "auto" },
+      dreamResolvedModel: null,
+      dreamResolvedMode: null,
+      dreamFallbackReason: null,
+      dreamLastRunTier: null,
+      dreamLastRunModel: null,
+      dreamLastRunSummary: null,
     });
 
     // Supports camelCase v2 status fields

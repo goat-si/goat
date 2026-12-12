@@ -288,6 +288,7 @@ mod tests {
             cli_proxy_endpoint: Some("http://127.0.0.1:8317".to_owned()),
             lan_connections: Some(false),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
+            memory_dream_authorized_providers: vec!["codex".to_owned()],
             ..goat2_contracts::HostSettings::default()
         };
         let serialized = serde_json::to_value(&settings).expect("serialize HostSettings");

@@ -12,6 +12,26 @@ pub fn is_absolute_media_path(raw: &str) -> bool {
             && matches!(raw.as_bytes()[2], b'/' | b'\\'))
 }
 
+/// The local drive path the Windows branch of `open_thread_media_file` opens for `raw`: `C:\`,
+/// `C:/` or verbatim `\\?\C:\` (the canonical spelling Windows tools report, folded to the plain
+/// drive path), never UNC, verbatim UNC or a device namespace, with no `.` or `..` segment and no
+/// control character. Before P15-1 every spelling starting `\\` was refused, so a thread's own blob
+/// named by its canonical path never served.
+#[cfg(any(windows, test))]
+pub(super) fn windows_local_media_spelling(raw: &str) -> Option<String> {
+    let plain = super::agent_files::strip_verbatim(raw);
+    let b = plain.as_bytes();
+    let drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\');
+    if !drive
+        || plain.chars().any(char::is_control)
+        || plain.split(['/', '\\']).any(|s| s == "." || s == "..")
+    {
+        return None;
+    }
+    Some(plain)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -459,16 +479,9 @@ impl AssetService {
         use std::io::{Read, Seek, SeekFrom};
         use std::path::Path;
 
-        if !is_absolute_media_path(raw)
-            || raw.starts_with("\\\\")
-            || raw.starts_with("//")
-            || raw.starts_with("\\/")
-            || raw.starts_with("/\\")
-            || raw.chars().any(char::is_control)
-            || raw.split(['/', '\\']).any(|s| s == "." || s == "..")
-        {
+        let Some(local) = windows_local_media_spelling(raw) else {
             return Err(AssetError::Outside);
-        }
+        };
         let card = self.store.card(thread_id).ok_or(AssetError::Outside)?;
         let folder = thread_folder(&self.threads_dir, thread_id).ok_or(AssetError::Outside)?;
         let tid = folder
@@ -537,7 +550,7 @@ impl AssetService {
 
         // Pre-canonicalize lexical anchor check (matches Unix branch; avoids touching paths
         // outside the thread's own anchors before verifying containment).
-        let requested_fold = super::agent_files::strip_verbatim(raw)
+        let requested_fold = super::agent_files::strip_verbatim(&local)
             .replace('/', "\\")
             .to_lowercase();
         let mut matched_anchor: Option<(std::path::PathBuf, Vec<String>, bool)> = None;
@@ -571,7 +584,7 @@ impl AssetService {
         let Some((real_base, prefix, blobs)) = matched_anchor else {
             return Err(AssetError::Outside);
         };
-        let canonical = std::fs::canonicalize(raw).map_err(|_| AssetError::Outside)?;
+        let canonical = std::fs::canonicalize(&local).map_err(|_| AssetError::Outside)?;
         let clean = std::path::PathBuf::from(super::agent_files::strip_verbatim(
             &canonical.to_string_lossy(),
         ));

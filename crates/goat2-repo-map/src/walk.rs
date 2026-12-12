@@ -1,0 +1,258 @@
+//! Finding the source files to map: `ignore` rules, hidden entries, never-followed symlinks, the
+//! crate's own sensitive-name and generated-file rules, and the caller's deny policy.
+
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use ignore::WalkBuilder;
+
+use crate::lang::Lang;
+use crate::{DenyFn, MAX_FILE_BYTES, MAX_SCAN_FILES, rel_string};
+
+/// A source file to map, with the stamp its cache entry is keyed by.
+#[derive(Debug, Clone)]
+pub(crate) struct Candidate {
+    pub(crate) abs: PathBuf,
+    /// Root-relative, forward slashes.
+    pub(crate) rel: String,
+    pub(crate) lang: Lang,
+    pub(crate) stamp: Stamp,
+    /// `(device, inode)` as the walk saw it (Unix): a read keeps only this very file.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) identity: Option<(u64, u64)>,
+}
+
+/// File modification time (ns since the epoch) and size: a changed file gets a new stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Stamp {
+    pub(crate) mtime_ns: u64,
+    pub(crate) size: u64,
+}
+
+/// Folders never mapped even when no ignore file lists them (dependencies, caches, build output).
+const SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "__pycache__",
+    "venv",
+    "Pods",
+    "DerivedData",
+    "Carthage",
+    "target",
+    "dist",
+    "build",
+    "coverage",
+    "out",
+];
+
+/// Most entries (folders and files of any kind) one walk visits; a larger tree answers truncated.
+pub(crate) const MAX_VISITED_ENTRIES: usize = 200_000;
+
+/// Folders whose contents are credentials or repository internals.
+const SENSITIVE_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".password-store",
+];
+
+/// Credential file names.
+const SENSITIVE_FILES: &[&str] = &[
+    ".envrc",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "_netrc",
+    ".git-credentials",
+    ".pgpass",
+    "credentials",
+    "credentials.json",
+];
+
+/// Private key name prefixes.
+const KEY_PREFIXES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+
+/// Key, certificate and keystore extensions.
+const KEY_EXTENSIONS: &[&str] = &[
+    "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "gpg", "asc", "p8", "der",
+];
+
+/// Generated or bundled file name endings.
+const GENERATED_SUFFIXES: &[&str] = &[
+    ".min.js",
+    ".min.mjs",
+    ".min.cjs",
+    ".bundle.js",
+    ".pb.go",
+    ".pb.swift",
+    "_pb2.py",
+    ".g.dart",
+    ".d.ts.map",
+];
+
+/// Whether a path component names a credential, key or repository-internal location.
+pub(crate) fn sensitive_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if SENSITIVE_DIRS.contains(&lower.as_str()) || SENSITIVE_FILES.contains(&lower.as_str()) {
+        return true;
+    }
+    if lower == ".env" || lower.starts_with(".env.") {
+        return true;
+    }
+    if KEY_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    lower
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| KEY_EXTENSIONS.contains(&ext))
+}
+
+fn generated_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    GENERATED_SUFFIXES.iter().any(|s| lower.ends_with(s))
+        || lower.contains(".generated.")
+        || lower.contains("_generated.")
+}
+
+/// The source files under `target` (a folder or one file) in name order, and whether the walk
+/// stopped at [MAX_SCAN_FILES].
+pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>, bool) {
+    let filter_deny = deny.clone();
+    let mut builder = WalkBuilder::new(target);
+    builder
+        .standard_filters(true)
+        .git_global(false)
+        .require_git(false)
+        .follow_links(false)
+        .max_filesize(Some(MAX_FILE_BYTES))
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            let is_dir = entry.file_type().is_some_and(|t| t.is_dir());
+            if sensitive_name(&name) || (is_dir && SKIP_DIRS.contains(&name.as_ref())) {
+                return false;
+            }
+            !filter_deny(entry.path(), is_dir)
+        });
+    let mut out = Vec::new();
+    for (visited, entry) in builder.build().enumerate() {
+        if visited >= MAX_VISITED_ENTRIES {
+            return (out, true);
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if entry.path_is_symlink() || !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy();
+        if generated_name(&name) || sensitive_name(&name) {
+            continue;
+        }
+        let Some(lang) = Lang::of(path) else {
+            continue;
+        };
+        if entry.depth() == 0 && deny(path, false) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        if out.len() >= MAX_SCAN_FILES {
+            return (out, true);
+        }
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let identity = None;
+        out.push(Candidate {
+            abs: path.to_path_buf(),
+            rel: rel_string(rel),
+            lang,
+            stamp: Stamp {
+                mtime_ns,
+                size: meta.len(),
+            },
+            identity,
+        });
+    }
+    (out, false)
+}
+
+/// Bytes the map does not read: binary (a NUL in the first 8 KiB) or minified (a line over 4,000 bytes).
+pub(crate) fn unreadable(bytes: &[u8]) -> bool {
+    if bytes[..bytes.len().min(8192)].contains(&0) {
+        return true;
+    }
+    bytes.split(|b| *b == b'\n').any(|line| line.len() > 4000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitive_and_generated_names() {
+        for name in [
+            ".env",
+            ".env.local",
+            ".ENV.production",
+            ".git",
+            ".ssh",
+            "id_rsa",
+            "id_ed25519.pub",
+            "server.pem",
+            "tls.key",
+            "store.jks",
+            ".npmrc",
+            "credentials.json",
+        ] {
+            assert!(sensitive_name(name), "{name}");
+        }
+        for name in [
+            "env.rs",
+            "environment.ts",
+            "keys.rs",
+            "git.go",
+            "id.py",
+            "README.md",
+        ] {
+            assert!(!sensitive_name(name), "{name}");
+        }
+        assert!(generated_name("app.min.js"));
+        assert!(generated_name("api.pb.go"));
+        assert!(generated_name("schema_generated.rs"));
+        assert!(!generated_name("main.go"));
+    }
+
+    #[test]
+    fn binary_and_minified_bytes() {
+        assert!(unreadable(b"fn a() {}\0"));
+        assert!(unreadable(&[b'x'; 4001]));
+        assert!(!unreadable(b"fn a() {}\nfn b() {}\n"));
+    }
+}
