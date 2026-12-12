@@ -140,6 +140,16 @@ Observed on a macOS build host (Chromium from the repo's Playwright), base `41e5
 NOT RUN: the Electron desktop app by hand; mobile (no `apps/mobile` change); the full web browser project beyond the
 composer and upload files (CI `lane=web` on the PR head covers it).
 
+2026-12-13, PR #5562 conflicted with `goat2`: merged `origin/goat2` `ddd2e4384429` once (`9dbc68ee41`; the only conflict
+was `apps/web/entryIsolation.ts`, both lists kept; P14-4b's lazy English catalog keeps `composer.json` in the core
+catalog). On `9dbc68ee41`: ratchets, discipline, check:frontend, check:i18n (10,279 keys, 0 problems), check:parity,
+`pnpm -r typecheck` and the entry check pass; browser composer and upload files 13/47 pass; 5 MB gates: open median
+16.8 ms (max 22.8), first match median 17.7 ms, 60.00 fps, one-line open 16.4 ms / first match 17.9 ms. Entry against
+`ddd2e4384429`: 8,058,511 -> 8,063,634 B raw, 2,442,165 -> 2,443,225 B gzip (+5,123 / +1,060), the same modules as
+before. `cd apps/web && pnpm test`: 7,884 passed, 2 failed in `timeline/minimapLift.test.ts` and
+`timeline/timelineWorkEntryRowAdaptation.test.ts`, which hash `components/chat/TimelineMinimap.tsx` and
+`TimelineWorkEntryRow.tsx`; those files and tests are identical to `ddd2e4384429`'s, so they fail on `goat2` itself.
+
 ## Open Gaps
 1. Revision undo history lives with the open viewer; closing it ends the history (the chip keeps its latest revision).
    Next step if wanted: keep the last revisions per chip in memory for the page's lifetime.
