@@ -31,7 +31,7 @@ function committed(transaction: IDBTransaction): Promise<boolean> {
   });
 }
 
-function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase | null> {
+function openDatabase(factory: IDBFactory, name: string, onClosed: (db: IDBDatabase) => void): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     let request: IDBOpenDBRequest;
     try {
@@ -45,8 +45,13 @@ function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase | 
     };
     request.onsuccess = () => {
       const db = request.result;
-      // Another tab upgrading the schema closes this connection; the next spill opens a new one.
-      db.onversionchange = () => db.close();
+      // Another tab upgrading or deleting the database closes this connection (as does the browser); the next
+      // operation opens a new one.
+      db.onversionchange = () => {
+        db.close();
+        onClosed(db);
+      };
+      db.onclose = () => onClosed(db);
       resolve(db);
     };
     request.onerror = () => resolve(null);
@@ -58,11 +63,26 @@ function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase | 
 export async function openDraftBlobStore(name: string): Promise<DraftBlobStore | null> {
   const factory = typeof indexedDB === "undefined" ? undefined : indexedDB;
   if (factory === undefined) return null;
-  const db = await openDatabase(factory, name);
-  if (db === null) return null;
-  const transaction = (mode: IDBTransactionMode, durability: IDBTransactionDurability = "default"): IDBTransaction | null => {
+  let db: IDBDatabase | null = null;
+  let opening: Promise<IDBDatabase | null> | null = null;
+  const closed = (gone: IDBDatabase) => {
+    if (db === gone) db = null;
+  };
+  const connection = (): Promise<IDBDatabase | null> => {
+    if (db !== null) return Promise.resolve(db);
+    opening ??= openDatabase(factory, name, closed).then((opened) => {
+      opening = null;
+      db = opened;
+      return opened;
+    });
+    return opening;
+  };
+  if ((await connection()) === null) return null;
+  const transaction = async (mode: IDBTransactionMode, durability: IDBTransactionDurability = "default"): Promise<IDBTransaction | null> => {
+    const current = await connection();
+    if (current === null) return null;
     try {
-      return db.transaction(STORE, mode, { durability });
+      return current.transaction(STORE, mode, { durability });
     } catch {
       return null;
     }
@@ -71,7 +91,7 @@ export async function openDraftBlobStore(name: string): Promise<DraftBlobStore |
     async put(pairs) {
       // Strict: once this resolves, localStorage may name the blob, so it must survive an OS crash as well. Writes
       // are rare and run in idle time.
-      const tx = transaction("readwrite", "strict");
+      const tx = await transaction("readwrite", "strict");
       if (tx === null) return false;
       const done = committed(tx);
       try {
@@ -83,7 +103,7 @@ export async function openDraftBlobStore(name: string): Promise<DraftBlobStore |
       return done;
     },
     async get(keys) {
-      const tx = transaction("readonly");
+      const tx = await transaction("readonly");
       if (tx === null) return null;
       const done = committed(tx);
       let values: unknown[];
@@ -103,14 +123,14 @@ export async function openDraftBlobStore(name: string): Promise<DraftBlobStore |
       return found;
     },
     async keys() {
-      const tx = transaction("readonly");
+      const tx = await transaction("readonly");
       if (tx === null) return [];
       const keys = await settle(tx.objectStore(STORE).getAllKeys());
       return (keys ?? []).filter((key): key is string => typeof key === "string");
     },
     async delete(keys) {
       if (keys.length === 0) return true;
-      const tx = transaction("readwrite");
+      const tx = await transaction("readwrite");
       if (tx === null) return false;
       const done = committed(tx);
       const store = tx.objectStore(STORE);

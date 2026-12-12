@@ -35,11 +35,12 @@ async function writeAnotherDraft(label: string): Promise<void> {
 
 /**
  * Blobs no index names go once this page has seen them unnamed for their grace: a write now (its sweep notes them),
- * then one three minutes on by this page's clock.
+ * then one three minutes on by this page's monotonic clock.
  */
 async function sweepAgedBlobs(): Promise<void> {
   await writeAnotherDraft("noted " + run);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
+  const realNow = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 180_000);
   try {
     await writeAnotherDraft("aged " + run);
   } finally {
@@ -132,7 +133,8 @@ it("deletes a cleared draft's blob in an idle reclaim pass once its grace passed
   await expect.poll(() => stored().byKey[key], { timeout: 5_000 }).toBeUndefined();
   expect(await blobsOf(key)).toHaveLength(1);
   // Fifteen seconds on, the window loses focus: the page's reclaim pass sweeps.
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+  const realNow = performance.now.bind(performance);
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 15_000);
   vi.stubGlobal("requestIdleCallback", (pass: IdleRequestCallback) => {
     queueMicrotask(() => pass({ didTimeout: false, timeRemaining: () => 50 }));
     return 1;
@@ -349,6 +351,69 @@ it("names a read-back blob in a quota fallback after another tab rewrote the ind
   // The complete draft stays named rather than being cut to its text.
   expect(stored().byKey[key]?.spill?.id).toBe(blob);
   clearComposerDraft(key + "-other");
+});
+
+it("writes a shorter newest draft whole when the full index does not fit, and the rest at the next lifecycle event", async () => {
+  setComposerDraftText(key, bigText("pasted log"));
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  // Another big draft not in a blob yet, then the person replaces the first one with a short summary and the tab hides
+  // with localStorage nearly full.
+  const other = bigText("not in a blob yet");
+  setComposerDraftText(key + "-other", other);
+  setComposerDraftText(key, "sent the summary");
+  const setItem = window.localStorage.setItem.bind(window.localStorage);
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((name: string, value: string) => {
+    if (value.length > 4_096) throw new DOMException("full", "QuotaExceededError");
+    setItem(name, value);
+  });
+  window.dispatchEvent(new Event("pagehide"));
+  vi.restoreAllMocks();
+  // The current short text is stored, not the older blob it replaced.
+  expect(stored().byKey[key]?.text).toBe("sent the summary");
+  expect(stored().byKey[key]?.spill).toBeUndefined();
+  // The draft that did not fit is still this page's to write: the next lifecycle event writes it.
+  window.dispatchEvent(new Event("pagehide"));
+  expect(stored().byKey[key + "-other"]?.text).toBe(other);
+  clearComposerDraft(key + "-other");
+});
+
+it("stores its own copy when the blob another window's index names is gone, instead of the dead reference", async () => {
+  const big = bigText("kept in this window");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  // Another window writes a reference for this draft to a blob that is gone by the time this window reads it.
+  const missing = key + "\u0000" + Date.now().toString(36) + ".gone.1";
+  const index = JSON.parse(window.localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY) ?? "{}") as { byKey: Record<string, StoredRecord> };
+  index.byKey[key] = { spill: { id: missing, bytes: 40_000 }, updatedAt: Date.now() };
+  window.localStorage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(index));
+  window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY }));
+  await expect
+    .poll(async () => {
+      const id = stored().byKey[key]?.spill?.id;
+      return id !== undefined && id !== missing && (await blobsOf(key)).includes(id);
+    }, { timeout: 5_000 })
+    .toBe(true);
+  expect(getComposerDraft(key).text).toBe(big);
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+});
+
+it("moves a draft edited after the wall clock stepped back into its blob with one write", async () => {
+  setComposerDraftText(key, bigText("before the clock moved"));
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  const first = stored().byKey[key]?.spill?.id;
+  const realNow = Date.now.bind(Date);
+  vi.spyOn(Date, "now").mockImplementation(() => realNow() - 60_000);
+  const puts = vi.spyOn(IDBObjectStore.prototype, "put");
+  const edited = bigText("after the clock moved");
+  setComposerDraft(key, { text: edited });
+  await expect.poll(() => (stored().byKey[key]?.spill?.id ?? first) !== first, { timeout: 5_000 }).toBe(true);
+  await new Promise<void>((resolve) => requestIdleCallback(() => resolve(), { timeout: 1_000 }));
+  await new Promise<void>((resolve) => requestIdleCallback(() => resolve(), { timeout: 1_000 }));
+  expect(puts).toHaveBeenCalledTimes(1);
+  vi.restoreAllMocks();
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(edited);
 });
 
 it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {

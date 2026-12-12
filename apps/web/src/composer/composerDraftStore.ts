@@ -289,7 +289,9 @@ function updateKey(
   });
   // A real change to a draft whose spilled body is still being read back replaces that body (newer typing wins), and
   // so does a discrete clear (a send). A no-op (the editor reporting the same chips or records) leaves it to load.
-  const superseded = (changed || (immediate && clears)) && persistence.supersede(key);
+  // Only a real change, or a clear of a body still loading, makes the draft this window's own (P15): a clear that
+  // found nothing here (an attachment-only send) leaves another window's draft for that thread alone.
+  const superseded = (changed || (immediate && clears)) && persistence.supersede(key, changed);
   if (changed || superseded) persistence.schedule(immediate);
   else if (immediate) persistence.expedite();
 }

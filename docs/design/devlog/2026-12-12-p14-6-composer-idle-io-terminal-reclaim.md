@@ -62,11 +62,15 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
 - **No dangling references.** A new reference is written only by an idle write, after its blob committed. A
   synchronous lifecycle write keeps every draft this window changed inline (it cannot wait for a blob), and a later
   idle write moves the big ones back; drafts it did not change keep the record storage holds. On a quota error the
-  fallback keeps a reference to every draft a committed blob holds (an older but complete version rather than none),
-  the unread references, and the newest draft's text without pastes when no blob holds it.
+  fallback keeps the references of the attempted index, and for other drafts the blob this page holds for them if no
+  other window wrote the index since: the current version, or an older complete one only when the current one is big
+  (a small draft never brings back text the person replaced). The newest draft is written whole if that fits, else
+  its last complete blob (big drafts only), else its text without pastes. Drafts not written whole stay this page's
+  own, and the next change or lifecycle event writes again (final review: Grok P1, Opus P2).
 - **Sweep by grace, counted by the deleting page.** A page deletes a blob it knows of only after it has seen it
-  unnamed (by itself and by the index in storage) for a grace period counted from the first sweep that saw it so:
-  10 s for a blob it wrote, 2 minutes for another page's. An index write naming it again in between resets the count.
+  unnamed (by itself and by the index in storage) for a grace period counted from the first sweep that saw it so, on
+  a monotonic clock (`performance.now`): 10 s for a blob it wrote, 2 minutes for another page's. An index write naming
+  it again in between resets the count, and the index is read again right before the delete.
   Sweeps run after idle writes, after loading and in the page's idle reclaim passes (no timer of their own), so the
   blob of the last draft sent goes at the next pass after its grace. Counting by the blob's write time (the earlier
   rule) let a page that opened late delete at once a blob the page that wrote it still trusted (C-gate round 2, two
@@ -82,6 +86,16 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   test that failed before). Blobs this page held for its own drafts are no longer named after such a write (its idle
   writes put them under new blobs); blobs put during that write were never named, so they stay trusted.
 - **One blob database per draft index** (`blobDatabase`): a sweep only looks at the blobs of its own index.
+- **Blob order without the wall clock.** A committed blob replaces another only if this page saw its version later
+  (a page-local order), so a wall clock that stepped back no longer makes every idle write put the same draft again
+  (final review: Opus P2, a test that failed before).
+- **A clear that found nothing claims nothing.** Only a real change, or a clear of a spilled body still loading,
+  makes a draft this window's own; an attachment-only send no longer deletes the popout's draft for that thread at the
+  next write (final review: Opus P1, a test in #5512's cross-window suite that failed before).
+- **A dead reference is replaced by this page's copy.** When a completed read finds the blob an index names gone
+  and this page holds a copy of the draft, that copy becomes its own and is written (final review: Opus P2).
+- **The blob store reconnects** after its connection closes (another tab deleting or upgrading the database), and a
+  failed open is tried again by the next caller.
 - **Read-back checks the index again.** Hydration re-reads the index after the blob read: a reference another tab
   replaced meanwhile is followed (read again), an inline record is taken as it is, a dropped key stays dropped.
   Only a read that completed can say a blob is missing: an aborted or failed read (or an unreadable index) leaves the
@@ -144,8 +158,15 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   after a storage event), fixed in `4bf8a99a845`. Gate round 2 (claude-opus-5-5, two real Chromium pages): 1 P1 (a
   page trusting its own blob after another page took the draft over, while that page aged the blob by write time),
   fixed with the trust and grace rules above and a two-page test; its P2s (highlighter and diff pool churn, the
-  terminal scrollback statement) and P3s (blob durability, the double lifecycle write) fixed too. Final gates and the
-  final review run on the PR head (see the PR).
+  terminal scrollback statement) and P3s (blob durability, the double lifecycle write) fixed too. Final review at
+  `bbf8e9b316e` (grok-4.7 and claude-opus-5-5, both xhigh, after the merge with #5512): 2 P1 (a no-op clear deleting
+  the popout's draft; the quota fallback naming an older blob over shorter current text and never retrying), fixed
+  with tests that failed before, with the P2s (fallback naming blobs another window deleted, dead references kept, a
+  backward clock looping puts, sweep not re-reading the index) and P3s (monotonic grace clock, reconnect, retrying a
+  failed open, pruning distrusted ids). Known and kept: a terminal whose shell exits while suspended is closed when it
+  is shown, not while hidden; like #5512, two windows have no cross-window lock (GOAT 1 used a Web Lock,
+  `composerDraftPersistStorage.ts` at `916b5ccc1b2`), so a blob a window deletes relies on every other window seeing
+  the storage event within the grace period.
 - **D (done).** Ready PR against `goat2`, merge left to the owner (see the PR).
 
 ## Active Branches/SHAs
@@ -168,6 +189,9 @@ RED on the baseline code, GREEN on the branch (each test run with the changed so
   take the other page's draft; a page whose read failed named the blob the other page replaced), branch 3/3.
 - `vitest --project unit src/composer/composerDraftStore.crossWindow.test.ts` (#5512's popout drafts) passes on the
   merged persistence; its clear step now flushes, since a clear is written in the next idle period.
+- Final review fixes: the new no-op clear case in that suite and three spill tests (a shorter newest draft written
+  whole under the quota, then the rest on the next lifecycle event; a dead reference replaced by this page's copy; a
+  draft edited after the clock stepped back moved to its blob with one put) fail 4/4 on `bbf8e9b316e` and pass.
 - `vitest --project browser src/lib/idleMemoryReclaim.browser.test.tsx`: with the previous highlighter and diff
   pool code, a pass right after the last view left released both (2 failed); branch 4/4.
 - `vitest --project unit src/composer/composerImeComposition.test.tsx`: baseline 6 whole-document `textContent`

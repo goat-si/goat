@@ -62,6 +62,16 @@ describe("composer drafts across the main window and a thread popout", () => {
     expect(Object.keys(stored())).toEqual(["thread:t-pop"]);
   });
 
+  it("leaves the other window's draft alone after a clear here that found nothing (an attachment-only send)", () => {
+    // This window sends with an empty draft: the clear changes nothing.
+    clearComposerDraft("thread:t-pop");
+    otherWindowWrites({ "thread:t-pop": entry("typed in the popout") });
+    setComposerDraftText("thread:t-main", "typed here");
+    flushComposerDraftPersistence();
+    expect(stored()).toMatchObject({ "thread:t-pop": { text: "typed in the popout" }, "thread:t-main": { text: "typed here" } });
+    expect(getComposerDraft("thread:t-pop").text).toBe("typed in the popout");
+  });
+
   it("ignores storage events for other keys", () => {
     setComposerDraftText("thread:t-main", "kept");
     window.dispatchEvent(new StorageEvent("storage", { key: "goat2:something-else", newValue: "{}", storageArea: window.localStorage }));

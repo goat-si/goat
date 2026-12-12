@@ -95,7 +95,7 @@ function openPage({ module, window: pageWindow }: PageWindow): DraftPage {
     text: (key) => drafts[key]?.text,
     type(key, text) {
       drafts = { ...drafts, [key]: { text, largePastes: [], updatedAt: pageWindow.Date.now() } };
-      persistence.supersede(key);
+      persistence.supersede(key, true);
       persistence.schedule(true);
     },
   };
@@ -135,10 +135,12 @@ it("a page takes the draft another page edited and names that page's blob, which
   await expect.poll(() => stored(draft)?.spill?.id, { timeout: 5_000 }).toBeDefined();
   const blobB = stored(draft)?.spill?.id ?? "";
 
-  // Page A opens three minutes later by its clock and reads the draft back from B's blob.
+  // Page A opens three minutes later by its clocks and reads the draft back from B's blob.
   const windowA = await openWindow();
   const realNow = windowA.window.Date.now.bind(windowA.window.Date);
   vi.spyOn(windowA.window.Date, "now").mockImplementation(() => realNow() + 180_000);
+  const realMonotonic = windowA.window.performance.now.bind(windowA.window.performance);
+  vi.spyOn(windowA.window.performance, "now").mockImplementation(() => realMonotonic() + 180_000);
   const pageA = openPage(windowA);
   await expect.poll(() => pageA.text(draft), { timeout: 5_000 }).toBe(big("written in B"));
   // A edits it: a blob of its own, and its sweep finds B's blob unnamed.
