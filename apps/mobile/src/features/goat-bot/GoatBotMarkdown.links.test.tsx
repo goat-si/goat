@@ -107,7 +107,10 @@ it.each(["javascript:alert(1)", "data:text/html,<b>x</b>", "custom-app://open"])
   "opens nothing for %j",
   async (href) => {
     await tap(href, "bot-chat");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A file tap opens through this module; settling it first means a wrongly opened link would show.
+    await act(async () => {
+      await import("../../lib/rootNavigation");
+    });
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.openExternal).not.toHaveBeenCalled();
   },
