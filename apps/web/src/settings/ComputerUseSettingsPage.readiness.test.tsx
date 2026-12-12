@@ -122,8 +122,9 @@ describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () =>
     }
     act(() => partial.root.unmount());
 
+    const { diagnosticReason: _atspiReason, ...readyPerms } = linuxPerms;
     const ready = await renderWithHost(
-      makeFakeClient((f) => f.enableComputerUsePermissionsScene({ ...linuxPerms, diagnosticReason: undefined, linuxSession })).client,
+      makeFakeClient((f) => f.enableComputerUsePermissionsScene({ ...readyPerms, linuxSession })).client,
       <ComputerUseSettingsMain />,
     );
     const readyCard = ready.container.querySelector('[data-cua-helper-card=""]')?.textContent ?? "";
