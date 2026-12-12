@@ -898,14 +898,14 @@ pub(crate) async fn execute_peer_settings_frame(
     result.map_err(|err| filter.redact_error(err))
 }
 
-/// The method a sign-in started from another machine uses instead of one that needs a callback to
-/// this machine's loopback, or None to keep the asked method. Codex: "Sign in with ChatGPT" (also
-/// Codex's default) runs Codex's local login server; "chatgpt-device-code" signs in the same
-/// account from any browser (crates/goat2-engine-codex/src/auth.rs METHOD_CHATGPT,
-/// METHOD_DEVICE_CODE).
+/// The method a sign-in started from another machine uses when no method was explicitly chosen,
+/// or None to keep the requested method. Codex: default (`None`) prefers "chatgpt-device-code"
+/// so remote/headless machines work without a browser callback, while an explicit "chatgpt"
+/// request stays on browser OAuth (supported via automatic loopback relay and manual callback
+/// URL paste).
 pub(crate) fn remote_sign_in_method(driver: &str, method: Option<&str>) -> Option<&'static str> {
     match (driver, method) {
-        ("codex", None | Some("chatgpt")) => Some("chatgpt-device-code"),
+        ("codex", None) => Some("chatgpt-device-code"),
         _ => None,
     }
 }

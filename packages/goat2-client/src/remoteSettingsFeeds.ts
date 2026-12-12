@@ -3,7 +3,7 @@
 // or provider frames until the connected host advertises `host_status.remoteSettings === true`. Pure: the platform
 // supplies its provider-list sanitizer and where a throwing watcher is reported. Moved from
 // apps/web/src/host/remoteSettingsFeeds.ts (Part 3 slice 5C).
-import type { ClientFrame, CommandError, HostFrame, HostSettings, MachineRef } from "@goat2/contracts-rs";
+import type { ClientFrame, CommandError, HostFrame, HostSettings, HostSettingsReadIssue, MachineRef } from "@goat2/contracts-rs";
 
 export type RemoteSettingsFeedStatus = "idle" | "connecting" | "live" | "refused" | "disconnected";
 
@@ -11,6 +11,8 @@ export interface RemoteSettingsFeedState {
   readonly status: RemoteSettingsFeedStatus;
   readonly settings: HostSettings | null;
   readonly externalMcpInjectionEnabled: boolean;
+  /** What of that machine's settings file was not read (#5720); null when it read whole or the machine does not say. */
+  readonly settingsReadIssue: HostSettingsReadIssue | null;
   readonly refusal: string | null;
 }
 
@@ -83,6 +85,7 @@ const INITIAL_SETTINGS_STATE: RemoteSettingsFeedState = Object.freeze({
   status: "idle",
   settings: null,
   externalMcpInjectionEnabled: false,
+  settingsReadIssue: null,
   refusal: null,
 });
 
@@ -232,6 +235,7 @@ export class RemoteSettingsFeedRegistry<Provider> {
         status: "live",
         settings: frame.settings,
         externalMcpInjectionEnabled: frame.externalMcpInjectionEnabled === true,
+        settingsReadIssue: frame.settingsReadIssue ?? null,
         refusal: null,
       });
       return true;
@@ -265,6 +269,7 @@ export class RemoteSettingsFeedRegistry<Provider> {
             status: "refused",
             settings: null,
             externalMcpInjectionEnabled: false,
+            settingsReadIssue: null,
             refusal: frame.message || frame.code,
           });
         }
@@ -328,6 +333,7 @@ export class RemoteSettingsFeedRegistry<Provider> {
         status: "refused",
         settings: null,
         externalMcpInjectionEnabled: false,
+        settingsReadIssue: null,
         refusal: remoteSettingsOutdatedMessage(slot.machine),
       });
       return;

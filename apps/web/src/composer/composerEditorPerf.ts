@@ -10,6 +10,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/p
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { splitPastedThreadLinks } from "@goat2/client/thread-link-paste";
+import { threadLinkBase } from "../lib/threadAppLinks.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { extractContextRecordsFromTipTapDoc } from "./composerContextRecords.ts";
 import { extractDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
@@ -213,7 +214,9 @@ export function tryDispatchPastedThreadLinks(
   const threadNode = view.state.schema.nodes["composer-thread"];
   const paragraphNode = view.state.schema.nodes.paragraph;
   if (!threadNode || !paragraphNode) return false;
-  const segments = splitPastedThreadLinks(plainText);
+  // #5665: a thread link copied in a browser names this page's origin; the desktop's channel scheme is always read.
+  const base = threadLinkBase();
+  const segments = splitPastedThreadLinks(plainText, base?.kind === "origin" ? { appOrigins: [base.origin] } : {});
   if (!segments.some((segment) => segment.kind === "thread")) return false;
   const lines: ProseMirrorNode[][] = [[]];
   for (const segment of segments) {

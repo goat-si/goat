@@ -35,13 +35,16 @@ describe("ThreadFind Search history", () => {
     document.body.innerHTML = "";
   });
 
-  it("opens history search on this thread with the trimmed find query and keeps the bar", () => {
+  it("opens history search on this thread with the trimmed find query and keeps the bar", async () => {
     const unmount = mount("t-local");
     act(() => {
       openThreadFind("t");
       setThreadFindQuery("t", " deploy ", " deploy ");
     });
-    act(() => document.querySelector<HTMLButtonElement>("[data-thread-find-history]")!.click());
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>("[data-thread-find-history]")!.click();
+      await Promise.resolve();
+    });
     expect(target).toEqual({ threadId: "t-local", projectId: null, query: "deploy" });
     expect(document.querySelector("[data-thread-find-bar]")).not.toBeNull();
     unmount();

@@ -15,6 +15,7 @@
 //! the repository (v1 stages them in a private object folder and links them in before the ref);
 //! a folder ignored by its own repository is not special-cased (v1 seeds its staged additions).
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -550,16 +551,16 @@ async fn stage_folder_into_temp_index(
             "diff",
             "--cached",
             "--no-renames",
-            "--name-only",
+            "--name-status",
             "--relative",
-            "--diff-filter=A",
+            "--diff-filter=AD",
             "-z",
         ];
         if let Some(head) = head {
             args.push(head);
         }
         args.extend(["--", "."]);
-        let additions = Git::new(cwd, args)
+        let changes = Git::new(cwd, args)
             .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
             .run()
             .await;
@@ -567,19 +568,66 @@ async fn stage_folder_into_temp_index(
             .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
             .run()
             .await;
-        if let (Ok(additions), Ok(deletions)) = (additions, deletions)
-            && !additions.truncated
+        if let (Ok(changes), Ok(deletions)) = (changes, deletions)
+            && !changes.truncated
             && !deletions.truncated
         {
             // Git's deletion scan retains dangling symlinks, unlike a filesystem stat.
-            let deleted: std::collections::HashSet<String> =
-                deletions.nul_records().into_iter().collect();
-            let present: Vec<String> = additions
-                .nul_records()
-                .into_iter()
-                .filter(|p| !deleted.contains(p))
+            let deleted: HashSet<String> = deletions.nul_records().into_iter().collect();
+            let records = changes.nul_records();
+            let present: Vec<&str> = records
+                .chunks_exact(2)
+                .filter(|record| record[0] == "A" && !deleted.contains(&record[1]))
+                .map(|record| record[1].as_str())
                 .collect();
             if !present.is_empty() {
+                let added_names: HashSet<String> = present
+                    .iter()
+                    .map(|path| path.to_ascii_lowercase())
+                    .collect();
+                let mut remove: Vec<String> = records
+                    .chunks_exact(2)
+                    .filter(|record| {
+                        record[0] == "D" && added_names.contains(&record[1].to_ascii_lowercase())
+                    })
+                    .map(|record| record[1].clone())
+                    .collect();
+                // With core.ignoreCase, add aliases the destination to the source from HEAD.
+                if !remove.is_empty()
+                    && Git::new(cwd, ["config", "--bool", "--get", "core.ignoreCase"])
+                        .allow_nonzero()
+                        .run()
+                        .await?
+                        .line()
+                        == "true"
+                {
+                    // Missing siblings can keep the old directory spelling in the private index
+                    // until the final add -A. Clear them before Git adds the rename destinations.
+                    let missing = Git::new(
+                        cwd,
+                        cat(&[index_cfg], &["ls-files", "--deleted", "-z", "--", "."]),
+                    )
+                    .envs(env)
+                    .max_output(WORKSPACE_FILES_MAX_OUTPUT_BYTES, Overflow::Truncate)
+                    .run()
+                    .await?;
+                    if !missing.truncated {
+                        remove.extend(missing.nul_records());
+                        remove.sort_unstable();
+                        remove.dedup();
+                    }
+                    Git::new(
+                        cwd,
+                        cat(
+                            &[index_cfg],
+                            &["update-index", "--force-remove", "-z", "--stdin"],
+                        ),
+                    )
+                    .stdin(format!("{}\0", remove.join("\0")))
+                    .envs(env)
+                    .run()
+                    .await?;
+                }
                 let mut args = vec!["--literal-pathspecs".to_owned()];
                 args.extend(cat(
                     &[index_cfg, extra_cfg, stage_cfg],
@@ -934,3 +982,7 @@ mod io_probe {
 #[cfg(test)]
 #[path = "capture_io_tests.rs"]
 mod io_tests;
+
+#[cfg(all(test, windows))]
+#[path = "capture_windows_tests.rs"]
+mod windows_tests;

@@ -243,3 +243,43 @@ fn safe_refusal_code_rejects_pii_and_non_token_strings() {
         );
     }
 }
+
+/// #5726: OS Permissions takes a `screen.app()` snapshot's message only when it says why the app engine is unavailable,
+/// never when it only says the permission check is still pending.
+#[test]
+fn the_settings_diagnostic_never_repeats_a_pending_permission_check() {
+    let not_ready = |code, next_step| {
+        AppAvailabilityDiagnostic::from_readiness(&AppReadiness::NotReady { code, next_step })
+    };
+    let pending = not_ready(
+        "computer_use_permission_pending",
+        "Computer use permissions are still being checked.",
+    );
+    assert_eq!(pending.reason, AppAvailabilityReason::PermissionMissing);
+    assert_eq!(pending.settings_diagnostic(), None);
+    for (code, step) in [
+        (
+            "computer_use_permission_missing",
+            "Grant Accessibility to GOAT 2 Computer Use.",
+        ),
+        (
+            "computer_use_emergency_stopped",
+            "Resume computer use first.",
+        ),
+        ("computer_use_helper_unreachable", "Quit and reopen GOAT 2."),
+    ] {
+        assert_eq!(
+            not_ready(code, step).settings_diagnostic().as_deref(),
+            Some(step),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        AppAvailabilityDiagnostic::from_readiness(&AppReadiness::Ready).settings_diagnostic(),
+        None
+    );
+    assert_eq!(
+        not_ready("computer_use_permission_missing", "").settings_diagnostic(),
+        None
+    );
+}

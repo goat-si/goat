@@ -13,7 +13,17 @@ import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields, AntigravityLoginNote } from "./AntigravityAuthSection.tsx";
 import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { SignInTranscript, TerminalLineInput } from "./SignInTerminal.tsx";
-import { getWebLocale, useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
+import {
+  CredentialsForm,
+  FailedAuthAlternatives,
+  ManualCallbackPasteBox,
+  RemoteAuthStatusCard,
+  flowAcceptsCallback,
+  flowSignInUrl,
+  formatAuthClockTime,
+  openProviderAuthUrl,
+} from "./ProviderRemoteAuthPanel.tsx";
+import { useWebLocale, useWebT, webT, type WebTranslationKey } from "../i18n/index.ts";
 import { safeHttpUrl } from "../lib/safeHttpUrl.ts";
 import { ProtectedSecretValue } from "../components/ProtectedSecretValue.tsx";
 import { markProviderSignInStarted, useProviderSignInReconcile } from "./providerSignInReconcile.ts";
@@ -251,6 +261,9 @@ function InstallProgress({ e, onCancel, onRetry }: { e: ServerProviderEntry; onC
 
 function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProviderEntry; onAddAccount: (() => void) | null; autoSignIn?: number }) {
   const tr = useWebT();
+  const scopeCtx = useSettingsMachineScope();
+  const remoteMachineLabel =
+    scopeCtx?.scope.kind === "environment" && !scopeCtx.scope.isLocal ? scopeCtx.scope.label : null;
   const call = useProviderCall();
   const act = useAction();
   const a = e.probe.auth;
@@ -260,13 +273,14 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   const [terminalLine, setTerminalLine] = useState("");
   const [callbackUrl, setCallbackUrl] = useState("");
   const [copied, setCopied] = useState(false);
+  const [browserBlocked, setBrowserBlocked] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // oxlint-disable-next-line goat/react-effect-budget -- clear the copy feedback timer when the account view unmounts
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   // Typed values belong to one instance, flow and step: any change (another provider, a new or cancelled flow) clears them.
   const stepKey = `${e.instanceId}/${flow?.flowId ?? ""}/${flow?.interaction?.id ?? ""}/${flow?.phase ?? ""}`;
   const [typedStepKey, setTypedStepKey] = useState(stepKey);
-  if (typedStepKey !== stepKey) { setTypedStepKey(stepKey); setSecrets({}); setTerminalLine(""); setCallbackUrl(""); setOther(false); }
+  if (typedStepKey !== stepKey) { setTypedStepKey(stepKey); setSecrets({}); setTerminalLine(""); setCallbackUrl(""); setOther(false); setBrowserBlocked(false); }
   // Flows this window started, and the ones whose sign-in page it already opened: a host may send the link after the
   // start reply (phase starting, then waiting with authorizationUrl in a providers frame), so it opens once on arrival.
   const started = useRef(new Set<string>());
@@ -277,12 +291,17 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     opened.current.add(flowId);
     setOpenedFlowIds((current) => (current.has(flowId) ? current : new Set(current).add(flowId)));
   };
+  const openAuthLink = (url: string) => {
+    void openProviderAuthUrl(url).then((outcome) => {
+      setBrowserBlocked(outcome === "blocked");
+    });
+  };
   const needsConsent = (st: { interaction?: { type: string; requiresConsent?: boolean } | null } | null | undefined) =>
     st?.interaction?.type === "browser" && st.interaction.requiresConsent === true;
   const openOnce = (flowId: string | null, url: string | null | undefined) => {
     if (!flowId || !url || opened.current.has(flowId)) return;
     markOpened(flowId);
-    openUrl(url);
+    openAuthLink(url);
   };
   const start = (methodId?: string) => act.run("start", async () => {
     // One flow per instance: another way to sign in replaces the running one (v1 cancels, then starts).
@@ -325,13 +344,13 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     const step = flow.interaction ?? null;
     const cancel = <Button onClick={() => { setSecrets({}); setTerminalLine(""); void act.run("cancel", () => call("providerAuth.cancel", { instanceId: e.instanceId, flowId: flow.flowId ?? "" })); }}>{tr("providers.action.cancel")}</Button>;
     const respond = (interactionId: string, response: unknown) => call("providerAuth.respond", { instanceId: e.instanceId, flowId: flow.flowId ?? "", interactionId, response });
-    const signInUrl = flow.authorizationUrl ?? (step?.type === "browser" || step?.type === "deviceCode" ? step.url : null);
+    const signInUrl = flowSignInUrl(flow);
     const pageOpened = flow.flowId !== null && openedFlowIds.has(flow.flowId);
     let heading = flow.phase === "starting" && !flow.authorizationUrl ? tr("providers.auth.starting") : tr("providers.auth.finishInBrowser");
     let detail: ReactNode = <div style={text(13, MUTED)}>{flow.message ?? (pageOpened ? tr("providers.auth.pageOpened") : tr("providers.auth.openPage"))}</div>;
     let actions: ReactNode = (
       <>
-        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) markOpened(flow.flowId); openUrl(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
+        {signInUrl ? <Button primary onClick={() => { if (flow.flowId) markOpened(flow.flowId); openAuthLink(signInUrl); }}>{pageOpened ? tr("providers.auth.openBrowserAgain") : tr("providers.auth.openBrowser")}</Button> : null}
         {signInUrl ? <Button onClick={() => void navigator.clipboard?.writeText(signInUrl).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button> : null}
         {cancel}
       </>
@@ -342,7 +361,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       detail = <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.consentDetail")}</div>;
       actions = (
         <>
-          <Button primary disabled={act.busy !== null} onClick={() => void act.run("consent", async () => { await respond(step.id, { type: "browser", action: "accept" }); openUrl(step.url); })}>{tr("providers.auth.allow")}</Button>
+          <Button primary disabled={act.busy !== null} onClick={() => void act.run("consent", async () => { await respond(step.id, { type: "browser", action: "accept" }); openAuthLink(step.url); })}>{tr("providers.auth.allow")}</Button>
           <Button disabled={act.busy !== null} onClick={() => void act.run("consent", () => respond(step.id, { type: "browser", action: "decline" }))}>{tr("providers.auth.decline")}</Button>
           {cancel}
         </>
@@ -350,7 +369,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     }
     if (step?.type === "credentials") {
       heading = tr("providers.auth.credentialsHeading");
-      detail = <Credentials fields={step.fields} values={secrets} onChange={setSecrets} />;
+      detail = <CredentialsForm fields={step.fields} values={secrets} onChange={setSecrets} />;
       actions = (
         <>
           <Button primary disabled={act.busy !== null || step.fields.some((f) => !(secrets[f.name] ?? "").trim())}
@@ -373,7 +392,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       );
       actions = (
         <>
-          <Button primary onClick={() => openUrl(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
+          <Button primary onClick={() => openAuthLink(step.url)}>{tr("providers.auth.openSignInPage")}</Button>
           <Button onClick={() => void navigator.clipboard?.writeText(step.url).then(() => { setCopied(true); if (copyTimer.current) clearTimeout(copyTimer.current); copyTimer.current = setTimeout(() => setCopied(false), 2_000); })}>{tr(copied ? "providers.action.copied" : "providers.auth.copyLink")}</Button>
           {cancel}
         </>
@@ -389,9 +408,7 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
       detail = signInUrl ? <div style={{ display: "flex", flexDirection: "column", gap: 8 }}><div style={text(13, MUTED)}>{tr(pageOpened ? "providers.auth.pageOpened" : "providers.auth.openPage")}</div><div style={text(12, MUTED)}>{tr("providers.auth.pasteCode")}</div><div style={{ alignItems: "center", display: "flex", gap: 8 }}>{input}</div>{transcript}</div> : transcript;
       if (!signInUrl) actions = <>{input}{cancel}</>;
     }
-    // A browser that could not come back to the provider (another device, a blocked page) shows an address that did not
-    // load: pasted here, it finishes the sign-in (v1 providerAuth.complete). It holds the sign-in code: masked, sent once.
-    const acceptsCallback = step?.type === "browser" && step.acceptsCallback === true;
+    const acceptsCallback = flowAcceptsCallback(flow);
     const complete = () => {
       const pasted = callbackUrl.trim();
       setCallbackUrl("");
@@ -400,19 +417,12 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div role="status" aria-live="polite" style={text(15, INK, 600)}>{heading}</div>
+        <RemoteAuthStatusCard remoteMachineLabel={remoteMachineLabel} loopbackRelay={flow.loopbackRelay} browserBlocked={browserBlocked} />
         {signInUrl && !needsConsent(flow) ? <code style={{ ...text(12, MUTED), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", userSelect: "text", minWidth: 0, maxWidth: "100%" }}>{signInUrl}</code> : null}
         {detail}
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>{actions}</div>
-        {acceptsCallback ? (
-          <div data-provider-callback="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={text(12, MUTED)}>{tr("providers.auth.callbackHint")}</div>
-            <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-              <TerminalLineInput label={tr("providers.auth.callbackAria")} placeholder={tr("providers.auth.callbackPlaceholder")} value={callbackUrl} onChange={setCallbackUrl} onSend={complete} />
-              <Button actionId="complete-sign-in" disabled={act.busy !== null || !callbackUrl.trim()} onClick={complete}>{tr("providers.auth.finish")}</Button>
-            </div>
-          </div>
-        ) : null}
-        {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: clockTime(flow.expiresAt) })}</div> : null}
+        {acceptsCallback ? <ManualCallbackPasteBox value={callbackUrl} busy={act.busy !== null} onChange={setCallbackUrl} onSubmit={complete} /> : null}
+        {flow.expiresAt ? <div style={text(12, FAINT)}>{tr("providers.auth.linkExpires", { time: formatAuthClockTime(flow.expiresAt) })}</div> : null}
         {methods.length > 0 ? (
           <>
             <LinkButton onClick={() => setOther((o) => !o)} expanded={other}>
@@ -426,7 +436,15 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
     );
   } else if ((flow?.phase === "failed" || flow?.phase === "cancelled") && a.status !== "authenticated") {
     const failed = flow.phase === "failed";
-    body = <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr(failed ? "providers.auth.tryAgain" : "providers.auth.signIn")}</Button> : null}><span role="status" aria-live="polite">{tr(failed ? "providers.auth.didNotFinish" : "providers.auth.cancelled")}</span>{failed ? <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.failed")}</div> : null}</Row>;
+    body = (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <Row label={tr("providers.auth.account")} actions={canAuth ? <Button primary onClick={() => void start()} disabled={act.busy !== null}>{tr(failed ? "providers.auth.tryAgain" : "providers.auth.signIn")}</Button> : null}>
+          <span role="status" aria-live="polite">{tr(failed ? "providers.auth.didNotFinish" : "providers.auth.cancelled")}</span>
+          {failed ? <div style={text(13, MUTED)}>{flow.message ?? tr("providers.auth.failed")}</div> : null}
+        </Row>
+        {canAuth && flow.methods ? <FailedAuthAlternatives methods={flow.methods} busy={act.busy !== null} onSelect={(id) => void start(id)} /> : null}
+      </div>
+    );
   } else if (a.status === "authenticated" || (a.status === "unknown" && flow?.phase === "succeeded")) {
     const who = [a.email ? maskEmail(a.email) : null, a.label].filter(Boolean).join(" · ") || tr("providers.auth.signedIn");
     body = (
@@ -474,24 +492,6 @@ function AccountSection({ e, onAddAccount, autoSignIn = 0 }: { e: ServerProvider
   );
 }
 
-/** A credentials step (v1 ProviderAuthInteraction credentials): secret fields are password inputs; values live only in
- * this component until they are sent once with provider_auth_respond. */
-function Credentials({ fields, values, onChange }: {
-  fields: ReadonlyArray<{ name: string; label: string; secret: boolean }>; values: Record<string, string>; onChange: (v: Record<string, string>) => void;
-}) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {fields.map((f) => (
-        <Row key={f.name} label={f.label}>
-          <input aria-label={f.label} type={f.secret ? "password" : "text"} autoComplete="off" value={values[f.name] ?? ""}
-            onChange={(ev) => onChange({ ...values, [f.name]: ev.target.value })}
-            style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", ...text(13) }} />
-        </Row>
-      ))}
-    </div>
-  );
-}
-
 function validIsoTime(value: string | undefined): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
@@ -526,7 +526,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
         <Row label={tr("providers.usage.limits")}>
           <span style={text(13, MUTED)}>{tr("providers.usage.unavailable")}</span>
         </Row>
-        {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: clockTime(checkedAt) })}</div> : null}
+        {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}
       </Section>
     );
   }
@@ -572,7 +572,7 @@ export function UsageSection({ e, now }: { e: ServerProviderEntry; now: number }
           </Row>
         );
       })}
-      {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: clockTime(checkedAt) })}</div> : null}
+      {checkedAt ? <div style={text(12, FAINT)}>{tr("providers.usage.asOf", { time: formatAuthClockTime(checkedAt) })}</div> : null}
     </Section>
   );
 }
@@ -988,10 +988,5 @@ const HOME_KEYS: Readonly<Record<string, string>> = { codex: "homePath", claudeA
 export function openUrl(url: string) {
   const safe = safeHttpUrl(url);
   if (safe) window.open(safe, "_blank", "noopener,noreferrer");
-}
-
-function clockTime(iso: string) {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString(getWebLocale(), { hour: "numeric", minute: "2-digit" });
 }
 

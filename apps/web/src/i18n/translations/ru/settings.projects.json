@@ -171,6 +171,8 @@
   "settings.projects.openEditorFailed": "Не удалось открыть редактор",
   "settings.projects.openFolderFailed": "Не удалось открыть папку",
   "settings.projects.openInEditor": "Открыть в редакторе",
+  "settings.projects.openInFileExplorer": "Открыть в Проводнике",
+  "settings.projects.openInFileManager": "Открыть в файловом менеджере",
   "settings.projects.openInFinder": "Открыть в Finder",
   "settings.projects.optionArchived": "{title} (в архиве)",
   "settings.projects.optionPinned": "{title} (закреплён)",

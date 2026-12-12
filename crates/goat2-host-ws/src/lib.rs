@@ -19,6 +19,7 @@ pub mod media_gen_http;
 pub(crate) mod peer_http_proxy;
 pub mod phone_pairing;
 pub mod problem_report_zip_http;
+pub mod provider_oauth_relay;
 pub mod remote_mcp_http;
 pub mod ws;
 

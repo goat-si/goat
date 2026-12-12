@@ -56,14 +56,16 @@ describe("a host whose port is taken (#5624)", () => {
     expect(alert?.textContent).toContain(ko["app.hostPortBusy.title"].replace("{port}", "3874"));
     expect(container.textContent).toContain(ko["app.hostPortBusy.guidance"]);
     expect(container.textContent).not.toContain(ko["app.hostStartMenuHint"]);
+    expect(container.textContent).not.toContain(ko["app.hostStartRelaunchHint"]);
     const details = container.querySelector<HTMLDetailsElement>("details[data-host-down-reason]");
     expect(details?.open).toBe(false);
     expect(details?.textContent).toContain(BUSY);
   });
 
-  it("keeps the raw reason and the menu hint for a cause it cannot name", () => {
+  it("keeps the raw reason and the retry hint for a cause it cannot name", () => {
     const container = render({ wsUrl: null, token: null, status: "down", reason: "host exited code=1" });
     expect(container.querySelector("[data-host-down-reason]")?.textContent).toBe("host exited code=1");
-    expect(container.textContent).toContain("Use the app menu (File › Start Host) to retry after fixing the issue.");
+    // #5725: the hint follows the platform (hostStartRecoveryHint.test.tsx); this window reports no macOS platform.
+    expect(container.textContent).toContain("Quit GOAT and open it again to retry after fixing the issue.");
   });
 });

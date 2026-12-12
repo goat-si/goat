@@ -90,6 +90,7 @@ fn parse_stream_command_result(value: &Value, machine: &MachineRef) -> RefreshOu
     }
 }
 
+#[allow(clippy::too_many_arguments)] // reason: stream task takes owned handles for host, tx, subscription, refresh receiver, and optional OAuth relay
 pub(super) async fn forward_settings_stream(
     host: Arc<dyn WsHost>,
     tx: Tx,
@@ -98,6 +99,8 @@ pub(super) async fn forward_settings_stream(
     initial: ClientFrame,
     kind: StreamKind,
     mut refresh_rx: Option<mpsc::UnboundedReceiver<StreamRefreshReq>>,
+    oauth_relay: Option<Arc<crate::provider_oauth_relay::ProviderOAuthRelay>>,
+    local_ui: bool,
 ) {
     let mut pending_refreshes: PendingRefreshes = HashMap::new();
     let mut providers_frames_forwarded: u64 = 0;
@@ -299,7 +302,16 @@ pub(super) async fn forward_settings_stream(
                     );
                 }
                 let is_providers = frame_type == "providers";
-                if matches!(frame_type, "settings" | "providers")
+                let should_tag_machine = matches!(frame_type, "settings" | "providers");
+                if is_providers && let Some(relay) = oauth_relay.as_ref() {
+                    relay.sync_providers_frame_json(
+                        Arc::clone(&host),
+                        &actual_machine,
+                        &mut value,
+                        local_ui,
+                    );
+                }
+                if should_tag_machine
                     && let Some(obj) = value.as_object_mut()
                 {
                     obj.insert("machine".to_owned(), actual_machine_value.clone());

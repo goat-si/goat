@@ -1,0 +1,7 @@
+{
+  "slack.host.loadFailed": "Slack 설정을 불러오지 못했어요.",
+  "slack.host.noAnswer": "호스트가 Slack 요청에 응답하지 않았어요.",
+  "slack.host.noLinkCode": "호스트가 연결 코드를 보내지 않았어요.",
+  "slack.host.noPing": "호스트가 Slack 확인 결과를 보내지 않았어요.",
+  "slack.host.requestFailed": "Slack 요청이 실패했어요."
+}

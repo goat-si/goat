@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const SCRIPT = fileURLToPath(new URL("./build-pen-mobile.sh", import.meta.url));
 const CHANNEL_FLAG = "-X github.com/goat-si/goat/apps/pen/internal/state.Channel=dev";
+const ANDROID_LINKER_FLAGS = "-extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384";
 
 const scratchRoots: string[] = [];
 
@@ -65,13 +66,13 @@ function ldflags(argv: string[]): string {
 }
 
 describe("build-pen-mobile.sh", () => {
-  it("strips the Android bind and targets API 24, the app's minSdkVersion", () => {
+  it("strips the Android bind, supports 16 KiB pages and targets the app's minSdkVersion", () => {
     const { go, gomobile } = run("android", "release");
     expect(gomobile).toHaveLength(1);
     expect(gomobile[0]).toContain("bind");
     expect(gomobile[0]).toContain("-target=android");
     expect(gomobile[0]).toContain("-androidapi=24");
-    expect(ldflags(gomobile[0]!)).toBe("-s -w");
+    expect(ldflags(gomobile[0]!)).toBe("-s -w " + ANDROID_LINKER_FLAGS);
     expect(ldflags(go[0]!)).toBe("");
   });
 
@@ -84,7 +85,9 @@ describe("build-pen-mobile.sh", () => {
   it("keeps the Dev channel flag in the stripped bind and links the go test with the channel flag only", () => {
     for (const target of ["android", "ios"] as const) {
       const { go, gomobile } = run(target, "dev");
-      expect(ldflags(gomobile[0]!)).toBe("-s -w " + CHANNEL_FLAG);
+      const expectedFlags = ["-s -w", CHANNEL_FLAG];
+      if (target === "android") expectedFlags.push(ANDROID_LINKER_FLAGS);
+      expect(ldflags(gomobile[0]!)).toBe(expectedFlags.join(" "));
       expect(go[0]).toContain("test");
       expect(ldflags(go[0]!)).toBe(CHANNEL_FLAG);
     }

@@ -72,6 +72,7 @@
   "search.resultsCapped": "上位 {count} 件の結果を表示しています。キーワードを追加すると絞り込めます。",
   "search.retry": "再試行",
   "search.retrying": "再試行中…",
+  "search.threadFind.loadOlder": "古いメッセージを検索",
   "search.unreachableDetailsLabel": "接続できないマシン",
   "search.wholeWord": "単語単位で検索",
   "search.workspaceContents": "ワークスペースの内容を検索",

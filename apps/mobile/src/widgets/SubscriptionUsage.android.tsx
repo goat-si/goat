@@ -99,13 +99,11 @@ export function SubscriptionUsage(props: SubscriptionUsageProps, environment: Wi
     />
   );
 
+  // The whole card is one Button whose widgetURL (patches/expo-widgets) starts GOAT natively at props.url, or plainly
+  // when there is none, so a tap works even when GOAT has not run since a reboot.
+  const openGoat = { widgetURL: props.url ?? "" };
   return (
-    // Android lacks widgetURL; one card Button routes taps to the app listener opening props.url.
-    <Button
-      colors={{ containerColor: colors.surface }}
-      modifiers={[fillMaxSize()]}
-      onClick={() => {}}
-    >
+    <Button {...openGoat} colors={{ containerColor: colors.surface }} modifiers={[fillMaxSize()]}>
       <Column modifiers={[fillMaxSize(), paddingAll(inset)]}>
         <Column modifiers={[fillMaxWidth(), height(contentHeight)]}>
           {shown.map(({ provider, position, window, detail }) => {

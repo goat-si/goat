@@ -878,8 +878,8 @@ const trustedDesktopApi = Object.freeze({
   onDeepLink: (listener: (event: DesktopRendererDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;
-      const { kind, threadId, path, url } = payload as Record<string, unknown>;
-      if (typeof url === "string" && kind === "thread" && typeof threadId === "string") listener({ kind, threadId, url });
+      const { kind, threadId, path, url, machineId } = payload as Record<string, unknown>;
+      if (typeof url === "string" && kind === "thread" && typeof threadId === "string" && (machineId === undefined || typeof machineId === "string")) listener({ kind, threadId, url, ...(typeof machineId === "string" ? { machineId } : {}) });
       else if (typeof url === "string" && kind === "settings" && typeof path === "string" && /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/.test(path)) listener({ kind, path, url }); // #5621: the shape deepLinks.ts parseSettingsDeepLink builds
     };
     ipcRenderer.on("goat2:deep-link", wrappedListener);

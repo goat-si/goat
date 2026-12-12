@@ -180,8 +180,43 @@ test("ime-enter-guard-missing: Enter checks in DOM code need an IME composition 
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", aliased), [3, 9, 13, 19, 20, 21, 22, 23, 24, 26], "an imported alias is the guard");
   const lookalike = 'import { isImeComposingEvent } from "./myIme";\n' + source;
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", lookalike).length, 12, "a helper of the same name from another module is not the guard");
+  const sibling = 'import { isImeComposingEvent } from "./ime.ts";\n' + source;
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/ui-state/Box.tsx", sibling), [3, 9, 13, 19, 20, 21, 22, 23, 24, 26, 27], "a ui-state module imports the guard as ./ime (imeBusy is no alias here)");
+  assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.tsx", sibling).length, 12, "./ime outside ui-state is another module");
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/mobile/src/Box.tsx", source), []);
   assert.deepEqual(lines("ime-enter-guard-missing", "apps/web/src/Box.test.tsx", source), []);
+});
+
+// #5660: a form submits on Enter by itself, so the IME Enter that ends a composition submitted it; the explicit-Enter
+// ratchet above cannot see that. A <form onSubmit> needs the IME form props (ui-state/imeForm.ts), not overridden after
+// the spread; an onKeyDown that checks isImeComposingEvent misses Chrome's second, plain Enter.
+test("form-ime-submit-guard-missing: <form onSubmit> without the IME form props, or with them overridden", () => {
+  const source = [
+    'import { useImeSafeFormProps as useIme, createImeSafeFormProps } from "../ui-state/imeForm.ts";',
+    'import { isImeComposingEvent } from "../ui-state/ime.ts";',
+    "export function Box({ submit, keys }: { submit: () => void; keys: () => void }) {",
+    "  const imeForm = useIme();",
+    "  const other = { onKeyDown: keys };",
+    "  return [",
+    "    <form onSubmit={submit}><input /></form>,",
+    "    <form {...imeForm} onSubmit={submit}><input /></form>,",
+    "    <form {...createImeSafeFormProps()} onSubmit={submit}><input /></form>,",
+    "    <form onKeyDown={(e) => { if (isImeComposingEvent(e)) e.preventDefault(); }} onSubmit={submit}><input /></form>,",
+    "    <form onKeyDown={keys} onSubmit={submit}><input /></form>,",
+    "    <form {...other} onSubmit={submit}><input /></form>,",
+    "    <form><input /></form>,",
+    "    <div onSubmit={submit} />,",
+    "    <form {...imeForm} onKeyDown={keys} onSubmit={submit}><input /></form>,",
+    "    <form onKeyDown={keys} {...imeForm} onSubmit={submit}><input /></form>,",
+    "    <form {...imeForm} onBlurCapture={keys} onSubmit={submit}><input /></form>,",
+    "  ];",
+    "}",
+  ].join("\n");
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", source), [7, 10, 11, 12, 15, 17]);
+  const lookalike = source.replace('"../ui-state/imeForm.ts"', '"./myImeForm"');
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.tsx", lookalike), [7, 8, 9, 10, 11, 12, 15, 16, 17], "the props must come from the IME form module");
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/mobile/src/Box.tsx", source), []);
+  assert.deepEqual(lines("form-ime-submit-guard-missing", "apps/web/src/Box.test.tsx", source), []);
 });
 
 test("mobile-unsafe-dynamic-imports: import() of react-native, expo and the app's own native packages", () => {

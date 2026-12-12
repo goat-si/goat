@@ -6,13 +6,27 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import type { PairingView } from "../../connection/penPairing";
 import type { PenMachine } from "../../connection/penMachines";
 
-const { Children } = vi.hoisted(() => ({
+const { Children, device } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  device: {
+    os: "ios" as "ios" | "android",
+    appStateListeners: new Set<(state: string) => void>(),
+  },
 }));
 
 vi.mock("react-native", () => ({
   ActivityIndicator: () => <span data-testid="spinner">Loading</span>,
-  Platform: { OS: "ios" },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      device.appStateListeners.add(listener);
+      return { remove: () => device.appStateListeners.delete(listener) };
+    },
+  },
+  Platform: {
+    get OS() {
+      return device.os;
+    },
+  },
   View: Children,
   Pressable: ({
     children,
@@ -340,6 +354,113 @@ describe("PairingViewCard", () => {
     expect(notifBtn).toBeDefined();
     act(() => notifBtn?.click());
     expect(onEnableNotifications).toHaveBeenCalledOnce();
+  });
+});
+
+describe("PairingViewCard verification code privacy on Android (#5667)", () => {
+  const CODE_VIEW = { tag: "code", code: "482917" } as const;
+
+  function stubSecureWindow(setSecureWindow: (active: boolean) => Promise<void>) {
+    device.os = "android";
+    vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+    return () => {
+      device.os = "ios";
+      device.appStateListeners.clear();
+    };
+  }
+
+  async function settle() {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  it("masks the code until the secure window is on, keeps it through checking, and releases it once paired", async () => {
+    const flagSet = Promise.withResolvers<void>();
+    const setSecureWindow = vi.fn((active: boolean) => (active ? flagSet.promise : Promise.resolve()));
+    const restore = stubSecureWindow(setSecureWindow);
+    try {
+      using rendered = render(<PairingViewCard view={CODE_VIEW} error={null} />);
+      vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+      await settle();
+      expect(setSecureWindow).toHaveBeenCalledWith(true);
+      expect(rendered.container.textContent).not.toContain("482 917");
+      expect(rendered.container.textContent).not.toContain("482917");
+
+      flagSet.resolve();
+      await settle();
+      expect(rendered.container.textContent).toContain("482 917");
+
+      // The code stays on screen while pairing is checked: still protected, never re-requested.
+      rendered.rerender(
+        <PairingViewCard view={{ tag: "checking", until: Date.now() + 60_000 }} lastPairingCode="482917" error={null} />,
+      );
+      await settle();
+      expect(rendered.container.textContent).toContain("482 917");
+      expect(setSecureWindow.mock.calls).toEqual([[true]]);
+
+      rendered.rerender(<PairingViewCard view={{ tag: "paired", deviceId: "dev-1" }} error={null} />);
+      await settle();
+      expect(setSecureWindow.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the code hidden when the secure window is refused, and retries when GOAT is back in front", async () => {
+    let refuse = true;
+    const setSecureWindow = vi.fn((active: boolean) =>
+      active && refuse ? Promise.reject(new Error("The app is not active.")) : Promise.resolve(),
+    );
+    const restore = stubSecureWindow(setSecureWindow);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      using rendered = render(<PairingViewCard view={CODE_VIEW} error={null} />);
+      vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+      await settle();
+      expect(rendered.container.textContent).not.toContain("482 917");
+
+      refuse = false;
+      act(() => {
+        for (const listener of [...device.appStateListeners]) listener("active");
+      });
+      await settle();
+      expect(rendered.container.textContent).toContain("482 917");
+      expect(setSecureWindow.mock.calls.filter(([active]) => active)).toHaveLength(2);
+    } finally {
+      warn.mockRestore();
+      restore();
+    }
+  });
+
+  it("releases the secure window when the card goes away with the code on it", async () => {
+    const setSecureWindow = vi.fn(async (_active: boolean) => {});
+    const restore = stubSecureWindow(setSecureWindow);
+    try {
+      {
+        using rendered = render(<PairingViewCard view={CODE_VIEW} error={null} />);
+        vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+        await settle();
+        expect(rendered.container.textContent).toContain("482 917");
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setSecureWindow.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("shows the code at once and never touches the window flag on iOS", async () => {
+    const setSecureWindow = vi.fn(async (_active: boolean) => {});
+    using rendered = render(<PairingViewCard view={CODE_VIEW} error={null} />);
+    vi.stubGlobal("expo", { modules: { GoatNativeControls: { setSecureWindow } } });
+    rendered.rerender(<PairingViewCard view={CODE_VIEW} error={null} lastPairingCode="482917" />);
+    await settle();
+    expect(rendered.container.textContent).toContain("482 917");
+    expect(setSecureWindow).not.toHaveBeenCalled();
   });
 });
 

@@ -1,8 +1,29 @@
 use super::*;
 
+/// Host-backed storage for per-instance environment credentials saved by an in-app sign-in flow
+/// (for example Claude `setup-token` / `api-key`, Cursor `api-key`, or ACP `env_var` methods).
+/// Values are written privately and tagged separately from user-configured environment variables so
+/// sign-out removes only GOAT-managed sign-in values and never overwrites user-set keys.
+pub trait SignInEnvironmentStore: Send + Sync {
+    /// Save `values` into `instance_id`'s private sign-in environment. Fails if any key is already
+    /// set as a user-managed environment variable outside GOAT's sign-in store.
+    fn store(
+        &self,
+        instance_id: &str,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String>;
+
+    /// Remove only the environment variable names previously saved by GOAT sign-in for
+    /// `instance_id`. Returns the removed variable names.
+    fn forget(&self, instance_id: &str) -> Result<Vec<String>, String>;
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
+    /// Attach the host's private sign-in environment store for drivers that support in-app
+    /// credential/token methods (Claude, Cursor, etc.). Default is a no-op.
+    fn set_sign_in_environment_store(&self, _store: std::sync::Arc<dyn SignInEnvironmentStore>) {}
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
     /// Whether [Self::start_gated] passes the session's instructions through its gate. Default
     /// false: the gate would be ignored (fails open), so the host passes none and relies on its

@@ -27,6 +27,7 @@ import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
 import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
+import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
@@ -239,7 +240,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const t = useWebT();
   const selection = selected ?? EMPTY_SELECTION;
   const localEntries = useProviderEntries();
-  const entries = (entriesOverride === undefined ? localEntries : entriesOverride) ?? [];
+  const listed = entriesOverride === undefined ? localEntries : entriesOverride;
+  const entries = listed ?? [];
   const [open, setOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
   const [effortHovered, setEffortHovered] = useState(false);
@@ -481,6 +483,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         <AnchoredPopup anchor={ref} popupRef={popupRef} placement={placement} zIndex={30} data-model-chip-popup="">
           <ModelPicker
             entries={entries}
+            loaded={listed !== null}
             remote={entriesOverride !== undefined}
             selection={deferredSelection ?? selection}
             activeSelection={selection}
@@ -682,9 +685,11 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
  * Opens on the currently selected model's provider tab without auto-focusing Search; picking a model keeps
  * the panel open so effort and speed follow it.
  */
-export function ModelPicker({ entries, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false }: {
+export function ModelPicker({ entries, loaded = true, selection, activeSelection, width, onPick, onClose, locked = null, switchingStopsTurn = false, remote = false }: {
   remote?: boolean;
   entries: ServerProviderEntry[];
+  /** False while the provider list has not arrived (or another machine's read failed): nothing is known to be missing. */
+  loaded?: boolean;
   selection: Selection;
   /** Currently running selection when a cross-provider switch is deferred until next turn. */
   activeSelection?: Selection;
@@ -710,6 +715,9 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
   const providers = [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
+  // #5664: no provider is on, so there is nothing to pick yet: the list says so (ModelPickerNoProviders.tsx). A list that
+  // has not arrived says it is loading instead.
+  const noProviders = providers.length === 0 && !q;
   // Default to the currently selected model's provider, falling back to first unlocked provider or Favorites.
   const defaultTab = providers.some((p) => p.instanceId === selection.instanceId && matchesProviderLock(p, locked))
     ? selection.instanceId
@@ -750,7 +758,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
       if (matched.length === 0) continue;
       sections.push({ key: p.instanceId, title: title(p), entry: p, need: null, handoffHint: switchesProviderWithHandoff(p), rows: sortStarredFirst(p, matched) });
     }
-  } else if (active === "favorites") {
+  } else if (active === "favorites" && !noProviders) {
     // Dedicated Favorites tab: always reachable even when empty; lists only starred models from unlocked providers.
     const favRows: Row[] = [];
     for (const p of providers) {
@@ -874,7 +882,7 @@ export function ModelPicker({ entries, selection, activeSelection, width, onPick
                   </div>
                 </div>
               ))}
-              {sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
+              {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onClose={onClose} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
             </div>
           </div>
           <EffortColumn selection={selection} model={current} onPick={onPick} />
