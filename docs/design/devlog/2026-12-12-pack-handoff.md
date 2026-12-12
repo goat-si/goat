@@ -101,6 +101,27 @@ Reported by the two reviewers, each reproduced by them; all fixed in `cfb9124e60
   ignores submodules; staging expiry is symmetric for a clock stepped back; the sweep skips
   folders removed meanwhile; the secret policy also checks a name before stream stripping.
 
+### Review round 2 (2026-12-12, both reviewers on `c413c83bb8`, final round per the review rules)
+
+Both confirmed every round-1 fix held under their repros and each found one new P1, fixed in
+`53d2d2a3b6` (no third round; the fixes have red-first tests):
+
+- P1 (A) / P2 (C): `filtered_content` did not see a driver named `lfs`, because the read-only
+  `user` runner carried the profile's blank `filter.lfs.*` values and the last value wins. The
+  `user` runner no longer carries filter settings (it only reads settings and attributes).
+- P1 (C): a backslash in a link's name (`y -> e/a\b/..` with `e/a\b -> ..`) escaped on macOS and
+  Linux, where `\` is part of a name. Targets holding `\` are refused and link-name segments with
+  one fold to an alias.
+- Fixed forward from the same round: the filtered-content check runs before the capture over the
+  index and untracked files, so no unconverted blob is written on the source (C, P3); target
+  segments that trim to nothing (`...`, `.. `) count as escapes (C, P3); links deleted on the way
+  through the range still count when judging later links (A, P2); the admitted re-pack is capped at
+  twice the handoff cap (A, P3); quarantine folders a crashed restore left are swept after the
+  staging TTL (C, P3).
+- Noted (C, P3): `--ignore-submodules=all` in `materialize_commit` also applies to the fork carry's
+  `materialize_snapshot`; a populated submodule's own changes no longer refuse there. Intended: the
+  fork capture refuses gitlinks, and the flag keeps git from recursing into submodules.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -109,7 +130,14 @@ Reported by the two reviewers, each reproduced by them; all fixed in `cfb9124e60
 
 ## Verification Proofs
 
-Round 1 fixes, on `cfb9124e60` (macOS, git 2.50.1):
+Round 2 fixes, on `53d2d2a3b6` (macOS, git 2.50.1):
+
+- `cargo test -p goat2-host-worktree --lib -- carry::pack_handoff` -> 19 passed, 0 failed.
+- Red first: with the production files of `c413c83bb8` under the new tests, the filtered-content,
+  symlink-rule, deleted-link, backslash and quarantine-sweep tests failed; with the profile's
+  filter blanks put back on the `user` runner, the LFS capture was accepted (test failed).
+
+Round 1 fixes, on `cfb9124e60`:
 
 - `cargo test -p goat2-host-worktree --lib -- carry::pack_handoff` -> 17 passed, 0 failed.
 - Mutation checks, each fix switched off in turn: no filtered-content check, no case folding,
