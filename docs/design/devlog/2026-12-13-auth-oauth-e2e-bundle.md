@@ -176,7 +176,7 @@ RED on the base behaviour, GREEN with the fix:
 | #5560 | `cargo test -p goat2-host-core --lib mcp_oauth_reconcile`: "the started host kept the OAuth record of a server its settings no longer list" (compiles on the base); `--lib oauth::tests::records` with the new entry points stubbed to the base behaviour: 7 failed, 3 preserving tests passed | `--lib oauth`: 48 passed; host-core wiring: 1 passed; `cargo test -p goat2-host-secrets --lib mcp_oauth`: 6 passed |
 | #5572 | row test with the base opener contract (`openUrl`): 2 failed (no alert, link or copy when the page did not open; the pending state rendered) | `vitest run src/auth src/settings/mcp src/McpOAuthRow.browserOpen.test.tsx src/skillsMcpSettings.test.tsx src/onboarding src/i18n src/settings/AccountSettingsPage.test.tsx`: 43 files, 331 passed; Chromium `--project browser src/McpOAuthRow.browser.test.tsx`: 2 passed |
 
-Gates on the head (juns-Mac-Studio): `cargo fmt --all --check` ok; `cargo clippy -p goat2-host-mcp -p goat2-host-secrets
+Gates on the head (a macOS build machine): `cargo fmt --all --check` ok; `cargo clippy -p goat2-host-mcp -p goat2-host-secrets
 -p goat2-host-kit -p goat2-host-core --all-targets -- -D warnings` ok; `cargo test --lib`: goat2-host-secrets and
 goat2-host-kit 264 each, goat2-host-ws 391 passed, goat2-host-core 813 passed (one cadence timing test failed only while
 the Go and Rust suites ran together; alone it passes), goat2-host-mcp all but the describe ratchet below; `go vet ./...`
