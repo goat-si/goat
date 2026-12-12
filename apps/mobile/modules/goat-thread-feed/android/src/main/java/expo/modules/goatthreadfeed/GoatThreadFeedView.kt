@@ -1,0 +1,306 @@
+package expo.modules.goatthreadfeed
+
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import expo.modules.kotlin.AppContext
+import expo.modules.kotlin.viewevent.EventDispatcher
+import expo.modules.kotlin.views.ExpoView
+import java.util.concurrent.Executors
+
+/** Payload for an in-place streaming rebind: the holder keeps its views and takes the new text. */
+private data class TailPayload(val lane: FeedLane)
+
+/**
+ * The native thread / GOAT Bot feed: every row is a native view; React Native only sends row batches and
+ * receives typed events.
+ */
+class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(context, appContext), FeedHolderHost {
+  private val onApprovalDecision by EventDispatcher()
+  private val onSteer by EventDispatcher()
+  private val onOpenThread by EventDispatcher()
+  private val onOpenArtifact by EventDispatcher()
+  private val onUseArtifactTemplate by EventDispatcher()
+  private val onOpenFileLink by EventDispatcher()
+  private val onOpenLink by EventDispatcher()
+  private val onOpenMedia by EventDispatcher()
+  private val onOpenTurnDiff by EventDispatcher()
+  private val onCopyCode by EventDispatcher()
+  private val onToggleRow by EventDispatcher()
+  private val onWebViewMessage by EventDispatcher()
+  private val onScrollPositionChange by EventDispatcher()
+
+  private val model = FeedModel()
+  private val decoder = Executors.newSingleThreadExecutor()
+  private val main = Handler(Looper.getMainLooper())
+  private val anchor = PinnedTailAnchor()
+  override var theme: FeedTheme = FeedTheme.FALLBACK
+    private set
+  override val webViews = FeedWebViewPool(context)
+  private val markdownCaches = HashMap<String, MarkdownCache>()
+  private val collapsedOverrides = HashMap<String, Boolean>()
+  private val stableIds = HashMap<String, Long>()
+  private var nextStableId = 1L
+  private var userScrolling = false
+  private var keyboardDismissMode = "none"
+
+  private val layout = LinearLayoutManager(context).apply { stackFromEnd = true }
+  private val adapter = FeedAdapter()
+  private val list = RecyclerView(context).apply {
+    layoutManager = layout
+    // No change animation: a rebind keeps the same holder instead of cross-fading a copy.
+    itemAnimator = null
+    clipToPadding = false
+    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+  }
+
+  private val memory = object : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+      when {
+        level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
+          webViews.setPressure(WebViewPressure.BACKGROUND)
+        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> webViews.setPressure(WebViewPressure.MEMORY_WARNING)
+      }
+    }
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() = webViews.setPressure(WebViewPressure.MEMORY_WARNING)
+  }
+
+  init {
+    adapter.setHasStableIds(true)
+    list.adapter = adapter
+    addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+      override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+        if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+          userScrolling = true
+          if (keyboardDismissMode != "none") hideKeyboard()
+        } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+          userScrolling = false
+        }
+      }
+
+      override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+        val event = anchor.scrolled(
+          recyclerView.computeVerticalScrollOffset().toDouble(),
+          recyclerView.computeVerticalScrollRange().toDouble(),
+          recyclerView.computeVerticalScrollExtent().toDouble(),
+          userScrolling,
+        )
+        event?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
+      }
+    })
+    // Items measure themselves after binding; a pinned feed follows every layout that grows the list.
+    list.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> followTailIfPinned() }
+    webViews.onEvicted = { rowId -> holderFor(rowId)?.let { (it as? WebViewHolder)?.showRestore() } }
+    webViews.onMessage = { rowId, data -> emit("onWebViewMessage", mapOf("rowId" to rowId, "data" to data)) }
+    webViews.onOpenLink = { rowId, url -> emit("onOpenLink", mapOf("rowId" to rowId, "url" to url)) }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    context.registerComponentCallbacks(memory)
+  }
+
+  override fun onDetachedFromWindow() {
+    context.unregisterComponentCallbacks(memory)
+    super.onDetachedFromWindow()
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    webViews.setPressure(if (visibility == View.VISIBLE) WebViewPressure.NORMAL else WebViewPressure.BACKGROUND)
+  }
+
+  fun cleanup() {
+    decoder.shutdownNow()
+    for (id in webViews.liveRowIds) webViews.remove(id)
+  }
+
+  // Props
+
+  fun setThemeJson(json: String) {
+    theme = FeedTheme.decode(json) ?: return
+    setBackgroundColor(theme.color("canvas"))
+    adapter.notifyItemRangeChanged(0, model.rows.size)
+  }
+
+  fun setContentInsets(top: Int? = null, bottom: Int? = null) {
+    list.setPadding(0, top ?: list.paddingTop, 0, bottom ?: list.paddingBottom)
+    val result = anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
+    if (result.target != null) scrollToEnd()
+    result.emit?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
+  }
+
+  fun setKeyboardDismissMode(mode: String) { keyboardDismissMode = mode }
+
+  fun setKeyboardLiftMode(mode: String) { anchor.liftMode = KeyboardLiftMode.of(mode) }
+
+  // Batches
+
+  /** Parses off the main thread, then applies on main; the callback gets the native result. */
+  fun applyRowBatch(json: String, completion: (Map<String, Any>) -> Unit) {
+    decoder.execute {
+      val decoded = JsonValue.parse(json)
+      main.post { completion(apply(decoded)) }
+    }
+  }
+
+  fun apply(decoded: JsonValue?): Map<String, Any> {
+    val before = model.rows.map { it.id }
+    return when (val outcome = model.apply(decoded)) {
+      is FeedBatchOutcome.Rejected ->
+        mapOf("accepted" to false, "revision" to outcome.revision, "reason" to outcome.reason.wire, "opIndex" to outcome.opIndex)
+      is FeedBatchOutcome.Applied -> {
+        update(before, outcome.diff)
+        mapOf("accepted" to true, "revision" to outcome.revision)
+      }
+    }
+  }
+
+  private fun update(before: List<String>, diff: FeedDiff) {
+    if (diff.reset) {
+      val after = model.rows.map { it.id }
+      before.filter { it !in after.toSet() }.forEach(::forget)
+      after.forEach { markdownCaches.remove(it) }
+      DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+        override fun getOldListSize() = before.size
+        override fun getNewListSize() = after.size
+        override fun areItemsTheSame(oldItem: Int, newItem: Int) = before[oldItem] == after[newItem]
+        override fun areContentsTheSame(oldItem: Int, newItem: Int) = false
+      }, false).dispatchUpdatesTo(adapter)
+      followTailIfPinned()
+      return
+    }
+    // Removals by old position (last first), then inserts by new position (first first), then changes.
+    val oldPositions = before.withIndex().associate { it.value to it.index }
+    val gone = (diff.removed + diff.reloaded).mapNotNull { oldPositions[it] }.sortedDescending()
+    for (position in gone) adapter.notifyItemRemoved(position)
+    diff.removed.forEach(::forget)
+    diff.reloaded.forEach(::forget)
+    // Ascending new position: every index already exists when it is announced.
+    for ((_, position) in model.listInsertions(diff)) adapter.notifyItemInserted(position)
+    for (id in diff.updated) {
+      markdownCaches.remove(id)
+      collapsedOverrides.remove(id)
+      model.position(id)?.let { adapter.notifyItemChanged(it) }
+    }
+    for (key in diff.text) {
+      val id = key.substringBeforeLast(':')
+      val lane = FeedLane.of(key.substringAfterLast(':')) ?: continue
+      model.position(id)?.let { adapter.notifyItemChanged(it, TailPayload(lane)) }
+    }
+    if (diff.inserted.isNotEmpty()) followTailIfPinned()
+  }
+
+  private fun forget(id: String) {
+    markdownCaches.remove(id)
+    collapsedOverrides.remove(id)
+    webViews.remove(id)
+  }
+
+  // Scrolling
+
+  private fun followTailIfPinned() {
+    if (!anchor.pinned || model.rows.isEmpty()) return
+    val target = anchor.contentChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
+    if (target != null && list.canScrollVertically(1)) scrollToEnd()
+  }
+
+  private fun scrollToEnd() {
+    if (model.rows.isEmpty()) return
+    layout.scrollToPositionWithOffset(model.rows.size - 1, Int.MIN_VALUE / 2)
+  }
+
+  fun scrollToBottom() {
+    anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
+    scrollToEnd()
+  }
+
+  private fun hideKeyboard() {
+    val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    manager?.hideSoftInputFromWindow(windowToken, 0)
+  }
+
+  // WebViews
+
+  fun evaluateInWebView(rowId: String, script: String, completion: (Boolean) -> Unit) =
+    webViews.evaluate(rowId, script, completion)
+
+  private fun holderFor(rowId: String): FeedHolder? =
+    model.position(rowId)?.let { list.findViewHolderForAdapterPosition(it) as? FeedHolder }
+
+  // FeedHolderHost
+
+  override fun emit(event: String, payload: Map<String, Any?>) {
+    val body = payload.filterValues { it != null }.mapValues { it.value!! }
+    when (event) {
+      "onApprovalDecision" -> onApprovalDecision(body)
+      "onSteer" -> onSteer(body)
+      "onOpenThread" -> onOpenThread(body)
+      "onOpenArtifact" -> onOpenArtifact(body)
+      "onUseArtifactTemplate" -> onUseArtifactTemplate(body)
+      "onOpenFileLink" -> onOpenFileLink(body)
+      "onOpenLink" -> onOpenLink(body)
+      "onOpenMedia" -> onOpenMedia(body)
+      "onOpenTurnDiff" -> onOpenTurnDiff(body)
+      "onCopyCode" -> onCopyCode(body)
+      "onToggleRow" -> onToggleRow(body)
+      "onWebViewMessage" -> onWebViewMessage(body)
+    }
+  }
+
+  override fun isCollapsed(row: FeedRow): Boolean =
+    collapsedOverrides[row.id] ?: (row.fields["collapsed"]?.bool ?: (row.kind == FeedKind.TOOL || row.kind == FeedKind.REASONING))
+
+  override fun toggle(row: FeedRow, collapsed: Boolean) {
+    collapsedOverrides[row.id] = collapsed
+    model.position(row.id)?.let { adapter.notifyItemChanged(it) }
+    emit("onToggleRow", mapOf("rowId" to row.id, "collapsed" to collapsed))
+  }
+
+  override fun markdown(rowId: String, text: String): Pair<List<MarkdownBlock>, Int> {
+    val cache = markdownCaches.getOrPut(rowId) { MarkdownCache() }
+    val blocks = cache.update(text)
+    return blocks to cache.unchangedPrefix
+  }
+
+  private inner class FeedAdapter : RecyclerView.Adapter<FeedHolder>() {
+    override fun getItemCount() = model.rows.size
+
+    override fun getItemId(position: Int): Long =
+      stableIds.getOrPut(model.rows[position].id) { nextStableId++ }
+
+    override fun getItemViewType(position: Int) = model.rows[position].kind.ordinal
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FeedHolder {
+      val host = this@GoatThreadFeedView
+      return when (val kind = FeedKind.values()[viewType]) {
+        FeedKind.USER, FeedKind.ASSISTANT, FeedKind.REASONING -> MarkdownHolder(host, kind)
+        FeedKind.TOOL -> ToolHolder(host)
+        FeedKind.HTML_RENDER, FeedKind.MCP_APP -> WebViewHolder(host)
+        else -> CardHolder(host, kind)
+      }
+    }
+
+    override fun onBindViewHolder(holder: FeedHolder, position: Int) = holder.bind(model.rows[position])
+
+    override fun onBindViewHolder(holder: FeedHolder, position: Int, payloads: MutableList<Any>) {
+      val tails = payloads.filterIsInstance<TailPayload>()
+      if (payloads.isEmpty() || tails.size != payloads.size || holder.row?.id != model.rows[position].id) {
+        holder.bind(model.rows[position])
+        return
+      }
+      for (tail in tails.distinct()) holder.updateText(model.rows[position], tail.lane)
+    }
+  }
+}

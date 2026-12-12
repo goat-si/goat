@@ -1,0 +1,236 @@
+import UIKit
+
+private let themeRoles = FeedTheme.requiredRoles
+
+func themeJSON() -> String {
+  let colors = themeRoles.map { "\"\($0)\":\"#808080\"" }.joined(separator: ",")
+  return "{\"scheme\":\"dark\",\"colors\":{\(colors)},\"typography\":{\"body\":{\"fontSize\":16,\"lineHeight\":23},\"small\":{\"fontSize\":14,\"lineHeight\":19},\"headings\":[21,19,17,15,15,15],\"code\":{\"fontSize\":13,\"lineHeight\":19}}}"
+}
+
+func batch(_ from: Int, _ to: Int, _ ops: String) -> JSONValue {
+  JSONValue.parse(Data("{\"fromRevision\":\(from),\"revision\":\(to),\"hasMore\":false,\"ops\":[\(ops)]}".utf8))!
+}
+
+func makeFeed(height: CGFloat = 640) -> GoatThreadFeedView {
+  let feed = GoatThreadFeedView(appContext: nil)
+  feed.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+  feed.setThemeJson(themeJSON())
+  feed.layoutIfNeeded()
+  return feed
+}
+
+func visibleCell(_ feed: GoatThreadFeedView, _ id: String) -> FeedCell? {
+  feed.collectionView.layoutIfNeeded()
+  guard let position = feed.model.position(of: id) else { return nil }
+  return feed.collectionView.cellForItem(at: IndexPath(item: position, section: 0)) as? FeedCell
+}
+
+func atBottom(_ feed: GoatThreadFeedView) -> Bool {
+  let view = feed.collectionView
+  let bottom = max(0, view.contentSize.height - view.bounds.height + view.contentInset.bottom)
+  return abs(view.contentOffset.y - bottom) <= 1
+}
+
+func runViewTests() {
+  check(FeedTheme.decode(themeJSON()) != nil, "theme decodes")
+  check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,
+        "theme refuses colors it cannot draw")
+
+  // Every kind gets its own native cell; nothing hosts React Native views.
+  do {
+    let feed = makeFeed(height: 3000)
+    let rows = [
+      #"{"id":"s","kind":"separator","label":"Today"}"#,
+      #"{"id":"u","kind":"user","text":{"base":0,"value":"Fix the \u0060stream\u0060"}}"#,
+      #"{"id":"r","kind":"reasoning","label":"Thinking","collapsed":false,"text":{"base":0,"value":"Look at **acks**"}}"#,
+      ##"{"id":"a","kind":"assistant","text":{"base":0,"value":"# Cause\nThe cursor.\n\n\u0060\u0060\u0060rust\nfn x() {}\n\u0060\u0060\u0060"}}"##,
+      #"{"id":"t","kind":"tool","title":"cargo test","status":"done","collapsed":false,"output":{"base":0,"value":"34 passed"}}"#,
+      #"{"id":"d","kind":"diff","path":"src/stream.rs","additions":12,"deletions":3,"turnId":"turn_1"}"#,
+      #"{"id":"p","kind":"plan","title":"Plan","items":[{"text":"Audit","state":"done"},{"text":"Build","state":"active"}]}"#,
+      #"{"id":"ap","kind":"approval","requestId":"req_1","title":"Run git push","command":"git push","decisions":["accept","decline"],"labels":["Approve","Decline"]}"#,
+      #"{"id":"sa","kind":"subagent","threadId":"thr_1","title":"Updater lane","status":"running","canSteer":true,"steerLabel":"Steer"}"#,
+      #"{"id":"ar","kind":"artifact","artifactId":"art_1","title":"PRD Part 12"}"#,
+      #"{"id":"m","kind":"media","items":[{"id":"img1","kind":"image","label":"shot.png"}]}"#,
+      #"{"id":"st","kind":"status","tone":"warning","text":{"base":0,"value":"Context compacted"}}"#,
+      #"{"id":"b","kind":"botActivity","threadId":"thr_2","title":"Nightly sweep","status":"waiting","machine":"lidge"}"#,
+    ]
+    let result = feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+    check(result["accepted"] as? Bool == true, "all native kinds insert: \(result)")
+    let expected: [String: FeedCell.Type] = [
+      "s": FeedSeparatorCell.self, "u": FeedUserCell.self, "r": FeedReasoningCell.self, "a": FeedAssistantCell.self,
+      "t": FeedToolCell.self, "d": FeedDiffCell.self, "p": FeedPlanCell.self, "ap": FeedApprovalCell.self,
+      "sa": FeedWorkCell.self, "ar": FeedArtifactCell.self, "m": FeedMediaCell.self, "st": FeedStatusCell.self,
+      "b": FeedWorkCell.self,
+    ]
+    for (id, type) in expected {
+      let cell = visibleCell(feed, id)
+      check(cell.map { Swift.type(of: $0) == type } ?? false, "cell for \(id) is \(type), got \(String(describing: cell))")
+      check(cell?.contentView.bounds.height ?? 0 > 0, "cell \(id) self-sizes")
+    }
+    // Events: an approval button reaches its dispatcher with the request and decision.
+    if let approval = visibleCell(feed, "ap") {
+      let buttons = allSubviews(approval).compactMap { $0 as? UIButton }
+      buttons.first { $0.configuration?.title == "Approve" }?.sendActions(for: .touchUpInside)
+      let sent = feed.onApprovalDecision.sent.last
+      check(sent?["requestId"] as? String == "req_1" && sent?["decision"] as? String == "accept" && sent?["rowId"] as? String == "ap",
+            "approval decision event: \(String(describing: sent))")
+    }
+    if let subagent = visibleCell(feed, "sa") {
+      allSubviews(subagent).compactMap { $0 as? UIButton }.first?.sendActions(for: .touchUpInside)
+      check(feed.onSteer.sent.last?["threadId"] as? String == "thr_1", "steer event")
+    }
+  }
+
+  // Streaming updates the visible cell in place: same cell object, never configured again.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}},{"id":"a","kind":"assistant","text":{"base":0,"value":"Hel"}}]}"#))
+    let cell = visibleCell(feed, "a") as? FeedAssistantCell
+    let user = visibleCell(feed, "u")
+    let configured = cell?.configureCount ?? -1
+    let userConfigured = user?.configureCount ?? -1
+    var revision = 1
+    var offset = 3
+    for chunk in ["lo", " there.", "\n\nSecond paragraph", " grows."] {
+      feed.apply(batch(revision, revision + 1, #"{"op":"appendText","id":"a","lane":"text","offset":\#(offset),"text":"\#(chunk.replacingOccurrences(of: "\n", with: "\\n"))","base":0}"#))
+      revision += 1
+      offset += chunk.utf16.count
+    }
+    let after = visibleCell(feed, "a") as? FeedAssistantCell
+    check(after != nil && after === cell, "tail stays in the same cell instance")
+    check(after?.configureCount == configured, "tail cell not reconfigured (\(configured) -> \(after?.configureCount ?? -1))")
+    check(visibleCell(feed, "u")?.configureCount == userConfigured, "other rows untouched by streaming")
+    check(after?.body.rendered.count == 2, "streamed markdown has two paragraphs: \(after?.body.rendered.count ?? -1)")
+    check(after?.body.lastTouched == 1, "an append restyles only the changed block: \(after?.body.lastTouched ?? -1)")
+
+    // A rejected batch leaves the list and model alone.
+    let before = feed.collectionView.numberOfItems(inSection: 0)
+    let rejected = feed.apply(batch(revision, revision + 1, #"{"op":"insert","afterId":null,"rows":[{"id":"x","kind":"user"}]},{"op":"remove","ids":["nope"]}"#))
+    check(rejected["accepted"] as? Bool == false && rejected["reason"] as? String == "unknown_id" && rejected["opIndex"] as? Int == 1,
+          "rejection reported: \(rejected)")
+    check(feed.collectionView.numberOfItems(inSection: 0) == before && feed.model.revision == revision, "rejection changes nothing")
+
+    // updateItem keeps the cell (reconfigure), remove + insert of the same id reloads it.
+    feed.apply(batch(revision, revision + 1, #"{"op":"updateItem","row":{"id":"u","kind":"user","pending":true}}"#))
+    revision += 1
+    check(visibleCell(feed, "u") === user, "updateItem reconfigures the same cell")
+  }
+
+  // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}"#))
+    let result = feed.apply(batch(1, 2, #"{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"},{"id":"I","kind":"separator","label":"New"}]}"#))
+    check(result["accepted"] as? Bool == true, "reload batch accepted: \(result)")
+    let shown = (0..<feed.collectionView.numberOfItems(inSection: 0)).compactMap {
+      (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?.itemIdentifier(for: IndexPath(item: $0, section: 0))
+    }
+    check(shown == feed.model.rows.map(\.id), "list order after reload batch: \(shown) vs \(feed.model.rows.map(\.id))")
+  }
+
+  // A row removed and inserted again under the same id is a new row: the visible cell shows the new
+  // content, and a new kind gets its own cell class.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"old"}},{"id":"B","kind":"user","text":{"base":0,"value":"keep"}}]}"#))
+    let result = feed.apply(batch(1, 2, #"{"op":"remove","ids":["A","B"]},{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"new"}},{"id":"B","kind":"separator","label":"Today"}]}"#))
+    check(result["accepted"] as? Bool == true, "same-id reinsert accepted: \(result)")
+    let a = visibleCell(feed, "A")
+    check(a?.row?.text?.value == "new", "reinserted row shows its new text: \(String(describing: a?.row?.text?.value))")
+    let b = visibleCell(feed, "B")
+    check(b.map { Swift.type(of: $0) == FeedSeparatorCell.self } ?? false, "reinserted row with a new kind gets that kind's cell: \(String(describing: b))")
+    check(b?.row?.kind == .separator, "reinserted cell holds the new row: \(String(describing: b?.row?.kind))")
+  }
+
+  // resetWindow may give a kept id a different kind: that row gets the new kind's cell.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user","text":{"base":0,"value":"hi"}},{"id":"B","kind":"user","text":{"base":0,"value":"same"}}]}"#))
+    let kept = visibleCell(feed, "B")
+    let result = feed.apply(batch(1, 2, #"{"op":"resetWindow","rows":[{"id":"A","kind":"separator","label":"Today"},{"id":"B","kind":"user","text":{"base":0,"value":"same again"}}]}"#))
+    check(result["accepted"] as? Bool == true, "reset accepted: \(result)")
+    let a = visibleCell(feed, "A")
+    check(a.map { Swift.type(of: $0) == FeedSeparatorCell.self } ?? false, "reset kind change gets the new cell class: \(String(describing: a))")
+    let b = visibleCell(feed, "B")
+    check(b === kept && b?.row?.text?.value == "same again", "reset keeps a same-kind cell and configures it again")
+  }
+
+  // The tail stays pinned through streaming growth and programmatic offset changes.
+  do {
+    let feed = makeFeed(height: 400)
+    var rows: [String] = []
+    for index in 0..<40 { rows.append(#"{"id":"m\#(index)","kind":"assistant","text":{"base":0,"value":"Message \#(index) with enough text to wrap onto a second line in the feed."}}"#) }
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+    check(atBottom(feed), "pinned after the first window")
+    var offset = feed.model.row(id: "m39")!.text!.units
+    var revision = 1
+    for _ in 0..<20 {
+      let chunk = " more streamed words"
+      feed.apply(batch(revision, revision + 1, #"{"op":"appendText","id":"m39","lane":"text","offset":\#(offset),"text":"\#(chunk)","base":0}"#))
+      revision += 1
+      offset += chunk.utf16.count
+    }
+    check(atBottom(feed), "still at the bottom after streaming growth")
+    // Not a user scroll (no drag): must not unpin.
+    feed.collectionView.setContentOffset(.zero, animated: false)
+    check(feed.anchor.pinned, "programmatic offset change keeps the pin")
+    feed.apply(batch(revision, revision + 1, #"{"op":"appendText","id":"m39","lane":"text","offset":\#(offset),"text":"!","base":0}"#))
+    check(atBottom(feed), "next append returns to the tail")
+    // Keyboard: a larger bottom inset keeps the tail visible while pinned.
+    feed.setContentInsets(bottom: 300)
+    feed.collectionView.layoutIfNeeded()
+    let view = feed.collectionView
+    check(atBottom(feed), "keyboard inset keeps the tail visible: offset \(view.contentOffset.y) content \(view.contentSize.height) bounds \(view.bounds.height) inset \(view.contentInset.bottom) pinned \(feed.anchor.pinned)")
+  }
+
+  // At most two live WebViews; the third row shows its restore control.
+  do {
+    let feed = makeFeed(height: 2400)
+    let rows = (1...3).map { #"{"id":"h\#($0)","kind":"htmlRender","uri":"http://127.0.0.1:4100/render/\#($0)","title":"Chart","height":200,"restoreLabel":"Reload"}"# }
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+    feed.collectionView.layoutIfNeeded()
+    check(feed.webViews.liveRowIds.count == WebViewLru.NORMAL_CAP, "live WebViews capped at 2: \(feed.webViews.liveRowIds)")
+    let restoring = (1...3).compactMap { visibleCell(feed, "h\($0)") as? FeedWebViewCell }.filter(\.isShowingRestore)
+    check(restoring.count == 1, "one WebView row shows the restore control: \(restoring.count)")
+    feed.webViews.setPressure(.background)
+    check(feed.webViews.liveRowIds.isEmpty, "background releases every WebView")
+    check((1...3).compactMap { visibleCell(feed, "h\($0)") as? FeedWebViewCell }.allSatisfy(\.isShowingRestore), "all rows restorable in background")
+  }
+
+  // Links route to typed events: web links, file paths and images.
+  check(FeedLinkTarget.classify("https://goat.si/docs", image: false) == .web("https://goat.si/docs"), "web link")
+  check(FeedLinkTarget.classify("crates/goat2-client-core/src/stream.rs", image: false) == .file("crates/goat2-client-core/src/stream.rs"), "file link")
+  check(FeedLinkTarget.classify("file:///tmp/a.txt", image: false) == .file("/tmp/a.txt"), "file URL")
+  check(FeedLinkTarget.classify("https://x.test/c.png", image: true) == .media("https://x.test/c.png"), "image link")
+
+  measureStreaming()
+}
+
+func allSubviews(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(allSubviews) }
+
+/// Prints the main-thread cost of one streaming append on a long message (model apply + list update +
+/// layout). Reported, not asserted: wall-clock limits flake on loaded machines.
+func measureStreaming() {
+  let feed = makeFeed()
+  let long = String(repeating: "A paragraph of earlier assistant output that already settled.\\n\\n", count: 300)
+  feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"a","kind":"assistant","text":{"base":0,"value":"\#(long)"}}]}"#))
+  var offset = feed.model.row(id: "a")!.text!.units
+  var revision = 1
+  var samples: [Double] = []
+  for _ in 0..<200 {
+    let chunk = "streamed tokens "
+    let decoded = batch(revision, revision + 1, #"{"op":"appendText","id":"a","lane":"text","offset":\#(offset),"text":"\#(chunk)","base":0}"#)
+    let start = DispatchTime.now().uptimeNanoseconds
+    feed.apply(decoded)
+    feed.collectionView.layoutIfNeeded()
+    samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+    revision += 1
+    offset += chunk.utf16.count
+  }
+  samples.sort()
+  let p50 = samples[samples.count / 2]
+  let p95 = samples[Int(Double(samples.count) * 0.95)]
+  print(String(format: "streaming append on a %d-unit message: p50 %.3f ms, p95 %.3f ms (main thread, %d samples)",
+               offset, p50, p95, samples.count))
+}
+
