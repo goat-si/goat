@@ -8,6 +8,7 @@
  */
 import type { FeedRow, RowBatch, RowOp, TextLane, TextLaneName } from "../../../modules/goat-thread-feed";
 import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
+import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 
 import type { ThreadFeedActivity } from "../../lib/threadActivity";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";
@@ -143,7 +144,7 @@ export function mapThreadFeedRows(
           out.push({
             id: entry.id,
             kind: "assistant",
-            text: lane(message.text),
+            text: lane(renderAssistantCitationsAsText(message.text)),
             ...(message.streaming ? { streaming: true } : {}),
           });
         }
@@ -286,6 +287,8 @@ export function planRowBatch(
     flush();
     previousId = row.id;
     if (old.kind !== row.kind) return resetBatch(revision, next);
+    // Unchanged rows keep their object (only the streaming tail is rebuilt per token): skip the field compare.
+    if (old === row) continue;
     if (!sameFields(old, row)) updates.push({ op: "updateItem", row: withoutLanes(row) as unknown as FeedRow });
     for (const name of LANES[row.kind]) {
       const before = old[name] ?? EMPTY_LANE;
@@ -294,8 +297,8 @@ export function planRowBatch(
         if (old[name] !== undefined) return resetBatch(revision, next);
         continue;
       }
-      if (before.base === after.base && before.value === after.value) continue;
-      if (after.base === before.base && after.value.startsWith(before.value)) {
+      if (old[name] !== undefined && before.base === after.base && before.value === after.value) continue;
+      if (old[name] !== undefined && after.base === before.base && after.value.startsWith(before.value)) {
         textOps.push({
           op: "appendText",
           id: row.id,
@@ -338,6 +341,8 @@ const RECOVERABLE = new Set(["revision_gap", "offset_mismatch", "unknown_id"]);
 export function createNativeFeedSender(input: {
   readonly apply: (batch: RowBatch) => Promise<NativeBatchResult>;
   readonly onFallback: (reason: string) => void;
+  /** The rows the native view now holds, after each accepted batch. */
+  readonly onAccepted?: (rows: ReadonlyArray<FeedRow>) => void;
 }): NativeFeedSender {
   let held: ReadonlyArray<FeedRow> = [];
   let revision = 0;
@@ -368,6 +373,7 @@ export function createNativeFeedSender(input: {
           revision = result.revision;
           mustReset = false;
           rejections = 0;
+          input.onAccepted?.(sent);
         } else {
           rejections += 1;
           if (!RECOVERABLE.has(result.reason) || rejections > 1) {

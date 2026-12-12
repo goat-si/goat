@@ -197,6 +197,14 @@ describe("planRowBatch", () => {
     expect(planRowBatch([user, reply("a")], [user, bare], 3)?.ops[0]?.op).toBe("resetWindow");
   });
 
+  it("sends a lane that appears empty, so the native row holds it too", () => {
+    const bare = { id: "m1", kind: "assistant" } as FeedRow;
+    const empty: FeedRow = { id: "m1", kind: "assistant", text: { base: 0, value: "" } };
+    expect(planRowBatch([user, bare], [user, empty], 3)?.ops).toEqual([
+      { op: "replaceText", id: "m1", lane: "text", base: 0, text: "" },
+    ]);
+  });
+
   it("updates changed fields without resending held text", () => {
     const done: FeedRow = { id: "m1", kind: "assistant", text: { base: 0, value: "a" } };
     expect(planRowBatch([user, reply("a")], [user, done], 3)?.ops).toEqual([
