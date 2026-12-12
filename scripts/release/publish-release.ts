@@ -380,6 +380,9 @@ export function readAndVerifyLocalReleaseAssets(input: {
   if (input.requireSha256SumsSig && !hasSig) {
     throw new PublishReleaseError(`Missing required SHA256SUMS.sig in ${input.dir}.`);
   }
+  if (input.requireSha256SumsSig && !checksums.has("release-public-key.pem")) {
+    throw new PublishReleaseError("SHA256SUMS is missing the release-public-key.pem required for signature verification.");
+  }
   let sigBytes: Buffer | undefined;
   if (hasSig) {
     const sigStat = NodeFS.lstatSync(sigPath);
@@ -450,10 +453,24 @@ export function renderReleaseNotes(input: {
   }
   lines.push("", "## Assets", "");
   for (const asset of input.assets) lines.push(`- \`${asset.name}\` (${asset.size} bytes)`);
+  lines.push("", "## Checksum Verification", "");
+  const publicKey = input.assets.find((asset) => asset.name === "release-public-key.pem");
+  if (publicKey && input.assets.some((asset) => asset.name === "SHA256SUMS.sig")) {
+    lines.push(
+      "Download `release-public-key.pem`, `SHA256SUMS`, `SHA256SUMS.sig` and the artifact into the same directory.",
+      `The public key file's SHA-256 is \`${publicKey.sha256}\`. For independent verification, compare with a release key you already trust.`,
+      "Use OpenSSL 3 (on macOS, install `openssl@3` and put its `bin` directory on your PATH).",
+      "",
+      "```bash",
+      "openssl base64 -d -in SHA256SUMS.sig -out SHA256SUMS.sig.raw &&",
+      "  openssl pkeyutl -verify -pubin -inkey release-public-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.raw",
+      "```",
+      "",
+      "After the signature verifies, check your downloaded artifact(s):",
+      "",
+    );
+  }
   lines.push(
-    "",
-    "## Checksum Verification",
-    "",
     "```bash",
     "shasum -a 256 -c SHA256SUMS --ignore-missing",
     "# or on Linux:",

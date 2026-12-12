@@ -39,7 +39,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 - **GitHub Release Titles & Flags**:
   - Nightly (`prerelease: true`, `make_latest: "false"`): `GOAT 2 Nightly <version> (<shortSha>)`
   - Stable (`prerelease: false`, `make_latest: "true"`): `GOAT 2 <version> (<shortSha>)`
-- **Required Release Assets** (all 17 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig` = 19 assets on production releases):
+- **Required Release Assets** (18 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
   - **Desktop**:
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg`
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip`
@@ -60,8 +60,22 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `nightly.json` (nightly) or `latest.json` (stable) — Ed25519-signed desktop update feed, also synced to `feeds/<channel>.json` on `goat-si/goat2-releases` `main`
     - `host-nightly.json` (nightly) or `host-latest.json` (stable) — headless server feed, also synced to `feeds/host-<channel>.json` on `goat-si/goat2-releases` `main`
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
+    - `release-public-key.pem` — standalone Ed25519 public key matching the key in the packaged runtimes
     - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
     - `SHA256SUMS.mldsa65.sig` (FIPS 204 ML-DSA-65 signature over the same `SHA256SUMS` bytes, context `goat2-release-sha256sums-v1`, one line of canonical base64): made exactly when the release commit carries the ML-DSA-65 public key (section 6), required on every stable publish, and never dropped once a channel shipped one. Hosts built with that key verify it whenever it is published; stable hosts (and hosts set to `require`) refuse a release without it (section 6). Older hosts never ask for it.
+
+### Verify a release download
+
+Download the artifact, `SHA256SUMS`, `SHA256SUMS.sig` and `release-public-key.pem` from the official release. The release notes list the SHA-256 of the PEM file. For independent verification, compare the downloaded key with a release key you already trust. For older releases that use the checked-in [Ed25519 release key](../apps/desktop/resources/release-public-key.pem), get the PEM from the release's source commit.
+
+Use OpenSSL 3 (on macOS, the `openssl@3` package provides it). Verify the signature over the exact bytes of the checksums file before checking the artifact hash.
+
+```sh
+openssl base64 -d -in SHA256SUMS.sig -out SHA256SUMS.sig.raw &&
+  openssl pkeyutl -verify -pubin -inkey release-public-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.raw
+```
+
+After the signature verifies, run `shasum -a 256 -c SHA256SUMS --ignore-missing` on macOS or `sha256sum -c SHA256SUMS --ignore-missing` on Linux from the download directory. Confirm that the output includes `OK` for your artifact.
 
 ### Start the Linux desktop
 
@@ -76,8 +90,10 @@ The launcher uses Electron’s normal sandbox when the bundled helper is configu
 - **macOS (arm64) & Linux (x64, arm64)**:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --base-url https://github.com/goat-si/goat2-releases/releases/latest/download
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s --
 ```
+
+The shell installer defaults to Stable. If the Stable feed is unavailable because there is no Stable host release yet, add `--channel nightly` after `sh -s --` to opt in to Nightly.
 
 - **Windows (x64, arm64 — PowerShell)**:
 

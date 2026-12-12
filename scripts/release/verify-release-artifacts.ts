@@ -840,6 +840,13 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
   const latestPath = join(dir, "latest");
   await writeFile(latestPath, `${options.tag}\n`, "utf8");
 
+  const signatureKeyPath = join(dir, "release-public-key.pem");
+  if (derivedPubPem !== undefined) {
+    await writeFile(signatureKeyPath, `${derivedPubPem}\n`, "utf8");
+  } else {
+    await rm(signatureKeyPath, { force: true });
+  }
+
   const sumEntries: Array<{ readonly name: string; readonly sha256: string }> = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (entry.name === "SHA256SUMS" || entry.name === "SHA256SUMS.sig" || entry.name === SHA256SUMS_MLDSA65_SIG_FILE) continue;
