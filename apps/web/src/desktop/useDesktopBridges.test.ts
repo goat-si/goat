@@ -138,7 +138,7 @@ describe("useDesktopBridges", () => {
   });
 
   // #5621: goat2-nightly://settings reaches the page as a settings link and opens Settings at the page it names, at once
-  // even before the host's cards caught up (Settings needs none), dropping the navigations queued before it.
+  // even before the host's cards caught up (Settings needs none); behind an earlier queued link it keeps the order.
   it("opens Settings at the page a settings deep link names, also before the host caught up", () => {
     let deepLinkListener: ((event: unknown) => void) | null = null;
     const revealWindow = vi.fn().mockResolvedValue(undefined);
@@ -152,13 +152,16 @@ describe("useDesktopBridges", () => {
     const setUi = vi.fn();
     const base = { cards: {}, rows: [], activeThreadId: null, setUi, keepAwakeWhileAgentsWork: true };
     const mounted = mountHook({ ...base, ready: false });
-    act(() => deepLinkListener!({ kind: "thread", threadId: "t-earlier", url: "goat-thread://v1/t-earlier" }));
     act(() => deepLinkListener!({ kind: "settings", path: "/settings/computer-use", url: "goat2-nightly://settings/computer-use" }));
     expect(setUi).toHaveBeenCalledWith({ mode: "settings", settingsPath: "/settings/computer-use", settingsSearch: {} });
     expect(revealWindow).toHaveBeenCalledTimes(1);
-    // The thread link queued before it does not take the window away from Settings once the host caught up.
-    mounted.rerender({ ...base, ready: true });
+    // A thread link queued first (a cold start): the settings link waits behind it, then both open in arrival order.
+    act(() => deepLinkListener!({ kind: "thread", threadId: "t-earlier", url: "goat-thread://v1/t-earlier" }));
+    act(() => deepLinkListener!({ kind: "settings", path: "/settings/providers", url: "goat2-nightly://settings/providers" }));
     expect(setUi).toHaveBeenCalledTimes(1);
+    mounted.rerender({ ...base, ready: true });
+    expect(setUi.mock.calls.slice(1).map(([patch]) => (patch as { mode: string }).mode)).toEqual(["threads", "settings"]);
+    expect(setUi).toHaveBeenLastCalledWith({ mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} });
 
     // Settings home, and nothing for a path outside Settings.
     act(() => deepLinkListener!({ kind: "settings", path: "/settings", url: "goat2-nightly://settings" }));

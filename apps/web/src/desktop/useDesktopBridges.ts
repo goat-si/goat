@@ -443,10 +443,10 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
       const unsubscribe = bridge.onDeepLink((event) => {
         if (event.kind === "settings") {
           if (!SETTINGS_DEEP_LINK_PATH_RE.test(event.path)) return;
-          // Settings needs no cards: it opens at once, also while the host has not caught up (the place to fix a host
-          // that never does), and navigations queued before it would only move away from it.
-          pendingRef.current = [];
-          handle({ kind: "settings-link", path: event.path });
+          // Settings needs no cards: with nothing queued before it, it opens at once, also while the host has not caught
+          // up (the place to fix a host that never does). Behind queued links or files it keeps their order: none is lost.
+          if (pendingRef.current.length === 0) handle({ kind: "settings-link", path: event.path });
+          else receive({ kind: "settings-link", path: event.path });
           return;
         }
         if (event.kind !== "thread") return;
