@@ -25,6 +25,7 @@ mod locate_thread;
 mod notification_dismiss;
 pub mod peer;
 mod peer_open;
+pub mod pen_delivery;
 pub mod phone;
 mod preview;
 mod push;

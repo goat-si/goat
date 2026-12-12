@@ -151,54 +151,8 @@ pub fn dispatch_raft_delivery(
     true
 }
 
-/// Routes one proved Pen delivery strictly by its `ServiceFrom` variant:
-/// - `Pairing` -> pairing router only,
-/// - `Client` -> listed-phone check -> dedicated phone router only (never `peer_router`),
-/// - `TemporaryWeb` -> revocation/TTL check -> dedicated phone router as read-only `TemporaryWeb`,
-/// - `Member` -> member check (`accept_delivery`) -> peer router only.
-pub fn dispatch_delivery(
-    delivery: goat2_mesh::pen::Delivery,
-    access: &PeerAccess,
-    phones: &crate::phones::Phones,
-    temp_web: &goat2_host_mesh::temp_web_sessions::TemporaryWebSessions,
-    pairings: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServicePairing)>,
-    phone_streams: &mpsc::Sender<(PeerIo, PhoneDeliveryClient)>,
-    peers: &mpsc::Sender<(PeerIo, Peer)>,
-) {
-    match &delivery.identity.from {
-        goat2_mesh::pen::ServiceFrom::Pairing(pairing) => {
-            let pairing = pairing.clone();
-            tracing::info!(target: "goat2_host::pen_service", "phone pairing stream accepted");
-            // a full queue closes the stream (the phone sees the stream break and tries again)
-            let _ = pairings.try_send((
-                crate::ws::peer::peer_io(delivery.rest, delivery.stream),
-                pairing,
-            ));
-        }
-        goat2_mesh::pen::ServiceFrom::Client(client) => {
-            let client = client.clone();
-            if let Some((io, client)) =
-                accept_phone_delivery(phones, client, delivery.rest, delivery.stream)
-            {
-                let _ = phone_streams.try_send((io, PhoneDeliveryClient::Client(client)));
-            }
-        }
-        goat2_mesh::pen::ServiceFrom::TemporaryWeb(client) => {
-            let client = client.clone();
-            if let Some(temp) =
-                accept_temp_web_delivery(temp_web, client, delivery.rest, delivery.stream)
-            {
-                let _ = phone_streams.try_send(temp);
-            }
-        }
-        goat2_mesh::pen::ServiceFrom::Member(_) => {
-            if let Some(peer) = accept_delivery(access, delivery) {
-                // the router's queue is as deep as the listener's live places: a full one closes the stream
-                let _ = peers.try_send(peer);
-            }
-        }
-    }
-}
+// Moved down to goat2-host-ws with the temporary web session setup; the Pen service loop keeps calling it here.
+pub use crate::ws::pen_delivery::dispatch_delivery;
 
 pub(super) fn member_ids(snapshot: &goat2_mesh::pen::Snapshot) -> BTreeSet<String> {
     snapshot.members.iter().map(|m| m.node_id.clone()).collect()

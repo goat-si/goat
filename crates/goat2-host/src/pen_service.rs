@@ -22,12 +22,10 @@ use tokio::sync::{mpsc, watch};
 use crate::api::WsHost;
 use crate::control_plane::{RaftServiceHealth, VoterPath};
 use crate::ws::WsOptions;
-use crate::ws::peer::{
-    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, accept_delivery, peer_router, serve_peers,
-};
+use crate::ws::peer::{PeerAccess, PeerCapability, PeerIo, PeerRole, peer_router, serve_peers};
 use crate::ws::phone::{
-    PhoneDeliveryClient, PhoneGate, PhoneServices, accept_phone_delivery, accept_temp_web_delivery,
-    phone_router_with_services, serve_phones_and_temp_web,
+    PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
+    serve_phones_and_temp_web,
 };
 
 // The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
@@ -477,22 +475,9 @@ async fn session(
         }
     }));
     let push_data_dir = node.dir.parent().map(Path::to_path_buf);
-    let temp_web_sessions = push_data_dir
-        .as_deref()
-        .map(goat2_host_ws::account_http::shared_temp_web_sessions_for_data_dir)
-        .unwrap_or_else(goat2_host_mesh::temp_web_sessions::TemporaryWebSessions::in_memory);
-    let _temp_web_revoke_replayer = push_data_dir.as_ref().map(|dir| {
-        let client: Arc<dyn goat2_host_ws::account_http::PenAccountClient> = Arc::new(
-            goat2_host_ws::account_http::SocketPenAccountClient::new(dir.clone()),
-        );
-        AbortOnDrop(
-            goat2_host_ws::account_http::spawn_temp_web_revocation_replay_loop(
-                client,
-                temp_web_sessions.clone(),
-                Duration::from_secs(2),
-            ),
-        )
-    });
+    let (temp_web_sessions, temp_web_revoke_replay) =
+        crate::ws::pen_delivery::temp_web_sessions_for_pen_service(push_data_dir.as_deref());
+    let _temp_web_revoke_replayer = temp_web_revoke_replay.map(AbortOnDrop);
     let phone_services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
