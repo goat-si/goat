@@ -531,6 +531,13 @@ exception, recorded here, pinned as adapted in a lift list, and tested against v
   "Couldn't load output: <reason>" line as is; output an older run never kept (the host answers not_available: no blob,
   no engine copy) is a calm muted line, "This run's output wasn't kept.". Pinned as adapted in timeline_render.txt;
   seam/goat2/timeline/outputPanels.test.ts strips the hunks and checks v1's hashes.
+- `components/chat/V2ItemInspector.tsx`, `components/chat/HighlightedTokens.tsx`, `components/chat/MarkdownCodeBlock.tsx`,
+  `components/DiffWorkerPoolProvider.tsx` and `components/ThreadTerminalDrawer.tsx` (P14-6, 2026-12-12; devlog
+  `2026-12-12-p14-6-composer-idle-io-terminal-reclaim.md`): the page's idle memory reclaim (`lib/idleMemoryReclaim.ts`,
+  no timers). The three highlighting components hold the shared highlighter while mounted
+  (`useSyntaxHighlighterLease()`, one import change and one line each), the diff worker pool ends at a reclaim pass once
+  no view uses it, and a terminal viewport hidden for 60 s with a quiet thread disposes its Ghostty surface and builds a
+  new one from the kept watch when shown again. `outputPanels.test.ts` strips the inspector's two lease lines too.
 - `components/ui/button.tsx` (owner backlog row PERF-P0-04, docs/backlog/P0.md "Performance (PRD Part 11, owner
   2026-12-05)"; lane goat2_perf_renderer): the standing `will-change: scale` class on enabled Buttons is removed (one class
   token; the press transition is unchanged): it gave every enabled Button its own compositing layer (threads screen at
