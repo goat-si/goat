@@ -67,6 +67,19 @@ else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
 install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
+mkdir -p "$scratch/missing-libatomic"
+cp -R "$scratch/fixture/." "$scratch/missing-libatomic"
+cat > "$scratch/missing-libatomic/node/bin/node" <<'NODE'
+#!/bin/sh
+echo 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2
+exit 127
+NODE
+tar -czf "$scratch/missing-libatomic.tar.gz" -C "$scratch/missing-libatomic" .
+if install --archive "$scratch/missing-libatomic.tar.gz" --sha256 "$(sha_of "$scratch/missing-libatomic.tar.gz")" --version needs-libatomic --no-service; then
+ echo 'a broken bundled Node reached installation' >&2; exit 1
+fi
+grep -Fq 'sudo apt install libatomic1' "$scratch/out"
+[ ! -e "$HOME/.local/share/goat2-host/versions/needs-libatomic" ]
 # A current archive may also carry the pre-NE-3 updater stand-in; preserve it during installation.
 mkdir -p "$scratch/fixture/browser-helper/dist" "$scratch/fixture/browser-helper/node_modules"
 printf '{"name":"@goat2/browser-helper-retired","private":true}\n' > "$scratch/fixture/browser-helper/package.json"
@@ -148,6 +161,19 @@ grep -q "^bundled join test-code home=$scratch/joined-data/pen\$" "$HOME/bundled
 grep -q "Joining with $HOME/.local/share/goat2-host/versions/v1/goat2-pen" "$scratch/out"
 if grep -q '^join ' "$HOME/pen.log"; then echo 'PATH goat2-pen got the join over the bundled one' >&2; exit 1; fi
 [ ! -e "$HOME/v1-pen.log" ]
+# Failed join keeps the host installed and tells users to retry against its exact Pen home.
+cat > "$scratch/bin/goat2-pen" <<'PEN'
+#!/bin/sh
+if [ "$1" = identity ]; then echo 'usage: goat2-pen identity [--json]' >&2; exit 2; fi
+exit 1
+PEN
+if install --binary "$scratch/fixture/goat2-host" --sha256 "$host_sum" --version retry-join --no-service --data-dir "$scratch/retry data" --join discarded-test-invite; then
+ echo 'a failed join returned success' >&2; exit 1
+fi
+grep -Fq "GOAT2_PEN_HOME='$scratch/retry data/pen' '$scratch/bin/goat2-pen' join 'NEW_INVITE_CODE'" "$scratch/out"
+if grep -Fq 'discarded-test-invite' "$scratch/out"; then echo 'failed invite printed' >&2; exit 1; fi
+[ -x "$HOME/.local/share/goat2-host/versions/retry-join/goat2-host" ]
+rm "$scratch/bin/goat2-pen"
 # Exercise both supported service managers independently of the host running the test.
 cat > "$scratch/bin/uname" <<'UNAME'
 #!/bin/sh
@@ -417,6 +443,31 @@ EOF
 GOAT2_GITHUB_API_BASE="file://$scratch/api"; export GOAT2_GITHUB_API_BASE
 install --version "$nightly_tag" --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'explicit --version API lookup did not install expected tag' >&2; exit 1;; esac
+
+# GitHub can return 403 for either a rate limit or an unrelated access denial.
+cat > "$scratch/bin/curl" <<'CURL'
+#!/bin/sh
+while [ "$#" -gt 1 ]; do
+ case $1 in
+  -D) printf 'HTTP/2 302\r\nx-ratelimit-remaining: 0\r\n\r\nHTTP/2 %s\r\nx-ratelimit-remaining: %s\r\n\r\n' "$FAKE_HTTP_STATUS" "$FAKE_RATE_REMAINING" > "$2"; break;;
+ esac
+ shift
+done
+exit 22
+CURL
+chmod +x "$scratch/bin/curl"
+for response in '403 0' '403 1' '429 1'; do
+ FAKE_HTTP_STATUS=${response% *}; FAKE_RATE_REMAINING=${response#* }
+ export FAKE_HTTP_STATUS FAKE_RATE_REMAINING
+ if install --version "$nightly_tag" --no-service; then echo 'failed API response installed' >&2; exit 1; fi
+ case $response in
+  '403 1')
+   grep -Fq 'could not fetch release metadata' "$scratch/out"
+   if grep -Fq 'GitHub API rate limit' "$scratch/out"; then echo 'unrelated 403 called a rate limit' >&2; exit 1; fi;;
+  *) grep -Fq 'GitHub API rate limit' "$scratch/out" && grep -Fq -- '--archive' "$scratch/out" || exit 1;;
+ esac
+done
+rm "$scratch/bin/curl"
 
 # 3b. Live Nightly report 2026-12-12: SSH host prepare turns the Nightly host feed into the repository's
 # releases/download base and pins the tag the feed names (host_prepare/run.rs). That base installs a pinned tag, the

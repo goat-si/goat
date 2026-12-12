@@ -57,6 +57,26 @@ if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cu
 elif command -v shasum >/dev/null 2>&1; then checksum() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
 else fail 'sha256sum or shasum is required'; fi
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
+fetch_release_metadata() {
+ headers=$work/release-headers
+ if command -v curl >/dev/null 2>&1; then
+  curl -fsSL -D "$headers" "$1" -o "$work/release.json" && return 0
+ elif command -v wget >/dev/null 2>&1; then
+  wget -S "$1" -O "$work/release.json" 2>"$headers" && return 0
+ else
+  fail 'curl or wget is required'
+ fi
+ # Both downloaders may record more than one response (e.g. a proxy or redirect).
+ if [ -f "$headers" ] && awk '
+  $1 ~ /^HTTP\// { status=$2; limited=0 }
+  tolower($1) == "x-ratelimit-remaining:" && $2 ~ /^0\r?$/ { limited=1 }
+  tolower($1) == "retry-after:" { limited=1 }
+  END { exit !(status == 429 || (status == 403 && limited)) }
+ ' "$headers"; then
+  fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
+ fi
+ fail "could not fetch release metadata for $version"
+}
 # Private staging is on the same filesystem as the final versions for atomic rename.
 mkdir -p "$prefix/versions"
 work=$(mktemp -d "$prefix/versions/.install.XXXXXXXX") || fail 'cannot create staging directory'
@@ -226,7 +246,7 @@ if [ -z "$archive$binary" ]; then
   api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
   api_base=${api_base%/}
   rel_url=$api_base/repos/$repo/releases/tags/$version
-  fetch "$rel_url" "$work/release.json" || fail "could not fetch release metadata for $version"
+  fetch_release_metadata "$rel_url"
   parse_code=0; parsed=$(parse_release_assets "$os" "$arch" < "$work/release.json") || parse_code=$?
   [ "$parse_code" -ne 3 ] || fail "platform $os-$arch asset is not published in release $version"
   [ "$parse_code" -eq 0 ] || fail "invalid or ambiguous assets in release $version"
@@ -311,6 +331,12 @@ if [ -n "$archive" ]; then
  done
  if [ "$os" = linux ] || [ "$os" = darwin ]; then
   if ! node_err=$("$work/version/node/bin/node" --version 2>&1 >/dev/null); then
+   if [ "$os" = linux ]; then
+    case $node_err in
+     *libatomic.so.1*"cannot open shared object file"*)
+      say 'Bundled Node needs libatomic.so.1. Install it (Ubuntu/Debian: sudo apt install libatomic1; Fedora/RHEL: sudo dnf install libatomic), then rerun the installer.';;
+    esac
+   fi
    fail "the bundled Node (node/bin/node) does not run on this machine${node_err:+: $node_err}"
   fi
  fi
@@ -576,7 +602,13 @@ if [ -n "$join" ]; then
   if [ "$probe_code" -eq 2 ] && [ "$probe" = 'usage: goat2-pen identity [--json]' ]; then verified=1; fi
  fi
  # The node goat2-host supervises is <data dir>/pen (crates/goat2-host-peer/src/pen.rs pen_node), so join that one.
- if [ "$verified" = 1 ]; then say "Joining with $pen"; GOAT2_PEN_HOME=$data/pen "$pen" join "$join" || fail 'Pen join failed; host is installed'
+ if [ "$verified" = 1 ]; then
+  say "Joining with $pen"
+  if ! GOAT2_PEN_HOME=$data/pen "$pen" join "$join"; then
+   say 'Generate a fresh Pen invite on the other machine, then replace NEW_INVITE_CODE in this command:'
+   say "  GOAT2_PEN_HOME=$(squote "$data/pen") $(squote "$pen") join 'NEW_INVITE_CODE'"
+   fail 'Pen join failed; host is installed'
+  fi
  else say 'Join skipped: verified Pen 2 (goat2-pen) is absent or could not be identified. This machine is not joined.'
   say 'After installing Pen 2, run: goat2-pen join <code>'
  fi
