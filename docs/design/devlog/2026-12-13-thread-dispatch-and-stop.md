@@ -14,6 +14,8 @@ from `65621485a32b`.
   prevent it. The trigger menu and composing keys retain priority. A focused
   thread composer uses the same Stop action as its visible button, so it can
   stop a run even when the sidebar card has not caught up with the run feed.
+- The main composer's `/side` draft can show Send while the main turn is
+  running. Stop availability follows the run, so Escape still stops it.
 
 ## Verification
 
@@ -23,5 +25,7 @@ from `65621485a32b`.
   running feed at seq 3. Slash-menu Escape and Chromium composition Escape
   sent no stops. One plain Escape sent one stop and the run ended as
   interrupted.
+- The `/side` draft regression reproduced before the correction. After it,
+  124 focused web tests passed and web typecheck passed.
 - NOT RUN: macOS desktop, native IME candidate UI, or a real headless
   Tailscale/Pen pair with Claude. Browser flows used an isolated fake host.

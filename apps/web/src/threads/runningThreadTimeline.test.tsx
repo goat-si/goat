@@ -19,6 +19,7 @@ import { ThreadMode } from "./ThreadMode.tsx";
 import { BotChat } from "../app/BotChat.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { dispatchDailyShortcut } from "../ui-state/v1ShortcutsDispatch.ts";
+import { clearComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
 const THREAD_CONTEXT_DRAG_MIME = "application/x-goat-thread-context";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -254,7 +255,7 @@ function openThreadFrames(cards: ReadonlyArray<ThreadCard>, frames: ReadonlyArra
 }
 
 describe("a running thread never looks finished (P0)", () => {
-  it("stops the focused turn with Escape while the run feed is ahead of the card", async () => {
+  it.each(["", "/side Check this separately"])("stops the focused turn with Escape while the run feed is ahead of the card (draft %j)", async (draft) => {
     const card = makeCard("t-long", { appliedSeq: 3 });
     const run = line(4, "2026-11-30T10:04:00Z", { type: "run.started", runId: "run-escape", inputIds: [], generation: 2, engineRef: null });
     const { transport, client } = openThread([card], [...FINISHED_FIRST_TURN, run]);
@@ -279,11 +280,17 @@ describe("a running thread never looks finished (P0)", () => {
         menu.remove();
       });
       expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toEqual([]);
+      if (draft) {
+        act(() => setComposerDraftText("t-long", draft));
+        expect(editor.textContent).toBe(draft);
+        expect(stopButton()).toBeNull();
+      }
       await act(async () => { escape(); });
       expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toEqual([
         expect.objectContaining({ type: "stop_thread", threadId: "t-long" }),
       ]);
     } finally {
+      if (draft) act(() => clearComposerDraft("t-long"));
       window.removeEventListener("keydown", onKeyDown);
       client.close();
     }
