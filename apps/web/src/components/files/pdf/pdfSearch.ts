@@ -9,14 +9,17 @@ export interface PdfMatch {
 
 /** Preserve offsets into text items, including the line separators missing from textDivs. */
 export function pageText(content: Pick<TextContent, "items">) {
-  let text = "";
+  const parts: string[] = [];
+  let length = 0;
   const starts: number[] = [];
   for (const item of content.items) {
     if (!("str" in item)) continue;
-    starts.push(text.length);
-    text += item.str + (item.hasEOL ? "\n" : "");
+    starts.push(length);
+    const part = item.str + (item.hasEOL ? "\n" : "");
+    parts.push(part);
+    length += part.length;
   }
-  return { text, starts };
+  return { text: parts.join(""), starts };
 }
 
 export async function indexPdfText(document: PDFDocumentProxy, signal: AbortSignal) {

@@ -188,12 +188,13 @@ export function collectComposerInlineTokens(
 }
 
 export function composerFileLinksToPlainText(text: string): string {
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const token of collectMentionTokens(`${text} `)) {
     if (!token.source.startsWith("[")) continue;
-    result += text.slice(cursor, token.start) + fileBasename(token.value);
+    parts.push(text.slice(cursor, token.start), fileBasename(token.value));
     cursor = token.end;
   }
-  return result + text.slice(cursor);
+  parts.push(text.slice(cursor));
+  return parts.join("");
 }

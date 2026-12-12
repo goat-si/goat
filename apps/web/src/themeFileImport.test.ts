@@ -2,7 +2,7 @@
 // that later shows it (GOAT 1 ThemeImportDialog.tsx:44-47 validateThemeCss @916b5ccc1b2): CSS the sanitizer refuses
 // refuses the import, with images named as the reason when the CSS loads a resource.
 import { describe, expect, it } from "vitest";
-import { importThemeFiles, importThemeJson } from "./themeFileImport.ts";
+import { importThemeFiles, importThemeJson, readThemeSource } from "./themeFileImport.ts";
 
 const SIDEBAR_CSS = '[data-slot="sidebar"]{color:rgb(1, 2, 3)}';
 const UNSUPPORTED_CSS = ".panel{color:rgb(9, 9, 9)}";
@@ -24,6 +24,12 @@ function nativeFile(css: unknown, extra: Record<string, unknown> = {}): string {
 }
 
 describe("theme file import keeps and checks theme CSS", () => {
+  it("reads comments and preserves strings across large JSONC input", () => {
+    const raw = `{/* ${"x".repeat(100_000)} */ "name":"😀\\ud800//x", // comment\n "colors":{"canvas":"#101010","text":"#f5f5f5",},}`;
+    const plain = '{"name":"😀\\ud800//x","colors":{"canvas":"#101010","text":"#f5f5f5"}}';
+    expect(readThemeSource(raw)).toEqual(readThemeSource(plain));
+    expect(readThemeSource("").ok).toBe(false);
+  });
   it("keeps the CSS of a GOAT 1 theme file", async () => {
     const result = await importThemeJson(goat1File(SIDEBAR_CSS));
     expect(result.ok && result.theme.css).toBe(SIDEBAR_CSS);

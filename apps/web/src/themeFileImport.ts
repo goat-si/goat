@@ -24,14 +24,14 @@ import {
 // Reading theme files moved here from appearanceThemeImport.ts (P14-4a): GOAT 1's converter and jsonc-parser load with
 // the import flow, not with the boot path that applies the stored palette.
 function stripJsonComments(raw: string): string {
-  let out = "";
+  const parts: string[] = [];
   let inString = false;
   let escaped = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw.charAt(i);
     const next = raw.charAt(i + 1);
     if (inString) {
-      out += ch;
+      parts.push(ch);
       if (escaped) {
         escaped = false;
       } else if (ch === "\\") {
@@ -43,12 +43,12 @@ function stripJsonComments(raw: string): string {
     }
     if (ch === '"') {
       inString = true;
-      out += ch;
+      parts.push(ch);
       continue;
     }
     if (ch === "/" && next === "/") {
       while (i < raw.length && raw.charAt(i) !== "\n") i++;
-      out += "\n";
+      parts.push("\n");
       continue;
     }
     if (ch === "/" && next === "*") {
@@ -57,10 +57,10 @@ function stripJsonComments(raw: string): string {
       i++;
       continue;
     }
-    out += ch;
+    parts.push(ch);
   }
   // Remove trailing commas before `}` or `]`.
-  return out.replace(/,\s*([}\]])/g, "$1");
+  return parts.join("").replace(/,\s*([}\]])/g, "$1");
 }
 
 export type ThemeSource =

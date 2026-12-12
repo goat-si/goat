@@ -102,13 +102,13 @@ export function parsePlist(xml: string): PlistValue | undefined {
   const tokens = tokenizePlist(xml).filter((token) => token.kind !== "text" || token.value.trim().length > 0);
   let index = 0;
   const textUntilClose = (name: string): string => {
-    let out = "";
+    const out: string[] = [];
     while (index < tokens.length) {
       const token = tokens[index++] as PlistToken;
-      if (token.kind === "close" && token.value === name) return decodeXmlText(out);
-      if (token.kind === "text") out += token.value;
+      if (token.kind === "close" && token.value === name) return decodeXmlText(out.join(""));
+      if (token.kind === "text") out.push(token.value);
     }
-    return decodeXmlText(out);
+    return decodeXmlText(out.join(""));
   };
   const readValue = (): PlistValue | undefined => {
     const token = tokens[index++];

@@ -275,14 +275,14 @@ export function sanitizeLiveInputText(raw: string): string | null {
   const cleaned = raw.replace(DISALLOWED_TEXT_CONTROLS, "");
   if (cleaned.length === 0) return null;
   // Slice by Unicode scalar value so surrogate pairs are never split.
-  let out = "";
+  const parts: string[] = [];
   let count = 0;
   for (const ch of cleaned) {
     if (count >= LIVE_INPUT_MAX_TEXT_CHARS) break;
-    out += ch;
+    parts.push(ch);
     count += 1;
   }
-  return out.length > 0 ? out : null;
+  return parts.length > 0 ? parts.join("") : null;
 }
 
 /**

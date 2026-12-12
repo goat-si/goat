@@ -10,7 +10,7 @@ import { MUTED, text } from "./ui.tsx";
 /** Terminal output as plain text: CSI, OSC and two-character escapes removed, CR LF and lone CR as new lines, other
  * control characters dropped. */
 export function terminalText(output: string): string {
-  let out = "";
+  const parts: string[] = [];
   for (let i = 0; i < output.length; i++) {
     const c = output.charAt(i);
     if (c === "\u001b") {
@@ -28,13 +28,13 @@ export function terminalText(output: string): string {
       continue;
     }
     if (c === "\r") {
-      out += "\n";
+      parts.push("\n");
       if (output[i + 1] === "\n") i++;
       continue;
     }
-    if (c === "\n" || c === "\t" || c >= " ") out += c === "\u007f" ? "" : c;
+    if (c === "\n" || c === "\t" || c >= " ") parts.push(c === "\u007f" ? "" : c);
   }
-  return out;
+  return parts.join("");
 }
 
 const LINK = /https:\/\/[^\s"'<>\u0060]+/g;

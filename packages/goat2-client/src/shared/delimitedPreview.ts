@@ -21,11 +21,13 @@ export function parseDelimitedPreview(
 ) {
   const rows: string[][] = [];
   let row: string[] = [];
-  let cell = "";
+  let cellParts: string[] = [];
+  let cellLength = 0;
   let quoted = false;
   let truncated = false;
   let rowStart = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   const endCell = () => {
+    let cell = cellParts.join("");
     if (cell.length > limits.maxCellLength) {
       let end = limits.maxCellLength;
       const before = cell.charCodeAt(end - 1);
@@ -36,18 +38,22 @@ export function parseDelimitedPreview(
     }
     if (row.length < limits.maxColumns) row.push(cell);
     else truncated = true;
-    cell = "";
+    cellParts = [];
+    cellLength = 0;
   };
   for (let index = rowStart; index < text.length; index++) {
     const char = text[index];
     if (char === '"') {
       if (quoted && text[index + 1] === '"') {
-        if (cell.length <= limits.maxCellLength) cell += '"';
+        if (cellLength <= limits.maxCellLength) {
+          cellParts.push('"');
+          cellLength++;
+        }
         else truncated = true;
         index++;
         continue;
       }
-      if (quoted || cell === "") {
+      if (quoted || cellLength === 0) {
         quoted = !quoted;
         continue;
       }
@@ -62,7 +68,10 @@ export function parseDelimitedPreview(
         if (rows.length === limits.maxRows)
           return { rows, truncated: truncated || index < text.length - 1 };
       }
-    } else if (cell.length <= limits.maxCellLength) cell += char;
+    } else if (cellLength <= limits.maxCellLength) {
+      cellParts.push(char ?? "");
+      cellLength++;
+    }
     else truncated = true;
   }
   if (rowStart < text.length) {
