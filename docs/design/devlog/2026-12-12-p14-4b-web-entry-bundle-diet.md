@@ -130,6 +130,16 @@ entry number without lowering any first frame, so it was not done.
   within 5 s), so that step is timing-dependent on both builds.
 - `node --test apps/web/scripts/check-entry-bundle.test.mjs` 11/11; `src/i18n/catalogGroups.test.ts` 4/4;
   `src/test/entryIsolation.test.ts` 2/2; `src/terminal/deferredThreadTerminals.test.tsx` 4/4.
+- Final gates on the PR code (`cad7fb7b6a`; the devlog commit after it changes no code): `pnpm -r typecheck` exit 0;
+  `pnpm --filter @goat2/web build` exit 0; `pnpm --filter @goat2/web test` 1,154 files, 7,821 passed, 1 skipped;
+  `pnpm check:i18n` (10,216 keys, 0 missing), `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`,
+  `scripts/check-frontend-layers.py`, `scripts/check-workflow-pins.py` and `actionlint` clean.
+  `pnpm --filter @goat2/web test:browser`: 181 of 183 files, 912 of 914 tests. `perf/subagentsScale.browser.test.tsx`
+  failed under load and passes alone. `browser/RemoteBrowserInteractive.browser.test.tsx` fails 4 of 5 runs alone on
+  the head and 3 of 5 on `origin/goat2` @ `d85132c38a`: its "window gone" event reaches a preview subscription that
+  was already replaced, so the view stays on "Connecting". It is flaky on the base too.
+- Light and Dark captures of the final prototype build (bots start, a restored thread with its details card, a
+  restored open terminal drawer, Settings > General): no page or console errors in any of the 8.
 - Reviews: code review round 1, Codex `xai/grok-4.7` xhigh FAIL (P1 Settings page reload loop; P2 Fast CI did not run
   `catalogGroups.test.ts`, hosted drawer pop-in; P3 vacuous fixpoint for importer-less roots) and Opus NEAR-PASS (P1 the
   same loop; P1 the `file-lines-over-1000` ratchet on a test; P2 Space terminal panes not preloaded; P3 over-broad drawer
@@ -156,4 +166,5 @@ entry number without lowering any first frame, so it was not done.
 6. `catalogGroups.test.ts` starts every dynamic-import root with all groups and narrows to what its importers
    guarantee, so a cycle of dynamic roots would keep every group; the current graph has none.
 7. A Settings page whose chunk fails again after its one reload stays failed in that session until Reload.
+8. `RemoteBrowserInteractive.browser.test.tsx` is flaky on `origin/goat2` (above); not this lane's code.
 
