@@ -8,6 +8,10 @@ type State = {
   expanded: Readonly<Record<string, string | null>>;
   pinned: Readonly<Record<string, Readonly<Record<string, PreviewCard>>>>;
   narrow: boolean;
+  /** Threads whose main well shows Stage Mode (P15-4): the transcript at 38%, the live surface at 62%. */
+  stage: Readonly<Record<string, true>>;
+  /** Threads that have a live surface the stage can show, as the thread header last saw them (palette entry). */
+  stageAvailable: Readonly<Record<string, true>>;
   setShown: (thread: string, shown: boolean) => void;
   setNarrow: (narrow: boolean) => void;
   dismiss: (thread: string, id: string) => void;
@@ -15,6 +19,8 @@ type State = {
   togglePin: (thread: string, card: PreviewCard) => void;
   unpin: (thread: string, id: string) => void;
   syncPinned: (thread: string, cards: readonly PreviewCard[]) => void;
+  setStage: (thread: string, open: boolean) => void;
+  setStageAvailable: (thread: string, available: boolean) => void;
 };
 const key = "goat2:agent-screen-cards:shown";
 function loadShown(): Record<string, boolean> {
@@ -34,12 +40,22 @@ export function isPreviewStackShown(
   return !state.narrow;
 }
 
+function withFlag(flags: Readonly<Record<string, true>>, thread: string, on: boolean): Readonly<Record<string, true>> {
+  if (on === (flags[thread] === true)) return flags;
+  if (on) return { ...flags, [thread]: true };
+  const next = { ...flags };
+  delete next[thread];
+  return next;
+}
+
 export const usePreviewSessionStack = create<State>()((set) => ({
   shown: loadShown(),
   hidden: {},
   expanded: {},
   pinned: {},
   narrow: false,
+  stage: {},
+  stageAvailable: {},
   setShown: (thread, shown) => set((state) => {
     const next = { ...state.shown, [thread]: shown };
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Storage is optional. */ }
@@ -90,5 +106,13 @@ export const usePreviewSessionStack = create<State>()((set) => ({
       }
     }
     return changed ? { pinned: { ...state.pinned, [thread]: nextThread } } : state;
+  }),
+  setStage: (thread, open) => set((state) => {
+    const stage = withFlag(state.stage, thread, open);
+    return stage === state.stage ? state : { stage };
+  }),
+  setStageAvailable: (thread, available) => set((state) => {
+    const stageAvailable = withFlag(state.stageAvailable, thread, available);
+    return stageAvailable === state.stageAvailable ? state : { stageAvailable };
   }),
 }));

@@ -1,4 +1,4 @@
-import { goatBotRowPullRequests } from "~/runtime-overrides/client-runtime/goatBot/index.ts";
+import { goatBotRowPullRequests } from "@goat2/client/bot-pull-request-chips";
 import { cn } from "~/lib/utils";
 import { PULL_REQUEST_STATE_PRESENTATION, PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 

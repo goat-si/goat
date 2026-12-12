@@ -164,7 +164,7 @@
       },
       {
         "entry": "asset-url-resolution",
-        "file": "apps/web/src/runtime-overrides/client-runtime/state/assets.ts",
+        "file": "apps/web/src/lib/assetUrl.ts",
         "symbol": "resolveAssetUrl",
         "note": "web seam: no environment route prefix (the GOAT 2 host serves assets at its own origin)"
       },
@@ -374,6 +374,9 @@
       },
       "client:memory_sync_now": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
+      },
+      "client:orchestration_change": {
+        "mobile": "tracked:https://github.com/goat-si/goat/issues/5498"
       },
       "client:permission_guide_reply": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
@@ -724,7 +727,7 @@
         {
           "surface": "web",
           "paths": [
-            "apps/web/src/runtime-overrides/client-runtime/state/assets.ts"
+            "apps/web/src/lib/assetUrl.ts"
           ],
           "scopes": [
             "resolveAssetUrl"

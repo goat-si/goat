@@ -29,6 +29,28 @@ export function reveal(win: BrowserWindow, reconcile: (win: BrowserWindow) => vo
   reconcile(win);
 }
 
+export function createInitialWindowReveal(
+  win: BrowserWindow,
+  maximized: boolean | undefined,
+  takeBackgroundLaunch: () => boolean,
+  reconcile: (win: BrowserWindow) => void,
+): () => void {
+  let shown = false;
+  return () => {
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    // A swap helper can relaunch the first window after an automatic update without stealing focus.
+    if (takeBackgroundLaunch()) {
+      win.showInactive();
+      if (maximized) win.maximize();
+      reconcile(win);
+      return;
+    }
+    if (maximized) win.maximize();
+    reveal(win, reconcile);
+  };
+}
+
 /** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
 export function zoomMain(direction: MainWindowZoomDirection, win: BrowserWindow | undefined): void {
   if (win === undefined) return;
@@ -156,4 +178,3 @@ export function attachMainWindowBounds(
   win.on("unmaximize", scheduleBoundsPersist);
   win.on("close", persistBounds);
 }
-

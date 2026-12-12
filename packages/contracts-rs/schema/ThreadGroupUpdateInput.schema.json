@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadGroupMemberInput": {
+      "additionalProperties": false,
+      "description": "A member to add. Without `machineId` the thread is on the owner machine; without `role` it is a `member`.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGroupRoleKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupMemberRef": {
+      "additionalProperties": false,
+      "description": "A member to remove.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRoleKnown": {
+      "enum": [
+        "parent",
+        "child",
+        "member"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread_group.update` and the `update` op of the `thread_group` frame. With `expectedRevision` the\nchange applies only to that revision (`revision_conflict` otherwise, nothing changed).",
+  "properties": {
+    "addMembers": {
+      "items": {
+        "$ref": "#/$defs/ThreadGroupMemberInput"
+      },
+      "maxItems": 256,
+      "type": "array"
+    },
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expectedRevision": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "groupId": {
+      "$ref": "#/$defs/ThreadGroupId"
+    },
+    "position": {
+      "description": "Move the group to this place in the sidebar order (the others shift).",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "removeMembers": {
+      "items": {
+        "$ref": "#/$defs/ThreadGroupMemberRef"
+      },
+      "maxItems": 256,
+      "type": "array"
+    },
+    "rollbackOnEmpty": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "title": {
+      "description": "New title; an empty string clears it.",
+      "maxLength": 120,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "groupId"
+  ],
+  "title": "ThreadGroupUpdateInput",
+  "type": "object"
+}

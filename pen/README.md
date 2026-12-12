@@ -6,8 +6,8 @@
 > task `goat2-pen-<user>-<hash>`, every `PEN_*` variable read as `GOAT2_PEN_*`, protocol names `goat2-pen/1`,
 > `goat2-pen-mesh/1`, `goat2-pen-svc/1`, invites `goat2pen1_`, download relay `goat2-pen-relay.pos090001.workers.dev`.
 > A build linked with `-X .../internal/state.Channel=dev` (`GOAT2_PEN_CHANNEL=dev GOAT2_PEN_PUBLIC=<own folder> scripts/build.sh`) is the GOAT 2 (Dev)
-> node `goat2-dev-pen`: `~/.goat2-dev/pen`, aliases `goat2-dev-pen-<name>`, `~/.ssh/goat2-dev-pen`, `si.goat.goat2.dev.pen`, `goat2-dev-pen.service`. There is no Pen 2
-> login service yet (Part 10): `--login` and `goat2-pen login` below fail until one exists or `--login-url` names one.
+> node `goat2-dev-pen`: `~/.goat2-dev/pen`, aliases `goat2-dev-pen-<name>`, `~/.ssh/goat2-dev-pen`, `si.goat.goat2.dev.pen`, `goat2-dev-pen.service`. `--login`
+> and `goat2-pen login` sign in through the GOAT login service (`https://auth.trygoat.ai`); `--login-url` or `GOAT2_PEN_LOGIN` names another.
 > Below, v1's text with its commands renamed `goat2-pen`; never run the bare `pen` for Pen 2, which is v1 Pen.
 > Each state folder records its channel in a `channel` file; a node folder without one is taken over only as the
 > build's own default folder (`~/.goat2/pen` or `~/.goat2-dev/pen`), and neither build opens the other's default.
@@ -20,10 +20,29 @@ through relays that see only ciphertext. The wire rules are in [CONTRACT.md](pro
 
 ## Install
 
+The one-line installer below is served by the Pen 2 download relay once the output of `pen/scripts/build.sh`
+(`install.sh`, `install.ps1` and `dl/<version>/`) is deployed to it. That deploy happens outside this repository, and on
+2026-12-13 it had not happened: the relay answered `/healthz` but 404 for `/install.sh`, `/install.ps1` and `/dl/`
+(goat-si/goat#5553). Check before you rely on it:
+
+```sh
+curl -fsSI https://goat2-pen-relay.pos090001.workers.dev/install.sh   # HTTP 200 once the installer is deployed
+```
+
+Until it answers, get `goat2-pen` with GOAT 2, which ships it: the desktop app from
+[trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/), or on a machine without a screen the GOAT 2 server
+installer, which installs `goat2-host` with its own `goat2-pen` and joins that node to a mesh by invite:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly --join <token>
+```
+
+Once the relay serves the installer:
+
 ```sh
 curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh                        # install only
 curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join <token>   # install and join by invite
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --login          # install and sign in with Google (not yet: Part 10)
+curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --login          # install and sign in with Google
 curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --up             # install and start a new mesh
 ```
 
@@ -45,15 +64,18 @@ Owner metadata is stored in a Pen 2 (`v: 2`) signed `"owner"` record (1–64 Uni
 
 ## Join a machine
 
-On a member: `goat2-pen invite --auto` prints a single-use token. On the new machine:
+On a member: `goat2-pen invite --auto` prints a single-use token and the relay install command. On the new machine:
 
 ```sh
 curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join <token>
 ```
 
+While the relay does not serve the installer (see Install), run `goat2-pen join <token>` on a machine that already has
+`goat2-pen`, or the GOAT 2 server installer line above with `--join <token>`.
+
 `goat2-pen ls` lists members, `goat2-pen revoke <member>` removes one, `goat2-pen leave` removes this machine.
 
-## Sign in with Google (not yet in Pen 2: Part 10)
+## Sign in with Google
 
 ```sh
 curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --login

@@ -2,7 +2,7 @@
 // Resolves markdown file links against the active workspace via workspace_search_entries using v1's
 // pickWorkspaceLinkMatch and workspaceLinkLookupQuery rules.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { workspaceRelativeFilePath } from "../workspaceRelativePath";
 import {
   pickWorkspaceLinkMatch,

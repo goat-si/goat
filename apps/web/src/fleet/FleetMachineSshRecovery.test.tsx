@@ -8,6 +8,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { V1I18n } from "../i18n.tsx";
 import { createGoat2FleetAdapter } from "./fleetAdapter.ts";
 import { FleetMachinesTable } from "./FleetMachinesTable.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
@@ -72,4 +73,12 @@ it.each([true, false])("reports clipboard outcome: success=%s", async (success) 
   expect(writeText).toHaveBeenCalledOnce();
   expect(document.querySelector('[role="status"]')?.textContent).toMatch(success ? /copied/i : /could not copy/i);
   vi.unstubAllGlobals();
+});
+
+it("keeps the recovery guidance open for an IME composition's Escape and closes it on a plain one (issue 5566)", () => {
+  openRecovery();
+  for (const shape of IME_ESCAPE_SHAPES) act(() => document.dispatchEvent(imeEscape(shape)));
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() => document.dispatchEvent(plainEscape()));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

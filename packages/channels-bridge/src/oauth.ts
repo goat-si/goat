@@ -24,6 +24,7 @@ import {
   validateCallbackTarget,
   verifyOuterState,
   verifyTelegramDeepLinkNonce,
+  type OuterOAuthState,
 } from "./oauthState.ts";
 import { BridgeError, type Env, type VerifiedHostIdentity } from "./types.ts";
 
@@ -38,6 +39,20 @@ const OAUTH_STATE_TTL_SECS = 600;
 const OAUTH_HANDOFF_TTL_SECS = 300;
 const DEEPLINK_TTL_SECS = 600;
 const MAX_CONTROL_BODY_BYTES = 16 * 1024;
+
+/** The provider callback's signed outer state, verified (signature, platform, expiry) before anything else is read. */
+async function verifyCallbackState(
+  url: URL,
+  stateSecret: string,
+  platform: "slack" | "discord",
+  nowSec: number,
+): Promise<OuterOAuthState> {
+  const stateParam = url.searchParams.get("state") ?? "";
+  if (stateParam.length === 0) {
+    throw new BridgeError(400, "missing_oauth_params", "Missing state or code parameter");
+  }
+  return verifyOuterState(stateSecret, stateParam, platform, nowSec);
+}
 
 export async function handleSlackOAuthInit(
   request: Request,
@@ -104,18 +119,18 @@ export async function handleSlackOAuthCallback(
     throw new BridgeError(503, "slack_unconfigured", "Slack OAuth credentials are not configured");
   }
 
+  // The signed state is checked before a provider error is believed (#5554): a forged error callback is a state
+  // failure, never a cancellation of someone's in-progress sign-in.
+  const nowSec = runtime.nowSec();
+  const state = await verifyCallbackState(url, stateSecret, "slack", nowSec);
   const oauthError = url.searchParams.get("error");
   if (oauthError !== null && oauthError.length > 0) {
     throw new BridgeError(400, "oauth_denied", `Slack OAuth returned error: ${oauthError}`);
   }
-  const stateParam = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code") ?? "";
-  if (stateParam.length === 0 || code.length === 0) {
+  if (code.length === 0) {
     throw new BridgeError(400, "missing_oauth_params", "Missing state or code parameter");
   }
-
-  const nowSec = runtime.nowSec();
-  const state = await verifyOuterState(stateSecret, stateParam, "slack", nowSec);
   const target = validateCallbackTarget(state.callbackTarget);
 
   const fresh = await consumeNonceAtomically(
@@ -291,18 +306,16 @@ export async function handleDiscordOAuthCallback(
     throw new BridgeError(503, "discord_unconfigured", "Discord OAuth credentials are not configured");
   }
 
+  const nowSec = runtime.nowSec();
+  const state = await verifyCallbackState(url, stateSecret, "discord", nowSec);
   const oauthError = url.searchParams.get("error");
   if (oauthError !== null && oauthError.length > 0) {
     throw new BridgeError(400, "oauth_denied", `Discord OAuth returned error: ${oauthError}`);
   }
-  const stateParam = url.searchParams.get("state") ?? "";
   const code = url.searchParams.get("code") ?? "";
-  if (stateParam.length === 0 || code.length === 0) {
+  if (code.length === 0) {
     throw new BridgeError(400, "missing_oauth_params", "Missing state or code parameter");
   }
-
-  const nowSec = runtime.nowSec();
-  const state = await verifyOuterState(stateSecret, stateParam, "discord", nowSec);
   const target = validateCallbackTarget(state.callbackTarget);
 
   const fresh = await consumeNonceAtomically(

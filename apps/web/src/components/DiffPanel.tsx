@@ -8,7 +8,7 @@
 import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
-import { GIT_REVIEW_SCOPES, type GitReviewScope } from "~/runtime-overrides/client-runtime/state/review.ts";
+import { GIT_REVIEW_SCOPES, type GitReviewScope } from "~/lib/reviewScopes.ts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
@@ -16,7 +16,7 @@ import type { FileDiffContentsLoader, FileDiffMetadata } from "@pierre/diffs";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import { safeErrorLogAttributes } from "@goat2/client-runtime/errors";
 import {
   CHECKPOINT_DIFF_TRUNCATED_MARKER,

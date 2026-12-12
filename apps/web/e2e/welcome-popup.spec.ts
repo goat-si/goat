@@ -17,6 +17,26 @@ async function identity(page: Page, screenshot = true) {
   await page.locator('[data-onboarding-step="j0"]').getByRole("button", { name: "Continue" }).click();
   await expect(page.locator('[data-welcome-step="machines"]')).toBeVisible();
 }
+
+test("explains why a display name over 64 characters cannot continue", async ({ page }) => {
+  await page.goto("/e2e/support/welcome/");
+  await page.getByRole("button", { name: "Use without an account" }).click();
+  const identity = page.locator('[data-onboarding-step="j0"]');
+  const owner = identity.locator("[data-identity-owner]");
+  const continueButton = identity.getByRole("button", { name: "Continue" });
+  await identity.locator("[data-identity-machine]").fill("qa-desktop");
+
+  await owner.fill("a".repeat(65));
+  await expect(owner).toHaveAccessibleDescription("Use 64 characters or fewer.");
+  await expect(continueButton).toBeDisabled();
+  await capture(page, "display-name-too-long");
+
+  await owner.fill("🦊".repeat(64));
+  await expect(owner).not.toHaveAttribute("aria-invalid");
+  await expect(owner).not.toHaveAccessibleDescription("Use 64 characters or fewer.");
+  await expect(continueButton).toBeEnabled();
+});
+
 test("fresh welcome persists selection and reaches the actual composer", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/e2e/support/welcome/");

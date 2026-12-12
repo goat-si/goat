@@ -243,6 +243,13 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
             }
         }
+        ClientFrame::SubscribeThreadGroups { sub_id } => {
+            subs.remove(&sub_id);
+            match super::thread_groups::store(app.options.orchestration.as_deref()) {
+                Ok(store) => { let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { super::thread_groups::feed(store,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
+                Err(reason) => error(&tx,Some(sub_id),None,"not_available",&reason),
+            }
+        }
         ClientFrame::SubscribeSettings { sub_id, .. } => {
             subs.remove(&sub_id);
             match app.host.watch_settings() {

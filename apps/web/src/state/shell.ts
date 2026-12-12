@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { EDITORS, type EditorId, type EnvironmentId, type FileManagerRevealKind, type LaunchEditorInput } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand } from "~/lib/atomCommands.ts";
 
 export interface DesktopAvailableEditorsSnapshot {
   readonly editors: ReadonlyArray<EditorId>;

@@ -25,7 +25,7 @@ import type {
   ProjectWriteFileInput,
   ProjectWriteFileResult,
 } from "@goat2/contracts";
-import type { AtomCommand, AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommand, AtomCommandResult } from "~/lib/atomCommands.ts";
 import type { ClientFrame } from "@goat2/contracts-rs";
 
 import type { HostClient, WorkspaceFileScope } from "../host/client.ts";

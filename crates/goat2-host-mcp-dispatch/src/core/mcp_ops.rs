@@ -2094,6 +2094,9 @@ impl McpHost for McpSurface {
         if crate::mcp::control_extended::handles(path) {
             return crate::mcp::control_extended::handle_host(self, caller, path, args).await;
         }
+        if crate::mcp::thread_groups::handles(path) {
+            return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
+        }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
 

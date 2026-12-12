@@ -9,6 +9,7 @@ import {
   type OnboardingErrorCode,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export interface OnboardingDiagnosticsBannerProps {
   readonly error: unknown;
@@ -173,7 +174,7 @@ export function OnboardingDiagnosticsBanner({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || isImeComposingEvent(event)) return;
     if (expanded) {
       event.stopPropagation();
       setExpanded(false);

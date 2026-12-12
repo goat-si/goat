@@ -259,6 +259,14 @@ func TestDaemonAccountLoginLockedMeshQueuesWatchesApprovesAndJoins(t *testing.T)
 		st := b.d.AccountStatus()
 		return st.SignedIn && st.MeshJoin != nil && st.MeshJoin.State == "joined" && b.ls(t).MeshID == meshA
 	})
+	// #5551: the joined status still names the member that queued and admitted this machine (its name and its Pen
+	// node id), so the app's Ready step can offer a thread on it; the finished request's QR secrets are not kept.
+	if joined := b.d.AccountStatus().MeshJoin; joined.QueuedBy != "machine-a" ||
+		joined.QRApproverNodeID == "" || joined.QRApproverNodeID != resB.MeshJoin.QRApproverNodeID {
+		t.Fatalf("joined meshJoin = %+v, want queuedBy machine-a and qrApproverNodeId %q", joined, resB.MeshJoin.QRApproverNodeID)
+	} else if joined.QRChallenge != "" || joined.QRVerifyCode != "" || joined.QRRequestID != "" || joined.RequestID != "" {
+		t.Fatalf("joined meshJoin kept the request's QR fields: %+v", joined)
+	}
 	if len(b.ls(t).Members) != 2 {
 		t.Fatalf("machine B members = %d, want 2", len(b.ls(t).Members))
 	}

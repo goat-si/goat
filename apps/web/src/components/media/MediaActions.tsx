@@ -1,7 +1,7 @@
 import { formatFilePathForClipboard, type MediaActionId } from "@goat2/client-runtime/media-actions";
 import { mediaReferenceFileName, type MediaReference } from "@goat2/client-runtime/media-reference";
-import { resolveAssetUrl } from "~/runtime-overrides/client-runtime/state/assets.ts";
-import { settlePromise, squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { resolveAssetUrl } from "~/lib/assetUrl.ts";
+import { settlePromise, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import {
   AuthFilesystemReadScope,
   type AssetResource,

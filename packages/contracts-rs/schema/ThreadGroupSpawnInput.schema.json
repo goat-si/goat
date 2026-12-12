@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread_group.spawn` (spawnGroup): start up to [THREAD_GROUP_SPAWN_MAX_TASKS] children in parallel, each\nas `task.create` would (`target.host` starts one on another machine), and keep the caller and every child\nthat started as one group. When no child starts the group is removed again (compare-and-swap on the\nrevision the spawn wrote), so a failed batch leaves no group.",
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "projectId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rollbackOnEmpty": {
+      "description": "Default true.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "tasks": {
+      "description": "Each one a `task.create` argument object.",
+      "items": true,
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array"
+    },
+    "title": {
+      "maxLength": 120,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "tasks"
+  ],
+  "title": "ThreadGroupSpawnInput",
+  "type": "object"
+}

@@ -29,6 +29,16 @@ export const RETIRED_PATHS = [
   "apps/web/scripts/check-v1-graph.mjs",
 ];
 const RETIRED_NAMES = /(?:^|\/)(?:aliases|npm-aliases|workspace-bridges)\.json$/;
+/**
+ * Folders Part 13 emptied: every file in them has a real home now, so none may come back, tests included (the
+ * web-runtime-overrides ratchet at 0 counts production files only).
+ */
+export const RETIRED_FOLDERS = Object.freeze([
+  {
+    folder: "apps/web/src/runtime-overrides",
+    why: "Part 13 P13-3 moved its package overrides to lib/ (the kit), device/ and the packages; put the module there",
+  },
+]);
 const SCANNED = /\.(?:[cm]?[jt]sx?|json|css|html)$/;
 // The old lift folder by path, and the v1 alias plugin's module names (built from pieces so this file does not match
 // the repository-wide search for them).
@@ -107,6 +117,7 @@ function portalProblems(file, line, lineNumber) {
 export function findProblems({ files, read, exists, installedPortalParts = null }) {
   const problems = [];
   for (const retired of RETIRED_PATHS) if (exists(retired)) problems.push(retired + " is back; the lift lives in apps/web/src");
+  for (const { folder, why } of RETIRED_FOLDERS) if (exists(folder)) problems.push(folder + " is back: " + why);
   const set = new Set(files);
   for (const file of files) {
     if (file.startsWith(RETIRED_PATHS[0] + "/")) continue; // reported once above

@@ -635,10 +635,15 @@ GOAT2_PEN_HOME={pen_home} \"$pen\" join {quoted_code}"
 pub(super) const PROVIDER_PATH_PREFIX: &str =
     "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
 
+/// Each probe (a CLI's --version, an external volume's listing) gets 5 s. GOAT2_PROVIDER_PROBE_SECS (digits only)
+/// overrides it for tests, whose freshly written fake CLIs can wait on macOS's first-run scan under CI load (exit 124
+/// in ci:full 49013330795).
 pub(super) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
+probe_secs=\"${{GOAT2_PROVIDER_PROBE_SECS:-5}}\"\n\
+case \"$probe_secs\" in ''|*[!0-9]*) probe_secs=5 ;; esac\n\
 check_codex_state() {{\n\
   codex_home=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
   sqlite_home=\"${{CODEX_SQLITE_HOME:-}}\"\n\
@@ -671,11 +676,11 @@ check_codex_state() {{\n\
         if [ -n \"$vol_name\" ]; then\n\
           vol_rc=0\n\
           if command -v timeout >/dev/null 2>&1; then\n\
-            timeout 5 ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+            timeout \"$probe_secs\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
           else\n\
             ls \"$vol_root\" >/dev/null 2>&1 &\n\
             ls_pid=$!\n\
-            (sleep 5; kill \"$ls_pid\" 2>/dev/null) >/dev/null 2>&1 &\n\
+            (sleep \"$probe_secs\"; kill \"$ls_pid\" 2>/dev/null) >/dev/null 2>&1 &\n\
             wd_pid=$!\n\
             wait \"$ls_pid\" 2>/dev/null || vol_rc=$?\n\
             kill \"$wd_pid\" 2>/dev/null; wait \"$wd_pid\" 2>/dev/null || true\n\
@@ -701,7 +706,7 @@ for cli in {cli_list}; do\n\
   if [ -n \"$p\" ]; then\n\
     rc=0\n\
     if command -v timeout >/dev/null 2>&1; then\n\
-      out=$(timeout 5 \"$p\" --version </dev/null 2>&1) || rc=$?\n\
+      out=$(timeout \"$probe_secs\" \"$p\" --version </dev/null 2>&1) || rc=$?\n\
     else\n\
       out=$(\"$p\" --version </dev/null 2>&1) || rc=$?\n\
     fi\n\

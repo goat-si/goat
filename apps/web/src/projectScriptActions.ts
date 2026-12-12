@@ -6,9 +6,9 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import type { Project } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
-import type { NewProjectScriptInput, ProjectScriptActionResult } from "./components/projectScriptEditor";
+import type { NewProjectScriptInput, ProjectScriptActionResult } from "./projectScriptEditorModel";
 import { toastManager } from "./components/ui/toast";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 import { buildProjectScript, nextProjectScriptId, releaseClaimedRoles } from "./projectScripts";
 
 export function projectScriptActions(client: HostClient | null, project: Project | undefined, projects: readonly Project[], unavailable: string | null) {

@@ -56,6 +56,7 @@ import ns_newBot from "./ko/newBot.json";
 import ns_newThread from "./ko/newThread.json";
 import ns_onboarding from "./ko/onboarding.json";
 import ns_onboardingDiag from "./ko/onboardingDiag.json";
+import ns_orchestration from "./ko/orchestration.json";
 import ns_outbox from "./ko/outbox.json";
 import ns_passkeys from "./ko/passkeys.json";
 import ns_popout from "./ko/popout.json";
@@ -114,6 +115,8 @@ import ns_sidebar from "./ko/sidebar.json";
 import ns_sidebarUndo from "./ko/sidebarUndo.json";
 import ns_sourceControl from "./ko/sourceControl.json";
 import ns_split from "./ko/split.json";
+import ns_stage from "./ko/stage.json";
+import ns_stageMode from "./ko/stageMode.json";
 import ns_status from "./ko/status.json";
 import ns_terminal from "./ko/terminal.json";
 import ns_thread from "./ko/thread.json";
@@ -188,6 +191,7 @@ const catalog = {
   ...ns_newThread,
   ...ns_onboarding,
   ...ns_onboardingDiag,
+  ...ns_orchestration,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_popout,
@@ -246,6 +250,8 @@ const catalog = {
   ...ns_sidebarUndo,
   ...ns_sourceControl,
   ...ns_split,
+  ...ns_stage,
+  ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
   ...ns_thread,

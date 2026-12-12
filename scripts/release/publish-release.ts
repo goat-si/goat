@@ -10,6 +10,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import { RELEASE_PUBLIC_KEY_ASSET, renderChecksumVerification } from "./release-checksums.ts";
 
 export type ReleaseChannel = "nightly" | "stable";
 export type FeedChannel = "nightly" | "latest";
@@ -380,6 +381,9 @@ export function readAndVerifyLocalReleaseAssets(input: {
   if (input.requireSha256SumsSig && !hasSig) {
     throw new PublishReleaseError(`Missing required SHA256SUMS.sig in ${input.dir}.`);
   }
+  if (input.requireSha256SumsSig && !checksums.has(RELEASE_PUBLIC_KEY_ASSET)) {
+    throw new PublishReleaseError(`SHA256SUMS is missing the ${RELEASE_PUBLIC_KEY_ASSET} required for signature verification.`);
+  }
   let sigBytes: Buffer | undefined;
   if (hasSig) {
     const sigStat = NodeFS.lstatSync(sigPath);
@@ -450,17 +454,7 @@ export function renderReleaseNotes(input: {
   }
   lines.push("", "## Assets", "");
   for (const asset of input.assets) lines.push(`- \`${asset.name}\` (${asset.size} bytes)`);
-  lines.push(
-    "",
-    "## Checksum Verification",
-    "",
-    "```bash",
-    "shasum -a 256 -c SHA256SUMS --ignore-missing",
-    "# or on Linux:",
-    "sha256sum -c SHA256SUMS --ignore-missing",
-    "```",
-    "",
-  );
+  lines.push(...renderChecksumVerification(input.assets));
   return lines.join("\n");
 }
 

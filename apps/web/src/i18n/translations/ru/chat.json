@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "Открыть исходную беседу",
   "chat.openSubagent": "Открыть субагента: {title}",
   "chat.openThread": "Открыть тред: {title}",
+  "chat.openUncInExplorerDescription": "Чтобы открыть общую папку, вставьте путь проекта в адресную строку Проводника.",
+  "chat.openUncInExplorerTitle": "Откройте этот сетевой путь в Проводнике",
   "chat.openWith": "Открыть с помощью",
   "chat.outputDisplayTruncated": "Показан конец вывода (всего {size} байт). Начало скрыто; чтобы скопировать всё, нажмите кнопку копирования.",
   "chat.outputLoadError": "Не удалось загрузить вывод: {error}",

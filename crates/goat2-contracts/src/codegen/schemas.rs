@@ -125,6 +125,18 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadReplyOutcome>(&mut files, "ThreadReplyOutcome");
     schema_file::<ThreadRepliesSnapshot>(&mut files, "ThreadRepliesSnapshot");
     schema_file::<ThreadRepliesInbox>(&mut files, "ThreadRepliesInbox");
+    schema_file::<ThreadGroup>(&mut files, "ThreadGroup");
+    schema_file::<ThreadGroupCreateInput>(&mut files, "ThreadGroupCreateInput");
+    schema_file::<ThreadGroupListInput>(&mut files, "ThreadGroupListInput");
+    schema_file::<ThreadGroupReadInput>(&mut files, "ThreadGroupReadInput");
+    schema_file::<ThreadGroupUpdateInput>(&mut files, "ThreadGroupUpdateInput");
+    schema_file::<ThreadGroupDeleteInput>(&mut files, "ThreadGroupDeleteInput");
+    schema_file::<ThreadGroupDeleteResult>(&mut files, "ThreadGroupDeleteResult");
+    schema_file::<ThreadGroupListResult>(&mut files, "ThreadGroupListResult");
+    schema_file::<ThreadGroupSpawnInput>(&mut files, "ThreadGroupSpawnInput");
+    schema_file::<ThreadGroupSpawnResult>(&mut files, "ThreadGroupSpawnResult");
+    schema_file::<ThreadForceStopInput>(&mut files, "ThreadForceStopInput");
+    schema_file::<ThreadForceStopResult>(&mut files, "ThreadForceStopResult");
     schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
     schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<PullRequestActionMcpInput>(&mut files, "PullRequestActionMcpInput");

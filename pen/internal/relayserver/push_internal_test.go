@@ -55,7 +55,7 @@ func TestPushSeenReopenFailureRecoversLazily(t *testing.T) {
 		if remainingFailures.Add(-1) >= 0 {
 			return nil, errors.New("simulated transient EMFILE")
 		}
-		return os.OpenFile(seenPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		return openStoreFile(seenPath)
 	}
 	if err := p.compactSeenIOLocked(); err == nil {
 		p.seenIOMu.Unlock()

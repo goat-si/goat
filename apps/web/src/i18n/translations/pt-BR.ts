@@ -56,6 +56,7 @@ import ns_newBot from "./pt-BR/newBot.json";
 import ns_newThread from "./pt-BR/newThread.json";
 import ns_onboarding from "./pt-BR/onboarding.json";
 import ns_onboardingDiag from "./pt-BR/onboardingDiag.json";
+import ns_orchestration from "./pt-BR/orchestration.json";
 import ns_outbox from "./pt-BR/outbox.json";
 import ns_passkeys from "./pt-BR/passkeys.json";
 import ns_popout from "./pt-BR/popout.json";
@@ -114,6 +115,8 @@ import ns_sidebar from "./pt-BR/sidebar.json";
 import ns_sidebarUndo from "./pt-BR/sidebarUndo.json";
 import ns_sourceControl from "./pt-BR/sourceControl.json";
 import ns_split from "./pt-BR/split.json";
+import ns_stage from "./pt-BR/stage.json";
+import ns_stageMode from "./pt-BR/stageMode.json";
 import ns_status from "./pt-BR/status.json";
 import ns_terminal from "./pt-BR/terminal.json";
 import ns_thread from "./pt-BR/thread.json";
@@ -188,6 +191,7 @@ const catalog = {
   ...ns_newThread,
   ...ns_onboarding,
   ...ns_onboardingDiag,
+  ...ns_orchestration,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_popout,
@@ -246,6 +250,8 @@ const catalog = {
   ...ns_sidebarUndo,
   ...ns_sourceControl,
   ...ns_split,
+  ...ns_stage,
+  ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
   ...ns_thread,

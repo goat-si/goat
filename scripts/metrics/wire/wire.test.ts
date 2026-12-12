@@ -73,11 +73,11 @@ test("the ratchet fails a raise, a lowered floor and a removal unless a waiver n
   assert.ok(ratchet(null, base, new Set()).notes[0].includes("is new"));
 });
 
-test("the checked-in budgets file names the 30 scenarios with ceilings and floors", () => {
+test("the checked-in budgets file names the 31 scenarios with ceilings and floors", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   const file = JSON.parse(readFileSync(resolve(root, "scripts/metrics/wire/budgets.json"), "utf8")) as BudgetsFile;
-  assert.deepEqual(file.scenarios.map((s) => s.id), Array.from({ length: 30 }, (_, i) => i + 1));
-  assert.equal(new Set(file.scenarios.map((s) => s.name)).size, 30);
+  assert.deepEqual(file.scenarios.map((s) => s.id), Array.from({ length: 31 }, (_, i) => i + 1));
+  assert.equal(new Set(file.scenarios.map((s) => s.name)).size, 31);
   for (const s of file.scenarios) {
     assert.ok(s.ceilingWire >= 0 && s.ceilingDecoded >= 0, s.name);
     assert.ok(s.floorRatio > 0 && s.floorRatio <= 1, s.name);

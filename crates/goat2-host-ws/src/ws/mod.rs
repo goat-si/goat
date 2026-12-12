@@ -45,6 +45,7 @@ mod streams;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_ping;
 mod thread_feed;
+mod thread_groups;
 mod warm_thread;
 use self::cards_answer::*;
 use self::cards_client::*;
@@ -145,6 +146,9 @@ pub struct WsOptions {
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
     /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
     pub client_ws_zstd: bool,
+    /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
+    /// P15-6); goat2-host sets it. None: this router serves neither.
+    pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -162,6 +166,7 @@ impl Default for WsOptions {
             client_ws_zstd: client_ws_zstd_from_env(
                 std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
             ),
+            orchestration: None,
         }
     }
 }
@@ -403,14 +408,22 @@ pub fn router_with_tickets_and_data_dir(
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
 ) -> Router {
+    router_with_tickets_data_dir_and_orchestration(host, tickets, data_dir, None)
+}
+/// [router_with_tickets_and_data_dir] answering the person's thread group frames through `orchestration` (P15-6,
+/// [WsOptions::orchestration]).
+pub fn router_with_tickets_data_dir_and_orchestration(
+    host: Arc<dyn WsHost>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+    data_dir: std::path::PathBuf,
+    orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
+) -> Router {
     let sessions = crate::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
-    router_inner(
-        host,
-        WsOptions::default(),
-        Some(tickets),
-        Some(sessions),
-        None,
-    )
+    let options = WsOptions {
+        orchestration,
+        ..WsOptions::default()
+    };
+    router_inner(host, options, Some(tickets), Some(sessions), None)
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

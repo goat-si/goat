@@ -83,6 +83,9 @@ impl Host {
         }
         self.spawn_secret_sweep();
         self.spawn_live_sweep();
+        if let Some(broker) = self.inner.mcp.oauth() {
+            self.track(&broker.spawn_record_reconcile()); // MCP OAuth record cleanup (#5560)
+        }
         self.spawn_phone_wait_requests();
         if let Ok(projects) = self.inner.forge.projects() {
             let live = projects.list(false);

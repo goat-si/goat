@@ -13,3 +13,8 @@ func (s *Server) OwnerLineageSocks(accountID, lineageID string) int {
 	}
 	return n
 }
+
+// CrashPushService stands for the process that runs p dying: the operating system closes its open files, and nothing
+// is flushed, compacted or saved. Windows only lets another service replace those files once they are closed, as they
+// are after a real crash; elsewhere closing them changes nothing on disk.
+func CrashPushService(p *PushService) { p.closeFiles() }
