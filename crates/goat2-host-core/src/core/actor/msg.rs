@@ -178,6 +178,8 @@ pub enum Msg {
     /// Interrupt any active run, hold queued follow-ups, and tear down the live engine process so
     /// a provider sign-out cannot race with an in-flight token refresh.
     StopForProviderLogout(oneshot::Sender<bool>),
+    /// `thread.force_stop`: [Msg::StopForProviderLogout] with this reason and the engine's hard teardown.
+    ForceStop(String, oneshot::Sender<bool>),
     StopForProviderAuthChange {
         mode: goat2_host_engines::AuthStopMode,
         reply: oneshot::Sender<bool>,
@@ -448,6 +450,7 @@ impl std::fmt::Debug for Msg {
             Msg::RestartIfStale(_) => "restart_if_stale",
             Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::StopForProviderLogout(_) => "stop_for_provider_logout",
+            Msg::ForceStop(..) => "force_stop",
             Msg::StopForProviderAuthChange { .. } => "stop_for_provider_auth_change",
             Msg::StopForCapabilityChange(..) => "stop_for_capability_change",
             Msg::Settled => "settled",

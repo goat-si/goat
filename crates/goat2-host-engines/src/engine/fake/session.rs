@@ -688,6 +688,19 @@ impl EngineSession for FakeSession {
         Ok(())
     }
 
+    async fn force_shutdown(&self, reason: &str) {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .calls
+            .push(FakeCall::ForceShutdown {
+                thread_id: self.thread_id.clone(),
+                reason: reason.to_owned(),
+            });
+        self.shutdown().await;
+    }
+
     async fn shutdown(&self) {
         let (hangs, child) = {
             let mut shared = self.engine.shared.lock().expect("fake");

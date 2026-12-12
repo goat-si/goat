@@ -769,4 +769,8 @@ impl EngineSession for AcpSession {
     async fn shutdown(&self) {
         self.shared.stop("shutdown".into()).await;
     }
+    /// `shared_teardown.rs` `force_stop`: TERM, then KILL within 300 ms, the leader reaped.
+    async fn force_shutdown(&self, reason: &str) {
+        self.shared.force_stop(reason.to_owned()).await;
+    }
 }

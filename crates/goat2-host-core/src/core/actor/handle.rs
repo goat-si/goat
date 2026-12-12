@@ -290,14 +290,18 @@ impl Actor {
                     self.maybe_start();
                     let _ = reply.send(false);
                 }
-                msg @ (Msg::StopForProviderLogout(_) | Msg::StopForProviderAuthChange { .. }) => {
+                msg @ (Msg::StopForProviderLogout(_)
+                | Msg::StopForProviderAuthChange { .. }
+                | Msg::ForceStop(..)) => {
                     use goat2_host_engines::AuthStopMode;
+                    let force = matches!(msg, Msg::ForceStop(..));
                     let (reason, logout_hold, auth_hold, resume_after, reply) = match msg {
                         Msg::StopForProviderLogout(r) => {
-                            ("provider signed out", true, false, false, r)
+                            ("provider signed out".into(), true, false, false, r)
                         }
+                        Msg::ForceStop(why, r) => (why, true, false, false, r),
                         Msg::StopForProviderAuthChange { mode, reply } => (
-                            "provider account changed",
+                            "provider account changed".into(),
                             false,
                             mode == AuthStopMode::Hold,
                             mode == AuthStopMode::Recycle,
@@ -316,7 +320,7 @@ impl Actor {
                     }
                     match self.phase {
                         Phase::Running(_) => {
-                            self.finish_run(RunOutcome::Interrupted, Some(reason.to_owned()))
+                            self.finish_run(RunOutcome::Interrupted, Some(reason.clone()))
                                 .await;
                         }
                         Phase::WaitingPermit | Phase::Starting(_) => {
@@ -324,8 +328,12 @@ impl Actor {
                         }
                         Phase::Idle => {}
                     }
+                    if let Some(s) = self.session.as_ref().filter(|_| force) {
+                        let hard = s.session.force_shutdown(&reason);
+                        let _ = tokio::time::timeout(crate::core::ENGINE_SHUTDOWN_BUDGET, hard).await;
+                    }
                     if self.session.is_some() {
-                        self.stop_session(reason).await;
+                        self.stop_session(&reason).await;
                     }
                     if resume_after {
                         self.auth_held = prev_auth_held;

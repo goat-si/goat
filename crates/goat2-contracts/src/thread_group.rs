@@ -369,10 +369,12 @@ pub struct ThreadForceStopInput {
 }
 
 crate::open_enum! {
-    /// What a force stop found: something running that it stopped, or nothing left to stop (a repeat).
+    /// What a force stop found: something running that it stopped, nothing left to stop (a repeat), or a
+    /// thread that did not answer in time (the stop waits in its mailbox and runs when the thread takes it).
     pub enum ThreadForceStopStatus => ThreadForceStopStatusKnown {
     Stopped => "stopped",
     AlreadyStopped => "already_stopped",
+    Pending => "pending",
     }
 }
 

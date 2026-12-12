@@ -70,6 +70,7 @@ pub(crate) fn circuit_key_for_call(
             | "thread.unwatch"
             | "thread.interrupt"
             | "thread.stop"
+            | "thread.force_stop"
             | "thread.organize"
             | "thread.set_model"
             | "thread.resend"

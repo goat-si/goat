@@ -63,6 +63,14 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
             args,
         )),
         "repo.map" => Some(check_decode::<goat2_host_ports::mcp::repo_map::RepoMapArgs>(args)),
+        // Thread groups and force stop (P15-6)
+        "thread_group.create" => Some(check_decode::<goat2_contracts::ThreadGroupCreateInput>(args)),
+        "thread_group.list" => Some(check_decode::<goat2_contracts::ThreadGroupListInput>(args)),
+        "thread_group.read" => Some(check_decode::<goat2_contracts::ThreadGroupReadInput>(args)),
+        "thread_group.update" => Some(check_decode::<goat2_contracts::ThreadGroupUpdateInput>(args)),
+        "thread_group.delete" => Some(check_decode::<goat2_contracts::ThreadGroupDeleteInput>(args)),
+        "thread_group.spawn" => Some(check_decode::<goat2_contracts::ThreadGroupSpawnInput>(args)),
+        "thread.force_stop" => Some(check_decode::<goat2_contracts::ThreadForceStopInput>(args)),
         // Remote update orchestration
         _ => None,
     }
@@ -142,7 +150,14 @@ pub async fn dispatch(
         | "docs.search"
         | "docs.read"
         | "environment.read"
-        | "repo.map" => {
+        | "repo.map"
+        | "thread_group.create"
+        | "thread_group.list"
+        | "thread_group.read"
+        | "thread_group.update"
+        | "thread_group.delete"
+        | "thread_group.spawn"
+        | "thread.force_stop" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }

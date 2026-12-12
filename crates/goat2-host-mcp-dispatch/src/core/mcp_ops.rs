@@ -2094,7 +2094,32 @@ impl McpHost for McpSurface {
         if crate::mcp::control_extended::handles(path) {
             return crate::mcp::control_extended::handle_host(self, caller, path, args).await;
         }
+        if crate::mcp::thread_groups::handles(path) {
+            return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;
+        }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
+    }
+
+    fn thread_group_store(
+        &self,
+    ) -> Option<std::sync::Arc<goat2_host_store::thread_groups::ThreadGroupStore>> {
+        crate::mcp::thread_groups::store(self).ok()
+    }
+
+    async fn person_thread_group(
+        &self,
+        client_request_id: &str,
+        request: goat2_contracts::ThreadGroupRequest,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+        crate::mcp::thread_groups::person_thread_group(self, client_request_id, request).await
+    }
+
+    async fn person_force_stop(
+        &self,
+        thread_id: ThreadId,
+        reason: Option<String>,
+    ) -> Result<goat2_contracts::ThreadForceStopResult, goat2_contracts::CommandError> {
+        crate::mcp::thread_groups::person_force_stop(self, thread_id, reason).await
     }
 
     async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {

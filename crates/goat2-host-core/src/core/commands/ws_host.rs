@@ -26,6 +26,9 @@ impl WsHost for Host {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    fn mcp_tools(&self) -> Option<Arc<dyn crate::api::McpHost>> {
+        Host::mcp_tools(self).ok()
+    }
     fn asset_service(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.files.assets().clone())
     }
