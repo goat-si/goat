@@ -91,3 +91,15 @@ as they are in this slice.
 - Mutation: with the hold's GOAT Bot conditions removed, 5 hold tests fail; with the row ignoring live
   text, 2 row tests fail.
 
+
+## Check (C)
+Fresh on `21c277375748` (observed): `pnpm --filter @goat2/client-runtime typecheck` exit 0; client-runtime
+`pnpm test` 437 files / 4893 passed; `apps/mobile` `pnpm typecheck` exit 0; `apps/mobile` `pnpm test`
+1017 files / 9351 passed, 1 skipped (includes `src/reactCompilerCoverage.test.ts` and
+`src/colorClassCoverage.test.ts`). Ratchets, discipline and mobile typecheck re-run on the final head (PR).
+- Grok 4.7 C-Gate: PASS, no P0/P1.
+- Opus 5.5 advisor final check: ready, no P0; its P1 check (does the builder transform reply text?) is
+  answered by `rows.ts` copying `item.text` unchanged; question choices come from channel metadata.
+- NOT RUN: Hermes iOS Simulator screenshot for PR Evidence (production `.tsx` changed:
+  `GoatBotTimelineRow.tsx`, `GoatBotScreen.tsx`); left to the owner's local Mac per the lane brief.
+
