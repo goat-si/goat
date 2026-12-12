@@ -5,6 +5,8 @@ import type { ThreadId } from "./ThreadId.ts";
 
 /**
  * One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.
+ * A `pending` stop gets a second line with the same `auditId` once the thread takes it (`stopped` or
+ * `already_stopped`); the last line of an `auditId` is its outcome.
  */
 export type ThreadForceStopAudit = { auditId: string, at: string, threadId: ThreadId,
 /**

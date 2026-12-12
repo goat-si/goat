@@ -1063,7 +1063,25 @@ impl StorageCleanArgs {
     }
 }
 
-/// What [McpHost::person_orchestration] answers on a host without thread groups.
+/// What the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`, P15-6) need from
+/// the host. goat2-host-mcp-dispatch's `McpSurface` implements it; goat2-host hands it to the WebSocket router
+/// (goat2-host-ws `WsOptions::orchestration`).
+#[async_trait]
+pub trait OrchestrationUi: Send + Sync + 'static {
+    /// This host's thread groups, the store `thread_group.*` and the frames share.
+    fn thread_group_store(
+        &self,
+    ) -> Result<Arc<goat2_host_store::thread_groups::ThreadGroupStore>, goat2_contracts::CommandError>;
+    /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
+    /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
+    async fn person_orchestration(
+        &self,
+        client_request_id: &str,
+        request: goat2_contracts::OrchestrationRequest,
+    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError>;
+}
+
+/// What the person's thread group frames answer on a router without [OrchestrationUi].
 pub fn thread_groups_not_served() -> goat2_contracts::CommandError {
     command_error(Reason::NotAvailable, "this host keeps no thread groups")
 }
@@ -2369,21 +2387,6 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
-    }
-    /// This host's thread groups (P15-6), the store `thread_group.*` and the UI frames share. None: this host
-    /// keeps none.
-    fn thread_group_store(&self) -> Option<Arc<goat2_host_store::thread_groups::ThreadGroupStore>> {
-        None
-    }
-    /// The person's `orchestration_change` (a thread group change or a force stop), replayed by
-    /// `client_request_id`: answered with `threadGroup`, `threadGroupDeleted` or `forceStop`.
-    async fn person_orchestration(
-        &self,
-        client_request_id: &str,
-        request: goat2_contracts::OrchestrationRequest,
-    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        let _ = (client_request_id, request);
-        Err(thread_groups_not_served())
     }
     /// Runs one `discord.*` tool for `caller`, after the router checked [McpHost::discord_tool_gate].
     async fn discord_tool(

@@ -280,17 +280,23 @@ impl Actor {
                 msg @ (Msg::StopForProviderLogout(_)
                 | Msg::StopForProviderAuthChange { .. }
                 | Msg::ForceStop(..)) => {
-                    use goat2_host_engines::AuthStopMode;
                     let (reason, logout_hold, auth_hold, resume_after, reply) = match msg {
                         Msg::StopForProviderLogout(r) => {
                             ("provider signed out".into(), true, false, false, r)
                         }
-                        Msg::ForceStop(why, r) => (why, true, false, false, r),
+                        Msg::ForceStop(why, run, r) => {
+                            if !stop_fence_matches(run.as_ref(), self.active_run_id().as_ref()) {
+                                return r.send(false).unwrap_or(());
+                            } else if let Some(s) = &self.session {
+                                s.session.force_shutdown(&why).await;
+                            }
+                            (why, true, false, false, r)
+                        }
                         Msg::StopForProviderAuthChange { mode, reply } => (
                             "provider account changed".into(),
                             false,
-                            mode == AuthStopMode::Hold,
-                            mode == AuthStopMode::Recycle,
+                            mode == goat2_host_engines::AuthStopMode::Hold,
+                            mode == goat2_host_engines::AuthStopMode::Recycle,
                             reply,
                         ),
                         _ => unreachable!(),
@@ -309,9 +315,7 @@ impl Actor {
                             self.finish_run(RunOutcome::Interrupted, Some(reason.clone()))
                                 .await;
                         }
-                        Phase::WaitingPermit | Phase::Starting(_) => {
-                            let _ = self.stop(true).await;
-                        }
+                        Phase::WaitingPermit | Phase::Starting(_) => _ = self.stop(true).await,
                         Phase::Idle => {}
                     }
                     if self.session.is_some() {

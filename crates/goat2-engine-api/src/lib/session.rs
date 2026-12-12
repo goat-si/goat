@@ -406,12 +406,13 @@ pub trait EngineSession: Send + Sync {
     }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
-    /// Stop the process group at once (`thread.force_stop`), without the graceful wait `shutdown` gives.
-    /// Default: [Self::shutdown], after which the host kills the group if it outlives the shutdown budget.
-    /// Idempotent, and a later `shutdown` is a no-op.
+    /// The hard teardown of `thread.force_stop`: stop the process group at once, without the graceful wait
+    /// `shutdown` gives. It must return promptly (the thread's actor awaits it before it ends the run), it is
+    /// idempotent, and a later `shutdown` finds nothing left to stop. Default: nothing, so the host's stop
+    /// that follows (`shutdown` within the host's shutdown budget, then the process group killed) is the
+    /// teardown.
     async fn force_shutdown(&self, reason: &str) {
         let _ = reason;
-        self.shutdown().await;
     }
 }
 

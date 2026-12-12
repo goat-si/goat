@@ -3,11 +3,12 @@
 
 use super::*;
 use crate::HostMcp as _;
+use crate::api::OrchestrationUi as _;
 use crate::core::mcp_ops::task_cancel_pending_start_tests::{
     Fixture, HANG_GUARD, fixture, send_input, send_input_as, worker_of,
 };
 use crate::engine::fake::FakeCall;
-use goat2_contracts::{LogEvent, RunOutcome};
+use goat2_contracts::{ClientFrame, InputMode, LogEvent, RunOutcome};
 
 async fn call(fx: &Fixture, path: &str, args: Value) -> SurfaceResult {
     fx.host
@@ -71,6 +72,26 @@ fn thread_count(fx: &Fixture) -> usize {
     fx.host.store().cards().len()
 }
 
+/// Waits (bounded) until `done` holds.
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    tokio::time::timeout(HANG_GUARD, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+fn audit_statuses(fx: &Fixture) -> Vec<String> {
+    store(&fx.host)
+        .unwrap()
+        .force_stop_audit(10)
+        .iter()
+        .map(|a| a.status.as_str().to_owned())
+        .collect()
+}
+
 #[tokio::test(start_paused = true)]
 async fn force_stop_ends_the_run_holds_the_queue_tears_the_engine_down_and_audits() {
     let fx = fixture(|_| {}).await;
@@ -119,23 +140,25 @@ async fn force_stop_ends_the_run_holds_the_queue_tears_the_engine_down_and_audit
     );
 
     // The queue is held: the follow-up queued before the stop waits instead of starting a run.
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        fx.host.is_queue_held(&fx.child),
+        "a force stop holds the queue"
+    );
     assert_eq!(
         fx.fake.turn_texts(&fx.child).len(),
         1,
         "no turn starts after a force stop"
     );
 
-    // A repeat (new key) is a clean no-op answer, audited too.
-    let again = value(
-        call(
-            &fx,
-            "thread.force_stop",
-            json!({"threadId": fx.child, "clientRequestId": "fs-2"}),
-        )
-        .await,
-    );
-    assert_eq!(again["status"], "already_stopped", "{again}");
+    // A repeat (the person's, so no caller run is fenced) is a clean no-op answer, audited too.
+    let again = force_stop_local(
+        &fx.host,
+        serde_json::from_value(json!({"threadId": fx.child})).unwrap(),
+        "person",
+    )
+    .await
+    .expect("a repeat answers");
+    assert_eq!(again.status.as_str(), "already_stopped", "{again:?}");
     assert_eq!(
         force_shutdowns(&fx, &fx.child),
         1,
@@ -195,6 +218,19 @@ async fn a_force_stop_for_an_earlier_run_leaves_the_current_run_alone() {
         fx.host.store().card(&fx.child).unwrap().active_run_id,
         Some(run.clone())
     );
+    // The actor checks the run again when it takes the stop (a run that ended after the caller looked).
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let other = goat2_contracts::RunId::new("run-that-ended-meanwhile");
+    assert!(fx.host.send(
+        &fx.child,
+        Msg::ForceStop("force stopped".into(), Some(other), tx)
+    ));
+    assert_eq!(rx.await, Ok(false), "a stop for another run stops nothing");
+    assert_eq!(force_shutdowns(&fx, &fx.child), 0, "nothing was torn down");
+    assert_eq!(
+        fx.host.store().card(&fx.child).unwrap().active_run_id,
+        Some(run.clone())
+    );
     let fenced = value(
         call(
             &fx,
@@ -204,6 +240,95 @@ async fn a_force_stop_for_an_earlier_run_leaves_the_current_run_alone() {
         .await,
     );
     assert_eq!(fenced["status"], "stopped", "{fenced}");
+    // A repeat of the same keyed call answers what the first did, without a new stop or audit line.
+    let repeat = value(
+        call(
+            &fx,
+            "thread.force_stop",
+            json!({"threadId": fx.child, "runId": run, "clientRequestId": "fs-now"}),
+        )
+        .await,
+    );
+    assert_eq!(repeat, fenced);
+    assert_eq!(audit_statuses(&fx), ["already_stopped", "stopped"]);
+    fx.host.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_thread_has_its_engine_torn_down_from_outside_and_its_pending_stop_audited_later() {
+    let fx = fixture(|_| {}).await;
+    send_input(&fx.host, &fx.child).await;
+    let run = active_run(&fx, &fx.child).await;
+    // The actor steers the run and waits on an engine that never answers the steer.
+    let steer_hold = fx.fake.hold_steers();
+    let host = fx.host.clone();
+    let child = fx.child.clone();
+    let steer = tokio::spawn(async move {
+        crate::api::WsHost::command(
+            &host,
+            ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r-steer".into(),
+                client_request_id: "steer-1".into(),
+                thread_id: child,
+                text: "also check the tests".into(),
+                mode: InputMode::Steer,
+                attachments: None,
+                workspace_strategy: None,
+                model_override: None,
+            },
+        )
+        .await
+    });
+    eventually("the actor waits on the steer", || {
+        fx.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &fx.child))
+    })
+    .await;
+
+    let answer = tokio::time::timeout(
+        HANG_GUARD,
+        force_stop_local(
+            &fx.host,
+            serde_json::from_value(json!({"threadId": fx.child, "runId": run})).unwrap(),
+            "person",
+        ),
+    )
+    .await
+    .expect("a force stop never hangs")
+    .expect("it answers");
+    assert_eq!(answer.status.as_str(), "pending", "{answer:?}");
+    assert!(answer.audit.had_session);
+    assert_eq!(answer.audit.stopped_run_id, Some(run.clone()));
+    assert_eq!(
+        force_shutdowns(&fx, &fx.child),
+        1,
+        "the engine was torn down from outside the busy actor"
+    );
+    assert_eq!(audit_statuses(&fx), ["pending"]);
+
+    // The engine answers at last: the actor takes the stop and the audit gets its outcome.
+    steer_hold.release();
+    eventually("the late audit line", || audit_statuses(&fx).len() == 2).await;
+    let audit = store(&fx.host).unwrap().force_stop_audit(10);
+    assert_eq!(audit_statuses(&fx), ["pending", "stopped"]);
+    assert_eq!(audit[1].audit_id, audit[0].audit_id);
+    assert_eq!(audit[1].stopped_run_id, Some(run));
+    assert!(
+        fx.host
+            .store()
+            .card(&fx.child)
+            .unwrap()
+            .active_run_id
+            .is_none()
+    );
+    let done = run_finished(&fx, &fx.child);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].outcome, RunOutcome::Interrupted);
+    let _ = steer.await;
     fx.host.shutdown().await;
 }
 

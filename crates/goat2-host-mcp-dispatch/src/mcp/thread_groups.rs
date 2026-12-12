@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use goat2_contracts::{
-    CommandError, CommandValue, OrchestrationRequest, THREAD_FORCE_STOP_REASON_MAX_CHARS,
+    CommandError, CommandValue, OrchestrationRequest, RunId, THREAD_FORCE_STOP_REASON_MAX_CHARS,
     THREAD_GROUP_CREATED_BY_PERSON, THREAD_GROUP_LOCAL_MACHINE, THREAD_GROUP_SPAWN_MAX_TASKS,
     ThreadForceStopAudit, ThreadForceStopInput, ThreadForceStopResult, ThreadForceStopStatus,
     ThreadGroup, ThreadGroupCreateInput, ThreadGroupDeleteInput, ThreadGroupDeleteResult,
@@ -16,6 +16,7 @@ use goat2_contracts::{
     ThreadGroupSpawnResult, ThreadGroupSpawned, ThreadGroupUpdateInput, ThreadId,
     is_valid_thread_group_machine_id,
 };
+use goat2_engine_api::EngineSession;
 use goat2_host_store::thread_groups::{ThreadGroupError, ThreadGroupStore, ThreadGroupUpdated};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -28,6 +29,10 @@ use crate::core::actor::Msg;
 /// How long a force stop waits for the thread's actor before answering `pending` (the stop stays in the
 /// thread's mailbox and runs when the actor takes it).
 pub(crate) const FORCE_STOP_WAIT: Duration = Duration::from_secs(15);
+/// How long the thread's actor has to take a force stop before the engine is torn down from outside it.
+const FORCE_STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a `pending` force stop's follow-up audit line waits for the actor.
+const FORCE_STOP_LATE_AUDIT: Duration = Duration::from_secs(600);
 /// The bound on the engine's hard teardown run from outside the actor.
 const FORCE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
 
@@ -520,9 +525,29 @@ fn clamp_reason(reason: Option<String>) -> Option<String> {
 }
 
 /// The thread's live engine session, if it has one.
-fn live_session(host: &Host, id: &ThreadId) -> Option<Arc<dyn goat2_engine_api::EngineSession>> {
+fn live_session(host: &Host, id: &ThreadId) -> Option<Arc<dyn EngineSession>> {
     let sessions = host.sessions_table().lock().ok()?;
     sessions.get(id).map(|(_, session)| session.clone())
+}
+
+/// Whether the engine may be torn down from outside a busy actor: the card still shows the run the caller
+/// named (any run, when it named none) and `session` is still the thread's live session.
+fn still_targeted(
+    host: &Host,
+    id: &ThreadId,
+    run: Option<&RunId>,
+    session: &Arc<dyn EngineSession>,
+) -> bool {
+    let card_run = host.store().card(id).and_then(|card| card.active_run_id);
+    run.is_none_or(|run| card_run.as_ref() == Some(run))
+        && live_session(host, id).is_some_and(|now| Arc::ptr_eq(&now, session))
+}
+
+/// The engine's hard teardown from outside its actor: `force_shutdown`, then `shutdown` (which stops the
+/// process group of a driver without a hard teardown of its own), each bounded.
+async fn hard_teardown(session: &dyn EngineSession, why: &str) {
+    let _ = tokio::time::timeout(FORCE_SHUTDOWN_BUDGET, session.force_shutdown(why)).await;
+    let _ = tokio::time::timeout(FORCE_SHUTDOWN_BUDGET, session.shutdown()).await;
 }
 
 /// Write one audit line; a failed write is logged (the stop itself already happened).
@@ -537,13 +562,29 @@ fn audit(host: &Host, entry: &ThreadForceStopAudit) {
     }
 }
 
+/// Fill in what a stop found: `stopped` the actor's answer (or the teardown from outside it), none while
+/// it has not answered.
+fn settle(entry: &mut ThreadForceStopAudit, stopped: Option<bool>, run: Option<RunId>) {
+    entry.at = now();
+    entry.status = match stopped {
+        Some(true) => ThreadForceStopStatus::Stopped,
+        Some(false) => ThreadForceStopStatus::AlreadyStopped,
+        None => ThreadForceStopStatus::Pending,
+    };
+    entry.had_session = stopped.unwrap_or(entry.had_session);
+    entry.stopped_run_id = (stopped != Some(false)).then_some(run).flatten();
+}
+
 /// Force stop a thread on this machine for `by` (a thread id or [THREAD_GROUP_CREATED_BY_PERSON]).
 ///
-/// The stop goes into the thread's mailbox first (`Msg::ForceStop`: the run ends, the queue is held, the
-/// engine is stopped, events of the stopped process are ignored from then on); then the live engine gets
-/// its hard teardown from here (`EngineSession::force_shutdown`: ACP agents TERM then KILL within 300 ms),
-/// which also frees an actor that waits on a wedged engine. With `run_id` a thread on another run is
-/// left alone.
+/// The stop goes into the thread's mailbox (`Msg::ForceStop`). The actor checks the run the caller named
+/// (with `run_id`, another run or none is left alone), tears the engine down hard
+/// (`EngineSession::force_shutdown`: ACP agents TERM then KILL within 300 ms), then ends the run, holds
+/// the queue and stops the engine. An actor that has not taken the stop after [FORCE_STOP_GRACE] is busy
+/// (an engine that never answers): the same teardown then runs from here, as long as the card still shows
+/// the named run on the same engine session, which also frees the actor. A stop the actor has still not
+/// answered after [FORCE_STOP_WAIT] answers `pending`; its audit gets a second line with the same
+/// `auditId` once the actor takes it.
 pub(crate) async fn force_stop_local(
     host: &Host,
     input: ThreadForceStopInput,
@@ -573,36 +614,58 @@ pub(crate) async fn force_stop_local(
         had_session: false,
         stopped_run_id: None,
     };
-    let superseded = input
+    // The run the caller named is over: nothing to stop (the actor checks this again when it takes a stop).
+    let named_run_over = input
         .run_id
         .as_ref()
         .is_some_and(|run| before.active_run_id.as_ref() != Some(run));
-    if !superseded {
+    if !named_run_over {
         let why = match &reason {
             Some(reason) => format!("force stopped: {reason}"),
             None => "force stopped".to_owned(),
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        if !host.send(&thread_id, Msg::ForceStop(why.clone(), tx)) {
+        let live = live_session(host, &thread_id);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        if !host.send(
+            &thread_id,
+            Msg::ForceStop(why.clone(), input.run_id.clone(), tx),
+        ) {
             return Err(not_found());
         }
-        let live = live_session(host, &thread_id);
-        if let Some(session) = &live {
-            let _ = tokio::time::timeout(FORCE_SHUTDOWN_BUDGET, session.force_shutdown(&why)).await;
-        }
-        let (status, had_session) = match tokio::time::timeout(FORCE_STOP_WAIT, rx).await {
-            Ok(Ok(true)) => (ThreadForceStopStatus::Stopped, true),
-            Ok(Ok(false)) if live.is_some() => (ThreadForceStopStatus::Stopped, true),
-            Ok(Ok(false)) => (ThreadForceStopStatus::AlreadyStopped, false),
-            // The actor dropped the stop unanswered: the thread was deleted meanwhile.
-            Ok(Err(_)) => return Err(not_found()),
-            Err(_) => (ThreadForceStopStatus::Pending, live.is_some()),
+        let mut torn_down = false;
+        let answer = match tokio::time::timeout(FORCE_STOP_GRACE, &mut rx).await {
+            Ok(answer) => Some(answer),
+            Err(_) => {
+                let targeted = live.as_ref().filter(|session| {
+                    still_targeted(host, &thread_id, input.run_id.as_ref(), session)
+                });
+                if let Some(session) = targeted {
+                    hard_teardown(session.as_ref(), &why).await;
+                    torn_down = true;
+                }
+                tokio::time::timeout(FORCE_STOP_WAIT, &mut rx).await.ok()
+            }
         };
-        entry.stopped_run_id = (status != ThreadForceStopStatus::AlreadyStopped)
-            .then(|| before.active_run_id.clone())
-            .flatten();
-        entry.status = status;
-        entry.had_session = had_session;
+        let stopped = match answer {
+            // The actor dropped the stop unanswered: the thread was deleted meanwhile.
+            Some(Err(_)) => return Err(not_found()),
+            Some(Ok(stopped)) => Some(stopped || torn_down),
+            None => {
+                entry.had_session = torn_down || live.is_some() || entry.had_run;
+                None
+            }
+        };
+        settle(&mut entry, stopped, before.active_run_id.clone());
+        if stopped.is_none() {
+            let (host, mut late) = (host.clone(), entry.clone());
+            let run = before.active_run_id;
+            tokio::spawn(async move {
+                if let Ok(Ok(stopped)) = tokio::time::timeout(FORCE_STOP_LATE_AUDIT, rx).await {
+                    settle(&mut late, Some(stopped || torn_down), run);
+                    audit(&host, &late);
+                }
+            });
+        }
     }
     audit(host, &entry);
     Ok(ThreadForceStopResult {
@@ -610,6 +673,22 @@ pub(crate) async fn force_stop_local(
         status: entry.status.clone(),
         audit: entry,
     })
+}
+
+/// A force stop's remembered answer under `key` (a repeat of the same request).
+fn remembered_force_stop(store: &ThreadGroupStore, key: &str) -> Option<ThreadForceStopResult> {
+    serde_json::from_value(store.remembered(key)?).ok()
+}
+
+/// Keep a settled answer for a repeat; a `pending` one is not kept, so a repeat asks the thread again.
+fn remember_force_stop(store: &ThreadGroupStore, key: &str, result: &ThreadForceStopResult) {
+    if result.status == ThreadForceStopStatus::Pending {
+        return;
+    }
+    let value = serde_json::to_value(result).unwrap_or(Value::Null);
+    if let Err(e) = store.remember_outcome(key, value) {
+        tracing::warn!(reason = e.code, "force stop answer not kept for a repeat");
+    }
 }
 
 async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceResult {
@@ -625,8 +704,25 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
         Ok(guard) => guard,
         Err(e) => return *e,
     };
+    // A repeat of a keyed call (same caller, same clientRequestId) answers what the first did.
+    let keyed = input
+        .client_request_id
+        .as_ref()
+        .map(|id| format!("mcp:{}:{id}", caller.thread_id))
+        .and_then(|key| Some((store(host).ok()?, key)));
+    if let Some(replayed) = keyed
+        .as_ref()
+        .and_then(|(store, key)| remembered_force_stop(store, key))
+    {
+        return ok(&replayed);
+    }
     match force_stop_local(host, input, caller.thread_id.as_str()).await {
-        Ok(result) => ok(&result),
+        Ok(result) => {
+            if let Some((store, key)) = &keyed {
+                remember_force_stop(store, key, &result);
+            }
+            ok(&result)
+        }
         Err(e) => e,
     }
 }
@@ -692,19 +788,13 @@ pub(crate) async fn person_orchestration(
             })
         }
         OrchestrationRequest::ForceStop(input) => {
-            let result = match store
-                .remembered(&key)
-                .and_then(|v| serde_json::from_value::<ThreadForceStopResult>(v).ok())
-            {
+            let result = match remembered_force_stop(&store, &key) {
                 Some(replayed) => replayed,
                 None => {
                     let result = force_stop_local(host, input, THREAD_GROUP_CREATED_BY_PERSON)
                         .await
                         .map_err(surface_to_command)?;
-                    let value = serde_json::to_value(&result).unwrap_or(Value::Null);
-                    if let Err(e) = store.remember_outcome(&key, value) {
-                        tracing::warn!(reason = e.code, "force stop answer not kept for a repeat");
-                    }
+                    remember_force_stop(&store, &key, &result);
                     result
                 }
             };
@@ -713,6 +803,21 @@ pub(crate) async fn person_orchestration(
                 ..CommandValue::default()
             })
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl api::OrchestrationUi for McpSurface {
+    fn thread_group_store(&self) -> Result<Arc<ThreadGroupStore>, CommandError> {
+        store(self).map_err(command_err)
+    }
+
+    async fn person_orchestration(
+        &self,
+        client_request_id: &str,
+        request: OrchestrationRequest,
+    ) -> Result<CommandValue, CommandError> {
+        person_orchestration(self, client_request_id, request).await
     }
 }
 

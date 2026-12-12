@@ -648,7 +648,7 @@ async fn start_inner(
         data_dir.clone(),
         crate::ws::WsOptions {
             phone_alerts: Some(phone_alerts.clone()),
-            mcp_tools: host.mcp_tools().ok(),
+            orchestration: Some(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
             ..crate::ws::WsOptions::default()
         },
         crate::pen_service::MeshParts {
@@ -750,7 +750,7 @@ async fn start_inner(
             ws_tickets.clone(),
             data_dir.clone(),
             crate::ws::WsOptions {
-                mcp_tools: host.mcp_tools().ok(),
+                orchestration: Some(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
                 ..crate::ws::WsOptions::default()
             },
         ))

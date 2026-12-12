@@ -1,8 +1,7 @@
 //! The person's thread group frames (Part 15 P15-6, capability `thread_groups/1`): `subscribe_thread_groups`
 //! (every group, then again after each change to a group; member progress sends nothing) and
 //! `orchestration_change` (a group change or a force stop). Answered here, outside the host's command path,
-//! through the host's MCP tool surface ([crate::ws::WsOptions::mcp_tools]), which keeps the store and the
-//! force stop.
+//! through [crate::ws::WsOptions::orchestration].
 
 use std::sync::Arc;
 
@@ -10,7 +9,7 @@ use goat2_contracts::{ClientFrame, HostFrame, OrchestrationRequest, ThreadGroupL
 use goat2_host_store::thread_groups::ThreadGroupStore;
 
 use super::{Tx, send};
-use crate::api::{McpHost, Reason, command_error};
+use crate::api::{OrchestrationUi, thread_groups_not_served};
 
 /// An `orchestration_change` frame taken apart.
 pub(super) struct Taken {
@@ -37,12 +36,11 @@ pub(super) fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
 }
 
 /// The answer to a taken frame.
-pub(super) async fn serve(tools: Option<&dyn McpHost>, taken: Taken) -> HostFrame {
-    let Some(tools) = tools else {
-        let refused = command_error(Reason::NotAvailable, "this host keeps no thread groups");
-        return HostFrame::command_err(taken.req_id, refused);
+pub(super) async fn serve(ui: Option<&dyn OrchestrationUi>, taken: Taken) -> HostFrame {
+    let Some(ui) = ui else {
+        return HostFrame::command_err(taken.req_id, thread_groups_not_served());
     };
-    match tools
+    match ui
         .person_orchestration(&taken.client_request_id, taken.request)
         .await
     {
@@ -51,9 +49,12 @@ pub(super) async fn serve(tools: Option<&dyn McpHost>, taken: Taken) -> HostFram
     }
 }
 
-/// This host's thread group store, when it keeps one.
-pub(super) fn store(tools: Option<&dyn McpHost>) -> Option<Arc<ThreadGroupStore>> {
-    tools?.thread_group_store()
+/// This host's thread group store, or why there is none.
+pub(super) fn store(ui: Option<&dyn OrchestrationUi>) -> Result<Arc<ThreadGroupStore>, String> {
+    match ui {
+        Some(ui) => ui.thread_group_store().map_err(|e| e.message),
+        None => Err(thread_groups_not_served().message),
+    }
 }
 
 /// `subscribe_thread_groups`: the list now, then once after each change (a burst of changes sends the

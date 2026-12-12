@@ -381,6 +381,8 @@ crate::open_enum! {
 }
 
 /// One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.
+/// A `pending` stop gets a second line with the same `auditId` once the thread takes it (`stopped` or
+/// `already_stopped`); the last line of an `auditId` is its outcome.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadForceStopAudit {

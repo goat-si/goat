@@ -2100,20 +2100,6 @@ impl McpHost for McpSurface {
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
 
-    fn thread_group_store(
-        &self,
-    ) -> Option<std::sync::Arc<goat2_host_store::thread_groups::ThreadGroupStore>> {
-        crate::mcp::thread_groups::store(self).ok()
-    }
-
-    async fn person_orchestration(
-        &self,
-        client_request_id: &str,
-        request: goat2_contracts::OrchestrationRequest,
-    ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
-        crate::mcp::thread_groups::person_orchestration(self, client_request_id, request).await
-    }
-
     async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {
         crate::mcp::device_dispatch::authorize_device_access(self, caller).await
     }

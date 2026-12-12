@@ -30259,7 +30259,7 @@
       "type": "object"
     },
     "ThreadForceStopAudit": {
-      "description": "One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.",
+      "description": "One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.\nA `pending` stop gets a second line with the same `auditId` once the thread takes it (`stopped` or\n`already_stopped`); the last line of an `auditId` is its outcome.",
       "properties": {
         "at": {
           "type": "string"

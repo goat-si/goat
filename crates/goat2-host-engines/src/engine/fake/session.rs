@@ -698,10 +698,19 @@ impl EngineSession for FakeSession {
                 thread_id: self.thread_id.clone(),
                 reason: reason.to_owned(),
             });
-        self.shutdown().await;
+        // A hard teardown kills the process: it never hangs, even where a graceful shutdown would.
+        self.stop_process(false).await;
     }
 
     async fn shutdown(&self) {
+        self.stop_process(true).await;
+    }
+}
+
+impl FakeSession {
+    /// `shutdown` (`may_hang`: as [FakeEngine::hang_shutdown](super::FakeEngine::hang_shutdown) says) or the
+    /// process end of `force_shutdown`.
+    async fn stop_process(&self, may_hang: bool) {
         let (hangs, child) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             shared.calls.push(FakeCall::Shutdown {
@@ -710,7 +719,7 @@ impl EngineSession for FakeSession {
             shared.senders.remove(&self.thread_id);
             shared.active_turn.remove(&self.thread_id);
             (
-                shared.hang_shutdown.contains(&self.thread_id),
+                may_hang && shared.hang_shutdown.contains(&self.thread_id),
                 shared.shutdown_children.remove(&self.thread_id),
             )
         };

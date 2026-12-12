@@ -145,9 +145,9 @@ pub struct WsOptions {
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
     /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
     pub client_ws_zstd: bool,
-    /// The host's MCP tool surface (goat2-host sets it), which answers the person's thread group frames
-    /// (`subscribe_thread_groups`, `orchestration_change`, P15-6). None: this router serves neither.
-    pub mcp_tools: Option<Arc<dyn crate::api::McpHost>>,
+    /// What answers the person's thread group frames (`subscribe_thread_groups`, `orchestration_change`,
+    /// P15-6); goat2-host sets it. None: this router serves neither.
+    pub orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
 }
 impl Default for WsOptions {
     fn default() -> Self {
@@ -165,7 +165,7 @@ impl Default for WsOptions {
             client_ws_zstd: client_ws_zstd_from_env(
                 std::env::var("GOAT2_CLIENT_WS_ZSTD").ok().as_deref(),
             ),
-            mcp_tools: None,
+            orchestration: None,
         }
     }
 }
