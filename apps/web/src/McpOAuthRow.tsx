@@ -1,7 +1,7 @@
 // Sign-in row for one HTTP MCP server (W4-5 MCP OAuth gateway): the host signs in once, keeps and renews
 // the token, and every engine reaches the server through GOAT. The sign-in always returns to this window's
-// host's loopback port; for another machine's server that host hands the answer to that machine, which
-// keeps the tokens.
+// host on loopback; for another machine's server that host opens a listener for that sign-in alone and
+// hands the answer to that machine, which keeps the tokens. Too many such sign-ins waiting at once are refused.
 import type { MachineRef, McpOAuthConnection } from "@goat2/contracts-rs";
 import { useState } from "react";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
@@ -27,6 +27,8 @@ function failureKey(code: McpOAuthFailure): WebTranslationKey {
       return "settings.skillsMcp.oauth.error.pkce";
     case "registration_unavailable":
       return "settings.skillsMcp.oauth.clientIdHint";
+    case "too_many_sign_ins":
+      return "settings.skillsMcp.oauth.error.tooMany";
     default:
       return "settings.skillsMcp.oauth.error.generic";
   }

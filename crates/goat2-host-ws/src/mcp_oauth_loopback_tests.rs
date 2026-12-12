@@ -1,0 +1,716 @@
+//! The per-sign-in loopback listeners: caps, the answer's `state`, teardown on every way out, the
+//! browser hold, the page and the logs. A browser is a raw HTTP/1.1 client; timed cases run on a
+//! paused clock (in-memory streams where a request is in flight, so time only moves when idle).
+
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use goat2_contracts::{
+    MCP_OAUTH_REMOTE_LOGIN_PATH, McpOAuthLoginRequest, McpOAuthLoginResponse,
+    McpOAuthStatusResponse, is_loopback_callback_uri,
+};
+use goat2_host_ports::mcp_oauth::{McpOAuthApi, McpOAuthCallback};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+
+use super::*;
+use crate::http_guard::{HttpGuard, HttpGuardConfig};
+use crate::mcp_oauth_relay::{RelayAnswer, RelayFailure};
+
+const STATE: &str = "STATE-CANARY-7f3a9c1e5b2d4f6a8c0e1b3d5f7a9c1e";
+
+/// The owner: records every answer handed to it, says so, waits for `gate` when there is one,
+/// then answers `status` / `body`.
+struct Owner {
+    bodies: Mutex<Vec<McpOAuthPeerCompleteRequest>>,
+    called: Notify,
+    gate: Option<Notify>,
+    status: StatusCode,
+    body: String,
+}
+
+impl Owner {
+    fn signs_in(server: &str) -> Arc<Self> {
+        Self::answering(StatusCode::OK, serde_json::json!({ "server": server }))
+    }
+
+    fn answering(status: StatusCode, body: serde_json::Value) -> Arc<Self> {
+        Arc::new(Self {
+            bodies: Mutex::default(),
+            called: Notify::new(),
+            gate: None,
+            status,
+            body: body.to_string(),
+        })
+    }
+
+    fn gated(server: &str) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Some(Notify::new()),
+            ..Arc::into_inner(Self::signs_in(server)).unwrap()
+        })
+    }
+
+    fn codes(&self) -> Vec<Option<String>> {
+        self.bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| b.code.clone())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl McpOAuthRelay for Owner {
+    fn is_this_machine(&self, _machine: &str) -> bool {
+        false
+    }
+    async fn call(
+        &self,
+        _machine: &str,
+        _method: &'static str,
+        path: &'static str,
+        body: Option<Vec<u8>>,
+    ) -> Result<RelayAnswer, RelayFailure> {
+        assert_eq!(path, MCP_OAUTH_PEER_COMPLETE_PATH);
+        let body = serde_json::from_slice(&body.unwrap()).unwrap();
+        self.bodies.lock().unwrap().push(body);
+        self.called.notify_one();
+        if let Some(gate) = &self.gate {
+            gate.notified().await;
+        }
+        Ok(RelayAnswer {
+            status: self.status,
+            json: true,
+            body: self.body.clone().into_bytes(),
+        })
+    }
+}
+
+/// An owner that never answers.
+struct Silent;
+
+#[async_trait]
+impl McpOAuthRelay for Silent {
+    fn is_this_machine(&self, _machine: &str) -> bool {
+        false
+    }
+    async fn call(
+        &self,
+        _machine: &str,
+        _method: &'static str,
+        _path: &'static str,
+        _body: Option<Vec<u8>>,
+    ) -> Result<RelayAnswer, RelayFailure> {
+        std::future::pending().await
+    }
+}
+
+fn port_of(listener: &Reservation) -> u16 {
+    url::Url::parse(&listener.redirect_uri())
+        .unwrap()
+        .port()
+        .unwrap()
+}
+
+/// A listener for `server` on m2 waiting for [STATE]; its port.
+fn armed(listeners: &LoopbackListeners, server: &str, relay: Arc<dyn McpOAuthRelay>) -> u16 {
+    let listener = listeners.reserve("m2", server).unwrap();
+    let port = port_of(&listener);
+    listener.arm(STATE.into(), MAX_LISTENER_TTL, relay);
+    port
+}
+
+fn navigation(port: u16, path_and_query: &str) -> String {
+    format!(
+        "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Language: en\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n"
+    )
+}
+
+fn callback(port: u16, query: &str) -> String {
+    navigation(port, &format!("{MCP_OAUTH_CALLBACK_PATH}?{query}"))
+}
+
+#[derive(Debug)]
+struct Answer {
+    status: u16,
+    /// Lowercased header lines.
+    head: String,
+    body: String,
+}
+
+async fn read_answer<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Answer> {
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| std::io::Error::other("no response head"))?;
+    let status = head
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(|| std::io::Error::other("no status"))?;
+    Ok(Answer {
+        status,
+        head: head.to_ascii_lowercase(),
+        body: body.to_owned(),
+    })
+}
+
+async fn exchange(port: u16, request: &str) -> std::io::Result<Answer> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+    stream.write_all(request.as_bytes()).await?;
+    read_answer(&mut stream).await
+}
+
+async fn refused(port: u16) -> bool {
+    TcpStream::connect(("127.0.0.1", port)).await.is_err()
+}
+
+/// Each listener listens on 127.0.0.1 alone; 8 wait for one machine and 32 in all, a newer sign-in
+/// of the same server replaces its listener, and a listener given back unarmed frees its slot.
+#[tokio::test]
+async fn listeners_bind_loopback_only_and_are_capped_per_machine_and_in_total() {
+    let listeners = LoopbackListeners::default();
+    let mut held = Vec::new();
+    for i in 0..MAX_PER_MACHINE {
+        let listener = listeners.reserve("m2", &format!("s{i}")).unwrap();
+        let addr = listener.listener.as_ref().unwrap().local_addr().unwrap();
+        assert_eq!(addr.ip(), std::net::IpAddr::from(Ipv4Addr::LOCALHOST));
+        assert!(is_loopback_callback_uri(&listener.redirect_uri()));
+        held.push(listener);
+    }
+    assert_eq!(
+        listeners.reserve("m2", "s8").err(),
+        Some(ListenerRefusal::Full)
+    );
+    // The replaced listener is closed at once; its reservation going away later changes nothing.
+    let replaced_port = port_of(&held[0]);
+    held.push(listeners.reserve("m2", "s0").unwrap());
+    assert_eq!(listeners.open_count(), MAX_PER_MACHINE);
+    held.remove(0);
+    assert_eq!(listeners.open_count(), MAX_PER_MACHINE);
+    assert!(refused(replaced_port).await);
+
+    for machine in ["m3", "m4", "m5"] {
+        for i in 0..MAX_PER_MACHINE {
+            held.push(listeners.reserve(machine, &format!("s{i}")).unwrap());
+        }
+    }
+    assert_eq!(listeners.open_count(), MAX_TOTAL);
+    assert_eq!(
+        listeners.reserve("m6", "s0").err(),
+        Some(ListenerRefusal::Full)
+    );
+    let given_back = held.pop().unwrap();
+    let given_back_port = port_of(&given_back);
+    drop(given_back);
+    assert_eq!(listeners.open_count(), MAX_TOTAL - 1);
+    assert!(refused(given_back_port).await);
+    assert!(listeners.reserve("m6", "s0").is_ok());
+}
+
+/// Nobody answers: the listener closes when its sign-in expires (never later than
+/// [MAX_LISTENER_TTL], whatever the owner said), with its socket and timer.
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_listener_closes_when_its_sign_in_expires() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let listener = listeners.reserve("m2", "linear").unwrap();
+    let port = port_of(&listener);
+    listener.arm(STATE.into(), Duration::from_secs(3600), owner.clone());
+    let mut live = listeners.live();
+    assert_eq!(*live.borrow_and_update(), 1);
+    let start = tokio::time::Instant::now();
+    live.wait_for(|n| *n == 0).await.unwrap();
+    let waited = start.elapsed();
+    assert!(waited >= MAX_LISTENER_TTL, "{waited:?}");
+    assert!(waited < Duration::from_secs(3600), "{waited:?}");
+    assert_eq!(listeners.open_count(), 0);
+    assert!(refused(port).await);
+    assert!(owner.codes().is_empty());
+}
+
+/// A sign-out or a newer sign-in of the same server closes the waiting listener and every
+/// connection it holds, at once.
+#[tokio::test]
+async fn a_sign_out_or_a_newer_sign_in_closes_the_waiting_listener_and_its_connections() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let port = armed(&listeners, "linear", owner.clone());
+    let mut live = listeners.live();
+    // A browser connection that has not sent its request yet.
+    let mut idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    live.wait_for(|n| *n == 2).await.unwrap();
+
+    listeners.cancel("m2", "linear");
+    assert_eq!(listeners.open_count(), 0);
+    live.wait_for(|n| *n == 0).await.unwrap();
+    let mut rest = Vec::new();
+    assert!(matches!(idle.read_to_end(&mut rest).await, Ok(0) | Err(_)));
+    assert!(refused(port).await);
+
+    let older = armed(&listeners, "notion", owner.clone());
+    live.wait_for(|n| *n == 1).await.unwrap();
+    let newer = listeners.reserve("m2", "notion").unwrap();
+    live.wait_for(|n| *n == 0).await.unwrap();
+    assert!(refused(older).await);
+    assert_eq!(listeners.open_count(), 1);
+    drop(newer);
+    assert_eq!(listeners.open_count(), 0);
+    assert!(owner.codes().is_empty());
+}
+
+/// The host drops its router (the app quits): every listener and connection goes with it.
+#[tokio::test]
+async fn dropping_the_listeners_closes_every_listener_and_connection() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let first = armed(&listeners, "linear", owner.clone());
+    let second = armed(&listeners, "notion", owner.clone());
+    let mut live = listeners.live();
+    let mut idle = TcpStream::connect(("127.0.0.1", first)).await.unwrap();
+    live.wait_for(|n| *n == 3).await.unwrap();
+
+    drop(listeners);
+    let _ = live.wait_for(|n| *n == 0).await;
+    assert_eq!(*live.borrow(), 0);
+    let mut rest = Vec::new();
+    assert!(matches!(idle.read_to_end(&mut rest).await, Ok(0) | Err(_)));
+    assert!(refused(first).await && refused(second).await);
+    assert!(owner.codes().is_empty());
+}
+
+/// A missing, different or repeated `state`, and a request that is not the browser's navigation to
+/// this listener, gets an error page and reaches nobody. The matching answer is handed over once:
+/// a replay while the owner is still exchanging the code finds it taken.
+#[tokio::test]
+async fn only_the_one_matching_answer_is_relayed_and_only_once() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::gated("linear");
+    let port = armed(&listeners, "linear", owner.clone());
+    let same_length = "X".repeat(STATE.len());
+    let other_host =
+        callback(port, &format!("state={STATE}&code=c")).replace("127.0.0.1:", "localhost:");
+    let refusals: Vec<(String, u16)> = vec![
+        (callback(port, "code=no-state"), 400),
+        (callback(port, "state=wrong&code=c"), 400),
+        (callback(port, &format!("state={same_length}&code=c")), 400),
+        (
+            callback(port, &format!("state={STATE}&state={STATE}&code=c")),
+            400,
+        ),
+        (callback(port, &format!("state={STATE}&code=c&code=d")), 400),
+        (other_host, 400),
+        (
+            callback(port, &format!("state={STATE}&code=c")).replace(
+                "Connection: close",
+                "Origin: https://evil.example\r\nConnection: close",
+            ),
+            403,
+        ),
+        (
+            callback(port, &format!("state={STATE}&code=c")).replace("navigate", "cors"),
+            403,
+        ),
+        (
+            callback(port, &format!("state={STATE}&code=c"))
+                .replace("Dest: document", "Dest: image"),
+            403,
+        ),
+        (
+            callback(port, &format!("state={STATE}&code=c")).replacen("GET", "POST", 1),
+            405,
+        ),
+        (
+            navigation(port, &format!("/elsewhere?state={STATE}&code=c")),
+            404,
+        ),
+    ];
+    for (request, status) in &refusals {
+        let answer = exchange(port, request).await.unwrap();
+        assert_eq!(answer.status, *status, "{request}");
+        assert!(answer.body.contains("Sign-in didn"), "{request}");
+    }
+    assert!(owner.codes().is_empty());
+
+    let first_request = callback(port, &format!("state={STATE}&code=first&iss=x"));
+    let first = tokio::spawn(async move { exchange(port, &first_request).await });
+    owner.called.notified().await;
+    let replay = exchange(port, &callback(port, &format!("state={STATE}&code=again")))
+        .await
+        .unwrap();
+    assert_eq!(replay.status, 400);
+    owner.gate.as_ref().unwrap().notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert!(
+        first.body.contains("<h1>Signed in</h1>") && first.body.contains("<strong>linear</strong>")
+    );
+    assert_eq!(owner.codes(), [Some("first".to_owned())]);
+    let handed = owner.bodies.lock().unwrap()[0].clone();
+    assert_eq!(handed.state.as_deref(), Some(STATE));
+    assert_eq!(handed.iss.as_deref(), Some("x"));
+
+    let mut live = listeners.live();
+    live.wait_for(|n| *n == 0).await.unwrap();
+    assert_eq!(listeners.open_count(), 0);
+    assert!(refused(port).await);
+}
+
+/// Too many refused requests close the listener (nothing is relayed).
+#[tokio::test]
+async fn a_listener_closes_after_too_many_refused_requests() {
+    let listeners = LoopbackListeners::default();
+    let owner = Owner::signs_in("linear");
+    let port = armed(&listeners, "linear", owner.clone());
+    for _ in 0..MAX_REFUSED {
+        let answer = exchange(port, &callback(port, "state=guess&code=c"))
+            .await
+            .unwrap();
+        assert_eq!(answer.status, 400);
+    }
+    let mut live = listeners.live();
+    live.wait_for(|n| *n == 0).await.unwrap();
+    assert!(refused(port).await);
+    assert!(owner.codes().is_empty());
+}
+
+/// The owner never answers: the browser tab gets the "did not finish" page after [CALLBACK_HOLD],
+/// and the answer stays taken.
+#[tokio::test(start_paused = true)]
+async fn the_browser_tab_waits_at_most_30_s_for_the_owner() {
+    let flow = Flow::for_test(4999, STATE, Arc::new(Silent));
+    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(serve(
+        Conn {
+            stream: server,
+            _live: None,
+        },
+        flow.clone(),
+    ));
+    browser
+        .write_all(callback(4999, &format!("state={STATE}&code=c")).as_bytes())
+        .await
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    let answer = read_answer(&mut browser).await.unwrap();
+    let waited = start.elapsed();
+    assert!(waited >= CALLBACK_HOLD, "{waited:?}");
+    assert!(
+        waited < CALLBACK_HOLD + Duration::from_secs(1),
+        "{waited:?}"
+    );
+    assert_eq!(answer.status, 400);
+    assert!(answer.body.contains(UNFINISHED), "{}", answer.body);
+    assert_eq!(served.await.unwrap(), Outcome::Answered);
+    assert!(!flow.take());
+}
+
+/// A request head that never ends is dropped after its time; one larger than the limit is refused.
+/// Neither reaches the owner.
+#[tokio::test(start_paused = true)]
+async fn stalled_and_oversized_request_heads_are_dropped() {
+    let owner = Owner::signs_in("linear");
+    let flow = Flow::for_test(4999, STATE, owner.clone());
+    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(serve(
+        Conn {
+            stream: server,
+            _live: None,
+        },
+        flow.clone(),
+    ));
+    let partial = callback(4999, &format!("state={STATE}&code=c"));
+    browser
+        .write_all(&partial.as_bytes()[..partial.len() - 2])
+        .await
+        .unwrap();
+    assert_eq!(served.await.unwrap(), Outcome::Idle);
+    let mut rest = Vec::new();
+    browser.read_to_end(&mut rest).await.unwrap();
+    assert!(rest.is_empty());
+
+    let (mut browser, server) = tokio::io::duplex(64 * 1024);
+    let served = tokio::spawn(serve(
+        Conn {
+            stream: server,
+            _live: None,
+        },
+        flow.clone(),
+    ));
+    let padded = callback(4999, &format!("state={STATE}&code=c")).replace(
+        "Connection: close",
+        &format!("X-Pad: {}\r\nConnection: close", "a".repeat(MAX_HEAD_BYTES)),
+    );
+    browser.write_all(padded.as_bytes()).await.unwrap();
+    let answer = read_answer(&mut browser).await.unwrap();
+    assert_eq!(answer.status, 431);
+    assert_eq!(served.await.unwrap(), Outcome::Refused);
+    assert!(owner.codes().is_empty());
+    assert!(flow.is_open());
+}
+
+/// Query values (`error`, `error_description`, `state`, `code`) never reach the page, and a server
+/// name from the owner is shown only when it is a valid name; the page runs no script.
+#[tokio::test]
+async fn the_page_never_echoes_query_values_or_markup_from_the_owner() {
+    const HOSTILE: &str = "error=%3Cscript%3Ealert(1)%3C%2Fscript%3E&error_description=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E";
+    let listeners = LoopbackListeners::default();
+    let declined = Owner::answering(
+        StatusCode::BAD_GATEWAY,
+        serde_json::json!({"error": "access_denied", "message": "<b>owner words</b>"}),
+    );
+    let port = armed(&listeners, "linear", declined.clone());
+    let wrong = exchange(
+        port,
+        &callback(port, &format!("state=%3Cb%3Ex%3C%2Fb%3E&{HOSTILE}")),
+    )
+    .await
+    .unwrap();
+    let denied = exchange(
+        port,
+        &callback(port, &format!("state={STATE}&code=c0de-canary&{HOSTILE}")),
+    )
+    .await
+    .unwrap();
+    assert_eq!((wrong.status, denied.status), (400, 400));
+    assert!(
+        denied.body.contains("Sign-in was declined."),
+        "{}",
+        denied.body
+    );
+
+    let hostile_name = Owner::signs_in("<img src=x onerror=alert(1)>");
+    let port = armed(&listeners, "notion", hostile_name.clone());
+    let signed = exchange(port, &callback(port, &format!("state={STATE}&code=c")))
+        .await
+        .unwrap();
+    assert_eq!(signed.status, 200);
+    assert!(signed.body.contains("<h1>Signed in</h1>"));
+
+    for answer in [&wrong, &denied, &signed] {
+        for needle in [
+            "<script",
+            "onerror",
+            "<img",
+            "alert(1)",
+            "<b>",
+            "owner words",
+            "c0de-canary",
+            STATE,
+        ] {
+            assert!(!answer.body.contains(needle), "{needle} in {}", answer.body);
+        }
+        let csp = answer
+            .head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-security-policy: "))
+            .unwrap();
+        assert!(csp.starts_with("default-src 'none'"), "{csp}");
+        assert!(
+            !csp.contains("script-src") && !csp.contains("unsafe-inline"),
+            "{csp}"
+        );
+        for header in [
+            "content-type: text/html; charset=utf-8",
+            "x-frame-options: deny",
+            "referrer-policy: no-referrer",
+            "x-content-type-options: nosniff",
+            "cache-control: no-store",
+            "connection: close",
+        ] {
+            assert!(answer.head.contains(header), "{header} in {}", answer.head);
+        }
+    }
+    assert_eq!(declined.codes(), [Some("c0de-canary".to_owned())]);
+}
+
+/// Records every tracing event and span field of the test's thread.
+#[derive(Clone, Default)]
+struct Captured {
+    text: Arc<Mutex<String>>,
+    closed: Arc<Notify>,
+}
+
+struct Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={value:?}", field.name());
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = format!("{} {}", event.metadata().level(), event.metadata().target());
+        event.record(&mut Fields(&mut line));
+        if line.contains("callback listener closed") {
+            self.closed.notify_one();
+        }
+        let mut text = self.text.lock().unwrap();
+        text.push_str(&line);
+        text.push('\n');
+    }
+
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        _: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = format!("span {}", attrs.metadata().name());
+        attrs.record(&mut Fields(&mut line));
+        let mut text = self.text.lock().unwrap();
+        text.push_str(&line);
+        text.push('\n');
+    }
+
+    fn on_record(
+        &self,
+        _: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut line = String::from("record");
+        values.record(&mut Fields(&mut line));
+        let mut text = self.text.lock().unwrap();
+        text.push_str(&line);
+        text.push('\n');
+    }
+}
+
+/// The owner's broker: issues [STATE] and records the codes it exchanges.
+#[derive(Default)]
+struct CanaryBroker {
+    redirects: Mutex<Vec<String>>,
+    codes: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl McpOAuthApi for CanaryBroker {
+    fn status(&self) -> McpOAuthStatusResponse {
+        McpOAuthStatusResponse::default()
+    }
+    async fn begin_login(
+        &self,
+        req: McpOAuthLoginRequest,
+        redirect_uri: &str,
+    ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        self.redirects.lock().unwrap().push(redirect_uri.to_owned());
+        Ok(McpOAuthLoginResponse {
+            server: req.server,
+            authorization_url: format!("https://auth.example/authorize?client_id=c&state={STATE}"),
+            expires_at_ms: i64::MAX,
+        })
+    }
+    async fn complete_login(&self, cb: McpOAuthCallback) -> Result<String, McpOAuthErrorCode> {
+        if cb.state.as_deref() != Some(STATE) {
+            return Err(McpOAuthErrorCode::InvalidState);
+        }
+        self.codes.lock().unwrap().push(cb.code.unwrap_or_default());
+        Ok("linear".into())
+    }
+    async fn revoke(&self, _server: &str) -> Result<(), McpOAuthErrorCode> {
+        Ok(())
+    }
+}
+
+/// Machine m2's peer routes over plain HTTP.
+struct HttpOwner(String);
+
+#[async_trait]
+impl McpOAuthRelay for HttpOwner {
+    fn is_this_machine(&self, machine: &str) -> bool {
+        machine == "m1"
+    }
+    async fn call(
+        &self,
+        _machine: &str,
+        method: &'static str,
+        path: &'static str,
+        body: Option<Vec<u8>>,
+    ) -> Result<RelayAnswer, RelayFailure> {
+        let mut req =
+            reqwest::Client::new().request(method.parse().unwrap(), format!("{}{path}", self.0));
+        if let Some(body) = body {
+            req = req.header("content-type", "application/json").body(body);
+        }
+        let resp = req.send().await.map_err(|_| RelayFailure::Unreachable)?;
+        let status = resp.status();
+        Ok(RelayAnswer {
+            status,
+            json: true,
+            body: resp.bytes().await.unwrap().to_vec(),
+        })
+    }
+}
+
+async fn serve_router(router: axum::Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// A whole relayed sign-in, with every tracing event and span at every level recorded: no
+/// `state`, `code` or callback query appears in them (what reaches stdout and `host.jsonl`).
+#[tokio::test]
+async fn nothing_logs_a_state_a_code_or_a_callback_query() {
+    const CODE: &str = "CODE-CANARY-2b4d6f8a0c1e3a5c7e9b1d3f5a7c9e1b";
+    const WRONG: &str = "WRONG-CANARY-5d7f9b1d3f5a7c9e1b3d5f7a9c1e3b5d";
+    let captured = Captured::default();
+    let subscriber = {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        tracing_subscriber::registry().with(captured.clone())
+    };
+    let _logs = tracing::subscriber::set_default(subscriber);
+
+    let broker = Arc::new(CanaryBroker::default());
+    let owner_origin = serve_router(crate::mcp_oauth_relay::peer_router(broker.clone())).await;
+    let home = serve_router(crate::mcp_oauth_http::router(
+        Arc::new(CanaryBroker::default()),
+        "ui-token-0123456789".into(),
+        HttpGuard::new(HttpGuardConfig::base(Some(4123), false)),
+        Some(Arc::new(HttpOwner(owner_origin))),
+    ))
+    .await;
+    let login = reqwest::Client::new()
+        .post(format!("{home}{MCP_OAUTH_REMOTE_LOGIN_PATH}?machine=m2"))
+        .header("authorization", "Bearer ui-token-0123456789")
+        .header("content-type", "application/json")
+        .body("{\"server\":\"linear\"}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let redirect = broker.redirects.lock().unwrap()[0].clone();
+    let port = url::Url::parse(&redirect).unwrap().port().unwrap();
+
+    let wrong = exchange(port, &callback(port, &format!("state={WRONG}&code={CODE}")))
+        .await
+        .unwrap();
+    assert_eq!(wrong.status, 400);
+    let page = exchange(
+        port,
+        &callback(port, &format!("state={STATE}&code={CODE}&iss=x")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(broker.codes.lock().unwrap().as_slice(), [CODE]);
+    captured.closed.notified().await;
+
+    let text = captured.text.lock().unwrap().clone();
+    assert!(text.contains("callback listener open"), "{text}");
+    assert!(text.contains("callback listener closed"), "{text}");
+    for secret in [STATE, CODE, WRONG, MCP_OAUTH_CALLBACK_PATH] {
+        assert!(!text.contains(secret), "{secret} logged:\n{text}");
+    }
+}

@@ -74,6 +74,7 @@
   "settings.skillsMcp.oauth.connected": "已通过 {issuer} 登录。所有智能体都通过 GOAT 访问此服务器。",
   "settings.skillsMcp.oauth.error.generic": "登录失败，请重试。",
   "settings.skillsMcp.oauth.error.pkce": "此服务器的登录不支持 PKCE，GOAT 不会使用它。",
+  "settings.skillsMcp.oauth.error.tooMany": "等待浏览器完成的登录过多。请完成其中一个或等待几分钟后重试。",
   "settings.skillsMcp.oauth.error.unsafe": "此服务器的登录指向 GOAT 不会访问的地址。",
   "settings.skillsMcp.oauth.error.unsupported": "此服务器不提供登录。",
   "settings.skillsMcp.oauth.needsSignIn": "登录已过期且无法续期。请重新登录。",

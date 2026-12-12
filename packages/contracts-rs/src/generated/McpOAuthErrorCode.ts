@@ -3,4 +3,4 @@
 /**
  * Fixed, secret-free reason a sign-in or refresh failed.
  */
-export type McpOAuthErrorCode = "not_http_server" | "oauth_unsupported" | "discovery" | "unsafe_endpoint" | "pkce_unsupported" | "registration_unavailable" | "registration" | "token_exchange" | "refresh" | "invalid_state" | "issuer_mismatch" | "access_denied" | "store" | "invalid_request";
+export type McpOAuthErrorCode = "not_http_server" | "oauth_unsupported" | "discovery" | "unsafe_endpoint" | "pkce_unsupported" | "registration_unavailable" | "registration" | "token_exchange" | "refresh" | "invalid_state" | "issuer_mismatch" | "access_denied" | "store" | "invalid_request" | "too_many_sign_ins";

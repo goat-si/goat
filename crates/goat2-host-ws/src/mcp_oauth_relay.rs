@@ -5,18 +5,18 @@
 //!
 //! - The home host's `/api/mcp/oauth/remote/*?machine=<nodeId>` routes (ui token) relay status,
 //!   login and revoke to the owner's peer routes (`/peer/mcp/oauth/*`, `ManageSettings`). A login
-//!   names the home host's own loopback callback as its redirect, and the home host remembers which
-//!   machine the sign-in's single-use `state` belongs to.
-//! - The home host's callback hands an answer whose `state` it relayed to that machine
-//!   ([MCP_OAUTH_PEER_COMPLETE_PATH]). The owner exchanges the code with the PKCE verifier only it
-//!   holds and keeps the tokens: no token, client secret or verifier crosses Pen 2.
+//!   first opens a loopback listener for that sign-in alone ([crate::mcp_oauth_loopback]; at most
+//!   8 per machine and 32 in all, else `too_many_sign_ins`) and names it as the redirect; once the
+//!   owner started the sign-in, the listener waits for the answer with the sign-in's `state`.
+//! - The listener hands that answer, once, to that machine ([MCP_OAUTH_PEER_COMPLETE_PATH]). The
+//!   owner exchanges the code with the PKCE verifier only it holds and keeps the tokens: no token,
+//!   client secret or verifier crosses Pen 2. A sign-out of the server closes its listener.
 //!
 //! An older home host answers the remote routes 404 and an older owner its peer routes 404, so a
 //! client never acts on the wrong machine; it shows no sign-in instead.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -40,15 +40,12 @@ use crate::mcp_oauth_http::{
     MAX_BODY_BYTES, McpOAuthHttpState, finish, oauth_error, read_json, redirect_uri, status_for,
     unauthorized,
 };
+use crate::mcp_oauth_loopback::{ListenerRefusal, MAX_LISTENER_TTL};
 use crate::peer_http_proxy::{PeerHttpRequest, PeerProxyError, proxy_peer_http, valid_machine_id};
 
 /// Discovery, client registration and the code exchange run on the owner: give them time.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RELAY_RESPONSE_BYTES: usize = 256 * 1024;
-/// Relayed sign-ins remembered at once; the one that expires first makes room.
-const MAX_RELAYED: usize = 64;
-const DEFAULT_RELAY_TTL: Duration = Duration::from_secs(10 * 60);
-const MAX_RELAY_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// Why a relayed call got no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,34 +123,6 @@ impl McpOAuthRelay for PenRelay {
             json,
             body: resp.body,
         })
-    }
-}
-
-/// The sign-ins this host relayed: their single-use `state` -> the machine they belong to.
-#[derive(Default)]
-pub(crate) struct RelayedSignIns(Mutex<HashMap<String, (String, Instant)>>);
-
-impl RelayedSignIns {
-    fn remember(&self, state: String, machine: String, ttl: Duration) {
-        let now = Instant::now();
-        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (_, until)| *until > now);
-        if map.len() >= MAX_RELAYED
-            && let Some(first) = map
-                .iter()
-                .min_by_key(|(_, (_, until))| *until)
-                .map(|(k, _)| k.clone())
-        {
-            map.remove(&first);
-        }
-        map.insert(state, (machine, now + ttl));
-    }
-
-    /// The machine a relayed, unexpired `state` belongs to; it is forgotten (single use).
-    fn take(&self, state: &str) -> Option<String> {
-        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (machine, until) = map.remove(state)?;
-        (until > Instant::now()).then_some(machine)
     }
 }
 
@@ -301,11 +270,11 @@ async fn remote_login(
         Ok(req) => req,
         Err(resp) => return resp,
     };
-    let Some(redirect) = redirect_uri(&s) else {
-        return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
-    };
     let (relay, machine) = match target {
         Target::Local => {
+            let Some(redirect) = redirect_uri(&s) else {
+                return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
+            };
             return match s.api.begin_login(login, &redirect).await {
                 Ok(started) => finish(&s, &headers, json_response(StatusCode::OK, started)),
                 Err(code) => oauth_error(&s, &headers, code),
@@ -313,9 +282,31 @@ async fn remote_login(
         }
         Target::Remote(relay, machine) => (relay, machine),
     };
+    if let Err(code) = login.validate() {
+        return oauth_error(&s, &headers, code);
+    }
+    // The answer returns to a listener of this sign-in alone; dropped before it is armed (any
+    // early return below), the listener closes and frees its slot.
+    let listener = match s.listeners.reserve(&machine, &login.server) {
+        Ok(listener) => listener,
+        Err(ListenerRefusal::Full) => {
+            return oauth_error(&s, &headers, McpOAuthErrorCode::TooManySignIns);
+        }
+        Err(ListenerRefusal::Bind) => {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"code": "callback_unavailable",
+                           "message": "GOAT could not open a sign-in callback on this machine."}),
+                ),
+            );
+        }
+    };
     let request = McpOAuthPeerLoginRequest {
         login,
-        redirect_uri: redirect,
+        redirect_uri: listener.redirect_uri(),
     };
     if let Err(code) = request.validate() {
         return oauth_error(&s, &headers, code);
@@ -336,7 +327,7 @@ async fn remote_login(
     let Ok(started) = serde_json::from_slice::<McpOAuthLoginResponse>(&answer.body) else {
         return relay_failure(&s, &headers, RelayFailure::Invalid);
     };
-    // The answer returns here with this state: remember whose sign-in it is.
+    // The listener waits for the answer with this state.
     let Some(state) = url::Url::parse(&started.authorization_url)
         .ok()
         .and_then(|url| {
@@ -354,9 +345,9 @@ async fn remote_login(
     let ttl = u64::try_from(started.expires_at_ms.saturating_sub(now_ms))
         .ok()
         .filter(|ms| *ms > 0)
-        .map_or(DEFAULT_RELAY_TTL, Duration::from_millis)
-        .min(MAX_RELAY_TTL);
-    s.relayed.remember(state, machine, ttl);
+        .map_or(MAX_LISTENER_TTL, Duration::from_millis)
+        .min(MAX_LISTENER_TTL);
+    listener.arm(state, ttl, relay);
     finish(&s, &headers, json_response(StatusCode::OK, started))
 }
 
@@ -385,6 +376,8 @@ async fn remote_revoke(
             Err(code) => oauth_error(&s, &headers, code),
         },
         Target::Remote(relay, machine) => {
+            // A sign-out ends a sign-in still waiting for the browser.
+            s.listeners.cancel(&machine, &req.server);
             let Ok(body) = serde_json::to_vec(&req) else {
                 return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
             };
@@ -397,41 +390,6 @@ async fn remote_revoke(
             }
         }
     }
-}
-
-/// The home host's callback for a sign-in it relayed: None when `cb`'s state is not one (the
-/// callback then finishes a sign-in of this host), else the server signed in or a fixed message.
-pub(crate) async fn complete_relayed(
-    s: &McpOAuthHttpState,
-    cb: &McpOAuthCallback,
-) -> Option<Result<String, &'static str>> {
-    let relay = s.relay.clone()?;
-    let machine = s.relayed.take(cb.state.as_deref()?)?;
-    const UNFINISHED: &str = "The machine this sign-in belongs to could not finish it.";
-    let request = McpOAuthPeerCompleteRequest {
-        state: cb.state.clone(),
-        code: cb.code.clone(),
-        iss: cb.iss.clone(),
-        error: cb.error.clone(),
-    };
-    let Ok(body) = serde_json::to_vec(&request) else {
-        return Some(Err(UNFINISHED));
-    };
-    let Ok(answer) = relay
-        .call(&machine, "POST", MCP_OAUTH_PEER_COMPLETE_PATH, Some(body))
-        .await
-    else {
-        return Some(Err(UNFINISHED));
-    };
-    if answer.status == StatusCode::OK
-        && let Ok(done) = serde_json::from_slice::<McpOAuthPeerCompleteResponse>(&answer.body)
-    {
-        return Some(Ok(done.server));
-    }
-    Some(Err(serde_json::from_slice::<McpOAuthErrorBody>(
-        &answer.body,
-    )
-    .map_or(UNFINISHED, |e| e.error.message())))
 }
 
 /// The owner's peer routes (served on the Pen 2 peer router behind `ManageSettings`).
