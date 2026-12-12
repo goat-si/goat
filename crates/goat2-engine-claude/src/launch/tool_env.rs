@@ -47,9 +47,14 @@ pub fn route_tool_commands(launch: &mut Launch, prefix: &Path, options: &LaunchO
                 .map(|(_, value)| value.clone())
         })
         .or_else(|| std::env::var(SHELL_PREFIX_ENV).ok())
-        .filter(|chained| !chained.trim().is_empty() && *chained != own && !is_goat_prefix(chained));
+        .filter(|chained| {
+            !chained.trim().is_empty() && *chained != own && !is_goat_prefix(chained)
+        });
     env.insert(SHELL_PREFIX_ENV.into(), json!(own));
-    env.insert(SHELL_PREFIX_NEXT_ENV.into(), json!(person.unwrap_or_default()));
+    env.insert(
+        SHELL_PREFIX_NEXT_ENV.into(),
+        json!(person.unwrap_or_default()),
+    );
     settings.insert("env".into(), Value::Object(env));
     let text = Value::Object(settings).to_string();
     if has_settings {
@@ -62,7 +67,8 @@ pub fn route_tool_commands(launch: &mut Launch, prefix: &Path, options: &LaunchO
 /// A launch record's prefix: `.../claude-processes/live/<marker>/shell-prefix.sh`.
 fn is_goat_prefix(path: &str) -> bool {
     let path = Path::new(path);
-    path.file_name().is_some_and(|name| name == SHELL_PREFIX_FILE)
+    path.file_name()
+        .is_some_and(|name| name == SHELL_PREFIX_FILE)
         && path
             .parent()
             .and_then(Path::parent)
@@ -83,9 +89,13 @@ mod tests {
     #[test]
     fn the_prefix_goes_in_the_launch_settings_env_next_to_what_is_there() {
         let mut launch = Launch::new("claude");
-        launch.args = ["--verbose", "--settings", r#"{"env":{"A":"1"},"permissions":{"deny":[]}}"#]
-            .map(OsString::from)
-            .to_vec();
+        launch.args = [
+            "--verbose",
+            "--settings",
+            r#"{"env":{"A":"1"},"permissions":{"deny":[]}}"#,
+        ]
+        .map(OsString::from)
+        .to_vec();
         let prefix = Path::new("/data/claude-processes/live/m/shell-prefix.sh");
         route_tool_commands(&mut launch, prefix, &LaunchOptions::default());
         let settings = settings_of(&launch);
@@ -98,25 +108,38 @@ mod tests {
         let mut bare = Launch::new("claude");
         bare.args = vec!["--verbose".into()];
         route_tool_commands(&mut bare, prefix, &LaunchOptions::default());
-        assert_eq!(settings_of(&bare)["env"][SHELL_PREFIX_ENV], prefix.to_str().unwrap());
+        assert_eq!(
+            settings_of(&bare)["env"][SHELL_PREFIX_ENV],
+            prefix.to_str().unwrap()
+        );
     }
 
     #[test]
     fn a_persons_own_prefix_runs_next_by_priority_and_a_goat_prefix_is_not_chained() {
         let prefix = Path::new("/data/claude-processes/live/m/shell-prefix.sh");
         let mut options = LaunchOptions::default();
-        options.env.push((SHELL_PREFIX_ENV.into(), "/opt/audit/from-instance".into()));
+        options
+            .env
+            .push((SHELL_PREFIX_ENV.into(), "/opt/audit/from-instance".into()));
         let mut launch = Launch::new("claude");
         launch.args = vec![
             "--settings".into(),
-            json!({"env": {SHELL_PREFIX_ENV: "/opt/audit/from-launch-args"}}).to_string().into(),
+            json!({"env": {SHELL_PREFIX_ENV: "/opt/audit/from-launch-args"}})
+                .to_string()
+                .into(),
         ];
         route_tool_commands(&mut launch, prefix, &options);
-        assert_eq!(settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV], "/opt/audit/from-launch-args");
+        assert_eq!(
+            settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV],
+            "/opt/audit/from-launch-args"
+        );
 
         let mut launch = Launch::new("claude");
         route_tool_commands(&mut launch, prefix, &options);
-        assert_eq!(settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV], "/opt/audit/from-instance");
+        assert_eq!(
+            settings_of(&launch)["env"][SHELL_PREFIX_NEXT_ENV],
+            "/opt/audit/from-instance"
+        );
 
         options.env.push((
             SHELL_PREFIX_ENV.into(),

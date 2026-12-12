@@ -111,17 +111,60 @@ below with new measurements (real Claude Code 2.1.346 CLI, scratch mock API, bas
    person opened (idle hibernation drops its guest, the person closes it). Other unprotected agent tabs close as
    today; protected tabs and the archive path are unchanged; panel visibility and selection do not change.
 
-## Verification plan
+## A-gate round 2 and what was built
 
-- #5684: unit tests in `goat2-engine-claude`: the launch's `--settings` env carries the prefix (normal and strict)
-  and chains a person's prefix by priority; the wrapper, run the way Claude runs it, drops every listed name, keeps
-  others, picks the shell from the snapshot kind, adds the marker line, keeps the exit status, chains a prefix.
-  Real-CLI RED->GREEN in scratch (baseline leaks; wrapper in `--settings` holds against a project prefix).
-- #5694: unit tests for the exact matcher (env entry, argv line, look-alikes rejected) and the group rule; crash
-  tests (unix): a host process (the test binary re-run in a child mode) starts a fake CLI through `ChildProcess`
-  that starts a wrapped `/sbin/ping` (macOS; `sleep` on Linux) in a new session; the test SIGKILLs the host; the
-  startup sweep and, separately, the real `goat2-host --claude-orphan-reaper` end the ping while an unrelated process
-  survives (RED before: the ping survives).
-- #5708: `Goat2BrowserHost.agentTabs.test.tsx` cases for the handoff (RED before), older tab closed, failed run, a
-  later run, protected tabs.
-- Gates as before.
+A-gate round 2 (same reviewer, continued) kept two P1s, both folded into the build:
+
+- *A fresh scan still races pid/pgid reuse.* Each signal is now bound to the process the scan found, checked right
+  before it: macOS compares the per-boot unique id (`proc_pidinfo` `PROC_PIDUNIQIDENTIFIERINFO`, never reused in a
+  boot); Linux opens a pidfd first, then compares the start time, and signals through `pidfd_send_signal` (kernels
+  without pidfd fall back to the start-time check). A group is signalled only through its own leader, re-checked the
+  same way, so the group id cannot have been handed on (a pgid stays reserved while its leader lives); a non-leader
+  is signalled alone; the sweeper's own group and the host's group are never signalled
+  (`crates/goat2-engine-claude/src/process/scan.rs`).
+- *A paused wrapper can start after the sweep.* The record is never deleted while one of its processes is found, and
+  deleting it removes the shell prefix file itself, so a wrapper that resumes after the sweep cannot start: Claude's
+  `bash -c "'<prefix>' ..."` fails to exec a missing file (test `a_forgotten_record_starts_no_more_commands`). The
+  pending stage is visible to the scan anyway: Claude's `bash -c` names the record folder in its argv.
+
+Built (commits on branch `goat/7f43e778`):
+
+- `crates/goat2-engine-claude/src/process/orphans.rs`: `ProcessRegistry` (records, owner id per host process, the
+  shell prefix, crash sweeps under `sweep.lock`), `LaunchRecord` (end-of-CLI sweep and Drop kill, both through the
+  scan), the reaper (`enable_reaper`, `maybe_run_reaper_from_args`, `run_reaper`).
+- `crates/goat2-engine-claude/src/process/scan.rs`: kernel reads (`KERN_PROCARGS2`, `/proc`), the exact matcher, the
+  identity-bound signal. It replaces the `ps axeww` text parser in `process/unix.rs`.
+- `crates/goat2-engine-claude/src/launch/tool_env.rs`: `route_tool_commands` (prefix in the launch's `--settings`
+  env, a person's prefix chained, another GOAT prefix not chained).
+- `crates/goat2-engine-claude/src/engine/inner_process.rs`: the record is made before the spawn and removed again if
+  the CLI does not start (`RecordGuard`).
+- `crates/goat2-host-engines/src/engine/claude.rs`: `record_launches` from `claude_engine` (host start, after the
+  store lock); `crates/goat2-host/src/main.rs`: the reaper mode and `enable_reaper` for a serving host.
+- `apps/web/src/browser/Goat2BrowserHost.tsx`: the handoff of the run's last agent tab.
+
+## Verification (fresh, macOS arm64, head of this branch)
+
+- RED on the old code (production files reverted, the new tests kept):
+  `cargo test -p goat2-host-engines --test claude_host_crash`:
+  `a_command_claude_starts_never_sees_claudes_api_key ... FAILED` ("#5684: Claude's API key reached the command it
+  started") and `the_next_host_ends_the_claude_command_a_sigkilled_host_left_running ... FAILED` ("#5694: Claude's
+  command outlived its SIGKILLed host and the next host's start"). `vitest run
+  src/browser/Goat2BrowserHost.agentTabs.test.tsx`: 3 failed (the three handoff cases), 7 passed (the archive control
+  among them).
+- GREEN: `cargo test -p goat2-host-engines --test claude_host_crash --test claude_host_crash_reaper` 6 passed (the
+  stand-in CLI starts `/sbin/ping` the way Claude starts a Bash command; the host is SIGKILLed; the next host's
+  `claude_engine`, and separately the reaper alone, end ping, its shell and the CLI; an unrelated process survives; the
+  record is gone). `cargo test -p goat2-engine-claude` all pass (lib 150). `vitest` agentTabs + host 15 passed.
+- Real Claude Code 2.1.346 (scratch, local mock Messages API, no account), the prefix GOAT writes, put in `--settings`,
+  a hostile project `.claude/settings.json` prefix present: Bash command, `PreToolUse` hook and stdio MCP server all
+  without `ANTHROPIC_API_KEY` and `CLAUDE_CODE_MESSAGING_TOKEN`, with `NPM_TOKEN`, `DATABASE_URL`, the messaging socket
+  and the marker kept; the project prefix never ran; the marker line visible in `ps` args of SIP `/bin/bash` and
+  `/bin/zsh`; rc functions and exit status preserved. Baseline without the prefix: both names present.
+- `cargo clippy -p goat2-engine-claude -p goat2-host-engines --all-targets -- -D warnings` clean; `cargo fmt --all --check`
+  clean; `pnpm check:ratchets`, `pnpm check:i18n`, `pnpm check:frontend --changed origin/goat2` pass.
+- Pre-existing, not this change: `goat2-host-engines` `engine::acp::tests::factories::listed_session_pages_stay_with_their_instance_and_launch`
+  fails on this Mac on `origin/goat2` sources too ("Incoming transport closed" from its Python mock agent);
+  `cargo clippy -p goat2-host --bin goat2-host -- -D warnings` stops on an unused import in the untouched
+  `crates/goat2-host/src/mcp.rs`.
+- NOT RUN: Linux and Windows builds (no cross targets on this Mac; the PR's Fast Rust check compiles the Linux paths);
+  a real signed-in Claude turn (the mock covers the CLI's own handling); a packaged-app run.

@@ -859,9 +859,12 @@ impl RecordGuard {
         registry: &crate::process::orphans::ProcessRegistry,
         marker: &str,
     ) -> Result<Self, String> {
-        let prefix = registry
-            .register(marker)
-            .map_err(|error| format!("could not record the Claude process in {}: {error}", registry.root().display()))?;
+        let prefix = registry.register(marker).map_err(|error| {
+            format!(
+                "could not record the Claude process in {}: {error}",
+                registry.root().display()
+            )
+        })?;
         Ok(Self {
             registry: registry.clone(),
             marker: marker.to_owned(),

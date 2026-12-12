@@ -20,6 +20,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
 use std::time::Duration;
 
 /// `goat2-host --claude-orphan-reaper <root> <owner> <host group>`: the reaper mode ([maybe_run_reaper_from_args]).
@@ -259,6 +260,7 @@ impl ProcessRegistry {
 }
 
 /// The marker of one CLI and its record, carried by [super::ChildProcess] for the sweeps at its end.
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub(crate) struct LaunchRecord {
     pub(crate) marker: String,
@@ -380,7 +382,11 @@ fn kill_now(needles: &[super::scan::Needle], protected: &[i32]) -> bool {
 /// A crash sweep of `markers`: one second of TERM grace, ten seconds in all. Records whose processes are all gone are
 /// removed; the others stay for the next sweep. Returns (signals sent, records left).
 #[cfg(unix)]
-fn crash_sweep(registry: &ProcessRegistry, markers: &[String], protected: &[i32]) -> (usize, usize) {
+fn crash_sweep(
+    registry: &ProcessRegistry,
+    markers: &[String],
+    protected: &[i32],
+) -> (usize, usize) {
     let needles: Vec<_> = markers.iter().map(|m| registry.needle(m)).collect();
     let mut protected = protected.to_vec();
     protected.push(super::scan::own_group());
@@ -399,7 +405,11 @@ fn crash_sweep(registry: &ProcessRegistry, markers: &[String], protected: &[i32]
 }
 
 #[cfg(not(unix))]
-fn crash_sweep(_registry: &ProcessRegistry, _markers: &[String], _protected: &[i32]) -> (usize, usize) {
+fn crash_sweep(
+    _registry: &ProcessRegistry,
+    _markers: &[String],
+    _protected: &[i32],
+) -> (usize, usize) {
     (0, 0)
 }
 
@@ -519,7 +529,11 @@ fn spawn_reaper(program: &Path, args: &[OsString], root: &Path) -> io::Result<st
 }
 
 #[cfg(not(unix))]
-fn spawn_reaper(_program: &Path, _args: &[OsString], _root: &Path) -> io::Result<std::process::Child> {
+fn spawn_reaper(
+    _program: &Path,
+    _args: &[OsString],
+    _root: &Path,
+) -> io::Result<std::process::Child> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "the Job Object ends a Claude tree with its host on Windows",
@@ -547,7 +561,11 @@ pub fn maybe_run_reaper_from_args() -> Option<i32> {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
         }
     }
-    Some(run_reaper(PathBuf::from(root), &owner.to_string_lossy(), group))
+    Some(run_reaper(
+        PathBuf::from(root),
+        &owner.to_string_lossy(),
+        group,
+    ))
 }
 
 /// Waits for EOF on stdin, then sweeps `owner`'s records under `root`.

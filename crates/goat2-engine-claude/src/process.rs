@@ -22,11 +22,11 @@ use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-mod resolve;
-mod text_busy;
 pub mod orphans;
+mod resolve;
 #[cfg(unix)]
 mod scan;
+mod text_busy;
 #[allow(unused_imports, reason = "the parent re-exports what resolve defines")]
 pub use resolve::*;
 #[allow(

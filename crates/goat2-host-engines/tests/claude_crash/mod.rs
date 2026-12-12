@@ -1,5 +1,5 @@
 //! A Claude host that dies by SIGKILL while its Claude CLI runs a command (#5694), started through GOAT's real Claude
-//! launch (`claude_factory`). The CLI is a stand-in that does with a Bash command what Claude Code does (measured with
+//! launch (`claude_factory` with `record_launches`, as `claude_engine` builds it). The CLI is a stand-in that does with a Bash command what Claude Code does (measured with
 //! Claude Code 2.1.346): it applies the `env` of its `--settings`, then starts `/bin/bash -c "'<prefix>' '<command>'"`
 //! in a session of its own when `CLAUDE_CODE_SHELL_PREFIX` is set, else `/bin/bash -c '<command>'`.
 #![allow(dead_code)]
@@ -34,7 +34,7 @@ subprocess.Popen(["/bin/bash", "-c", line], start_new_session=True, env=env,
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(os.path.join(out, "cli.pid"), "w") as f:
     f.write(str(os.getpid()))
-time.sleep(600)
+time.sleep(600)  # discipline-allow: test-fixed-sleep the stand-in CLI idles like a booting Claude until the test kills its host
 "#;
 
 pub struct Crash {
@@ -43,12 +43,16 @@ pub struct Crash {
 
 impl Crash {
     pub fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("goat2-claude-crash-{name}-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!(
+            "goat2-claude-crash-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::create_dir_all(dir.join("out")).unwrap();
         let fake = dir.join("claude");
         std::fs::write(&fake, FAKE_CLAUDE).unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
         Self { dir }
     }
 
@@ -101,7 +105,11 @@ impl Crash {
 impl Drop for Crash {
     fn drop(&mut self) {
         // Whatever a failed run left: the CLI's group, the command's group, the command.
-        for (name, group) in [("cli.pid", true), ("shell.pid", true), ("command.pid", false)] {
+        for (name, group) in [
+            ("cli.pid", true),
+            ("shell.pid", true),
+            ("command.pid", false),
+        ] {
             if let Some(pid) = std::fs::read_to_string(self.out(name))
                 .ok()
                 .and_then(|text| text.trim().parse::<i32>().ok())
@@ -213,13 +221,20 @@ pub async fn host_child(dir: &Path) {
         q(out.join("names.txt")),
         q(out.join("command.pid")),
     );
-    let mut factory = goat2_host_engines::engine::claude::claude_factory(&dir.join("data"), Some(&dir.join("claude")));
+    let mut factory = goat2_host_engines::engine::claude::claude_factory(
+        &dir.join("data"),
+        Some(&dir.join("claude")),
+    );
+    goat2_host_engines::engine::claude::record_launches(&mut factory, &dir.join("data"));
     factory.options.boot_timeout = Duration::from_secs(600);
     factory.options.launch.env.extend([
         ("FAKE_OUT".to_owned(), out.display().to_string()),
         ("FAKE_COMMAND".to_owned(), command),
         // As if the person exported their key before starting GOAT (#5684).
-        ("ANTHROPIC_API_KEY".to_owned(), "sk-ant-test-not-a-real-key".to_owned()),
+        (
+            "ANTHROPIC_API_KEY".to_owned(),
+            "sk-ant-test-not-a-real-key".to_owned(),
+        ),
     ]);
     let spec = SessionSpec::new(
         ThreadId::from("thread-crash"),

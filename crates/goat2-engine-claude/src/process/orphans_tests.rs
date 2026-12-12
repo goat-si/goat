@@ -11,7 +11,8 @@ struct Scratch {
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("goat2-orphans-{name}-{}", crate::util::uuid()));
+        let dir =
+            std::env::temp_dir().join(format!("goat2-orphans-{name}-{}", crate::util::uuid()));
         std::fs::create_dir_all(&dir).unwrap();
         Self { dir }
     }
@@ -72,7 +73,11 @@ fn claude_runs(prefix: &Path, script: &str, env: &[(&str, &str)]) -> Command {
     let mut command = Command::new("/bin/bash");
     command
         .arg("-c")
-        .arg(format!("{} {}", quote(&prefix.to_string_lossy()), quote(script)))
+        .arg(format!(
+            "{} {}",
+            quote(&prefix.to_string_lossy()),
+            quote(script)
+        ))
         .envs(env.iter().copied())
         .env_remove(SHELL_PREFIX_NEXT_ENV)
         .stdin(Stdio::null())
@@ -132,7 +137,10 @@ fn the_prefix_drops_claudes_credentials_and_keeps_everything_else() {
     let registry = ProcessRegistry::install(scratch.dir.join("claude-processes")).unwrap();
     let marker = crate::util::uuid();
     let prefix = registry.register(&marker).unwrap();
-    let mut env: Vec<(&str, &str)> = CLAUDE_CREDENTIAL_ENV.iter().map(|name| (*name, "secret-value")).collect();
+    let mut env: Vec<(&str, &str)> = CLAUDE_CREDENTIAL_ENV
+        .iter()
+        .map(|name| (*name, "secret-value"))
+        .collect();
     env.extend([
         ("NPM_TOKEN", "npm_kept"),
         ("GITHUB_TOKEN", "gh_kept"),
@@ -146,7 +154,13 @@ fn the_prefix_drops_claudes_credentials_and_keeps_everything_else() {
     for name in CLAUDE_CREDENTIAL_ENV {
         assert!(!names.contains(&name), "{name} reached the command");
     }
-    for name in ["NPM_TOKEN", "GITHUB_TOKEN", "DATABASE_URL", "OPENAI_API_KEY", "GOAT_E2E_CANARY"] {
+    for name in [
+        "NPM_TOKEN",
+        "GITHUB_TOKEN",
+        "DATABASE_URL",
+        "OPENAI_API_KEY",
+        "GOAT_E2E_CANARY",
+    ] {
         assert!(names.contains(&name), "{name} was dropped");
     }
     // The command's own exit status comes back.
@@ -161,12 +175,21 @@ fn the_prefix_runs_the_script_with_the_shell_claude_chose() {
     let probe = r#"printf '%s' "${ZSH_VERSION:+zsh}${BASH_VERSION:+bash}""#;
     // Claude sources its snapshot for the shell it picked first; that names the shell.
     let bash = format!(": /tmp/shell-snapshots/snapshot-bash-1-x.sh; {probe}");
-    assert_eq!(output(claude_runs(&prefix, &bash, &[("SHELL", "/bin/zsh")])).1, "bash");
+    assert_eq!(
+        output(claude_runs(&prefix, &bash, &[("SHELL", "/bin/zsh")])).1,
+        "bash"
+    );
     if Path::new("/bin/zsh").exists() {
         let zsh = format!(": /tmp/shell-snapshots/snapshot-zsh-1-x.sh; {probe}");
-        assert_eq!(output(claude_runs(&prefix, &zsh, &[("SHELL", "/bin/bash")])).1, "zsh");
+        assert_eq!(
+            output(claude_runs(&prefix, &zsh, &[("SHELL", "/bin/bash")])).1,
+            "zsh"
+        );
         // A hook or MCP command has no snapshot: the person's bash or zsh.
-        assert_eq!(output(claude_runs(&prefix, probe, &[("SHELL", "/bin/zsh")])).1, "zsh");
+        assert_eq!(
+            output(claude_runs(&prefix, probe, &[("SHELL", "/bin/zsh")])).1,
+            "zsh"
+        );
     }
 }
 
@@ -193,7 +216,10 @@ fn a_persons_prefix_runs_next_with_the_marked_scrubbed_script() {
     assert_eq!(output(command).0, 3);
     let seen = std::fs::read_to_string(&seen).unwrap();
     let mut lines = seen.lines();
-    assert_eq!(lines.next(), Some(format!("# GOAT2_CLAUDE_CLI_MARKER={marker}").as_str()));
+    assert_eq!(
+        lines.next(),
+        Some(format!("# GOAT2_CLAUDE_CLI_MARKER={marker}").as_str())
+    );
     let names: Vec<&str> = lines.collect();
     assert!(!names.contains(&"ANTHROPIC_API_KEY"));
     assert!(!names.contains(&SHELL_PREFIX_NEXT_ENV));
@@ -207,7 +233,11 @@ fn a_forgotten_record_starts_no_more_commands() {
     let prefix = registry.register(&marker).unwrap();
     registry.forget(&marker);
     let flag = scratch.dir.join("ran");
-    let (status, _) = output(claude_runs(&prefix, &format!("touch {}", quote(&flag.to_string_lossy())), &[]));
+    let (status, _) = output(claude_runs(
+        &prefix,
+        &format!("touch {}", quote(&flag.to_string_lossy())),
+        &[],
+    ));
     assert_ne!(status, 0);
     assert!(!flag.exists());
     assert!(registry.register("../escape").is_err());
@@ -221,7 +251,11 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
     let prefix = registry.register(&marker).unwrap();
     let pid_file = scratch.dir.join("command.pid");
     // Started the way Claude starts a Bash command: its own group, a system binary inside it.
-    let script = format!("{} & echo $! > {}; wait", long_command(), quote(&pid_file.to_string_lossy()));
+    let script = format!(
+        "{} & echo $! > {}; wait",
+        long_command(),
+        quote(&pid_file.to_string_lossy())
+    );
     let launched = Quiet::start(claude_runs(&prefix, &script, &[]));
     let _launched_group = GroupGuard(launched.pid());
     let command = wait_for_file(&pid_file).parse::<i32>().unwrap();
@@ -238,10 +272,19 @@ fn a_sweep_ends_the_commands_of_a_launch_and_spares_everything_else() {
 
     let signalled = registry.sweep_owned(owner_id(), 0);
     assert!(signalled > 0);
-    assert!(gone_within(command, Duration::from_secs(5)), "the launch's command survived the sweep");
+    assert!(
+        gone_within(command, Duration::from_secs(5)),
+        "the launch's command survived the sweep"
+    );
     assert!(alive(unrelated.pid()), "an unrelated group was signalled");
-    assert!(alive(sibling.pid()), "a process outside the launch was signalled");
-    assert!(!registry.record_dir(&marker).exists(), "the record of a swept launch stays");
+    assert!(
+        alive(sibling.pid()),
+        "a process outside the launch was signalled"
+    );
+    assert!(
+        !registry.record_dir(&marker).exists(),
+        "the record of a swept launch stays"
+    );
 }
 
 #[test]

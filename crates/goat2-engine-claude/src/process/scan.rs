@@ -40,7 +40,8 @@ impl Needle {
 
     /// Whether a process with these arguments and environment belongs to the launch.
     pub(crate) fn matches<A: AsRef<[u8]>, E: AsRef<[u8]>>(&self, argv: &[A], env: &[E]) -> bool {
-        env.iter().any(|entry| entry.as_ref() == self.entry.as_slice())
+        env.iter()
+            .any(|entry| entry.as_ref() == self.entry.as_slice())
             || argv.iter().any(|arg| {
                 let arg = arg.as_ref();
                 contains(arg, &self.entry)
@@ -52,8 +53,14 @@ impl Needle {
     }
 }
 
+/// A process's arguments and environment entries, as the kernel holds them.
+pub(crate) type ArgsAndEnv = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// One process of a launch, as a scan found it.
@@ -111,7 +118,8 @@ pub(crate) fn scan(needles: &[Needle]) -> Vec<Found> {
 /// Sends `signal` to a found process: to its whole group when it leads one that is not protected, else to it alone.
 /// Returns false, and sends nothing, when the process is gone or its pid now names another process.
 pub(crate) fn signal(found: &Found, signal: libc::c_int, protected_groups: &[i32]) -> bool {
-    let group = found.pgid == found.pid && found.pgid > 1 && !protected_groups.contains(&found.pgid);
+    let group =
+        found.pgid == found.pid && found.pgid > 1 && !protected_groups.contains(&found.pgid);
     os::signal_if_same(found, signal, group)
 }
 
@@ -213,13 +221,17 @@ mod os {
                     0,
                 )
             } == 0;
-            let len = if ok && argmax > 0 { argmax as usize } else { 1 << 20 };
+            let len = if ok && argmax > 0 {
+                argmax as usize
+            } else {
+                1 << 20
+            };
             Self {
                 buffer: vec![0; len],
             }
         }
 
-        pub(super) fn read(&mut self, pid: i32) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+        pub(super) fn read(&mut self, pid: i32) -> Option<super::ArgsAndEnv> {
             let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
             let mut len = self.buffer.len();
             // SAFETY: sysctl writes at most `len` bytes into the buffer and stores the length it wrote.
@@ -244,7 +256,7 @@ mod os {
 /// Splits a `KERN_PROCARGS2` record: argc, the executable path, NUL padding, argc arguments, then the environment up
 /// to an empty string.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn parse_procargs2(record: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+pub(crate) fn parse_procargs2(record: &[u8]) -> ArgsAndEnv {
     let Some((count, rest)) = record.split_first_chunk::<4>() else {
         return (Vec::new(), Vec::new());
     };
@@ -280,7 +292,10 @@ mod os {
     /// `/proc/<pid>/stat`: the process group (field 5) and the start time since boot (field 22).
     fn stat(pid: i32) -> Option<(i32, u64)> {
         let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let fields: Vec<&str> = text.get(text.rfind(')')? + 1..)?.split_whitespace().collect();
+        let fields: Vec<&str> = text
+            .get(text.rfind(')')? + 1..)?
+            .split_whitespace()
+            .collect();
         Some((fields.get(2)?.parse().ok()?, fields.get(19)?.parse().ok()?))
     }
 
@@ -352,7 +367,7 @@ mod os {
             Self
         }
 
-        pub(super) fn read(&mut self, pid: i32) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+        pub(super) fn read(&mut self, pid: i32) -> Option<super::ArgsAndEnv> {
             let split = |bytes: Vec<u8>| -> Vec<Vec<u8>> {
                 bytes
                     .split(|byte| *byte == 0)
@@ -392,7 +407,7 @@ mod os {
             Self
         }
 
-        pub(super) fn read(&mut self, _pid: i32) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+        pub(super) fn read(&mut self, _pid: i32) -> Option<super::ArgsAndEnv> {
             None
         }
     }
@@ -446,12 +461,19 @@ mod tests {
             .unwrap();
         let group = leader.id() as i32;
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(leader.stdout.take().unwrap()), &mut line).unwrap();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(leader.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
         let member: i32 = line.trim().parse().unwrap();
         // A member that matched: only it is signalled.
         assert!(signal(&found(member, group), libc::SIGKILL, &[]));
         // The leader's `wait` returns once its only child is gone: the leader was not signalled, it finished.
-        assert!(leader.wait().unwrap().code().is_some(), "the leader was signalled");
+        assert!(
+            leader.wait().unwrap().code().is_some(),
+            "the leader was signalled"
+        );
         assert!(!alive(member));
 
         let mut leader = Command::new("/bin/sh")
@@ -462,7 +484,11 @@ mod tests {
             .unwrap();
         let group = leader.id() as i32;
         let mut line = String::new();
-        std::io::BufRead::read_line(&mut std::io::BufReader::new(leader.stdout.take().unwrap()), &mut line).unwrap();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(leader.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
         let member: i32 = line.trim().parse().unwrap();
         // The leader of a protected group: the leader alone, the member stays.
         assert!(signal(&found(group, group), libc::SIGKILL, &[group]));
@@ -476,20 +502,31 @@ mod tests {
 
     #[test]
     fn a_launch_is_its_exact_env_entry_its_marker_line_or_its_prefix_folder() {
-        let needle = Needle::new(MARKER, Some(Path::new("/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc")));
+        let needle = Needle::new(
+            MARKER,
+            Some(Path::new(
+                "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc",
+            )),
+        );
         let env_entry = format!("GOAT2_CLAUDE_CLI_MARKER={MARKER}");
         assert!(needle.matches::<&str, _>(&[], &[env_entry.as_str()]));
         let script = format!("# GOAT2_CLAUDE_CLI_MARKER={MARKER}\nping -c 120 localhost");
         assert!(needle.matches(&["/bin/zsh", "-c", script.as_str()], &[] as &[&str]));
         let bash = "'/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh' 'ls'";
         assert!(needle.matches(&["/bin/bash", "-c", bash], &[] as &[&str]));
-        let wrapper = "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
+        let wrapper =
+            "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
         assert!(needle.matches(&["/bin/sh", wrapper, "ls"], &[] as &[&str]));
     }
 
     #[test]
     fn look_alikes_of_a_launch_do_not_match() {
-        let needle = Needle::new(MARKER, Some(Path::new("/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc")));
+        let needle = Needle::new(
+            MARKER,
+            Some(Path::new(
+                "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc",
+            )),
+        );
         let other = "GOAT2_CLAUDE_CLI_MARKER=0f0e0d0c-aaaa-4bbb-8ccc-123456789abd";
         assert!(!needle.matches(&["/bin/sh", other], &[other]));
         // An environment entry counts only whole: a value that merely contains it is another variable.
@@ -498,11 +535,13 @@ mod tests {
         let prefix = format!("GOAT2_CLAUDE_CLI_MARKER={MARKER}-more");
         assert!(!needle.matches::<&str, _>(&[], &[prefix.as_str()]));
         // Another data dir's launch with the same marker folder name is not this registry's.
-        let elsewhere = "/elsewhere/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
+        let elsewhere =
+            "/elsewhere/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
         assert!(!needle.matches(&["/bin/sh", elsewhere], &[] as &[&str]));
         // Without a registry only the marker entry names the launch.
         let bare = Needle::new(MARKER, None);
-        let wrapper = "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
+        let wrapper =
+            "/data/claude-processes/live/0f0e0d0c-aaaa-4bbb-8ccc-123456789abc/shell-prefix.sh";
         assert!(!bare.matches(&["/bin/sh", wrapper], &[] as &[&str]));
     }
 
@@ -516,7 +555,10 @@ mod tests {
         // A SIP binary's record has no environment.
         let mut sip = 1i32.to_ne_bytes().to_vec();
         sip.extend_from_slice(b"/sbin/ping\0\0/sbin/ping\0");
-        assert_eq!(parse_procargs2(&sip), (vec![b"/sbin/ping".to_vec()], Vec::new()));
+        assert_eq!(
+            parse_procargs2(&sip),
+            (vec![b"/sbin/ping".to_vec()], Vec::new())
+        );
         assert_eq!(parse_procargs2(b"\x01"), (Vec::new(), Vec::new()));
     }
 }

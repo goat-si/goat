@@ -18,9 +18,15 @@ async fn host_child() {
     if let Some(dir) = std::env::var_os(HOST_CHILD_ENV) {
         goat2_engine_claude::process::orphans::enable_reaper_command(
             std::env::current_exe().unwrap(),
-            ["--exact", "--nocapture", "--test-threads=1", "reaper_child", REAPER_MODE]
-                .map(OsString::from)
-                .to_vec(),
+            [
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "reaper_child",
+                REAPER_MODE,
+            ]
+            .map(OsString::from)
+            .to_vec(),
         );
         claude_crash::host_child(std::path::Path::new(&dir)).await;
     }
@@ -32,7 +38,11 @@ fn reaper_child() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|arg| arg == REAPER_MODE) {
         let group = args[at + 3].parse().unwrap_or(0);
-        goat2_engine_claude::process::orphans::run_reaper(args[at + 1].clone().into(), &args[at + 2], group);
+        goat2_engine_claude::process::orphans::run_reaper(
+            args[at + 1].clone().into(),
+            &args[at + 2],
+            group,
+        );
     }
 }
 
@@ -48,8 +58,14 @@ fn the_reaper_ends_the_claude_command_as_soon_as_its_host_is_sigkilled() {
         gone_within(pids.command, Duration::from_secs(20)),
         "#5694: Claude's command outlived its SIGKILLed host"
     );
-    assert!(gone_within(pids.shell, Duration::from_secs(5)), "the command's shell survived");
-    assert!(gone_within(pids.cli, Duration::from_secs(5)), "the CLI survived");
+    assert!(
+        gone_within(pids.shell, Duration::from_secs(5)),
+        "the command's shell survived"
+    );
+    assert!(
+        gone_within(pids.cli, Duration::from_secs(5)),
+        "the CLI survived"
+    );
     assert!(alive(unrelated.pid()), "an unrelated process was signalled");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while crash.records_left() > 0 && std::time::Instant::now() < deadline {
