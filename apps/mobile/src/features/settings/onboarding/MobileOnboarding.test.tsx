@@ -206,6 +206,24 @@ describe("OnboardingDiagnosticsBanner (mobile)", () => {
     expect(payload).toContain("Category: local_network_denied");
     expect(payload).not.toContain("secret123");
   });
+
+  it("maps an unlisted machine to localized recovery copy instead of raw runtime detail", () => {
+    act(() => {
+      root.render(
+        <OnboardingDiagnosticsBanner
+          error="Studio no longer lists this phone (it was removed or replaced there). Pair this phone with Studio again."
+          stage="connection"
+          context={{ machine: "Studio" }}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Removed from machine");
+    expect(container.textContent).toContain(
+      "Studio no longer lists this phone. Pair it again from Settings › Machines › Devices on Studio.",
+    );
+    expect(container.textContent).not.toContain("(it was removed or replaced there)");
+  });
 });
 
 describe("MobileSetupChecklistSection", () => {

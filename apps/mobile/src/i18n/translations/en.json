@@ -79,7 +79,6 @@
   "0561eff52cab4b4a": "Sets the light appearance only",
   "056fc3f7e9a5bae9": "1 changed file",
   "0581d19024a65df2": "Saved from conversation · {title}",
-  "05863349d2cedc7c": "Opens your system browser with PKCE security. New phones require 1-click approval on Desktop. QR pairing below always works without an account.",
   "059139a26c0e1f0c": "Quarantined memories are excluded from search.",
   "059dc53fa1853942": "Approvals, questions and sign-in codes from every machine land here.",
   "05c7e2a892719724": "Trigger: {trigger}",
@@ -3777,5 +3776,6 @@
   "5f680ffff1a0fb49": "Labs settings could not be read on this phone. Try again after restarting GOAT.",
   "138db1629c59a68a": "GOAT could not update its Labs settings when it started, so Labs features are off until the next start.",
   "b60ef0a6a84c7814": "Shows threads in the phone's own list view for smoother scrolling. Threads with content it cannot show yet keep the standard list.",
-  "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list."
+  "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list.",
+  "f06c85816552a6b0": "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."
 }

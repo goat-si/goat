@@ -79,7 +79,6 @@
   "0561eff52cab4b4a": "Définit uniquement l’apparence claire",
   "056fc3f7e9a5bae9": "1 fichier modifié",
   "0581d19024a65df2": "Enregistré depuis la conversation · {title}",
-  "05863349d2cedc7c": "Ouvre le navigateur système avec la sécurité PKCE. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte.",
   "059139a26c0e1f0c": "Les mémoires en quarantaine sont exclues de la recherche.",
   "059dc53fa1853942": "Les approbations, questions et codes de connexion de chaque machine arrivent ici.",
   "05c7e2a892719724": "Déclencheur : {trigger}",
@@ -3777,5 +3776,6 @@
   "5f680ffff1a0fb49": "Impossible de lire les réglages Labs sur ce téléphone. Réessayez après avoir redémarré GOAT.",
   "138db1629c59a68a": "GOAT n’a pas pu mettre à jour ses réglages Labs au démarrage ; les fonctionnalités Labs sont donc désactivées jusqu’au prochain démarrage.",
   "b60ef0a6a84c7814": "Affiche les conversations dans la vue de liste native du téléphone pour un défilement plus fluide. Les conversations dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
-  "416aa9c2ac694d85": "Affiche les discussions GOAT Bot dans la vue de liste native du téléphone. Les discussions dont elle ne peut pas encore afficher le contenu gardent la liste standard."
+  "416aa9c2ac694d85": "Affiche les discussions GOAT Bot dans la vue de liste native du téléphone. Les discussions dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
+  "f06c85816552a6b0": "Ouvre une connexion sécurisée dans le navigateur et vous ramène à GOAT une fois terminée. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte."
 }

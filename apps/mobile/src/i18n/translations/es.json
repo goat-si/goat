@@ -79,7 +79,6 @@
   "0561eff52cab4b4a": "Establece solo la apariencia clara",
   "056fc3f7e9a5bae9": "1 archivo modificado",
   "0581d19024a65df2": "Guardado de la conversación · {title}",
-  "05863349d2cedc7c": "Abre el navegador del sistema con seguridad PKCE. Los teléfonos nuevos requieren aprobación con 1 clic en Desktop. El emparejamiento por QR de abajo siempre funciona sin cuenta.",
   "059139a26c0e1f0c": "Las memorias en cuarentena se excluyen de la búsqueda.",
   "059dc53fa1853942": "Las aprobaciones, preguntas y códigos de inicio de sesión de todos los equipos llegan aquí.",
   "05c7e2a892719724": "Activador: {trigger}",
@@ -3777,5 +3776,6 @@
   "5f680ffff1a0fb49": "No se pudo leer la configuración de Labs en este teléfono. Vuelve a intentarlo después de reiniciar GOAT.",
   "138db1629c59a68a": "GOAT no pudo actualizar su configuración de Labs al iniciarse, así que las funciones de Labs están desactivadas hasta el próximo inicio.",
   "b60ef0a6a84c7814": "Muestra los hilos en la vista de lista propia del teléfono para desplazarse con más fluidez. Los hilos con contenido que aún no puede mostrar mantienen la lista estándar.",
-  "416aa9c2ac694d85": "Muestra los chats de GOAT Bot en la vista de lista propia del teléfono. Los chats con contenido que aún no puede mostrar mantienen la lista estándar."
+  "416aa9c2ac694d85": "Muestra los chats de GOAT Bot en la vista de lista propia del teléfono. Los chats con contenido que aún no puede mostrar mantienen la lista estándar.",
+  "f06c85816552a6b0": "Abre un inicio de sesión seguro en el navegador y te devuelve a GOAT cuando termina. Los teléfonos nuevos requieren aprobación con 1 clic en Desktop. El emparejamiento por QR de abajo siempre funciona sin cuenta."
 }

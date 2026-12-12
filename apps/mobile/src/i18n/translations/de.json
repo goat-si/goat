@@ -79,7 +79,6 @@
   "0561eff52cab4b4a": "Legt nur das helle Erscheinungsbild fest",
   "056fc3f7e9a5bae9": "1 geänderte Datei",
   "0581d19024a65df2": "Aus Unterhaltung gespeichert · {title}",
-  "05863349d2cedc7c": "Öffnet deinen Systembrowser mit PKCE-Sicherheit. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto.",
   "059139a26c0e1f0c": "Isolierte Erinnerungen sind von der Suche ausgeschlossen.",
   "059dc53fa1853942": "Freigaben, Fragen und Anmeldecodes von jedem Gerät landen hier.",
   "05c7e2a892719724": "Auslöser: {trigger}",
@@ -3777,5 +3776,6 @@
   "5f680ffff1a0fb49": "Die Labs-Einstellungen konnten auf diesem Telefon nicht gelesen werden. Starten Sie GOAT neu und versuchen Sie es dann erneut.",
   "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus.",
   "b60ef0a6a84c7814": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen. Threads mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
-  "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste."
+  "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
+  "f06c85816552a6b0": "Öffnet eine sichere Browser-Anmeldung und bringt dich nach Abschluss zurück zu GOAT. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto."
 }

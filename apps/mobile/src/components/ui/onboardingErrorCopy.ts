@@ -6,10 +6,11 @@ export interface LocalizedOnboardingErrorCopy {
   readonly guidance: string;
 }
 
-/** Static-literal GT mapping for all 21 shared onboarding/connection error categories. */
+/** Static-literal GT mapping for all 22 shared onboarding/connection error categories. */
 export function localizedOnboardingErrorCopy(
   code: OnboardingErrorCode,
   gt: SafeGTFn,
+  options?: { readonly machine?: string },
 ): LocalizedOnboardingErrorCopy {
   switch (code) {
     case "camera_denied":
@@ -47,6 +48,16 @@ export function localizedOnboardingErrorCopy(
           "Update GOAT on both devices and make sure you are opening links in the same release channel (Dev, Nightly, or Stable).",
         ),
       };
+    case "machine_unlisted": {
+      const machine = options?.machine ?? gt("Computer");
+      return {
+        title: gt("Removed from machine"),
+        guidance: gt(
+          "{machine} no longer lists this phone. Pair it again from Settings › Machines › Devices on {machine}.",
+          { machine },
+        ),
+      };
+    }
     case "stale_or_expired_link":
       return {
         title: gt("Pairing link or code expired"),
