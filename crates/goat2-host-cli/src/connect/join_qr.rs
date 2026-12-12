@@ -75,7 +75,9 @@ fn six_digits(s: &str) -> Option<String> {
 
 /// The approval the window would show for this `meshJoin` at `now_ms` (`buildSafeMeshJoinQrUri` in
 /// `apps/web/src/auth/AccountMeshJoinPanel.tsx` with `buildMeshJoinQrUri`'s checks): None unless it waits for approval
-/// with every field valid, a QR that has not expired and lives at most [MAX_TTL_SEC], and a six-digit code.
+/// with every field valid, a QR that has not expired and lives at most [MAX_TTL_SEC], and a six-digit code. The
+/// account id the window also wants is not read: the URI does not carry it, the phone does not check it, and Pen's
+/// `meshJoin` never holds it (`account.status` puts it beside `meshJoin`).
 pub(crate) fn approval(mesh_join: &Value, now_ms: i64) -> Option<Approval> {
     if first(mesh_join, &["state"], 48) != Some("pending_approval") {
         return None;
@@ -84,7 +86,6 @@ pub(crate) fn approval(mesh_join: &Value, now_ms: i64) -> Option<Approval> {
     let key_hash = first(mesh_join, &["qrPubKeyHash", "devicePubKeyHash"], 64)
         .filter(|s| base64url(s, 43..=43))?;
     let mesh = first(mesh_join, &["targetMeshId"], 64).filter(|s| safe_id(s))?;
-    first(mesh_join, &["accountId"], 128)?;
     let request =
         first(mesh_join, &["qrRequestId", "requestId"], 64).filter(|s| base64url(s, 12..=64))?;
     // `qrApproverNodeId ?? approverNodeId` (each cleaned), else `queuedBy`, else the mesh id.
@@ -114,7 +115,8 @@ pub(crate) fn approval(mesh_join: &Value, now_ms: i64) -> Option<Approval> {
 /// The QR, the code and the time left, for the person's terminal only.
 pub(crate) fn terminal_text(approval: &Approval, now_ms: i64) -> Option<String> {
     let qr = QrCode::encode_bytes(approval.uri.as_bytes(), Ecc::Medium).ok()?;
-    let left = (approval.expires_at_ms - now_ms).max(0) / 1000;
+    // Whole seconds rounded up, as the window counts down.
+    let left = ((approval.expires_at_ms - now_ms).max(0) + 999) / 1000;
     Some(format!(
         "Approve this computer from a phone in your mesh: open the GOAT app, scan this QR and type the code.\n\n{}\nCode: {} {}   (expires in {}:{:02})\nType it only into your own GOAT app. Anyone who can see or record this terminal (a shared screen, a session log) can read it.\n",
         qr.to_terminal(QUIET_ZONE),
@@ -156,8 +158,35 @@ fn pen_failure(err: &PenControlError, refreshing: bool) -> CliOutcome {
     CliOutcome::error(code, message)
 }
 
-/// Runs `goat2 connect join-qr`. `terminal` is the person's terminal, the one place the code is written (None for
-/// `--json`, a pipe or no terminal: then nothing is refreshed or shown); `now_ms` reads the clock.
+/// Whether the code may be written to this process's terminal: a person runs the command (not `--json`, stdin and
+/// stderr both terminals, the rule of `goat2 ssh add`'s trust prompt) and the shell is not a GOAT thread's (an agent's
+/// pseudo-terminal output is stored in its thread: `THREAD_CREDENTIAL_ENV_VARS`, which GOAT sets for every thread).
+pub(crate) fn person_at_terminal(
+    json: bool,
+    stdin_terminal: bool,
+    stderr_terminal: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> bool {
+    !json
+        && stdin_terminal
+        && stderr_terminal
+        && crate::cli::domains::auth_cmd::detect_thread_env_var(env).is_none()
+}
+
+/// Only a missing, expired or nearly expired QR is replaced: a refresh rotates the challenge on the owner's side, so a
+/// fault a new QR cannot fix is reported instead.
+fn needs_new_qr(mesh_join: Option<&Value>, now_ms: i64) -> bool {
+    let Some(mj) = mesh_join else { return true };
+    let expires_at = mj
+        .get("qrExpiresAt")
+        .or_else(|| mj.get("qrExpiresAtMs"))
+        .and_then(Value::as_i64);
+    first(mj, &["qrChallenge"], 128).is_none()
+        || expires_at.is_none_or(|at| at - now_ms <= REFRESH_LEFT_MS)
+}
+
+/// Runs `goat2 connect join-qr`. `terminal` is the person's terminal (see [person_at_terminal]), the one place the
+/// code is written (None: nothing is refreshed or shown); `now_ms` reads the clock.
 pub(crate) async fn execute_join_qr(
     transport: &dyn PenControlTransport,
     terminal: Option<&mut (dyn Write + Send)>,
@@ -180,10 +209,12 @@ pub(crate) async fn execute_join_qr(
         return CliOutcome::Applied(json!({ "state": state, "shownOnTerminal": false }));
     };
     let fresh_enough = |a: &Approval| a.expires_at_ms - now_ms() > REFRESH_LEFT_MS;
-    let mut shown = mesh_join(&status)
-        .and_then(|mj| approval(mj, now_ms()))
-        .filter(fresh_enough);
-    if shown.is_none() {
+    let current = mesh_join(&status);
+    let shown = if needs_new_qr(current, now_ms()) {
+        // A refresh can wait up to a minute for the owner's machine.
+        let _ = terminal
+            .write_all(b"Asking for a new approval QR...\n")
+            .and_then(|()| terminal.flush());
         let refreshed = match transport
             .call(json!({ "op": "account.join.qr.refresh" }))
             .await
@@ -192,8 +223,10 @@ pub(crate) async fn execute_join_qr(
             Err(err) => return pen_failure(&err, true),
         };
         let fresh = mesh_join(&refreshed).unwrap_or(&refreshed);
-        shown = approval(fresh, now_ms()).filter(fresh_enough);
-    }
+        approval(fresh, now_ms()).filter(fresh_enough)
+    } else {
+        current.and_then(|mj| approval(mj, now_ms()))
+    };
     let Some(shown) = shown else {
         return CliOutcome::error(
             "join_qr_unavailable",

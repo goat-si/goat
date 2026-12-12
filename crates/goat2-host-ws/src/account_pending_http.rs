@@ -131,7 +131,11 @@ pub(super) fn extract_mesh_join(raw: &Value) -> Option<AccountMeshJoinPayload> {
                 .or_else(|| mj.get("devicePubKeyHash")),
             64,
         ),
-        account_id: clean_str(mj.get("accountId"), 128),
+        // Pen's `account.status` carries the bound account beside `meshJoin`, never inside it (P15-9).
+        account_id: clean_str(mj.get("accountId"), 128).or_else(|| {
+            let account = raw.get("account").filter(|a| a.is_object()).unwrap_or(raw);
+            clean_str(account.get("accountId"), 128)
+        }),
     })
 }
 
@@ -733,6 +737,44 @@ mod tests {
         assert_eq!(body["meshJoin"]["requestId"], "8D65 E213");
         assert_eq!(body["meshJoin"]["queuedBy"], "Mac Studio");
         assert!(!body["meshJoin"]["reason"].as_str().unwrap().contains("eyJ"));
+        handle.abort();
+    }
+
+    /// P15-9: Pen's `account.status` carries `accountId` beside `meshJoin` (`AccountStatus`), never inside it
+    /// (`AccountMeshJoinStatus` has no such field). The window draws the approval QR only with an account id, so the
+    /// join payload takes the bound account's.
+    #[tokio::test]
+    async fn a_pending_join_carries_the_account_id_pen_reports_beside_it() {
+        let client = RecordingClient::new(|_| {
+            Ok(json!({
+                "signedIn": true,
+                "bound": false,
+                "accountId": "acct_c7c1db28",
+                "meshJoin": {
+                    "state": "pending_approval",
+                    "targetMeshId": "mesh_a",
+                    "requestId": "8D65 E213",
+                    "qrRequestId": "cmVxdWVzdC1maXh0dXJl",
+                    "qrChallenge": "Q2hhbGxlbmdlLWZpeHR1cm",
+                    "qrExpiresAt": 1_770_086_400_000_i64,
+                    "qrApproverNodeId": "node-a",
+                    "qrPubKeyHash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+                    "qrVerifyCode": "123 456"
+                }
+            }))
+        });
+        let (base, handle) = spawn_test_server(client.clone(), None, "secret-ui-token").await;
+        let body: Value = reqwest::Client::new()
+            .get(format!("{base}/api/account/status"))
+            .bearer_auth("secret-ui-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["meshJoin"]["state"], "pending_approval");
+        assert_eq!(body["meshJoin"]["accountId"], "acct_c7c1db28", "{body}");
         handle.abort();
     }
 

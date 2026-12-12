@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{approval, execute_join_qr};
+use super::{approval, execute_join_qr, person_at_terminal, terminal_text};
 use crate::cli::CliOutcome;
 use crate::connect::pen_control::{
     PEN_MUTATION_TIMEOUT, PenControlError, PenControlTransport, timeout_for_op,
@@ -17,15 +17,20 @@ const GOLDEN: &str = include_str!("../testdata/qr_golden.json");
 const NOW_MS: i64 = 1_797_100_000_000;
 const CODE: &str = "123456";
 const CHALLENGE: &str = "Q2hhbGxlbmdlLWZpeHR1cm";
+/// What the terminal shows while a new QR is asked for, and all it shows when none came.
+const ASKING: &str = "Asking for a new approval QR...\n";
 
+/// `meshJoin` as Pen answers it (`AccountMeshJoinStatus`): the account id is not part of it (`account.status` puts it
+/// beside `meshJoin`; a refresh answers this object alone).
 fn pending(expires_at_ms: i64) -> Value {
     json!({
         "state": "pending_approval",
         "qrChallenge": CHALLENGE,
         "qrPubKeyHash": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
         "targetMeshId": "mesh_7f3a.home-1",
-        "accountId": "acct-1",
         "qrRequestId": "cmVxdWVzdC1maXh0dXJl",
+        "requestId": "8D65 E213",
+        "queuedBy": "Mac Studio",
         "qrApproverNodeId": "node-A.studio_2",
         "qrExpiresAt": expires_at_ms,
         "qrVerifyCode": "123 456",
@@ -93,7 +98,6 @@ fn anything_off_gives_no_qr() {
             "mesh id with a space",
             with(base(), "targetMeshId", json!("mesh 1")),
         ),
-        ("no account", with(base(), "accountId", Value::Null)),
         ("no expiry", with(base(), "qrExpiresAt", Value::Null)),
         ("five digits", with(base(), "qrVerifyCode", json!("12345"))),
         ("not digits", with(base(), "qrVerifyCode", json!("12a456"))),
@@ -109,6 +113,42 @@ fn the_refresh_waits_for_pen_as_a_mutation_does() {
     assert_eq!(
         timeout_for_op("account.join.qr.refresh"),
         PEN_MUTATION_TIMEOUT
+    );
+}
+
+#[test]
+fn the_code_is_for_a_person_at_a_terminal_and_never_for_a_goat_thread() {
+    let none = |_: &str| None;
+    assert!(person_at_terminal(false, true, true, none));
+    assert!(!person_at_terminal(true, true, true, none), "--json");
+    assert!(
+        !person_at_terminal(false, false, true, none),
+        "stdin is a pipe"
+    );
+    assert!(
+        !person_at_terminal(false, true, false, none),
+        "stderr is a pipe"
+    );
+    // An agent's pseudo-terminal: its output is stored in the thread.
+    for marker in ["GOAT_THREAD_ID", "GOAT_MCP_URL", "T3CODE_THREAD_ID"] {
+        let env = move |name: &str| (name == marker).then(|| std::ffi::OsString::from("t-1"));
+        assert!(!person_at_terminal(false, true, true, env), "{marker}");
+    }
+}
+
+#[test]
+fn the_countdown_rounds_up_as_the_window_does() {
+    let a = approval(&pending(NOW_MS + 89_500), NOW_MS).unwrap();
+    assert!(
+        terminal_text(&a, NOW_MS)
+            .unwrap()
+            .contains("(expires in 1:30)")
+    );
+    let a = approval(&pending(NOW_MS + 60_001), NOW_MS).unwrap();
+    assert!(
+        terminal_text(&a, NOW_MS)
+            .unwrap()
+            .contains("(expires in 1:01)")
     );
 }
 
@@ -167,7 +207,7 @@ async fn run(
 }
 
 fn status_of(mesh_join: Value) -> impl Fn() -> Answer + Send + Sync + 'static {
-    move || Ok(json!({ "meshJoin": mesh_join.clone() }))
+    move || Ok(json!({ "signedIn": true, "accountId": "acct-1", "meshJoin": mesh_join.clone() }))
 }
 
 fn no_refresh() -> Answer {
@@ -200,6 +240,7 @@ fn holds_no_secret(outcome: &CliOutcome) {
 
 #[tokio::test]
 async fn a_live_qr_and_its_code_go_to_the_terminal_and_never_into_the_outcome() {
+    // Pen's own shape: the account id beside `meshJoin`, not in it.
     let r = run(status_of(pending(NOW_MS + 90_000)), no_refresh, true).await;
     assert_eq!(
         applied(&r.outcome),
@@ -258,17 +299,21 @@ async fn an_expired_or_nearly_expired_qr_is_replaced_once_and_the_live_edge_is_k
 
 #[tokio::test]
 async fn a_refresh_is_taken_whole_or_not_at_all() {
-    // The status QR is live but has no code, so it is refreshed; Pen's answer carries only a new code. Filled in from the
-    // status, the terminal would pair the old challenge with the new code (one wrong entry burns the challenge).
-    let codeless = with(pending(NOW_MS + 90_000), "qrVerifyCode", Value::Null);
-    let only_code = || Ok(json!({"state": "pending_approval", "qrVerifyCode": "654321"}));
-    let mixed = run(status_of(codeless), only_code, true).await;
+    // The status has no challenge, so a new QR is asked for; Pen's answer carries only a new challenge and code. Filled
+    // in from the status, the terminal would show them with the old request id and expiry, a QR Pen never issued.
+    let no_challenge = with(pending(NOW_MS + 90_000), "qrChallenge", Value::Null);
+    let challenge_and_code = || {
+        Ok(
+            json!({"state": "pending_approval", "qrChallenge": "RnJlc2hDaGFsbGVuZ2UxMj", "qrVerifyCode": "654321"}),
+        )
+    };
+    let mixed = run(status_of(no_challenge), challenge_and_code, true).await;
     assert!(
         matches!(&mixed.outcome, CliOutcome::Error { code, .. } if code == "join_qr_unavailable"),
-        "an old challenge with a new code: {:?}",
+        "a new challenge with the old request id and expiry: {:?}",
         mixed.outcome
     );
-    assert!(mixed.terminal.is_empty(), "{}", mixed.terminal);
+    assert_eq!(mixed.terminal, ASKING);
     // Only the rotated challenge and code came back: the old request id and expiry must not complete them.
     let partial = || {
         Ok(
@@ -281,7 +326,7 @@ async fn a_refresh_is_taken_whole_or_not_at_all() {
         "{:?}",
         r.outcome
     );
-    assert!(r.terminal.is_empty());
+    assert_eq!(r.terminal, ASKING);
     holds_no_secret(&r.outcome);
     // A refresh nested as `meshJoin` is read the same way.
     let nested = run(
@@ -322,6 +367,40 @@ async fn a_machine_that_does_not_wait_is_told_so_without_a_refresh() {
         applied(&odd.outcome),
         &json!({"state": "unknown", "shownOnTerminal": false})
     );
+}
+
+#[tokio::test]
+async fn a_fault_a_new_qr_cannot_fix_is_reported_without_rotating_the_live_one() {
+    // A refresh would rotate the challenge on the owner's side for nothing: only a missing or (nearly) expired QR is
+    // replaced.
+    for (what, mesh_join) in [
+        (
+            "mesh id with a space",
+            with(pending(NOW_MS + 90_000), "targetMeshId", json!("mesh 1")),
+        ),
+        (
+            "five digits",
+            with(pending(NOW_MS + 90_000), "qrVerifyCode", json!("12345")),
+        ),
+    ] {
+        let r = run(status_of(mesh_join), no_refresh, true).await;
+        assert!(
+            matches!(&r.outcome, CliOutcome::Error { code, .. } if code == "join_qr_unavailable"),
+            "{what}: {:?}",
+            r.outcome
+        );
+        assert_eq!(r.ops, ["account.status"], "{what}");
+        assert!(r.terminal.is_empty());
+    }
+    // A missing challenge is replaced.
+    let r = run(
+        status_of(with(pending(NOW_MS + 90_000), "qrChallenge", Value::Null)),
+        || Ok(refreshed()),
+        true,
+    )
+    .await;
+    assert_eq!(r.ops, ["account.status", "account.join.qr.refresh"]);
+    assert!(r.terminal.contains("Code: 654 321"));
 }
 
 #[tokio::test]
@@ -386,7 +465,7 @@ async fn failures_are_fixed_messages_that_never_echo_pen() {
             "{want}: {:?}",
             r.outcome
         );
-        assert!(r.terminal.is_empty());
+        assert_eq!(r.terminal, ASKING, "{want}: no code or QR on the terminal");
         holds_no_secret(&r.outcome);
     }
 }

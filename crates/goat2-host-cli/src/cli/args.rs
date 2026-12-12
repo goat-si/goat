@@ -45,7 +45,7 @@ Commands:
   connect [status]
   connect invite [--ttl <seconds>] [--phone]
   connect join <token_or_code> [--name <name>]
-  connect join-qr        Show this machine's mesh-join approval QR and code (in a terminal)
+  connect join-qr
   connect login [--provider google|github|apple] [--login-url <url>] [--no-wait]
   connect logout [--delete-account [--confirm-delete]]
   connect unbind

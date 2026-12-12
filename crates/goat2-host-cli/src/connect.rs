@@ -26,6 +26,7 @@ use goat2_contracts::AccountProvider;
 pub use self::account::{
     clear_local_account_state, load_local_account_state, save_local_account_state,
 };
+pub(crate) use self::join_qr::person_at_terminal;
 use self::login::{execute_login, execute_redeem};
 use self::logout::{execute_logout, execute_unbind};
 use self::mesh::{

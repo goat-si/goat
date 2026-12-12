@@ -164,10 +164,15 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         }
         args::CliCommand::Connect(crate::connect::ConnectCommand::JoinQr) => {
             use std::io::IsTerminal as _;
-            // The approval code goes to a person at a terminal only (the trust prompt's rule above).
+            // The approval code goes to a person at a terminal only: the trust prompt's rule above, and never a GOAT
+            // thread's shell (its output is stored in the thread).
             let mut stderr = std::io::stderr();
-            let interactive =
-                !parsed.json && std::io::stdin().is_terminal() && stderr.is_terminal();
+            let interactive = crate::connect::person_at_terminal(
+                parsed.json,
+                std::io::stdin().is_terminal(),
+                stderr.is_terminal(),
+                |name: &str| std::env::var_os(name),
+            );
             let terminal: Option<&mut (dyn std::io::Write + Send)> =
                 interactive.then_some(&mut stderr as _);
             crate::connect::execute_join_qr(&data_dir, terminal).await

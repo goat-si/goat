@@ -31,9 +31,10 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
 |---|---|
 | Encoder | `src/qr.rs`: a port of Project Nayuki's QR Code generator (MIT, notice kept), the library the web vendors: byte mode, levels L/M/Q/H with the same boost, versions 1-40, the same mask choice. Pure, no dependency. |
 | Terminal | `QrCode::to_terminal`: two module rows per line with half blocks, black on white through 256-color escapes (the same on dark and light themes), 4-module quiet zone. |
-| Approval | `connect/join_qr.rs` `approval(meshJoin, now)`: only `pending_approval`, every field read as the host's `clean_str` hands it to the window and valid by `buildMeshJoinQrUri`'s rules (22-char challenge, 43-char key hash, safe ids, 12-64-char request id, account id present), the window's approver choice (`qrApproverNodeId ?? approverNodeId` if safe, else `queuedBy` if safe, else the mesh id), a QR that has not expired and lives at most 120 s (also with less than 60 s left, as the window keeps it), and a six-digit code; URI keys in the window's order. Anything else: no QR. |
-| Command | `goat2 connect join-qr`: `account.status`; not waiting for approval -> the state only, exit 0, no refresh. Without a person at the terminal -> the state only, nothing refreshed or shown. QR missing, expired or <= 25 s left -> one `account.join.qr.refresh` (mutation timeout); Pen rotates the challenge, request id, expiry and code together, so the new QR is read from that reply alone, never completed from the old status; still no valid QR -> `join_qr_unavailable`. |
-| Disclosure | The QR and the code are written to stderr only when a person is at the terminal (the `ssh add` rule: not `--json`, stdin and stderr terminals). The outcome on stdout (human or `--json`) is `{state, expiresAt?, shownOnTerminal}`: never the code or the challenge. Every failure is a fixed message chosen from the error kind (rate limit recognised by `qr_rate_limited`); Pen's text is never passed on. Nothing is logged. A terminal is not a private screen: a pseudo-terminal, a shared screen or a session log can keep the code beyond its 120 s, and the terminal text says so. |
+| Approval | `connect/join_qr.rs` `approval(meshJoin, now)`: only `pending_approval`, every field read as the host's `clean_str` hands it to the window and valid by `buildMeshJoinQrUri`'s rules (22-char challenge, 43-char key hash, safe ids, 12-64-char request id), the window's approver choice (`qrApproverNodeId ?? approverNodeId` if safe, else `queuedBy` if safe, else the mesh id), a QR that has not expired and lives at most 120 s (also with less than 60 s left, as the window keeps it), and a six-digit code; URI keys in the window's order. Anything else: no QR. The account id is not read: Pen's `meshJoin` never holds it (C-Gate R1). |
+| Command | `goat2 connect join-qr`: `account.status`; not waiting for approval -> the state only, exit 0, no refresh. Without a person at the terminal -> the state only, nothing refreshed or shown. Only a missing challenge or expiry, or a QR with <= 25 s left, is replaced: one `account.join.qr.refresh` (mutation timeout), after "Asking for a new approval QR..." on the terminal. Pen rotates the challenge, request id, expiry and code together, so the new QR is read from that reply alone, never completed from the old status. Any other fault, or a refresh without a valid QR -> `join_qr_unavailable`, nothing rotated for it. |
+| Disclosure | The QR and the code are written to stderr only when a person is at the terminal: not `--json`, stdin and stderr terminals (the `ssh add` rule), and not a GOAT thread's shell (`THREAD_CREDENTIAL_ENV_VARS`, e.g. `GOAT_THREAD_ID`, which GOAT sets for every agent thread; the host's own variables are scrubbed from agents, so they cannot tell). The outcome on stdout (human or `--json`) is `{state, expiresAt?, shownOnTerminal}`: never the code or the challenge. Every failure is a fixed message chosen from the error kind (rate limit recognised by `qr_rate_limited`); Pen's text is never passed on. Nothing is logged. A terminal is not a private screen: a shared screen or a session log can keep the code beyond its 120 s, and the terminal text says so. |
+| Window | `crates/goat2-host-ws/src/account_pending_http.rs` `extract_mesh_join`: `meshJoin.accountId` falls back to the account id Pen reports beside `meshJoin`. The window draws its approval QR only with an account id, which Pen's `meshJoin` never carries, so before this the desktop window never drew the #5402 QR against a real Pen (C-Gate R1). |
 | Help | `goat2` usage lists `connect join-qr`; the human output says to run it again for a new QR, or to run it in a terminal. |
 
 ## Acceptance criteria and proving commands
@@ -63,6 +64,14 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
   show -> no refresh without a terminal; P2 the pseudo-terminal residual -> stated and shown on the terminal; P2 parity ->
   golden URI cases for 26-120 s left, 121 s, expired, the approver choices and a display-only request id, each checked
   against the phone's `classifyApproveQrPayload`; P2 timeout -> `account.join.qr.refresh` takes the mutation timeout.
+- 2026-12-13 (C-Gate R1 on `2ce95813079`: grok-4.7 xhigh BLOCK, claude-opus-5-5 xhigh BLOCK, the same P1): Pen's
+  `AccountMeshJoinStatus` has no `accountId` (`account.status` puts it beside `meshJoin`, a refresh answers the object
+  alone), so requiring it meant no QR on a real Pen and a rotated challenge on every run; the fixtures had the web codec's
+  shape. Fixed: `approval` no longer reads it, every fixture is Pen's shape, and the window's host payload takes the account
+  id from beside `meshJoin`. P2 fixed: no refresh for a fault a new QR cannot fix; a GOAT thread's shell is not a person's
+  terminal. P3 fixed: countdown rounded up as the window does, a line while the refresh waits, `ssh -t` in the guidance,
+  the help line in the others' form, the golden generator committed (`scripts/gen-cli-qr-golden.ts --check`) and a
+  `docs/PROVENANCE.md` row. Left: the window's "waiting for <machine>" line is not repeated in the terminal.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -70,15 +79,22 @@ Class C4 (a verification secret is shown; a new CLI command and output). One cra
 | `goat2_p15-9-join-qr` | P15-9 lane | unit 3 | baseline `efc938e8249` (2026-12-13) |
 
 ## Verification Proofs
-RED on this branch, each with one protection put back to the spike's behaviour:
+RED on this branch:
+- Pen's real shape (account id beside `meshJoin`), before C-Gate R1's fix: `a_live_qr_and_its_code_go_to_the_terminal...`
+  FAILED "no refresh expected" (a live QR was rotated), the refresh tests FAILED `join_qr_unavailable` (4 failed, 6 passed);
+  host `a_pending_join_carries_the_account_id_pen_reports_beside_it` FAILED (`meshJoin.accountId` null beside
+  `account.accountId` "acct_c7c1db28").
+- With one protection put back to the spike's behaviour:
 - Pen error text passed on (`map_pen_error`): `failures_are_fixed_messages_that_never_echo_pen` FAILED
   "123456 in pen_not_running code 123456 for challenge ...".
-- Refresh merged over the old status: `a_refresh_is_taken_whole_or_not_at_all` FAILED "an old challenge with a new code:
-  Applied ... shownOnTerminal: true".
+- Refresh merged over the old status: `a_refresh_is_taken_whole_or_not_at_all` FAILED "a new challenge with the old request
+  id and expiry: Applied ... shownOnTerminal: true".
 
 GREEN (fresh, this branch):
-- `cargo test -p goat2-host-cli`: 106 passed (12 new: 3 `qr::tests`, 9 `connect::join_qr::tests`).
-- `cargo clippy -p goat2-host-cli --all-targets -- -D warnings`: exit 0. `cargo fmt --all --check`: clean.
+- `cargo test -p goat2-host-cli`: 109 passed (15 new: 3 `qr::tests`, 12 `connect::join_qr::tests`).
+- `cargo test -p goat2-host-ws --lib`: 416 passed, 1 ignored (the new account-id test included).
+- `cargo clippy -p goat2-host-cli -p goat2-host-ws --all-targets -- -D warnings`: exit 0. `cargo fmt --all --check`: clean.
+- `node scripts/gen-cli-qr-golden.ts --check`: exit 0 (the golden file is what the web encoder and builders produce now).
 - `node scripts/check-discipline.ts origin/goat2`: 0 findings. `pnpm check:ratchets`: no failure.
   `node scripts/check-surface-parity.ts`: 0 findings.
 - AC5, independent decoder: the Rust encoder's symbols for the mesh URI (version 9, M) and a 1 KiB text (version 27, M),
