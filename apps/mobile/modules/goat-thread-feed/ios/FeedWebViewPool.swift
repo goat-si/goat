@@ -130,8 +130,13 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    guard let rowId = rowIdByView[ObjectIdentifier(webView)], let row = rows[rowId] else { return }
-    load(row, into: webView)
+    // Reloading here loops when the system keeps killing the process under memory pressure. Release the view
+    // and let the row show its restore control (the same as Android's render-process-gone handling).
+    guard let rowId = rowIdByView[ObjectIdentifier(webView)], rows[rowId] != nil else { return }
+    lru.remove(rowId)
+    rows[rowId] = nil
+    if let view = views.removeValue(forKey: rowId) { tearDown(view) }
+    onEvicted?(rowId)
   }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
