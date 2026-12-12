@@ -195,6 +195,31 @@ async fn an_image_hostname_is_flagged_and_never_confirmed_silently() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn an_ec2_hostname_cut_by_pen_is_flagged_and_the_computer_label_is_suggested() {
+    // #5611: an EC2 Mac's hostname ip-172-16-255-2.us-west-2.compute.internal reached Pen cut at 32 bytes; the
+    // identity step kept it silently. Its label ("Apple Virtual Machine 1") is the name a person knows.
+    for name in [
+        "ip-172-16-255-2.us-west-2.comput",
+        "ip-172-16-255-2.us-west-2",
+    ] {
+        let pen = fake_pen(name, None, &[], false);
+        let id = read(
+            &pen.data,
+            probes(TailscaleRead::missing(), "Apple Virtual Machine 1"),
+        )
+        .await;
+        assert_eq!(id.machine_name.as_deref(), Some(name));
+        assert_eq!(id.shared_name, Some(SharedNameReason::ImageHostname), "{name}");
+        assert_eq!(
+            id.suggested_machine_name.as_deref(),
+            Some("apple-virtual-machine-1"),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn set_signs_the_owner_renames_the_machine_and_confirms_once() {
     let pen = fake_pen("cursor", None, &["mac-studio"], false);
     let p = probes(TailscaleRead::missing(), "cursor");

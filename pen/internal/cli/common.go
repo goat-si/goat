@@ -103,6 +103,13 @@ func openState() (*state.Store, error) { return state.Open() }
 // defaultName derives a node name from the host name.
 func defaultName() string {
 	h, _ := os.Hostname()
+	return nodeNameFromHost(h)
+}
+
+// nodeNameFromHost maps a host name to a node name. Over 32 bytes, a dotted name loses whole DNS labels from its end
+// ("ip-172-16-255-2.us-west-2.compute.internal" -> "ip-172-16-255-2.us-west-2", #5611), never half a word; a single
+// long label is cut at 32. Trailing separators left by either cut are dropped.
+func nodeNameFromHost(h string) string {
 	h = strings.ToLower(strings.TrimSuffix(strings.ToLower(h), ".local"))
 	var b strings.Builder
 	for _, c := range h {
@@ -115,7 +122,13 @@ func defaultName() string {
 	}
 	n := strings.TrimLeft(b.String(), "-_.")
 	if len(n) > 32 {
-		n = n[:32]
+		cut := n[:32]
+		if n[32] != '.' {
+			if i := strings.LastIndexByte(cut, '.'); i > 0 {
+				cut = cut[:i]
+			}
+		}
+		n = strings.TrimRight(cut, "-_.")
 	}
 	if !ident.ValidName(n) {
 		return "node"
