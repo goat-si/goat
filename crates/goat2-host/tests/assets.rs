@@ -151,7 +151,11 @@ async fn minted_urls_serve_over_http_with_v1_headers_and_nothing_else_does() {
     assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
     assert_eq!(page.headers()["content-security-policy"], HTML_CSP);
     assert_eq!(page.headers()["x-content-type-options"], "nosniff");
-    assert_eq!(page.headers()["cache-control"], "private, max-age=3600");
+    // A thread blob never changes under its URL (P14-2): kept a year, private, never asked for again.
+    assert_eq!(
+        page.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
     assert_eq!(page.bytes().await.unwrap().as_ref(), PAGE);
     let forged = url
         .relative_url

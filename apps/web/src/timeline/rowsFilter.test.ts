@@ -16,12 +16,12 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 const V1_SHA256 = "ce0023ca35ce1f7a93010e895cf8acd673fb44c308d5b5857f545f18d14b2dc6";
 const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", import.meta.url));
 
-// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/), and
-// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift; map both back before comparing with the
-// GOAT 1 bytes.
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
+// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
+// parser at its own client-runtime module; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
-    .replaceAll('"~/runtime-overrides/client-runtime/environment/index.ts"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
@@ -252,6 +252,11 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  historyControls,\n  hostFoldedTurns,\n  onExpandHostFoldedTurn,\n", "  historyControls,\n");
   s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    hostFoldedTurns,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
   s = cut(s, "    onToggleTurnFold,\n    onExpandHostFoldedTurn: onExpandHostFoldedTurn ?? null,\n", "    onToggleTurnFold,\n");
+  // P14-2 (2026-12-12): resting on a collapsed host-folded turn's "Worked for" header for 120 ms loads its work ahead of
+  // the click (hooks/useHoverPrefetch.ts; never on Save-Data, cellular or 3G and slower).
+  s = cut(s, 'import { useHoverPrefetch } from "~/hooks/useHoverPrefetch";\n', "");
+  s = cut(s, "  // A collapsed turn whose work the host's replay left out (and that is not loading or failed): resting on its\n  // \"Worked for\" header loads that work ahead of the click (P14-2), so the click opens it at once.\n  const hostFold = row.hostFold;\n  const prefetchable =\n    !row.expanded && hostFold !== undefined && !hostFold.loading && hostFold.error === null;\n  const prefetch = useHoverPrefetch(() => {\n    if (prefetchable) ctx.onExpandHostFoldedTurn?.(row.runId);\n  }, prefetchable);\n", "");
+  s = cut(s, "        <button\n          {...prefetch}\n          type=\"button\"\n          aria-expanded={row.expanded}\n          data-scroll-anchor-ignore\n          onClick={toggle}\n", "        <button\n          type=\"button\"\n          aria-expanded={row.expanded}\n          data-scroll-anchor-ignore\n          onClick={toggle}\n");
   // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
   // open does not push the rows under the reader down by the page's height.
   s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");

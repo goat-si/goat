@@ -20,7 +20,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
   ThreadRuntimeSummary,
-} from "~/runtime-overrides/client-runtime/state/shell.ts";
+} from "@goat2/client-runtime/state/models";
 import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread-checkpoints";
 import { videoMimeType } from "@goat2/shared/video";
 

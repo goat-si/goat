@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DeviceHostId, DeviceId, EnvironmentId, ThreadId, type DeviceServiceState } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { resetDeviceStateStoreForTests } from "../../state/device";
 import { DevicePanel } from "./DevicePanel";

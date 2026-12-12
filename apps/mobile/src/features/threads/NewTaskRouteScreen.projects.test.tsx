@@ -31,6 +31,8 @@ const harness = vi.hoisted(() => ({
   threads: [] as ReadonlyArray<unknown>,
   scopes: [] as ReadonlyArray<unknown>,
   environments: [] as ReadonlyArray<unknown>,
+  flowEnvironments: [] as ReadonlyArray<unknown>,
+  alerts: [] as unknown[][],
   selectedEnvironmentId: "env-mac",
   dispatched: [] as unknown[],
 }));
@@ -140,7 +142,9 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: () => {} }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: (...args: unknown[]) => void harness.alerts.push(args),
+}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, mediumIconSize: 18 }),
 }));
@@ -191,6 +195,8 @@ vi.mock("./new-task-flow-provider", () => ({
     projectScopes: harness.scopes,
     selectedEnvironmentId: harness.selectedEnvironmentId,
     setProject: () => {},
+    environments: harness.flowEnvironments,
+    fleetTarget: null,
   }),
 }));
 vi.mock("../connection/useConnectHubEntryLabel", () => ({
@@ -263,6 +269,12 @@ async function render() {
   });
 }
 
+async function renderWith(params: Record<string, string>) {
+  await act(async () => {
+    root!.render(<NewTaskRouteScreen route={{ params } as never} />);
+  });
+}
+
 function rows(): string[] {
   const list = container.querySelector('[data-testid="project-list"]')!;
   return [...list.querySelectorAll("button[aria-label]")]
@@ -291,6 +303,8 @@ beforeEach(() => {
   harness.projects = PROJECTS;
   harness.threads = THREADS;
   harness.environments = ENVIRONMENTS;
+  harness.flowEnvironments = [];
+  harness.alerts = [];
   harness.selectedEnvironmentId = "env-mac";
   harness.scopes = buildHomeProjectScopes({
     projects: PROJECTS,
@@ -369,6 +383,54 @@ describe("Choose project (phone new-thread flow)", () => {
             environmentId: "env-lidge",
             projectId: "goat2-folder:/home/lidgeai/Developer/goat2",
           },
+        },
+      },
+    ]);
+  });
+
+  // Owner P0 2026-12-12: a fleet machine picked for the new task without a copy of the draft's project lists only
+  // its projects, and a tap starts the draft there.
+  it("lists a picked fleet machine's projects and starts there", async () => {
+    const studio = "goat2-fleet-remote:env-mac:mac-studio";
+    const studioProjects = [
+      folderProject(studio, "/Users/jun/Developer/goat2"),
+      folderProject(studio, "/Users/jun/dotfiles"),
+    ];
+    harness.flowEnvironments = [
+      {
+        environmentId: studio,
+        environmentLabel: "mac-studio",
+        fleet: { environmentId: studio, label: "mac-studio", status: "online" },
+      },
+    ];
+    harness.scopes = buildHomeProjectScopes({
+      projects: [...PROJECTS, ...studioProjects],
+      environmentId: null,
+      projectGroupingMode: "repository",
+    });
+    await renderWith({ machine: studio });
+
+    expect(rows()).toEqual(["goat2", "dotfiles"]);
+    expect(harness.appBarProps?.subtitle).toBe("Projects on mac-studio");
+    expect(rowText("goat2")).toContain("mac-studio");
+    // Neither the paired machine's folder for threads without a project nor its Add project is offered here.
+    expect(container.querySelector('button[aria-label="No project"]')).toBeNull();
+    const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
+    await act(async () => actions[0]!.onPress());
+    expect(harness.alerts).toEqual([
+      [
+        "Add the project on mac-studio from a computer",
+        "This phone adds projects only on machines it is paired with. Add it on mac-studio from GOAT on a computer, or pair this phone with mac-studio.",
+      ],
+    ]);
+    expect(harness.dispatched).toEqual([]);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="goat2"]')!.click();
+    });
+    expect(selected).toMatchObject([
+      {
+        params: {
+          draft: { environmentId: studio, projectId: "goat2-folder:/Users/jun/Developer/goat2" },
         },
       },
     ]);

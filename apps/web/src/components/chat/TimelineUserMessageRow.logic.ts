@@ -4,7 +4,7 @@ import { asKnownContextRecord } from "~/lib/composerContextRecords";
 import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   remarkEnableOrderedListNumbers,
-} from "~/runtime-overrides/shared/markdownPipeline.ts";
+} from "~/markdownPipeline.ts";
 import { remarkLinkFileMentions } from "../../timeline/messageFileMentions";
 
 // GOAT 2: a bare `@path` file mention links to the file like a composer-picked one (messageFileMentions.ts).

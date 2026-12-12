@@ -3,7 +3,7 @@
 // is what opens it, never the bare thread id (which may also be a thread of this machine).
 import { afterEach, expect, it, vi } from "vitest";
 import { ProjectId } from "@goat2/contracts";
-import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
 import { __resetNewThreadDraftForTests, readNewThreadDraft, targetNewThreadMachine } from "../newThreadDraft";

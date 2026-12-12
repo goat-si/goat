@@ -7,7 +7,7 @@ import { readLocalApi } from "../localApi";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { webT } from "~/timeline/webI18n";
 import { ComposerContextLabel } from "./ComposerContextLabel";
-import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentId, ProjectId, ThreadId } from "@goat2/contracts";
 import {
   ChevronDownIcon,

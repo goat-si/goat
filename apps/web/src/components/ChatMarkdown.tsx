@@ -26,7 +26,7 @@ import {
   CHAT_MARKDOWN_REHYPE_PLUGINS,
   decodeMarkdownLinkEscapes,
   remarkAssistantInsights,
-} from "~/runtime-overrides/shared/markdownPipeline.ts";
+} from "~/markdownPipeline.ts";
 import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,

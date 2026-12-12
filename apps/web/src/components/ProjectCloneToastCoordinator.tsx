@@ -1,4 +1,4 @@
-import { scopedProjectKey, scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
