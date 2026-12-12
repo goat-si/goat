@@ -378,6 +378,9 @@ pub enum ThreadLive {
         usage: Box<goat2_contracts::ThreadTokenUsageSnapshot>,
         updated_at: String,
     },
+    /// The thread's next-prompt suggestion changed (None clears it). Live only; sent to the
+    /// person's own UI sockets as `prompt_suggestion`, never to a peer.
+    PromptSuggestion(Option<Box<goat2_contracts::PromptSuggestion>>),
     /// The thread's log was replaced or removed.
     Reset { epoch: Epoch, reason: ResetReason },
 }

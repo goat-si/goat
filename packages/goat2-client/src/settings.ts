@@ -73,6 +73,7 @@ const defaults = {
   computerUseEnabled: true,
   cuaStrictInputGuards: true,
   finalConfirm: false,
+  promptSuggestions: true,
   enableAgentBrowserAccess: true,
   blockedBrowserHosts: [],
   showAgentCursor: true,

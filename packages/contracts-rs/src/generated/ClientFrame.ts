@@ -338,6 +338,11 @@ cuaStrictInputGuards?: boolean,
  */
 finalConfirm?: boolean,
 /**
+ * Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
+ * A person's setting: whether the composer offers a predicted next prompt.
+ */
+promptSuggestions?: boolean,
+/**
  * Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
  * invalid. A person's setting: when false, agents cannot use browser tabs.
  */

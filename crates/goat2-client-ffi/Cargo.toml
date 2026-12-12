@@ -1,0 +1,43 @@
+[package]
+name = "goat2-client-ffi"
+version = "0.0.0"
+description = "GOAT 2 mobile FFI facade (Part 12 P12-8): goat2-client-core behind one UniFFI library for Swift and Kotlin, with a locked engine, change wake-ups and a coalesced transport heartbeat."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# One library for every mobile Rust surface (the "megazord"): staticlib for iOS, cdylib for Android and for
+# host-side binding generation. Later surfaces join this crate; a second Rust staticlib in the app would
+# duplicate the Rust runtime and the UniFFI scaffolding symbols.
+[lib]
+crate-type = ["lib", "staticlib", "cdylib"]
+
+# The binding generator (apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh). Behind a feature so the
+# mobile library never links clap or the generator.
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+# cargo-metadata: bindgen finds uniffi.toml (module and package names) through cargo metadata.
+bindgen-cli = ["uniffi/cli", "uniffi/cargo-metadata"]
+
+[dependencies]
+goat2-client-core.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+# In-process Swift and Kotlin generation from the built cdylib (tests/bindgen.rs).
+uniffi = { workspace = true, features = ["bindgen", "cargo-metadata"] }
+camino = "1"
+tempfile.workspace = true
+
+# Layer 1: on top of the pure client core (scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 1

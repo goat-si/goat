@@ -161,6 +161,8 @@ impl Actor {
             | EngineEvent::StartHoldChanged { .. }
             // Session-level, never a sign of the run's model output.
             | EngineEvent::GoalUpdated { .. }
+            // Sent after its turn finished: never a sign of a running turn's output.
+            | EngineEvent::PromptSuggestion { .. }
             | EngineEvent::Exited { .. } => return,
         };
         let Phase::Running(run) = &mut self.phase else {

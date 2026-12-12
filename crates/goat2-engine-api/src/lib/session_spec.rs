@@ -246,6 +246,10 @@ pub struct SessionSpec {
     /// mcpSession.ts:65 @ 916b5ccc1b2). `Some(0)` turns them off; `None` leaves the engine's own
     /// default (v1: goatclaw disabled). A driver whose engine has no such switch ignores it.
     pub native_subagent_limit: Option<u32>,
+    /// Ask an engine with native next-prompt suggestions (Claude's `promptSuggestions`) to send
+    /// one after each turn ([crate::EngineEvent::PromptSuggestion]); the host's
+    /// `HostSettings::prompt_suggestions`. A driver without them ignores it.
+    pub prompt_suggestions: bool,
     /// Host-resolved skill directories, active built-in skills, and allowlisted non-secret
     /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`,
     /// `GOAT_CODE_MODE_*`).
@@ -380,6 +384,7 @@ impl SessionSpec {
             instance: None,
             external_mcp_servers: Vec::new(),
             native_subagent_limit: None,
+            prompt_suggestions: false,
             skills: SessionSkills::default(),
         }
     }
@@ -418,6 +423,12 @@ impl SessionSpec {
     /// Set the most engine-native subagents this thread may run at once.
     pub fn with_native_subagent_limit(mut self, limit: Option<u32>) -> Self {
         self.native_subagent_limit = limit;
+        self
+    }
+
+    /// Ask the engine for its native next-prompt suggestions.
+    pub fn with_prompt_suggestions(mut self, on: bool) -> Self {
+        self.prompt_suggestions = on;
         self
     }
 

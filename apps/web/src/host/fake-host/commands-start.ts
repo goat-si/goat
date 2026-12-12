@@ -321,6 +321,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sourceControlCustomInstructions !== undefined) this.settings = { ...this.settings, sourceControlCustomInstructions: frame.sourceControlCustomInstructions.trim() };
         if (frame.followChangeRequestTemplates !== undefined) this.settings = { ...this.settings, followChangeRequestTemplates: frame.followChangeRequestTemplates };
         if (frame.finalConfirm !== undefined) this.settings = { ...this.settings, finalConfirm: frame.finalConfirm };
+        if (frame.promptSuggestions !== undefined) this.settings = { ...this.settings, promptSuggestions: frame.promptSuggestions };
         if (frame.lanConnections !== undefined) {
           // An older UI's switch: the mode it stored goes (HostSettings.direct_mode doc, TS-1).
           const { directMode: _cleared, ...rest } = this.settings;

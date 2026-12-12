@@ -33,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { ThreadHistoryLoadEarlierResult } from "../state/threadHistoryController.ts";
 import type { FrameOf, HostFrame } from "./frames.ts";
+import { setGoat2PromptSuggestion } from "./promptSuggestions.ts";
 import {
   decodeRemoteMachineThreadId,
   encodeRemoteMachineThreadId,
@@ -1228,6 +1229,7 @@ export function subscribeGoat2Thread(
             switch (frame.type) {
               case "thread_reset": {
                 cancelTextFlush();
+                setGoat2PromptSuggestion(envId, input.threadId, null);
                 pendingReplayLines = [];
                 streamCache.reset();
                 lastProjectedOwnCard = null;
@@ -1511,6 +1513,12 @@ export function subscribeGoat2Thread(
                 flushPendingText();
                 emit(emitSnapshot());
                 saveCursor();
+                return;
+              }
+
+              // Live only: the composer reads it from the suggestion store, never from the projection.
+              case "prompt_suggestion": {
+                setGoat2PromptSuggestion(envId, input.threadId, frame.suggestion);
                 return;
               }
 

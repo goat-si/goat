@@ -203,6 +203,7 @@ pub(super) async fn execute_9(
             computer_use_enabled,
             cua_strict_input_guards,
             final_confirm,
+            prompt_suggestions,
             enable_agent_browser_access,
             blocked_browser_hosts,
             show_agent_cursor,
@@ -419,6 +420,7 @@ pub(super) async fn execute_9(
                         computer_use_enabled,
                         cua_strict_input_guards,
                         final_confirm,
+                        prompt_suggestions,
                         enable_agent_browser_access,
                         blocked_browser_hosts,
                         show_agent_cursor,
@@ -504,6 +506,10 @@ pub(super) async fn execute_9(
             drop(memory_fence);
             if memory_enabled == Some(false) {
                 host.withdraw_live_memory(None);
+            }
+            // Off stops suggesting at once: every shown suggestion goes and no fallback starts.
+            if prompt_suggestions == Some(false) {
+                host.clear_prompt_suggestions();
             }
             Ok(CommandValue::default())
         }

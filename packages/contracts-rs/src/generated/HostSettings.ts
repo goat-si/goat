@@ -172,6 +172,14 @@ cuaStrictInputGuards?: boolean,
  */
 finalConfirm?: boolean,
 /**
+ * Whether the composer offers a predicted next prompt after a run completes (default true;
+ * persisted in settings.json; the "composer prompt suggestions" switch). A person's setting:
+ * when on, the host asks a Claude session for its native suggestion and, for a run a person
+ * started that got none, asks the background text model with the run's last message and
+ * answer. Off stops both and clears every shown suggestion.
+ */
+promptSuggestions?: boolean,
+/**
  * Whether agents may use browser tabs on this host (default true; persisted in settings.json;
  * v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
  * person's setting: when false, every agent tab call is refused `browser_disabled` before

@@ -9139,6 +9139,10 @@
           "$ref": "#/$defs/ProactiveBotSettings",
           "description": "Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid."
         },
+        "promptSuggestions": {
+          "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
+          "type": "boolean"
+        },
         "providerOrder": {
           "description": "Sets [crate::HostSettings::provider_order] (goat-si/goat#4257): at most\n[crate::MAX_PROVIDER_ORDER] provider instance ids, each listed once; `[]` returns to the\nbuilt-in order. Absent leaves it; null is invalid. A person's setting: this frame is the\nonly way to change it.",
           "items": {
