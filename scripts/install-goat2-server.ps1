@@ -465,9 +465,10 @@ try {
     if ($pathKind -notin @([Microsoft.Win32.RegistryValueKind]::ExpandString, [Microsoft.Win32.RegistryValueKind]::String)) { Fail "the user Path is not a string value ($pathKind); add $bin to it by hand" }
     if (($userPath -split ';') -notcontains $bin) {
       $envKey.SetValue('Path', (($userPath, $bin | Where-Object { $_ }) -join ';'), $pathKind)
-      # Setting and clearing a user variable broadcasts the settings change, so new consoles see the Path.
-      [Environment]::SetEnvironmentVariable('GOAT2_INSTALL_PATH_CHANGED', '1', 'User')
-      [Environment]::SetEnvironmentVariable('GOAT2_INSTALL_PATH_CHANGED', $null, 'User')
+      # Removing a user variable broadcasts the settings change (WM_SETTINGCHANGE "Environment") even when there is no
+      # such variable, so new consoles see the Path; a fresh name changes no variable the user has. [NullString]::Value,
+      # not $null: PowerShell passes $null to a .NET string as "", which PowerShell 7 stores as an empty variable.
+      [Environment]::SetEnvironmentVariable('GOAT2_INSTALL_PATH_CHANGED_' + [Guid]::NewGuid().ToString('N'), [NullString]::Value, 'User')
     }
   } finally { $envKey.Close() }
   if (($env:Path -split ';') -notcontains $bin) { $env:Path = ($env:Path, $bin | Where-Object { $_ }) -join ';' }
@@ -539,17 +540,18 @@ try {
     }
     $verified = $false
     if ($pen) {
-      # A surplus positional identity argument prints usage before opening or creating state. Windows PowerShell 5.1
-      # turns each native stderr line into an error record, and a 2> file redirect writes that record formatted
-      # ("goat2-pen.exe : usage: ... NativeCommandError", #5567), so the output is captured here and each record read
-      # back as its line, as pen_join_command does (crates/goat2-host-service/src/ssh/host_prepare_windows.rs). Under
-      # Stop the first stderr line would throw instead.
+      # A surplus positional identity argument prints usage on stderr before opening or creating state. Windows
+      # PowerShell 5.1 turns each native stderr line into an error record, and a 2> file redirect writes that record
+      # formatted ("goat2-pen.exe : usage: ... NativeCommandError", #5567), so both streams are captured here and only
+      # the error records (stderr) are read back as their lines, as pen_join_command does
+      # (crates/goat2-host-service/src/ssh/host_prepare_windows.rs). Under Stop the first stderr line would throw.
       $oldErrorPreference = $ErrorActionPreference
       try {
         $ErrorActionPreference = 'Continue'
-        $probe = ((@(& $penPath identity --json goat2-installer-probe 2>&1) | ForEach-Object { "$_" }) -join "`n").Trim()
+        $probeOutput = @(& $penPath identity --json goat2-installer-probe 2>&1)
         $probeCode = $LASTEXITCODE
       } finally { $ErrorActionPreference = $oldErrorPreference }
+      $probe = (($probeOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n").Trim()
       $verified = $probeCode -eq 2 -and $probe -ceq 'usage: goat2-pen identity [--json]'
     }
     if ($verified) {

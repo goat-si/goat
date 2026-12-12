@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-const HARNESS: &str = r##"param([string]$Case, [string]$Work, [string]$Repo, [string]$Pieces)
+const HARNESS: &str = r##"param([string]$Case, [string]$Work, [string]$Repo, [string]$Pieces, [string]$JoinCommand)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # HKEY_CURRENT_USER is (HKEY)(LONG)0x80000001; RegOverridePredefKey maps it to another key for this process only.
@@ -15,7 +15,8 @@ Add-Type -Namespace Goat2Test -Name Registry -MemberDefinition '[DllImport("adva
 $hkcu = [IntPtr](-2147483647)
 # One console program stands in for every executable the installers run, chosen by its file name. goat2-pen.exe
 # answers the identity probe as the real one does (usage on stderr, exit 2) unless GOAT2_FAKE_PEN names an impostor
-# (another usage line, or exit 0). Every call is logged to GOAT2_FAKE_LOG with the GOAT2_PEN_HOME it saw.
+# (another usage line, the usage on stdout, or exit 0). Every call is logged to GOAT2_FAKE_LOG with the GOAT2_PEN_HOME
+# it saw.
 $fixture = Join-Path $Work 'fixture.exe'
 Add-Type -OutputAssembly $fixture -OutputType ConsoleApplication -TypeDefinition @'
 using System;
@@ -38,7 +39,8 @@ public static class Fixture {
     if (self == "goat2-pen.exe") {
       if (args.Length == 3 && first == "identity" && args[1] == "--json") {
         string mode = Environment.GetEnvironmentVariable("GOAT2_FAKE_PEN") ?? "";
-        Console.Error.Write(mode == "other-usage" ? "usage: goat2-pen join <code>\n" : "usage: goat2-pen identity [--json]\n");
+        string usage = mode == "other-usage" ? "usage: goat2-pen join <code>\n" : "usage: goat2-pen identity [--json]\n";
+        if (mode == "stdout-usage") { Console.Out.Write(usage); } else { Console.Error.Write(usage); }
         return mode == "exit-0" ? 0 : 2;
       }
       return first == "join" || first == "relay" ? 0 : 1;
@@ -57,7 +59,7 @@ function New-Tool([string]$to) {
 
 # Runs $body with HKCU redirected to a new scratch key whose Environment\Path starts as $seed of $kind ($null: an
 # Environment key without a Path value), then prints the Path the body left as "<label> PATH_KIND=" and
-# "<label> PATH_RAW=".
+# "<label> PATH_RAW=", and every user variable it left as "<label> ENV_NAMES=".
 function Invoke-ScratchUser([string]$label, $seed, [string]$kind, [scriptblock]$body) {
   $scratchName = 'Software\goat2-installer-test-' + [Guid]::NewGuid().ToString('N')
   $scratch = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($scratchName)
@@ -68,6 +70,7 @@ function Invoke-ScratchUser([string]$label, $seed, [string]$kind, [scriptblock]$
     if ([Goat2Test.Registry]::RegOverridePredefKey($hkcu, $scratch.Handle.DangerousGetHandle()) -ne 0) { throw 'RegOverridePredefKey failed' }
     try { & $body } finally { [Goat2Test.Registry]::RegOverridePredefKey($hkcu, [IntPtr]::Zero) | Out-Null }
     $envKey = $scratch.OpenSubKey('Environment')
+    "$label ENV_NAMES=$((@($envKey.GetValueNames()) | Sort-Object) -join ',')"
     if ($envKey -and $envKey.GetValueNames() -contains 'Path') {
       "$label PATH_KIND=$($envKey.GetValueKind('Path'))"
       "$label PATH_RAW=$($envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))"
@@ -107,7 +110,7 @@ switch ($Case) {
     $archive = Join-Path $Work 'archive\goat2-host-windows.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($archiveRoot, $archive)
     $archiveSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
-    foreach ($mode in @('genuine', 'other-usage', 'exit-0')) {
+    foreach ($mode in @('genuine', 'other-usage', 'exit-0', 'stdout-usage')) {
       $env:GOAT2_FAKE_PEN = $mode
       $installPrefix = Join-Path $Work "$mode\prefix"
       $installData = Join-Path $Work "$mode\data"
@@ -118,6 +121,24 @@ switch ($Case) {
       Show-Calls $mode
     }
     & $serverInstaller -SelfCheckShim -Prefix (Join-Path $Work 'genuine\prefix') -Version 'test-1' *>&1 | ForEach-Object { "selfcheck OUT=$_" }
+  }
+  'pen-join-command' {
+    # The command goat2-host runs over SSH to join an installed, healthy Windows host (pen_join_command, passed as
+    # its -EncodedCommand), against the layout the installer leaves under %LOCALAPPDATA%\goat2-host.
+    $layout = Join-Path $env:LOCALAPPDATA 'goat2-host'
+    New-Tool (Join-Path $layout 'versions\1.0.0\goat2-host.exe')
+    New-Tool (Join-Path $layout 'versions\1.0.0\goat2-pen.exe')
+    [IO.Directory]::CreateDirectory((Join-Path $layout 'bin')) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $layout 'bin\goat2-host.cmd'), "@rem GOAT2-HOST INSTALLER SHIM v1`r`n@echo off`r`n`"%~dp0..\versions\1.0.0\goat2-host.exe`" %*`r`n", [Text.Encoding]::ASCII)
+    $windowsPowerShell = Join-Path $PSHOME 'powershell.exe'
+    foreach ($mode in @('genuine', 'other-usage', 'exit-0', 'stdout-usage')) {
+      $env:GOAT2_FAKE_PEN = $mode
+      $ErrorActionPreference = 'Continue'
+      & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $JoinCommand 2>&1 | ForEach-Object { "$mode OUT=$_" }
+      "$mode EXIT=$LASTEXITCODE"
+      $ErrorActionPreference = 'Stop'
+      Show-Calls $mode
+    }
   }
   'server-binary' {
     $hostBinary = Join-Path $Work 'host\goat2-host.exe'
@@ -200,7 +221,10 @@ impl Run {
 }
 
 fn run(case: &str) -> Run {
-    let work = tempfile::tempdir().unwrap();
+    run_in(tempfile::tempdir().unwrap(), case, None)
+}
+
+fn run_in(work: tempfile::TempDir, case: &str, join_command: Option<&str>) -> Run {
     let script = work.path().join("harness.ps1");
     // Windows PowerShell 5.1 reads a script without a byte order mark in the ANSI code page.
     std::fs::write(&script, format!("\u{feff}{HARNESS}")).unwrap();
@@ -257,6 +281,9 @@ fn run(case: &str) -> Run {
             cmd.env(name, value);
         }
     }
+    if let Some(join_command) = join_command {
+        cmd.arg("-JoinCommand").arg(join_command);
+    }
     let output = cmd.output().unwrap();
     let out = format!(
         "{}{}",
@@ -287,7 +314,7 @@ fn a_fresh_install_with_a_join_code_joins_the_bundled_pen_under_windows_powershe
         "genuine CALL=goat2-pen.exe\tjoin test-join-code\t{}",
         run.path(r"genuine\data\pen")
     ));
-    for impostor in ["other-usage", "exit-0"] {
+    for impostor in ["other-usage", "exit-0", "stdout-usage"] {
         run.assert_has(&format!(
             "{impostor} CALL=goat2-pen.exe\tidentity --json goat2-installer-probe"
         ));
@@ -307,7 +334,41 @@ fn a_fresh_install_with_a_join_code_joins_the_bundled_pen_under_windows_powershe
     run.assert_has(&format!(
         r"genuine PATH_RAW=%USERPROFILE%\goat2-test-a;C:\goat2-test-b;{prefix}\bin"
     ));
+    // The settings-change broadcast leaves no user variable behind.
+    run.assert_has("genuine ENV_NAMES=Path");
     run.assert_has("selfcheck OUT=Both shims ran the selected binaries successfully.");
+}
+
+/// #5567, the other Windows join path: on an installed, healthy host goat2-host runs pen_join_command over SSH, which
+/// probes the goat2-pen.exe beside the host the same way. Only the genuine node gets the join code; a binary with
+/// another usage line, exit 0, or the usage line on stdout instead of stderr is refused.
+#[test]
+fn the_ssh_join_command_joins_only_a_verified_pen() {
+    let work = tempfile::tempdir().unwrap();
+    let data = work.path().join("data");
+    let cmd = super::pen_join_command("test-join-code", data.to_str().unwrap()).unwrap();
+    let encoded = cmd.rsplit(' ').next().unwrap().to_owned();
+    let run = run_in(work, "pen-join-command", Some(&encoded));
+    run.assert_has("genuine EXIT=0");
+    run.assert_has(&format!(
+        "genuine CALL=goat2-pen.exe\tjoin test-join-code\t{}",
+        data.join("pen").display()
+    ));
+    for impostor in ["other-usage", "exit-0", "stdout-usage"] {
+        run.assert_has(&format!(
+            "{impostor} CALL=goat2-pen.exe\tidentity --json goat2-installer-probe"
+        ));
+        run.assert_has(&format!(
+            "{impostor} OUT=goat2-pen binary could not be verified"
+        ));
+        run.assert_has(&format!("{impostor} EXIT=1"));
+        let join = format!("{impostor} CALL=goat2-pen.exe\tjoin ");
+        assert!(
+            !run.out.lines().any(|l| l.starts_with(&join)),
+            "{impostor} received the join code:\n{}",
+            run.out
+        );
+    }
 }
 
 /// #5546: goat2-host.exe answers none of the goat2 CLI's commands, so the installer writes goat2.cmd only for a
@@ -357,4 +418,7 @@ fn the_pen_installer_keeps_the_user_path_unexpanded() {
     run.assert_has(&format!(r"string PATH_RAW=C:\goat2-test-c;{dir}"));
     run.assert_has("none PATH_KIND=ExpandString");
     run.assert_has(&format!("none PATH_RAW={dir}"));
+    for label in ["expand", "string", "none"] {
+        run.assert_has(&format!("{label} ENV_NAMES=Path"));
+    }
 }

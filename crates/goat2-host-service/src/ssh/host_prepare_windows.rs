@@ -348,11 +348,13 @@ fn health_command(port: u16) -> Result<String, String> {
 }
 
 /// Joins an installed, healthy host: the verified goat2-pen joins the node goat2-host supervises
-/// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install.
+/// (<data dir>\pen), as install-goat2-server.ps1 does after a fresh install. Only the probe's stderr counts (the
+/// error records 2>&1 gives in Windows PowerShell 5.1 and 7): usage printed on stdout is not the Pen 2 node's.
 fn pen_join_command(join_code: &str, data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
         "{FIND_PEN}if(-not $pen){{[Console]::Error.WriteLine('verified Pen 2 (goat2-pen) is not installed on remote host');exit 1}}
-$o=((@(& $pen identity --json goat2-installer-probe 2>&1)|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim();$r=$LASTEXITCODE
+$a=@(& $pen identity --json goat2-installer-probe 2>&1);$r=$LASTEXITCODE
+$o=(($a|Where-Object{{$_ -is [Management.Automation.ErrorRecord]}}|ForEach-Object{{\"$_\"}}) -join \"`n\").Trim()
 if($r -ne 2 -or $o -cne 'usage: goat2-pen identity [--json]'){{[Console]::Error.WriteLine('goat2-pen binary could not be verified');exit 1}}
 $env:GOAT2_PEN_HOME=Join-Path {} 'pen'
 & $pen join {}

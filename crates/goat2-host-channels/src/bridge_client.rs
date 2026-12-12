@@ -1081,7 +1081,22 @@ mod tests {
                 .unwrap()
         };
         let reader = hold();
+        let watched = dir.path().to_path_buf();
         let release = std::thread::spawn(move || {
+            // Hold the store until the write has made its temporary (the replace comes next), and 300 ms more,
+            // so the replace meets the reader; give up waiting after 10 s.
+            let has_temporary = || {
+                std::fs::read_dir(&watched)
+                    .unwrap()
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            };
+            for _ in 0..2000 {
+                if has_temporary() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             std::thread::sleep(Duration::from_millis(300));
             drop(reader);
         });

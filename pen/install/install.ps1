@@ -99,9 +99,10 @@ if (-not $env:GOAT2_PEN_INSTALL_DIR -and $env:GOAT2_PEN_NO_MODIFY_PATH -ne '1') 
 		$parts = @($userPath -split ';' | Where-Object { $_ })
 		if ($parts -notcontains $dir) {
 			$envKey.SetValue('Path', (($parts + $dir) -join ';'), $pathKind)
-			# Setting and clearing a user variable broadcasts the settings change, so new terminals see the Path.
-			[Environment]::SetEnvironmentVariable('GOAT2_PEN_PATH_CHANGED', '1', 'User')
-			[Environment]::SetEnvironmentVariable('GOAT2_PEN_PATH_CHANGED', $null, 'User')
+			# Removing a user variable broadcasts the settings change (WM_SETTINGCHANGE "Environment") even when there is
+			# no such variable, so new terminals see the Path; a fresh name changes no variable the user has. [NullString]::Value,
+			# not $null: PowerShell passes $null to a .NET string as "", which PowerShell 7 stores as an empty variable.
+			[Environment]::SetEnvironmentVariable('GOAT2_PEN_PATH_CHANGED_' + [Guid]::NewGuid().ToString('N'), [NullString]::Value, 'User')
 			Write-Output "added $dir to your PATH (new terminals see it)"
 		}
 	} finally { $envKey.Close() }
