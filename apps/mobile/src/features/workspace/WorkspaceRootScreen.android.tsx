@@ -2,7 +2,6 @@ import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import {
-  DeferredNewChatOrTerminalSheet,
   DeferredNewTerminalSheet,
   DeferredWorkspaceExtraTab,
 } from "./deferred-workspace-parts.android";
@@ -41,8 +40,7 @@ export function WorkspaceRootScreen(props: {
 }) {
   const navigation = useNavigation();
   const { layout, startNewTask } = useAdaptiveWorkspaceLayout();
-  // MUX-4: "+" opens the unified [Chat | Terminal] sheet; Chat runs the usual new chat.
-  const [newSheetOpen, setNewSheetOpen] = useState(false);
+  // The composer row starts a new chat at once (owner 2026-12-12); the Terminals filter opens the terminal launcher.
   const [terminalLauncherOpen, setTerminalLauncherOpen] = useState(false);
   const openTerminalLauncher = () => setTerminalLauncherOpen(true);
   const threadsFilter = useThreadsTabFilter();
@@ -146,16 +144,10 @@ export function WorkspaceRootScreen(props: {
           />
         )}
         <WorkspaceMuseDock
-          onNewTask={() => setNewSheetOpen(true)}
+          onNewTask={startNewTask}
           onNewTerminal={openTerminalLauncher}
           composer={threadsFilter === "terminals" ? "terminal" : "thread"}
         />
-        {newSheetOpen ? (
-          <DeferredNewChatOrTerminalSheet
-            onNewChat={startNewTask}
-            onClose={() => setNewSheetOpen(false)}
-          />
-        ) : null}
         {terminalLauncherOpen ? <DeferredNewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
         <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
       </View>
