@@ -40,6 +40,8 @@ type ProposalAction = Extract<GoatBotNativeAction, { readonly kind: "proposal" }
 /** Sends that never reached the view (not attached yet, or the call threw) retried a frame apart before giving up. */
 const UNDELIVERED_RETRIES = 60;
 const RETRY_DELAY_MS = 16;
+/** A batch the view has not answered within this long counts as not delivered (the view may never answer). */
+const APPLY_TIMEOUT_MS = 5_000;
 /** The strip of RN rows under the list never takes more than this share of the feed. */
 const DOCK_MAX_HEIGHT = "45%";
 
@@ -119,9 +121,20 @@ class GoatBotFeedSender {
     this.#retry = null;
   }
 
-  /** Mounted again (an effect re-run in development): sending resumes. */
+  /** Mounted again (an effect re-run in development): sending resumes with what is wanted now. */
   revive(): void {
+    if (!this.#disposed) return;
     this.#disposed = false;
+    if (!this.#busy && this.#retry === null) void this.#drain();
+  }
+
+  /** The native view unmounted while the feed stays (an emptied chat): stop, and start over when it returns. */
+  viewGone(): void {
+    if (this.#retry !== null) clearTimeout(this.#retry);
+    this.#retry = null;
+    this.#undelivered = 0;
+    this.#wanted = [];
+    this.#batcher.viewGone();
   }
 
   #notDelivered(fromRevision: number): void {
@@ -151,14 +164,22 @@ class GoatBotFeedSender {
           return;
         }
         let result: Awaited<ReturnType<GoatThreadFeedHandle["applyRowBatch"]>>;
+        let timer: ReturnType<typeof setTimeout> | null = null;
         try {
-          result = await view.applyRowBatch(batch);
+          result = await Promise.race([
+            view.applyRowBatch(batch),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("GoatThreadFeed did not answer")), APPLY_TIMEOUT_MS);
+            }),
+          ]);
         } catch {
           // The view may or may not have applied it; the window resent on top of fromRevision is refused with the
           // revision the view holds if it did, and the window after that lands.
+          if (timer !== null) clearTimeout(timer);
           this.#notDelivered(batch.fromRevision);
           return;
         }
+        if (timer !== null) clearTimeout(timer);
         if (this.#disposed) return;
         this.#undelivered = 0;
         if (result.accepted) {
@@ -241,8 +262,12 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     cache,
   );
   const drawable = !released && theme.ok && mapped.valid && goatBotNativeFeedFallback(items, liveText) === null;
-  // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN.
-  if (mode === "pending" && (released || items.length > 0)) setMode(drawable && goatBotNativeFeedViewAvailable() ? "native" : "rn");
+  // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN. A chat
+  // that opens with a "New" line stays on RN: its unread pill and seen marking need the RN list's viewability.
+  const opensUnread = items.some((item) => item.kind === "unread");
+  if (mode === "pending" && (released || items.length > 0)) {
+    setMode(drawable && !opensUnread && goatBotNativeFeedViewAvailable() ? "native" : "rn");
+  }
   else if (mode === "native" && !drawable) setMode("rn");
 
   // A chat that empties (a reset) shows the RN empty state; its rows come back to the native list.
@@ -252,12 +277,15 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   }, [onShownChange, showing]);
   useEffect(() => () => onShownChange(false), [onShownChange]);
   useEffect(() => {
-    if (mode === "native") sender.send(mapped.rows, () => handleRef.current);
-  }, [handleRef, mapped.rows, mode, sender]);
-  useEffect(() => {
     sender.revive();
     return () => sender.dispose();
   }, [sender]);
+  // After the revive effect, so a development re-run of both sends again. Nothing is sent while the native view is
+  // not shown (an emptied chat shows the RN empty state); a view that comes back starts from a whole window.
+  useEffect(() => {
+    if (showing) sender.send(mapped.rows, () => handleRef.current);
+    else sender.viewGone();
+  }, [handleRef, mapped.rows, sender, showing]);
 
   const onText = useCallback((itemId: string, text: string | null) => {
     setLiveText((current) => {

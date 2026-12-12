@@ -178,3 +178,36 @@ checked against source and accepted:
 - File chips under a person's message look tappable but open nothing (`onOpenMedia` has no GOAT Bot target; photos and
   videos keep the chat on RN).
 - The feed view stringifies its theme on each parent render (module code); the mapper and diff touch one row per token.
+
+## C-gate round 2 (head 937017f32d): FAIL, fixed without a third round
+
+Terra round 2 (the last review round the rules allow) found two P1s, both checked against source and fixed here:
+
+1. P1, unread pill unreachable in a native chat. `useGoatBotUnread` turns the pill on only from the RN list's viewability,
+   which the native feed does not report, and the "New" line is never seen. A chat that opens with a "New" line now
+   stays on RN (component test). A native chat that receives later messages relies on its pinned tail and the
+   newer-below pill, as the RN list does while at the end.
+2. P1, an alert-opened chat could lose its focus scroll. With the native chunk still loading (Suspense fallback
+   null), `useMobileAttentionScroll` marked the request focused with no list mounted. GoatBotScreen now skips the native
+   feed for a chat an alert opened (sticky for the visit, evaluated only when the flag is `native`). Red first: the new
+   screen suite `GoatBotScreen.nativeFeed.test.tsx` fails its alert test with the round-1 gate and passes with the fix.
+3. P2s: a batch the view does not answer within 5 s counts as not delivered (retried, bounded); the revive effect
+   runs before the send effect and restarts a sender a development re-run disposed (StrictMode test passes; the
+   restart path itself is not isolated by a test, as the first send is still in flight when React re-runs effects).
+
+Screen-level coverage (`GoatBotScreen.nativeFeed.test.tsx`, flag `native`, the shared screen harness): the alert row
+scroll on the RN list with the view linked, the RN list on the first render in a build without the view, and the RN
+list when the native theme refuses the palette (the harness palette names two colors).
+
+Opus advisor on 937017f32d (same two P1s, plus): an emptied chat kept sending to a missing view until it gave up for
+good. Now nothing is sent while the native view is not shown and a returning view starts from a whole window at
+revision 0 (red with the old effect: the emptied-chat test fails). A quoted reply's links keep only their labels, so
+nothing the person typed opens from the bot's row. The Find / Load earlier release applies to that conversation only
+(keyed like the native feed); another chat on the same screen chooses afresh.
+
+### Remaining known limits (recorded, not blocking)
+- Load earlier on a native chat goes back to the RN list, which opens at the end with the older messages above.
+- A repeated row id (even a passing one) keeps the chat on RN for the visit.
+- An old failed send or several open questions stay in the strip under the list (it scrolls, at most 45% of it).
+- No screen-level test drives `withRnList` with the native feed showing (the shared harness palette makes the native theme
+  refuse); its pieces are covered by the component suite and the alert screen test.

@@ -514,3 +514,9 @@ describe("dispatchGoatBotNativeEvent", () => {
     expect(calls).toEqual([["copyCode", "pnpm i"]]);
   });
 });
+describe("quoted replies", () => {
+  it("quotes the person's words with link labels only, so nothing they typed opens from the bot's row", () => {
+    const rows = mapGoatBotNativeRows(input([bot("b1", "Done.", { replyTo: "see [hosts](/etc/hosts)\nand more" })])).rows;
+    expect(rows[0]).toMatchObject({ text: { value: "> see hosts\n> and more\n\nDone." } });
+  });
+});

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { EnvironmentId } from "@goat2/contracts";
-import { act, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { act, forwardRef, StrictMode, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -22,6 +22,8 @@ const feed = vi.hoisted(() => ({
   throwsLeft: 0,
   /** Calls that apply the batch and then throw (the answer is lost on the way back). */
   throwAfterApplyLeft: 0,
+  /** Calls the view never answers. */
+  hangLeft: 0,
 }));
 const calls = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -39,6 +41,10 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
       feed.props = props;
       useImperativeHandle(ref, () => ({
         applyRowBatch: async (batch: RowBatch) => {
+          if (feed.hangLeft > 0) {
+            feed.hangLeft -= 1;
+            return new Promise(() => {});
+          }
           if (feed.throwsLeft > 0) {
             feed.throwsLeft -= 1;
             throw new Error("GoatThreadFeed is not mounted");
@@ -167,6 +173,7 @@ afterEach(async () => {
   feed.refuse = false;
   feed.throwsLeft = 0;
   feed.throwAfterApplyLeft = 0;
+  feed.hangLeft = 0;
   live.text.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -345,6 +352,12 @@ it("shows the RN empty state while a native chat is empty, and its rows again af
   await show(props([]));
   expect(byTestId("rn-feed")).not.toBeNull();
   expect(shown).toHaveBeenLastCalledWith(false);
+  // The native view went away with its rows; the next one starts empty at revision 0.
+  feed.state = null;
+  // Empty for a while: nothing is sent to a view that is not there, so nothing gives up.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
   await show(props([user("u2", "fresh start")]));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(50);
@@ -371,4 +384,37 @@ it("resends to a view that was not attached yet, though the chat sends nothing n
   expect(rows().map((row) => row.id)).toEqual(["u1", "b1"]);
   expect(feed.batches).toHaveLength(1);
   expect((feed.batches[0] as RowBatch).ops[0]!.op).toBe("resetWindow");
+});
+
+it("keeps a chat that opens with a New line on the RN feed, whose list marks it seen", async () => {
+  await show(props([user("u1", "hi"), { kind: "unread", id: "unread-divider", count: 1 }, bot("b1", "news")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(feed.batches).toEqual([]);
+});
+
+it("still sends after StrictMode runs the effects twice", async () => {
+  root ??= createRoot(container().appendChild(document.createElement("div")));
+  await act(async () =>
+    root!.render(
+      <StrictMode>
+        <GoatBotNativeFeed {...props([user("u1", "hi"), bot("b1", "there")])} />
+      </StrictMode>,
+    ),
+  );
+  await act(async () => {
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+  });
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(rows().map((row) => row.id)).toEqual(["u1", "b1"]);
+});
+
+it("resends when the view never answers a batch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  feed.hangLeft = 1;
+  await show(props([user("u1", "hi")]));
+  expect(rows()).toEqual([]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5_100);
+  });
+  expect(rows().map((row) => row.id)).toEqual(["u1"]);
 });

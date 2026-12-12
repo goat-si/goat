@@ -466,14 +466,20 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // the chat back to the RN list for something only it does (with that action waiting for the list).
   const nativeFeedRef = useRef<GoatThreadFeedHandle>(null);
   const [nativeFeedShown, setNativeFeedShown] = useState(false);
-  const [nativeFeedReleased, setNativeFeedReleased] = useState(false);
+  // The conversation (sweepStatusKey) sent back to the RN list; another chat on this screen chooses afresh.
+  const [nativeFeedReleasedFor, setNativeFeedReleasedFor] = useState<string | null>(null);
   const afterNativeFeed = useRef<(() => void) | null>(null);
+  const feedBotNative = part12Flags()["mobile.feedBot"] === "native";
+  // A chat an alert opened stays on the RN list for the visit: useMobileAttentionScroll scrolls it to the alert's
+  // row, which the native feed cannot, and must find the list mounted when the row first loads.
+  const [alertOpened, setAlertOpened] = useState(false);
+  if (feedBotNative && props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
   // Scrolling to a row, Find and paging earlier history need the RN list: with the native feed showing, go back to
   // the list (for good) and act once it has mounted; otherwise act now.
   const withRnList = (action: () => void) => {
     if (!nativeFeedShown) return action();
     afterNativeFeed.current = action;
-    setNativeFeedReleased(true);
+    setNativeFeedReleasedFor(sweepStatusKey);
   };
   useEffect(() => {
     const action = afterNativeFeed.current;
@@ -775,7 +781,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
   const nativeBotFeed = (rnFeed: ReactElement) =>
-    part12Flags()["mobile.feedBot"] !== "native" || !goatBotNativeFeedViewAvailable() ? (
+    !feedBotNative || !goatBotNativeFeedViewAvailable() || alertOpened || props.attentionRequest !== undefined ? (
       rnFeed
     ) : (
       <Suspense fallback={null}>
@@ -793,8 +799,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onSelectThread={onSelectThread}
           onOpenEvent={onOpenEvent}
           resolveProposal={session.resolveProposal}
-          // An alert opens the chat on its row, which only the RN list can scroll to.
-          released={nativeFeedReleased || props.attentionRequest !== undefined}
+          released={nativeFeedReleasedFor === sweepStatusKey}
           onShownChange={setNativeFeedShown}
           onPinnedChange={onNewBelowScroll}
           header={

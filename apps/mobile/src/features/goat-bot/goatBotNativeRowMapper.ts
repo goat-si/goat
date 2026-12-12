@@ -44,8 +44,8 @@ export { GOAT_THREAD_FEED_VIEW, goatBotNativeFeedViewAvailable };
 
 /**
  * Rows whose controls only their RN row has, drawn in the strip under the native list instead of in it: a question
- * still offering answers (they exist only while nothing has been sent since, so they are the newest rows) and a send
- * that failed, with its Retry / Discard.
+ * still offering answers (offered only until the person sends something, so usually among the newest rows; the strip
+ * shows them below anything the bot posted after) and a send that failed, with its Retry / Discard.
  */
 export function goatBotNativeDocked(item: GoatBotChatItem): boolean {
   return (item.kind === "bot" && item.options.length > 0) || (item.kind === "user" && item.delivery.state === "failed");
@@ -169,10 +169,14 @@ const lane = (value: string) => ({ base: 0, value });
 const SESSION_CLEARED = "session_cleared:";
 const BOT_SESSION_RESET = "session_cleared:bot_session_reset:";
 
-/** A quoted reply reads as a Markdown quote above the reply, where GoatBotReplyQuote draws it. */
+/**
+ * A quoted reply reads as a Markdown quote above the reply, where GoatBotReplyQuote draws it. The quote is the
+ * person's words, drawn as plain text there, so its links keep only their labels: inside the bot's row they would open.
+ */
 function quoted(quote: string): string {
   return (
     quote
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
       .split("\n")
       .map((line) => "> " + line)
       .join("\n") + "\n\n"
@@ -549,6 +553,15 @@ export class GoatBotFeedBatcher {
   notDelivered(fromRevision: number): void {
     this.#revision = fromRevision;
     this.#needsWindow = true;
+  }
+
+  /** The view is gone (the chat emptied); a new one starts at revision 0 and gets a whole window. */
+  viewGone(): void {
+    this.#rows = [];
+    this.#revision = 0;
+    this.#needsWindow = true;
+    this.#lastWasWindow = false;
+    this.#windowRefusals = 0;
   }
 }
 
