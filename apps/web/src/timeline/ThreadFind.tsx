@@ -15,6 +15,7 @@ import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../comp
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { HostThreadFindResult, MergedThreadFindMatch, SelectedFind } from "./threadFindHostMerge.ts";
+import type { ThreadFindContextValue } from "./LazyThreadFind.tsx";
 
 export type { HostThreadFindResult, MergedThreadFindMatch };
 
@@ -70,10 +71,7 @@ type HostFindState = {
 };
 const IDLE_HOST_FIND: HostFindState = { key: null, status: "idle", result: null, mod: null };
 
-export function ThreadFind({
-  enabled, threadKey, historyThreadId = null, items, cwd, skills, hasOlder, loading, pageError,
-  onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, composedThreadId, connected, children,
-}: {
+export interface ThreadFindProps {
   enabled: boolean; threadKey: string; items: readonly OrchestrationV2ProjectedTurnItem[]; cwd?: string | undefined;
   historyThreadId?: string | null | undefined; skills?: readonly InlineSkill[] | undefined;
   hasOlder: boolean; loading: boolean; pageError: string | null; onLoadOlder: () => void;
@@ -81,7 +79,13 @@ export function ThreadFind({
   onFindInThread?: ((query: string, signal: AbortSignal) => Promise<HostThreadFindResult>) | null | undefined;
   foldedTurns?: ReadonlyArray<{ readonly runId: string }> | undefined; oldestLoadedSeq?: number | undefined;
   composedThreadId?: string | undefined; connected: boolean; children: ReactNode;
-}) {
+  onContextChange?: ((ctx: ThreadFindContextValue) => void) | undefined;
+}
+
+export function ThreadFind({
+  enabled, threadKey, historyThreadId = null, items, cwd, skills, hasOlder, loading, pageError,
+  onLoadOlder, onLoadOlderBatch, onExpandFoldedTurn, onFindInThread, foldedTurns, oldestLoadedSeq, composedThreadId, connected, children, onContextChange,
+}: ThreadFindProps) {
   const tr = useWebT();
   const stored = useThreadFindStore();
   const open = enabled && stored.threadKey === threadKey;
@@ -117,6 +121,7 @@ export function ThreadFind({
   const runHostFind = useEffectEvent((q: string, signal: AbortSignal) => onFindInThread?.(q, signal));
   const loadOlder = useEffectEvent(() => (onLoadOlderBatch ?? onLoadOlder)());
   const expandFold = useEffectEvent((runId: string) => onExpandFoldedTurn?.(runId));
+  const publishContext = useEffectEvent((ctx: ThreadFindContextValue) => onContextChange?.(ctx));
 
   const cancelPending = () => {
     const c = reqRef.current;
@@ -127,6 +132,13 @@ export function ThreadFind({
   };
 
   useEffect(() => {
+    publishContext({
+      findOpen: open,
+      findExpanded: open && Boolean(trimmed),
+      findQuery: open && trimmed ? query : "",
+      activeFindMatch: active ? { entryId: active.entryId, runId: active.runId, occurrence: active.occurrence } : null,
+      findNavigationId: navigationId,
+    });
     if (!open || !trimmed) { cursorRef.current = null; cancelPending(); return; }
     if ((needOlder || needStart) && !loading && !pageError && connected) {
       const k = `${active?.entryId ?? stored.start?.entryId ?? ""}:${oldestLoadedSeq ?? "n"}`;
@@ -159,7 +171,7 @@ export function ThreadFind({
       );
     }, HOST_FIND_DEBOUNCE_MS);
     reqRef.current = { key: hostKey, controller, timer };
-  }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, oldestLoadedSeq, loading, pageError]);
+  }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, active?.runId, active?.occurrence, navigationId, oldestLoadedSeq, loading, pageError]);
 
   useEffect(() => {
     if (!open) return;
@@ -196,17 +208,21 @@ export function ThreadFind({
     </>
   );
 
+  const bar = (
+    <ThreadFindBar
+      open={open} query={query} matchCount={total} counting={Boolean(trimmed) && hostLoading && matches.length === 0}
+      status={error ? "error" : null} onRetry={() => { cursorRef.current = null; if (hostFailed) setRetryNonce((n) => n + 1); else loadOlder(); }}
+      activeIndex={index} navigationId={navigationId} settled={(!hostLoading && !error) || matches.length > 0}
+      focusRequestId={stored.focusRequestId}
+      onQueryChange={(v) => { cursorRef.current = null; setThreadFindQuery(threadKey, v, v); setSelected(null); setNavigationId((n) => n + 1); }}
+      onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} actions={actions}
+    />
+  );
+  if (onContextChange) return bar;
   return (
     <ThreadFindTimelineContext.Provider value={{ findOpen: open, findExpanded: open && Boolean(trimmed), findQuery: open && trimmed ? query : "", activeFindMatch: active ? { entryId: active.entryId, runId: active.runId, occurrence: active.occurrence } : null, findNavigationId: navigationId }}>
       {children}
-      <ThreadFindBar
-        open={open} query={query} matchCount={total} counting={Boolean(trimmed) && hostLoading && matches.length === 0}
-        status={error ? "error" : null} onRetry={() => { cursorRef.current = null; if (hostFailed) setRetryNonce((n) => n + 1); else loadOlder(); }}
-        activeIndex={index} navigationId={navigationId} settled={(!hostLoading && !error) || matches.length > 0}
-        focusRequestId={stored.focusRequestId}
-        onQueryChange={(v) => { cursorRef.current = null; setThreadFindQuery(threadKey, v, v); setSelected(null); setNavigationId((n) => n + 1); }}
-        onNext={() => step(1)} onPrevious={() => step(-1)} onClose={closeThreadFind} actions={actions}
-      />
+      {bar}
     </ThreadFindTimelineContext.Provider>
   );
 }
