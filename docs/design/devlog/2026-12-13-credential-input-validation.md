@@ -18,7 +18,8 @@ is based on `868bcae59b7c`.
   Chromium fixture run showed the cleaned address and clipboard value
   and confirmed the MCP form refused submission with case-variant headers.
 - Web unit coverage checks tab storage migration and HTTP versus stdio key
-  handling. The 31 focused web tests, 1,775 shared-package tests,
-  1,779 desktop tests (5 skipped), and 61 Rust gateway tests passed.
+  handling. The normalizers omit raw parse exceptions because Node attaches
+  the original URL to those errors. The 31 focused web tests, 1,775 shared-package
+  tests, 1,828 desktop tests (5 skipped), and 61 Rust gateway tests passed.
   Rust formatting and gateway Clippy passed.
 - NOT RUN: the packaged macOS app. Browser component coverage ran on Linux.
