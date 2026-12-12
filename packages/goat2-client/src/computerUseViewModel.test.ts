@@ -225,5 +225,8 @@ describe("Linux readiness (#5679)", () => {
     expect(mac.sourceBadge).toBe("settings.computerUse.source.notDetected");
     expect(mac.statusSummary).toBe("settings.computerUse.summary.ready");
     expect(mac.driverInstalled).toBe(false);
+    // A driver version alone never contradicts the host's own driverState.
+    expect(linux({ driverState: "not_installed", driverVersion: "0.73.1", linuxSession: session() }).driverInstalled).toBe(false);
+    expect(linux({ driverState: undefined, driverVersion: "0.73.1", linuxSession: session() }).driverInstalled).toBe(true);
   });
 });

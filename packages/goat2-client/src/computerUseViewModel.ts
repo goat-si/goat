@@ -217,7 +217,7 @@ export interface ComputerUseHelperStatusView {
   readonly driverVersion: string | null;
   /** The host has no driver yet and can install the pinned one itself (`driverState: "not_installed"`). */
   readonly driverInstallable: boolean;
-  /** Not macOS, and the host reports an installed driver (`driverState: "installed"` or a driver version). */
+  /** Not macOS, and the host reports an installed driver (`driverState: "installed"`; a driver version counts only from a host that sends no `driverState`). */
   readonly driverInstalled: boolean;
   /** Linux, the driver ready, and a `linuxSession` check that needs action, is unavailable or is limited (#5679). */
   readonly linuxGaps: boolean;
@@ -613,7 +613,8 @@ export function deriveComputerUseHelperStatus(
   const preflightItems = Array.isArray(extended?.preflightItems) ? extended.preflightItems : [];
   const driverInstallable = permissions?.driverState === "not_installed";
   const driverInstalled =
-    resolvedPlatform !== "macos" && (permissions?.driverState === "installed" || driverVersion !== null);
+    resolvedPlatform !== "macos" &&
+    (permissions?.driverState === "installed" || (permissions?.driverState === undefined && driverVersion !== null));
 
   const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
