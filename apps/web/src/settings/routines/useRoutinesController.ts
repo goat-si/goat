@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useLatestRef } from "../../lib/useLatest.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
 import { getRoutinesCopy } from "./copy.ts";
@@ -108,18 +109,21 @@ export function useRoutinesController({
   // Moves at the start and the end of every create, update, toggle, run and delete: a refresh that was out across
   // either point answers with routines older than that mutation's, so it is dropped (#5704).
   const mutationGeneration = useRef(0);
-  const mutate = async <T>(run: () => Promise<T>): Promise<T> => {
+  const mutate = <T>(run: () => Promise<T>): Promise<T> => {
     mutationGeneration.current += 1;
-    try {
-      return await run();
-    } finally {
+    const pending = run();
+    const settled = () => {
       mutationGeneration.current += 1;
-    }
+    };
+    // Registered before the caller awaits, so the generation moves before the caller applies its answer.
+    pending.then(settled, settled);
+    return pending;
   };
-  const hasRunning =
-    loadState.kind === "ready" && loadState.routines.some((item) => item.lastRunStatus === "running");
+  const hasRunning = useLatestRef(
+    loadState.kind === "ready" && loadState.routines.some((item) => item.lastRunStatus === "running"),
+  );
 
-  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry
+  // oxlint-disable-next-line goat/react-effect-budget -- loads scheduled routines from the injected or host store on mount and retry, and lists them again while one runs (#5704)
   useEffect(() => {
     let active = true;
     const resolvedStore = store ?? createHostRoutinesStore(hostClient);
@@ -146,23 +150,15 @@ export function useRoutinesController({
         const message = error instanceof Error ? error.message : undefined;
         setLoadState({ kind: "error", ...(message ? { message } : {}) });
       });
-    return () => {
-      active = false;
-    };
-  }, [store, hostClient, reloadNonce]);
-
-  // oxlint-disable-next-line goat/react-effect-budget -- refreshes routines shown as Running until they settle (#5704); the host sends no routine frame
-  useEffect(() => {
-    if (!hasRunning) return;
-    let active = true;
-    let inFlight = false;
-    const resolvedStore = store ?? createHostRoutinesStore(hostClient);
-    const timer = setInterval(() => {
-      if (inFlight) return;
-      inFlight = true;
+    // #5704: the host sends no routine frame, so while a listed routine runs the page asks again, one request at a time;
+    // an answer that was out across a mutation is older than that mutation's and is dropped.
+    let refreshing = false;
+    const refresh = setInterval(() => {
+      if (!hasRunning.current || refreshing) return;
+      refreshing = true;
       const generation = mutationGeneration.current;
       const settle = (result: RoutinesListResult | null) => {
-        inFlight = false;
+        refreshing = false;
         if (!active || !result?.ok || generation !== mutationGeneration.current) return;
         setLoadState((prev) =>
           prev.kind === "ready"
@@ -174,9 +170,10 @@ export function useRoutinesController({
     }, ROUTINE_RUNNING_REFRESH_MS);
     return () => {
       active = false;
-      clearInterval(timer);
+      clearInterval(refresh);
     };
-  }, [hasRunning, store, hostClient]);
+  }, [store, hostClient, reloadNonce]);
+
 
   const handleCreateRoutine = async (
     input: CreateRoutineInput,

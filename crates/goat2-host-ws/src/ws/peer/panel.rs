@@ -325,7 +325,7 @@ pub(super) fn handle_peer_settings_stream_frame(
                     let sub_tx = tx.tagged();
                     let live = sub_tx.live.clone();
                     let id = sub_id.clone();
-                    let issue = app.options.settings_read_issue.clone();
+                    let issue = app.host.settings_read_issue();
                     let handle = tokio::spawn(async move {
                         crate::ws::settings_feed(rx, sub_tx, id, issue).await;
                     });

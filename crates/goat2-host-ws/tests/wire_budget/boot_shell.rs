@@ -497,7 +497,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     server.abort();
 }
 
-/// #5720: every settings frame says what of the host's settings file was not read ([WsOptions::settings_read_issue]),
+/// #5720: every settings frame says what of the host's settings file was not read (`WsHost::settings_read_issue`),
 /// also after a settings change, and a host whose file read whole sends no such field.
 #[tokio::test]
 async fn settings_frames_carry_the_settings_read_issue() {
@@ -514,11 +514,8 @@ async fn settings_frames_carry_the_settings_read_issue() {
     ] {
         let (_dir, store) = host::store();
         let host = Arc::new(BudgetHost::new(store));
-        let options = goat2_host_ws::ws::WsOptions {
-            settings_read_issue: read_issue,
-            ..host::options()
-        };
-        let (url, server) = host::serve(host.clone(), options).await;
+        *host.settings_read_issue.lock().unwrap() = read_issue;
+        let (url, server) = host::serve(host.clone(), host::options()).await;
         let mut ws = host::connect(&url).await;
         send(
             &mut ws,

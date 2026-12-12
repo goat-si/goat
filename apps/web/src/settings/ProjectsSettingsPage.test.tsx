@@ -526,8 +526,7 @@ describe("Settings > Projects", () => {
       expect(surfacesMocks.openPathInFavoriteEditor).toHaveBeenCalledWith("/work/alpha", "/work/alpha");
     });
 
-    // #5710: the workspace folder button names the file manager it opens.
-    it("names File Explorer on Windows and the file manager on Linux for the same reveal action", async () => {
+    it("#5710 names File Explorer on Windows and the file manager on Linux for the same reveal action", async () => {
       for (const [platform, label] of [
         ["win32", "Open in File Explorer"],
         ["linux", "Open in File Manager"],
@@ -541,7 +540,6 @@ describe("Settings > Projects", () => {
         await click(getButton(container, label));
         expect(revealInFinder).toHaveBeenCalledWith("C:\\work\\alpha [1]");
         for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-        document.body.innerHTML = "";
       }
     });
   });
