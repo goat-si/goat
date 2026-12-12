@@ -10,8 +10,9 @@
 //!
 //! Not ported (see `docs/PROVENANCE.md`): sparse-checkout excludes, Windows checkout settings,
 //! `core.worktree` pinning and post-checkout replay for submodule git dirs, keeping a worktree
-//! whose post-checkout hook stalled, the background index refresh, the submodule clone-recovery
-//! retry and workspace leases (GOAT 2 re-checks the branch state instead).
+//! whose post-checkout hook stalled, the submodule clone-recovery retry and workspace leases (GOAT 2
+//! re-checks the branch state instead). The index refresh after the add is ported in
+//! [`super::index_refresh`].
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -777,6 +778,16 @@ pub async fn create_worktree_cancellable(
                 return Err(error);
             }
         }
+    }
+
+    // v1 `refreshNewWorktreeIndex` (GitVcsDriverCore.ts:4193): a checkout this call has just made
+    // gets one index refresh, so the host's lock-free status reads stop hashing its files again
+    // (index_refresh.rs). Never fails the creation.
+    if guard.is_some()
+        && let super::index_refresh::IndexRefresh::Skipped(reason) =
+            super::index_refresh::refresh_new_worktree_index(git, &path).await
+    {
+        tracing::warn!(worktree = %path.display(), %reason, "worktree index refresh skipped");
     }
 
     if path.join(".gitmodules").exists() {
