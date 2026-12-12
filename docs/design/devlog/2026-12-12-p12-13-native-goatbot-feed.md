@@ -60,8 +60,7 @@ out one at a time through `GoatThreadFeedHandle.applyRowBatch`. A streaming toke
   `GoatBotMarkdown.openLink`: thread -> `onSelectThread`, external -> `tryOpenExternalUrl(href, "markdown-link")`,
   file -> `openGoatBotFileLink` (`ThreadFile`).
 - `onOpenThread`, `onOpenArtifact`, `onApprovalDecision`: looked up by row id in the mapper's action table (the
-  payload's ids are never trusted for routing). `onSteer` has no GOAT Bot source row (the bot chat has no subagent
-  rows); it routes to the row's thread action when one exists, else nothing.
+  payload's ids are never trusted for routing). `onSteer` does nothing: no GOAT Bot row has a Steer.
 - `onCopyCode` -> `tryCopyTextWithHaptic(code)`.
 - `onScrollPositionChange` -> `newBelow.onScroll(nearBottom)` (the pill and its count, as the RN scroll handler).
   Scroll-to-newest and show-sent call `scrollToBottom` on the native handle.
@@ -78,8 +77,9 @@ RED->GREEN `goatBotNativeRowMapper.test.ts`: every row kind maps (table above); 
 reference reducer `applyRowBatch` rebuild the mapped rows; 200 streaming tokens = 200 batches of exactly one
 `appendText` (0 `resetWindow`/insert/update); renderKey swap at a run's end = one `updateItem` + one lane op; reorder -> one reset;
 rejection -> reset; event routing equals the RN handlers (file -> `ThreadFile` params, thread, external, artifact,
-proposal, task, event); gate false for flag `rn`, missing view, and each RN-only row; theme from shipped light/dark
-variables. Then `pnpm --filter @goat/mobile typecheck`, `vp test` (`goat-bot`, `reactCompilerCoverage`,
+proposal, task, event); gate false for a missing view and each RN-only row (the `rn` flag path is the unchanged
+LegendList element, covered by every existing GoatBotScreen suite); theme from shipped light/dark variables. Then
+`pnpm --filter @goat/mobile typecheck`, `vp test` (`goat-bot`, `reactCompilerCoverage`,
 `colorClassCoverage`, `startupModuleGraph`), `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
 Simulator proof: the origin thread (Hermes build of this head).
 
@@ -106,9 +106,9 @@ accepted unless it says otherwise.
 5. P1, refusal loop (advisor). **Revised:** every mapped row is checked with the module's `validateRow` once when it is
    mapped (an invalid row keeps RN), and two whole windows refused in a row make the batcher give up and the chat go
    back to RN. A batch that never reached the view (not mounted, call threw) is resent as a window without counting.
-6. P2, pending text invisible in light mode (advisor). The person bubble is `--color-goat-person-message`
-   (near-black in light), so the thread's muted bubble ink would be dark on dark. **Revised:** muted = the person
-   bubble's own foreground at 0.78 alpha.
+6. P2, muted bubble ink dark on dark in light mode (advisor). The person bubble is `--color-goat-person-message`
+   (near-black in light), so the thread's muted bubble ink (used for secondary text inside the bubble) would vanish.
+   **Revised:** muted = the person bubble's own foreground at 0.78 alpha.
 7. P2, per-token cost (advisor). **Revised:** mapped rows are cached per source item (WeakMap, keyed by the inputs
    each row depends on) and the diff skips identical row objects, so a token maps and compares one row.
 8. P2, `newBelow` follows `pinned` (the native auto-follow rule), not `nearBottom`. Approvals: only accept/decline
@@ -145,3 +145,36 @@ Each needs native module API that belongs to P12-12 (`apps/mobile/modules/goat-t
 
 RED: `03202eccf7` (mapper suite, module missing). Mutation checks: lane updates forced to `replaceText` and a latch
 that flips back to native each fail 6 tests across the mapper and component suites.
+
+## C-gate round 1 (head ce771f39ce): FAIL, fixed
+
+Codex `gpt-6.1-terra` xhigh (continued from the A-gate conversation) and the Opus advisor reviewed the built head. All findings
+checked against source and accepted:
+
+1. P1, lost sends. A send that never reached the view (handle null, or `applyRowBatch` threw) was not retried, so an
+   idle chat could stay blank. Now retried as a whole window a frame later, at most 60 times, then the chat goes back to
+   RN; a call that applied and then threw converges (the resent window is refused with the view's revision, the next
+   lands). Tested with a view that throws before it is attached and one that loses its answer.
+2. P1, scroll actions on a native chat. Find in chat, the unread pill's jump and Load earlier now send the chat back to
+   the RN list (`withRnList` in GoatBotScreen) and act once it has mounted; a chat opened from an alert
+   (`attentionRequest`) starts on the RN list. With the flag at `rn` they act at once, as before.
+3. P1, docked questions out of context. Open questions and failed sends are no longer native rows: their own RN rows
+   (the screen's `renderItem`, question text, answers, Something else, caption, Retry / Discard) draw in a strip under
+   the list (at most 45% of it, scrolling).
+4. P1, proposals. The mapper reads the clock when an item is first mapped (as the RN card reads it when it mounts), so
+   a card first seen after it expired is closed; a tap on a closed row does nothing; the tap checks expiry again and a
+   synchronous in-flight set takes one decision per proposal however fast the taps; an exception reopens the card
+   with the RN card's alert.
+5. P2: live text counts only while its source still streams (no stale text after the run ends); two rows with one id
+   keep the chat on RN; the screen loads the native chunk only when the view is linked (no blank Suspense frame on
+   builds without it); a chat that empties shows the RN empty state; links open only from the bot's rows (a link a
+   person typed opens nothing, as in their RN pill); the sender revives after a development effect re-run.
+6. Rejected/kept: the first choice can be made one commit before a streaming reply's live text reports (a chat opened
+   while a live visual streams goes native, then RN once); kept as a known limit.
+
+### More known limits (from the C-gate)
+- A person's own words are drawn through the native Markdown (`*`, `#`, `>` change how they look; links in them do not
+  open). The native parser has no backslash escapes, so the mapper cannot escape them.
+- File chips under a person's message look tappable but open nothing (`onOpenMedia` has no GOAT Bot target; photos and
+  videos keep the chat on RN).
+- The feed view stringifies its theme on each parent render (module code); the mapper and diff touch one row per token.

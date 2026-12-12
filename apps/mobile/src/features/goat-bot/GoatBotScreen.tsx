@@ -59,6 +59,7 @@ import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
 import { part12Flags } from "../../perf/part12Flags";
+import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 
 const LazyGoatBotMediaPreviewModal = lazy(() =>
   import("./GoatBotUserAttachments").then((module) => ({
@@ -461,9 +462,25 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The chat is a conversation only (owner 2026-12-10): no tool steps above replies, in the main chat or a task's.
   // What the bot is doing shows in the live progress line and the Active Work pill; a task's steps open in its Peek.
   const listRef = useRef<LegendListRef>(null);
-  // mobile.feedBot = native only: the native feed's handle, and whether this chat shows it.
+  // mobile.feedBot = native only: the native feed's handle, whether this chat shows it, and whether the screen sent
+  // the chat back to the RN list for something only it does (with that action waiting for the list).
   const nativeFeedRef = useRef<GoatThreadFeedHandle>(null);
   const [nativeFeedShown, setNativeFeedShown] = useState(false);
+  const [nativeFeedReleased, setNativeFeedReleased] = useState(false);
+  const afterNativeFeed = useRef<(() => void) | null>(null);
+  // Scrolling to a row, Find and paging earlier history need the RN list: with the native feed showing, go back to
+  // the list (for good) and act once it has mounted; otherwise act now.
+  const withRnList = (action: () => void) => {
+    if (!nativeFeedShown) return action();
+    afterNativeFeed.current = action;
+    setNativeFeedReleased(true);
+  };
+  useEffect(() => {
+    const action = afterNativeFeed.current;
+    if (nativeFeedShown || action === null) return;
+    afterNativeFeed.current = null;
+    requestAnimationFrame(action);
+  }, [nativeFeedShown]);
   const reducedMotion = useReduceMotionEnabled();
   const caughtUp = newBelow.caughtUp;
   const scrollToNewest = useCallback(() => {
@@ -495,12 +512,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       ? botConversationFindKey(session.historyEnvironmentId, session.threadId)
       : null;
   const revealFindIndex = (index: number) =>
-    void listRef.current?.scrollToIndex({
-      index,
-      viewPosition: 0.3,
-      viewOffset: feedTopOverlayOffset,
-      animated: !reducedMotion,
-    });
+    withRnList(
+      () =>
+        void listRef.current?.scrollToIndex({
+          index,
+          viewPosition: 0.3,
+          viewOffset: feedTopOverlayOffset,
+          animated: !reducedMotion,
+        }),
+    );
   const { clear: clearUnread } = unread;
   const { onAnswer: answer } = session;
   const onAnswer = useCallback(
@@ -755,7 +775,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
   const nativeBotFeed = (rnFeed: ReactElement) =>
-    part12Flags()["mobile.feedBot"] !== "native" ? (
+    part12Flags()["mobile.feedBot"] !== "native" || !goatBotNativeFeedViewAvailable() ? (
       rnFeed
     ) : (
       <Suspense fallback={null}>
@@ -769,18 +789,22 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           streaming={streaming}
           streamingSources={session.streamingReplySources}
           captions={modelPolicy.captions}
-          botName={title}
-          canSend={session.canSend}
-          onAnswer={onAnswer}
-          onSomethingElse={onSomethingElse}
-          onRetry={session.onRetryInput}
-          onDiscard={session.onDiscardInput}
+          renderDocked={(item) => renderItem({ item })}
           onSelectThread={onSelectThread}
           onOpenEvent={onOpenEvent}
           resolveProposal={session.resolveProposal}
+          // An alert opens the chat on its row, which only the RN list can scroll to.
+          released={nativeFeedReleased || props.attentionRequest !== undefined}
           onShownChange={setNativeFeedShown}
           onPinnedChange={onNewBelowScroll}
-          header={listHeader}
+          header={
+            historyControls ? (
+              <ThreadFeedLoadEarlierControl
+                {...historyControls}
+                onLoadEarlier={() => withRnList(earlierHistory.loadEarlier)}
+              />
+            ) : null
+          }
           footer={listFooterComponent}
         />
       </Suspense>
@@ -1048,8 +1072,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               ListFooterComponent={listFooterComponent}
             />,
           )}
-          {/* The pill jumps up to the New line, which the native feed cannot scroll to yet. */}
-          {unread.pill !== null && !nativeFeedShown ? (
+          {unread.pill !== null ? (
             <View
               pointerEvents="box-none"
               style={{ position: "absolute", left: 0, right: 0, top: feedTopOverlayOffset }}
@@ -1059,12 +1082,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 onPress={() => {
                   triggerGoatBotSelectionHaptic();
                   unread.jump();
-                  void listRef.current?.scrollToIndex({
-                    index: unread.dividerIndex,
-                    viewPosition: 0,
-                    viewOffset: feedTopOverlayOffset,
-                    animated: !reducedMotion,
-                  });
+                  const index = unread.dividerIndex;
+                  withRnList(
+                    () =>
+                      void listRef.current?.scrollToIndex({
+                        index,
+                        viewPosition: 0,
+                        viewOffset: feedTopOverlayOffset,
+                        animated: !reducedMotion,
+                      }),
+                  );
                 }}
                 onDismiss={unread.settle}
               />

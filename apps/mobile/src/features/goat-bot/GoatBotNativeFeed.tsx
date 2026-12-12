@@ -1,8 +1,8 @@
-import type { BotProposalCard, ChannelQuestionId, EnvironmentId, GoatBotEventSubject } from "@goat2/contracts";
-import { ChannelQuestionId as QuestionId, ChannelTaskId, type ChannelResolveBotProposalInput } from "@goat2/contracts";
+import type { EnvironmentId, GoatBotEventSubject } from "@goat2/contracts";
+import type { ChannelResolveBotProposalInput } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useCallback, useEffect, useState, type ReactNode, type RefObject } from "react";
-import { Alert, Platform, View, type NativeSyntheticEvent } from "react-native";
+import { Alert, Platform, ScrollView, View, type NativeSyntheticEvent } from "react-native";
 
 import type { FeedEvents, FeedRow } from "../../../modules/goat-thread-feed/src/contract.ts";
 import { GoatThreadFeedView, type GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
@@ -13,16 +13,18 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
-import { GoatBotPersonCaption, GoatBotQuestionCard, goatBotTime } from "./GoatBotMessageParts";
+import { goatBotRenderKey } from "./goatBotChatRows";
+import { goatBotTime } from "./GoatBotMessageParts";
 import { openGoatBotFileLink } from "./goatBotFileLinks";
+import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 import {
   dispatchGoatBotNativeEvent,
   GoatBotFeedBatcher,
+  goatBotNativeDocked,
   goatBotNativeFeedFallback,
   goatBotNativeFeedTheme,
-  goatBotNativeFeedViewAvailable,
   mapGoatBotNativeRows,
+  type GoatBotNativeAction,
   type GoatBotNativeEvent,
   type GoatBotNativeEventContext,
   type GoatBotNativeHandlers,
@@ -33,6 +35,13 @@ import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
 import { useGoatBotReplyText } from "./useGoatBotReplyText";
 
 type Mode = "pending" | "native" | "rn";
+type ProposalAction = Extract<GoatBotNativeAction, { readonly kind: "proposal" }>;
+
+/** Sends that never reached the view (not attached yet, or the call threw) retried a frame apart before giving up. */
+const UNDELIVERED_RETRIES = 60;
+const RETRY_DELAY_MS = 16;
+/** The strip of RN rows under the list never takes more than this share of the feed. */
+const DOCK_MAX_HEIGHT = "45%";
 
 export interface GoatBotNativeFeedProps {
   /** The RN feed (GoatBotScreen's LegendList), drawn whenever this chat cannot use the native one. */
@@ -45,15 +54,13 @@ export interface GoatBotNativeFeedProps {
   /** Source thread of each reply still arriving, by row id (useMobileGoatBotSession streamingReplySources). */
   readonly streamingSources: ReadonlyMap<string, string>;
   readonly captions: ReadonlyMap<string, string>;
-  readonly botName: string;
-  readonly canSend: boolean;
-  readonly onAnswer: (answer: string, taskId?: ChannelTaskId, questionId?: ChannelQuestionId) => boolean;
-  readonly onSomethingElse?: ((target: GoatBotAnswerTarget | null) => void) | undefined;
-  readonly onRetry: (key: string) => void;
-  readonly onDiscard?: ((key: string) => void) | undefined;
+  /** Draws a chat row the RN way (GoatBotScreen's renderItem), for the open questions and failed sends docked below. */
+  readonly renderDocked: (item: GoatBotChatItem) => ReactNode;
   readonly onSelectThread: (thread: ThreadSelection) => void;
   readonly onOpenEvent: (subject: GoatBotEventSubject) => (() => void) | undefined;
   readonly resolveProposal?: ((input: ChannelResolveBotProposalInput) => Promise<string | null>) | undefined;
+  /** The screen needs the RN list (Find, an alert's row, the unread jump, earlier history): go back to it for good. */
+  readonly released: boolean;
   /** The native feed is (true) or is no longer (false) what this chat shows. */
   readonly onShownChange: (shown: boolean) => void;
   /** The feed keeps to its newest row (the user is at the end), as GoatBotScreen's at-end scroll reading. */
@@ -82,15 +89,19 @@ function LiveReplyText(props: {
 }
 
 /**
- * Sends the rows the feed should show, one batch at a time: later rows replace earlier ones still waiting, so a burst
- * of tokens goes out as one append. A send that never reached the view is resent as a whole window; repeated refused
- * windows give up (onGiveUp) and the chat goes back to the RN feed.
+ * Sends the rows the feed should show, one batch at a time: rows that arrive while a batch is on its way replace
+ * any still waiting, so a burst of tokens goes out as one append. A send that never reached the view is retried as a
+ * whole window a frame later, a bounded number of times; repeated refused windows or a view that never answers give
+ * up (onGiveUp) and the chat goes back to the RN feed.
  */
 class GoatBotFeedSender {
   readonly #batcher = new GoatBotFeedBatcher();
   #wanted: ReadonlyArray<FeedRow> = [];
   #view: () => GoatThreadFeedHandle | null = () => null;
   #busy = false;
+  #undelivered = 0;
+  #retry: ReturnType<typeof setTimeout> | null = null;
+  #disposed = false;
 
   constructor(readonly onGiveUp: () => void) {}
 
@@ -98,10 +109,37 @@ class GoatBotFeedSender {
   send(rows: ReadonlyArray<FeedRow>, view: () => GoatThreadFeedHandle | null): void {
     this.#wanted = rows;
     this.#view = view;
-    if (!this.#busy) void this.#drain();
+    if (!this.#busy && this.#retry === null) void this.#drain();
+  }
+
+  /** The feed unmounted: nothing more is sent or retried. */
+  dispose(): void {
+    this.#disposed = true;
+    if (this.#retry !== null) clearTimeout(this.#retry);
+    this.#retry = null;
+  }
+
+  /** Mounted again (an effect re-run in development): sending resumes. */
+  revive(): void {
+    this.#disposed = false;
+  }
+
+  #notDelivered(fromRevision: number): void {
+    this.#batcher.notDelivered(fromRevision);
+    this.#undelivered += 1;
+    if (this.#undelivered > UNDELIVERED_RETRIES) {
+      this.onGiveUp();
+      return;
+    }
+    // An idle chat sends nothing new, so try again shortly.
+    this.#retry = setTimeout(() => {
+      this.#retry = null;
+      if (!this.#disposed && !this.#busy) void this.#drain();
+    }, RETRY_DELAY_MS);
   }
 
   async #drain(): Promise<void> {
+    if (this.#disposed) return;
     this.#busy = true;
     try {
       for (;;) {
@@ -109,16 +147,20 @@ class GoatBotFeedSender {
         if (batch === null) return;
         const view = this.#view();
         if (view === null) {
-          this.#batcher.notDelivered(batch.fromRevision);
+          this.#notDelivered(batch.fromRevision);
           return;
         }
         let result: Awaited<ReturnType<GoatThreadFeedHandle["applyRowBatch"]>>;
         try {
           result = await view.applyRowBatch(batch);
         } catch {
-          this.#batcher.notDelivered(batch.fromRevision);
+          // The view may or may not have applied it; the window resent on top of fromRevision is refused with the
+          // revision the view holds if it did, and the window after that lands.
+          this.#notDelivered(batch.fromRevision);
           return;
         }
+        if (this.#disposed) return;
+        this.#undelivered = 0;
         if (result.accepted) {
           this.#batcher.accepted();
           continue;
@@ -138,8 +180,8 @@ class GoatBotFeedSender {
 /**
  * GOAT Bot's chat on the native thread feed (mobile.feedBot = native). Which feed a chat shows is chosen once, when
  * its first rows arrive, and only ever changes from native back to RN (a row only RN draws, a palette the native
- * theme refuses, or refused batches), so a chat never flips back and forth. Open questions' answer buttons and failed
- * sends' Retry / Discard sit in an RN strip under the list.
+ * theme refuses, refused batches, or the screen needing the RN list), so a chat never flips back and forth. Open
+ * questions and failed sends are drawn by their own RN rows in a strip under the list.
  */
 export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const gt = useSafeGT();
@@ -147,10 +189,11 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
   const workspace = useWorkspaceState();
   const { themeVariables, appearance } = useAppearancePreferences();
   const [mode, setMode] = useState<Mode>("pending");
-  const [liveText, setLiveText] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [heldLiveText, setLiveText] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [settledProposals, setSettledProposals] = useState<ReadonlySet<string>>(() => new Set());
+  // Decisions on their way, checked and set in the tap itself, so a second tap before the next render is ignored.
+  const [deciding] = useState(() => new Set<string>());
   const [cache] = useState<GoatBotNativeRowCache>(() => new WeakMap());
-  const [nowMs] = useState(Date.now);
   const [sender] = useState(() => new GoatBotFeedSender(() => setMode("rn")));
   const {
     fallback,
@@ -161,21 +204,20 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     streaming,
     streamingSources,
     captions,
-    botName,
-    canSend,
-    onAnswer,
-    onSomethingElse,
-    onRetry,
-    onDiscard,
+    renderDocked,
     onOpenEvent,
     onSelectThread,
     resolveProposal,
+    released,
     onShownChange,
     onPinnedChange,
     header,
     footer,
   } = props;
 
+  // A reply's live text counts only while it still streams from its source, as its RN row reads it; once the source
+  // is gone the committed row is the reply, even before the reader's cleanup has run.
+  const liveText = new Map([...heldLiveText].filter(([itemId]) => streamingSources.has(itemId)));
   const theme = goatBotNativeFeedTheme(themeVariables, appearance.baseFontSize);
   const mapped = mapGoatBotNativeRows(
     {
@@ -185,7 +227,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       captions,
       settledProposals,
       opensEvent: (subject) => onOpenEvent(subject) !== undefined,
-      nowMs,
+      now: Date.now,
       labels: {
         newMessages: "New",
         contextCleared: gt("Context cleared"),
@@ -198,18 +240,24 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
     },
     cache,
   );
-  const drawable = theme.ok && mapped.valid && goatBotNativeFeedFallback(items, liveText) === null;
+  const drawable = !released && theme.ok && mapped.valid && goatBotNativeFeedFallback(items, liveText) === null;
   // Chosen when the first rows arrive (an empty chat shows the RN empty state); after that only native -> RN.
-  if (mode === "pending" && items.length > 0) setMode(drawable && goatBotNativeFeedViewAvailable() ? "native" : "rn");
+  if (mode === "pending" && (released || items.length > 0)) setMode(drawable && goatBotNativeFeedViewAvailable() ? "native" : "rn");
   else if (mode === "native" && !drawable) setMode("rn");
 
+  // A chat that empties (a reset) shows the RN empty state; its rows come back to the native list.
+  const showing = mode === "native" && theme.ok && items.length > 0;
   useEffect(() => {
-    onShownChange(mode === "native");
-  }, [mode, onShownChange]);
+    onShownChange(showing);
+  }, [onShownChange, showing]);
   useEffect(() => () => onShownChange(false), [onShownChange]);
   useEffect(() => {
     if (mode === "native") sender.send(mapped.rows, () => handleRef.current);
   }, [handleRef, mapped.rows, mode, sender]);
+  useEffect(() => {
+    sender.revive();
+    return () => sender.dispose();
+  }, [sender]);
 
   const onText = useCallback((itemId: string, text: string | null) => {
     setLiveText((current) => {
@@ -223,6 +271,29 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
 
   const machineLabel =
     workspace.environments.find((env) => env.environmentId === environmentId)?.environmentLabel ?? gt("Machine");
+  // As GoatBotProposalCard: the buttons go away while the decision is on its way, and come back with an alert if it
+  // fails. A card that expired since it was drawn, or one already decided here, takes no decision.
+  async function decideProposal(proposal: ProposalAction, accept: boolean) {
+    const id = proposal.proposalId;
+    if (!resolveProposal || deciding.has(id) || settledProposals.has(id)) return;
+    if (Date.parse(proposal.expiresAt) <= Date.now()) return;
+    deciding.add(id);
+    setSettledProposals((current) => new Set(current).add(id));
+    let failure: string | null;
+    try {
+      failure = await resolveProposal({ proposalId: id, accept });
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    deciding.delete(id);
+    if (failure === null) return;
+    setSettledProposals((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+    Alert.alert("Couldn't resolve proposal", failure);
+  }
   const handlers: GoatBotNativeHandlers = {
     openThread: onSelectThread,
     openExternal: (href) => void tryOpenExternalUrl(href, "markdown-link"),
@@ -237,27 +308,15 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       });
     },
     openEvent: (subject) => onOpenEvent(subject)?.(),
-    resolveProposal: (proposalId, accept) => void decideProposal(proposalId, accept),
+    resolveProposal: (proposal, accept) => void decideProposal(proposal, accept),
     copyCode: (code) => void tryCopyTextWithHaptic(code, { target: "code" }),
   };
-  // As GoatBotProposalCard: the buttons go away while the decision is on its way, and come back if it fails.
-  async function decideProposal(proposalId: BotProposalCard["proposalId"], accept: boolean) {
-    if (!resolveProposal) return;
-    setSettledProposals((current) => new Set(current).add(proposalId));
-    const failure = await resolveProposal({ proposalId, accept });
-    if (failure === null) return;
-    setSettledProposals((current) => {
-      const next = new Set(current);
-      next.delete(proposalId);
-      return next;
-    });
-    Alert.alert("Couldn't resolve proposal", failure);
-  }
   const context: GoatBotNativeEventContext = {
     environmentId,
     threadId,
     threadRefs: () => appAtomRegistry.get(environmentThreadShells.threadRefsAtom),
     actions: mapped.actions,
+    linkRows: mapped.linkRows,
   };
   function route<Name extends keyof FeedEvents>(name: Name) {
     return (event: NativeSyntheticEvent<FeedEvents[Name]>) =>
@@ -277,7 +336,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
             onText={onText}
           />
         ));
-  if (mode !== "native" || !theme.ok) {
+  if (!showing) {
     return (
       <>
         {fallback}
@@ -285,8 +344,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
       </>
     );
   }
-  const openQuestions = items.flatMap((item) => (item.kind === "bot" && item.options.length > 0 ? [item] : []));
-  const failedSends = items.flatMap((item) => (item.kind === "user" && item.delivery.state === "failed" ? [item] : []));
+  const docked = items.filter(goatBotNativeDocked);
   return (
     <>
       <View testID="goat-bot-native-feed" style={{ flex: 1 }}>
@@ -307,52 +365,14 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
           onCopyCode={route("onCopyCode")}
           onScrollPositionChange={(event) => onPinnedChange(event.nativeEvent.pinned)}
         />
-        {openQuestions.length > 0 || failedSends.length > 0 ? (
-          <View testID="goat-bot-native-dock" className="gap-2 px-4 pb-2">
-            {openQuestions.map((row) => (
-              <GoatBotQuestionCard
-                key={row.id}
-                row={row}
-                canAnswer={canSend}
-                onPick={(answer) =>
-                  onAnswer(
-                    answer,
-                    row.answerTaskId === undefined ? undefined : ChannelTaskId.make(row.answerTaskId),
-                    row.answerQuestionId === undefined ? undefined : QuestionId.make(row.answerQuestionId),
-                  )
-                }
-                onSomethingElse={
-                  onSomethingElse
-                    ? () =>
-                        onSomethingElse(
-                          row.answerTaskId === undefined
-                            ? null
-                            : {
-                                rowId: row.id,
-                                taskId: ChannelTaskId.make(row.answerTaskId),
-                                ...(row.answerQuestionId === undefined
-                                  ? {}
-                                  : { questionId: QuestionId.make(row.answerQuestionId) }),
-                                question: row.text,
-                              },
-                        )
-                    : undefined
-                }
-              >
-                {null}
-              </GoatBotQuestionCard>
+        {docked.length > 0 ? (
+          <ScrollView testID="goat-bot-native-dock" style={{ flexGrow: 0, maxHeight: DOCK_MAX_HEIGHT }}>
+            {docked.map((item) => (
+              <View key={goatBotRenderKey(item)} className="px-4">
+                {renderDocked(item)}
+              </View>
             ))}
-            {failedSends.map((row) => (
-              <GoatBotPersonCaption
-                key={row.id}
-                row={row}
-                botName={botName}
-                canSend={canSend}
-                onRetry={onRetry}
-                onDiscard={onDiscard}
-              />
-            ))}
-          </View>
+          </ScrollView>
         ) : null}
         {footer}
       </View>

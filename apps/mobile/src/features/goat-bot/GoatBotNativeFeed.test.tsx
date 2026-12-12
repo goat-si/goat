@@ -18,6 +18,10 @@ const feed = vi.hoisted(() => ({
   state: null as unknown,
   batches: [] as unknown[],
   refuse: false,
+  /** Calls that throw, as applyRowBatch does before the native view is attached. */
+  throwsLeft: 0,
+  /** Calls that apply the batch and then throw (the answer is lost on the way back). */
+  throwAfterApplyLeft: 0,
 }));
 const calls = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -35,11 +39,19 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
       feed.props = props;
       useImperativeHandle(ref, () => ({
         applyRowBatch: async (batch: RowBatch) => {
+          if (feed.throwsLeft > 0) {
+            feed.throwsLeft -= 1;
+            throw new Error("GoatThreadFeed is not mounted");
+          }
           feed.batches.push(batch);
           const current = (feed.state ?? empty()) as FeedState;
           if (feed.refuse) return { accepted: false, revision: current.revision, reason: "invalid", opIndex: 0 };
           const { state, result } = apply(current, batch);
           feed.state = state;
+          if (feed.throwAfterApplyLeft > 0) {
+            feed.throwAfterApplyLeft -= 1;
+            throw new Error("lost answer");
+          }
           return result;
         },
         scrollToBottom: async () => {},
@@ -49,11 +61,6 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", async ()
     }),
   };
 });
-vi.mock("react-native", () => ({
-  Alert: { alert: calls.alert },
-  Platform: { OS: "ios" },
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
-}));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: calls.navigate }) }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (text: string) => text }));
 vi.mock("../../state/workspace", () => ({
@@ -73,22 +80,12 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
     appearance: { baseFontSize: 16 },
   }),
 }));
-vi.mock("./GoatBotMessageParts", () => ({
-  goatBotTime: () => "12:00",
-  GoatBotQuestionCard: (props: { row: { options: string[] }; onPick: (answer: string) => void }) => (
-    <div data-testid="question">
-      {props.row.options.map((option) => (
-        <button key={option} onClick={() => props.onPick(option)}>
-          {option}
-        </button>
-      ))}
-    </div>
-  ),
-  GoatBotPersonCaption: (props: { row: { delivery: { clientKey: string } }; onRetry: (key: string) => void }) => (
-    <button data-testid="retry" onClick={() => props.onRetry(props.row.delivery.clientKey)}>
-      Retry
-    </button>
-  ),
+vi.mock("./GoatBotMessageParts", () => ({ goatBotTime: () => "12:00" }));
+vi.mock("react-native", () => ({
+  Alert: { alert: calls.alert },
+  Platform: { OS: "ios" },
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
+  ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => <div data-testid={testID}>{children}</div>,
 }));
 
 import { GoatBotNativeFeed, type GoatBotNativeFeedProps } from "./GoatBotNativeFeed";
@@ -127,13 +124,11 @@ function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
     streaming: new Set(),
     streamingSources: new Map(),
     captions: new Map(),
-    botName: "GOAT Bot",
-    canSend: true,
-    onAnswer: answer,
-    onRetry: retry,
+    renderDocked: (item) => <div data-testid={"docked-" + item.id}>{item.kind === "bot" ? item.text : ""}</div>,
     onSelectThread: vi.fn(),
     onOpenEvent: () => undefined,
     resolveProposal: resolve,
+    released: false,
     onShownChange: shown,
     onPinnedChange: pinned,
     header: null,
@@ -142,8 +137,6 @@ function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
   };
 }
 const sharedRef = { current: null };
-const answer = vi.fn(() => true);
-const retry = vi.fn();
 const resolve = vi.fn(async (): Promise<string | null> => null);
 const shown = vi.fn();
 const pinned = vi.fn();
@@ -172,6 +165,8 @@ afterEach(async () => {
   feed.state = null;
   feed.batches = [];
   feed.refuse = false;
+  feed.throwsLeft = 0;
+  feed.throwAfterApplyLeft = 0;
   live.text.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -233,13 +228,89 @@ it("reopens a proposal whose decision failed, with the RN card's alert", async (
   expect(rows().find((row) => row.id === "e1")).not.toHaveProperty("resolved");
 });
 
-it("docks an open question's answers and a failed send's Retry under the native list", async () => {
-  await show(props([user("u1", "lost", { delivery: { state: "failed", clientKey: "k1" } }), bot("b1", "Which one?", { options: ["A", "B"] })]));
+it("draws open questions and failed sends with their own RN rows under the native list, not in it", async () => {
+  await show(props([user("u0", "hi"), user("u1", "lost", { delivery: { state: "failed", clientKey: "k1" } }), bot("b1", "Which one?", { options: ["A", "B"] })]));
   expect(byTestId("native-feed")).not.toBeNull();
-  await act(async () => (container().querySelector('[data-testid="question"] button') as HTMLButtonElement).click());
-  expect(answer).toHaveBeenCalledWith("A", undefined, undefined);
-  await act(async () => (byTestId("retry") as HTMLButtonElement).click());
-  expect(retry).toHaveBeenCalledWith("k1");
+  const dock = byTestId("goat-bot-native-dock")!;
+  expect(dock.querySelector('[data-testid="docked-u1"]')).not.toBeNull();
+  expect(dock.querySelector('[data-testid="docked-b1"]')!.textContent).toBe("Which one?");
+  expect(rows().map((row) => row.id)).toEqual(["u0"]);
+});
+
+it("goes back to the RN list for good when the screen releases it", async () => {
+  await show(props([user("u1", "hi")]));
+  expect(byTestId("native-feed")).not.toBeNull();
+  await show(props([user("u1", "hi")], { released: true }));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(shown).toHaveBeenLastCalledWith(false);
+  await show(props([user("u1", "hi")]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+});
+
+it("opens a chat an alert asked for on the RN list", async () => {
+  await show(props([user("u1", "hi")], { released: true }));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(feed.batches).toEqual([]);
+});
+
+it("takes one decision per proposal, however fast the taps", async () => {
+  let finish: (value: string | null) => void = () => {};
+  resolve.mockImplementationOnce(() => new Promise((done) => (finish = done)));
+  await show(props([proposalEvent]));
+  await act(async () => {
+    const decide = feed.props!.onApprovalDecision as (event: { nativeEvent: object }) => void;
+    decide({ nativeEvent: { rowId: "e1", requestId: "x", decision: "accept" } });
+    decide({ nativeEvent: { rowId: "e1", requestId: "x", decision: "decline" } });
+  });
+  await act(async () => finish(null));
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(resolve).toHaveBeenCalledWith({ proposalId: "a".repeat(64), accept: true });
+});
+
+it("takes no decision on a card that expired after it was drawn", async () => {
+  const soon = { ...proposalEvent, botProposal: { ...(proposalEvent as { botProposal: object }).botProposal, expiresAt: new Date(Date.now() + 50).toISOString() } } as unknown as GoatBotRow;
+  await show(props([soon]));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 80));
+  });
+  await nativeEvent("onApprovalDecision", { rowId: "e1", requestId: "x", decision: "accept" });
+  expect(resolve).not.toHaveBeenCalled();
+});
+
+it("reopens a proposal whose decision threw", async () => {
+  resolve.mockRejectedValueOnce(new Error("offline"));
+  await show(props([proposalEvent]));
+  await nativeEvent("onApprovalDecision", { rowId: "e1", requestId: "x", decision: "accept" });
+  await show(props([proposalEvent]));
+  expect(calls.alert).toHaveBeenCalledWith("Couldn't resolve proposal", "offline");
+  expect(rows().find((row) => row.id === "e1")).not.toHaveProperty("resolved");
+});
+
+it("shows the committed reply once its stream ends, never the old live text", async () => {
+  const streamingRow = bot("b9", "", { renderKey: "run-reply:r:0" });
+  live.text.set("b9", "Almost do");
+  await show(props([streamingRow], { streaming: new Set(["b9"]), streamingSources: new Map([["b9", "thr_session"]]) }));
+  expect(rows()[0]).toMatchObject({ text: { value: "Almost do" } });
+  const sent = feed.batches.length;
+  // The run ends: the committed bubble takes the reply's key and the source is gone, in one render.
+  await show(props([bot("user-notified:3", "Almost done, here it is.", { renderKey: "run-reply:r:0" })]));
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toMatchObject({ id: "run-reply:r:0", text: { value: "Almost done, here it is." } });
+  expect(rows()[0]).not.toHaveProperty("streaming");
+  const ops = (feed.batches as RowBatch[]).slice(sent).flatMap((batch) => batch.ops.map((op) => op.op));
+  expect(ops).toEqual(["updateItem", "appendText"]);
+});
+
+it("settles a view that applied a batch but lost its answer", async () => {
+  await show(props([user("u1", "hi")]));
+  feed.throwAfterApplyLeft = 1;
+  await show(props([user("u1", "hi"), bot("b1", "there")]));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 100));
+  });
+  await show(props([user("u1", "hi"), bot("b1", "there"), bot("b2", "again")]));
+  expect(rows().map((row) => row.id)).toEqual(["u1", "b1", "b2"]);
+  expect(byTestId("native-feed")).not.toBeNull();
 });
 
 it("goes back to the RN feed for good when a row only RN draws arrives", async () => {
@@ -256,9 +327,26 @@ it("goes back to the RN feed for good when a row only RN draws arrives", async (
 it("goes back to the RN feed when the native view keeps refusing whole windows", async () => {
   feed.refuse = true;
   await show(props([user("u1", "hi")]));
-  await show(props([user("u1", "hi"), bot("b1", "there")]));
   expect(byTestId("rn-feed")).not.toBeNull();
-  expect((feed.batches as RowBatch[]).every((batch) => batch.ops[0]!.op === "resetWindow")).toBe(true);
+  expect(shown).toHaveBeenLastCalledWith(false);
+  // Exactly two whole windows (GOAT_BOT_NATIVE_REFUSAL_LIMIT), then nothing more is sent.
+  expect((feed.batches as RowBatch[]).map((batch) => batch.ops[0]!.op)).toEqual(["resetWindow", "resetWindow"]);
+  await show(props([user("u1", "hi"), bot("b1", "there")]));
+  expect(feed.batches).toHaveLength(2);
+});
+
+it("shows the RN empty state while a native chat is empty, and its rows again after", async () => {
+  await show(props([user("u1", "hi")]));
+  expect(byTestId("native-feed")).not.toBeNull();
+  await show(props([]));
+  expect(byTestId("rn-feed")).not.toBeNull();
+  expect(shown).toHaveBeenLastCalledWith(false);
+  await show(props([user("u2", "fresh start")]));
+  await act(async () => {
+    await new Promise((done) => setTimeout(done, 50));
+  });
+  expect(byTestId("native-feed")).not.toBeNull();
+  expect(rows().map((row) => row.id)).toEqual(["u2"]);
 });
 
 it("waits for the first rows before choosing, showing the RN empty state meanwhile", async () => {
@@ -266,4 +354,16 @@ it("waits for the first rows before choosing, showing the RN empty state meanwhi
   expect(byTestId("rn-feed")).not.toBeNull();
   await show(props([user("u1", "hi")]));
   expect(byTestId("native-feed")).not.toBeNull();
+});
+
+it("resends to a view that was not attached yet, though the chat sends nothing new", async () => {
+  feed.throwsLeft = 2;
+  await show(props([user("u1", "hi"), bot("b1", "there")]));
+  expect(rows()).toEqual([]);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  expect(rows().map((row) => row.id)).toEqual(["u1", "b1"]);
+  expect(feed.batches).toHaveLength(1);
+  expect((feed.batches[0] as RowBatch).ops[0]!.op).toBe("resetWindow");
 });

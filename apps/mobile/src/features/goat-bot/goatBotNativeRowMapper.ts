@@ -28,26 +28,27 @@ import { themeColorToNativeColor, themeColorWithAlpha } from "../../lib/mobileTh
 import { goatBotRenderKey } from "./goatBotChatRows";
 import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { goatBotMarkdownLinkTarget, type GoatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
+import { GOAT_THREAD_FEED_VIEW, goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 import { splitGoatBotReply } from "./goatBotReplyParts";
 import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
 
 /**
  * GOAT Bot's chat on the native thread feed (PRD Part 12, mobile.feedBot = native). Pure: GoatBotNativeFeed gives it
  * the chat's rows and live reply text, sends the batches it makes and routes the feed's taps through its action
- * table. Rows the native cells cannot draw keep the chat on the RN feed (goatBotNativeFeedFallback); the answer
- * buttons of an open question and the Retry / Discard of a failed send sit in an RN strip under the native list.
+ * table. Rows the native cells cannot draw keep the chat on the RN feed (goatBotNativeFeedFallback); an open question
+ * (its answer buttons) and a failed send (Retry / Discard) are drawn by their RN rows in a strip under the native list
+ * (goatBotNativeDocked).
  */
 
-/** The Expo view the module registers (modules/goat-thread-feed: GoatThreadFeedModule Name). */
-export const GOAT_THREAD_FEED_VIEW = "GoatThreadFeed";
+export { GOAT_THREAD_FEED_VIEW, goatBotNativeFeedViewAvailable };
 
-interface ExpoGlobalWithViewConfig {
-  readonly expo?: { getViewConfig?: (moduleName: string, viewName?: string) => unknown };
-}
-
-/** The native feed view is linked into this build (never in Jest/Vitest or a build without the module). */
-export function goatBotNativeFeedViewAvailable(): boolean {
-  return (globalThis as typeof globalThis & ExpoGlobalWithViewConfig).expo?.getViewConfig?.(GOAT_THREAD_FEED_VIEW) != null;
+/**
+ * Rows whose controls only their RN row has, drawn in the strip under the native list instead of in it: a question
+ * still offering answers (they exist only while nothing has been sent since, so they are the newest rows) and a send
+ * that failed, with its Retry / Discard.
+ */
+export function goatBotNativeDocked(item: GoatBotChatItem): boolean {
+  return (item.kind === "bot" && item.options.length > 0) || (item.kind === "user" && item.delivery.state === "failed");
 }
 
 /** Why a chat keeps (or goes back to) the React Native feed. */
@@ -102,7 +103,13 @@ export function goatBotNativeFeedFallback(
 /** Where a tap on a native row goes, kept by row id so the feed's event payloads never pick the target. */
 export type GoatBotNativeAction =
   | { readonly kind: "artifact"; readonly artifactId: string; readonly version: number | null }
-  | { readonly kind: "proposal"; readonly proposalId: BotProposalCard["proposalId"] }
+  | {
+      readonly kind: "proposal";
+      readonly proposalId: BotProposalCard["proposalId"];
+      /** Still waiting for a decision when the row was drawn; expiresAt is checked again on the tap. */
+      readonly open: boolean;
+      readonly expiresAt: string;
+    }
   | { readonly kind: "event"; readonly subject: GoatBotEventSubject }
   | { readonly kind: "thread"; readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 
@@ -129,14 +136,26 @@ export interface GoatBotNativeMapInput {
   readonly settledProposals: ReadonlySet<string>;
   /** Whether an event line's routine or task opens from this screen (GoatBotScreen onOpenEvent). */
   readonly opensEvent: (subject: GoatBotEventSubject) => boolean;
-  readonly nowMs: number;
+  /**
+   * The clock, read when an item is first mapped (and again when its inputs change), as each RN row reads the time
+   * it mounts at: day stamps and a proposal's expiry.
+   */
+  readonly now: () => number;
   readonly labels: GoatBotNativeLabels;
 }
 
 export interface GoatBotNativeMapped {
   readonly rows: ReadonlyArray<FeedRow>;
   readonly actions: ReadonlyMap<string, GoatBotNativeAction>;
-  /** Every row passes the native schema; checked once per mapped item, so a token re-checks one row. */
+  /**
+   * Rows whose words are the bot's, the only ones whose links open. A person's own words are drawn through the
+   * native Markdown too, but a link they typed or pasted opens nothing, as their RN pill has no links.
+   */
+  readonly linkRows: ReadonlySet<string>;
+  /**
+   * Every row passes the native schema (checked once per mapped item, so a token re-checks one row) and no two rows
+   * share an id.
+   */
   readonly valid: boolean;
 }
 
@@ -213,10 +232,11 @@ const sameInputs = (a: ItemInputs, b: ItemInputs) =>
 function mapItem(item: GoatBotChatItem, inputs: ItemInputs, input: GoatBotNativeMapInput): MappedItem {
   const { labels } = input;
   if (item.kind === "unread") return { rows: [{ kind: "separator", id: item.id, label: labels.newMessages }], actions: [] };
+  if (goatBotNativeDocked(item)) return { rows: [], actions: [] };
   const id = goatBotRenderKey(item);
   switch (item.kind) {
     case "day": {
-      const { lead, time } = goatBotStampParts(item.at, input.nowMs, labels.formatTime);
+      const { lead, time } = goatBotStampParts(item.at, input.now(), labels.formatTime);
       return { rows: [{ kind: "separator", id, label: lead && time ? lead + " " + time : lead + time }], actions: [] };
     }
     case "user": {
@@ -273,7 +293,7 @@ function mapItem(item: GoatBotChatItem, inputs: ItemInputs, input: GoatBotNative
       const proposal = item.botProposal;
       if (proposal !== undefined) {
         const { fields } = proposal;
-        const open = proposal.status === "pending" && Date.parse(proposal.expiresAt) > input.nowMs && !inputs.settled;
+        const open = proposal.status === "pending" && Date.parse(proposal.expiresAt) > input.now() && !inputs.settled;
         return {
           rows: [
             {
@@ -287,7 +307,7 @@ function mapItem(item: GoatBotChatItem, inputs: ItemInputs, input: GoatBotNative
               ...(open ? {} : { resolved: true }),
             },
           ],
-          actions: [[id, { kind: "proposal", proposalId: proposal.proposalId }]],
+          actions: [[id, { kind: "proposal", proposalId: proposal.proposalId, open, expiresAt: proposal.expiresAt }]],
         };
       }
       const subject = item.subject;
@@ -330,6 +350,7 @@ function mapItem(item: GoatBotChatItem, inputs: ItemInputs, input: GoatBotNative
 export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatBotNativeRowCache): GoatBotNativeMapped {
   const rows: FeedRow[] = [];
   const actions = new Map<string, GoatBotNativeAction>();
+  const linkRows = new Set<string>();
   const seen = new Set<string>();
   let valid = true;
   for (const item of input.items) {
@@ -339,14 +360,18 @@ export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatB
     if (cache !== undefined && mapped !== cached?.mapped) cache.set(item, { inputs, mapped });
     valid &&= mapped.valid;
     for (const row of mapped.rows) {
-      // The feed refuses a batch with a repeated id; a repeated key keeps its first row, as the RN list does.
-      if (seen.has(row.id)) continue;
+      // The feed refuses a batch with a repeated id: such a chat is not drawn natively.
+      if (seen.has(row.id)) {
+        valid = false;
+        continue;
+      }
       seen.add(row.id);
       rows.push(row);
+      if (row.kind === "assistant" || (row.kind === "status" && row.tone === "danger")) linkRows.add(row.id);
     }
     for (const [id, action] of mapped.actions) if (!actions.has(id)) actions.set(id, action);
   }
-  return { rows, actions, valid };
+  return { rows, actions, linkRows, valid };
 }
 
 const checked = (mapped: MappedItem): CheckedItem => ({ ...mapped, valid: goatBotNativeRowsValid(mapped.rows) });
@@ -536,6 +561,7 @@ export interface GoatBotNativeEventContext {
   readonly threadId: string | null;
   readonly threadRefs: () => ReadonlyArray<ScopedThreadRef>;
   readonly actions: ReadonlyMap<string, GoatBotNativeAction>;
+  readonly linkRows: ReadonlySet<string>;
 }
 
 /** What the RN chat does for each target: the same handlers its rows call. */
@@ -545,7 +571,7 @@ export interface GoatBotNativeHandlers {
   readonly openFile: (target: Extract<GoatBotMarkdownLinkTarget, { readonly kind: "file" }>) => void;
   readonly openArtifact: (artifact: { readonly artifactId: string; readonly version: number | null }) => void;
   readonly openEvent: (subject: GoatBotEventSubject) => void;
-  readonly resolveProposal: (proposalId: string, accept: boolean) => void;
+  readonly resolveProposal: (proposal: Extract<GoatBotNativeAction, { readonly kind: "proposal" }>, accept: boolean) => void;
   readonly copyCode: (code: string) => void;
 }
 
@@ -572,9 +598,11 @@ export function dispatchGoatBotNativeEvent(
 ): void {
   switch (event.name) {
     case "onOpenFileLink":
-      return openLink(event.payload.path, context, handlers);
+      if (context.linkRows.has(event.payload.rowId)) openLink(event.payload.path, context, handlers);
+      return;
     case "onOpenLink":
-      return openLink(event.payload.url, context, handlers);
+      if (context.linkRows.has(event.payload.rowId)) openLink(event.payload.url, context, handlers);
+      return;
     case "onCopyCode":
       return handlers.copyCode(event.payload.code);
     case "onOpenThread": {
@@ -591,7 +619,7 @@ export function dispatchGoatBotNativeEvent(
     case "onApprovalDecision": {
       const action = context.actions.get(event.payload.rowId);
       const accept = goatBotProposalAccept(event.payload.decision);
-      if (action?.kind === "proposal" && accept !== null) handlers.resolveProposal(action.proposalId, accept);
+      if (action?.kind === "proposal" && action.open && accept !== null) handlers.resolveProposal(action, accept);
       return;
     }
     default:

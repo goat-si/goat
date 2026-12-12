@@ -56,7 +56,7 @@ function input(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
     captions: new Map(),
     settledProposals: new Set(),
     opensEvent: () => true,
-    nowMs,
+    now: () => nowMs,
     labels,
     ...extra,
   };
@@ -124,7 +124,7 @@ describe("mapGoatBotNativeRows", () => {
     ]);
     expect([...mapped.actions]).toEqual([
       ["a1", { kind: "artifact", artifactId: "art_1", version: 3 }],
-      ["e1", { kind: "proposal", proposalId: "prop_1" }],
+      ["e1", { kind: "proposal", proposalId: "prop_1", open: true, expiresAt: "2026-12-13T00:00:00.000Z" }],
       ["e2", { kind: "event", subject: routine }],
     ]);
     // Every row passes the native schema: one resetWindow of them is accepted.
@@ -171,6 +171,38 @@ describe("mapGoatBotNativeRows", () => {
   it("leaves an event line plain when the screen cannot open its subject", () => {
     const rows = mapGoatBotNativeRows(input([event("e2", "Paused Daily brief", { subject: routine })], { opensEvent: () => false })).rows;
     expect(rows).toEqual([{ kind: "status", id: "e2", tone: "info", text: { base: 0, value: "Paused Daily brief" } }]);
+  });
+
+  it("leaves open questions and failed sends to their RN rows under the list", () => {
+    const mapped = mapGoatBotNativeRows(
+      input([
+        user("u1", "lost", { delivery: { state: "failed", clientKey: "k" } }),
+        bot("b1", "Which?", { options: ["A", "B"] }),
+        bot("b2", "Answered", { choices: ["A"], answer: "A", answerIndex: 0 }),
+      ]),
+    );
+    expect(mapped.rows.map((row) => row.id)).toEqual(["b2", goatBotNativeAnswerId("b2")]);
+  });
+
+  it("does not draw a chat natively when two rows would share an id", () => {
+    const mapped = mapGoatBotNativeRows(input([user("u1", "one"), user("u1", "again")]));
+    expect(mapped.valid).toBe(false);
+    expect(mapGoatBotNativeRows(input([user("u1", "one"), user("u2", "two")])).valid).toBe(true);
+  });
+
+  it("reads the clock when an item is first mapped, as an RN row reads it when it mounts", () => {
+    const cache: GoatBotNativeRowCache = new WeakMap();
+    let clock = Date.parse("2026-12-12T23:00:00.000Z");
+    const card = event("e1", "p", { botProposal: proposal("pending", "2026-12-13T00:00:00.000Z") });
+    const first = mapGoatBotNativeRows(input([card], { now: () => clock }), cache);
+    expect(first.rows[0]).not.toHaveProperty("resolved");
+    // A card first seen after it expired is closed.
+    clock = Date.parse("2026-12-13T01:00:00.000Z");
+    const late = event("e2", "p", { botProposal: proposal("pending", "2026-12-13T00:00:00.000Z") });
+    const second = mapGoatBotNativeRows(input([card, late], { now: () => clock }), cache);
+    expect(second.rows[0]).toBe(first.rows[0]);
+    expect(second.rows[1]).toMatchObject({ resolved: true });
+    expect(second.actions.get("e2")).toMatchObject({ open: false });
   });
 
   it("reads work status the way GoatBotTaskRow colors its dot", () => {
@@ -401,11 +433,12 @@ describe("dispatchGoatBotNativeEvent", () => {
     };
     const actions = new Map([
       ["a1", { kind: "artifact" as const, artifactId: "art_1", version: 3 }],
-      ["e1", { kind: "proposal" as const, proposalId: "prop_1" }],
+      ["e1", { kind: "proposal" as const, proposalId: "prop_1" as never, open: true, expiresAt: "2026-12-13T00:00:00.000Z" }],
+      ["e9", { kind: "proposal" as const, proposalId: "prop_9" as never, open: false, expiresAt: "2026-12-11T00:00:00.000Z" }],
       ["e2", { kind: "event" as const, subject: routine }],
       ["t1", { kind: "thread" as const, environmentId, threadId: work }],
     ]);
-    const context = { environmentId, threadId: String(conversation), threadRefs: () => [], actions };
+    const context = { environmentId, threadId: String(conversation), threadRefs: () => [], actions, linkRows: new Set(["b1"]) };
     return { calls, handlers, context };
   }
 
@@ -455,9 +488,24 @@ describe("dispatchGoatBotNativeEvent", () => {
     }
     dispatchGoatBotNativeEvent({ name: "onApprovalDecision", payload: { rowId: "a1", requestId: "prop_1", decision: "accept" } }, context, handlers);
     expect(calls).toEqual([
-      ["resolveProposal", ["prop_1", true]],
-      ["resolveProposal", ["prop_1", false]],
+      ["resolveProposal", [expect.objectContaining({ proposalId: "prop_1" }), true]],
+      ["resolveProposal", [expect.objectContaining({ proposalId: "prop_1" }), false]],
     ]);
+  });
+
+  it("ignores decisions on a proposal that was closed when its row was drawn", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onApprovalDecision", payload: { rowId: "e9", requestId: "prop_9", decision: "accept" } }, context, handlers);
+    expect(calls).toEqual([]);
+  });
+
+  it("opens links only from the bot's words, never from a link the person typed", () => {
+    const { calls, handlers, context } = setup();
+    dispatchGoatBotNativeEvent({ name: "onOpenLink", payload: { rowId: "u1", url: "https://example.com" } }, context, handlers);
+    dispatchGoatBotNativeEvent({ name: "onOpenFileLink", payload: { rowId: "u1", path: "/etc/hosts" } }, context, handlers);
+    expect(calls).toEqual([]);
+    const mapped = mapGoatBotNativeRows(input([user("u1", "[x](/etc/hosts)"), bot("b1", "ok"), bot("b2", "no", { tone: "failure" })]));
+    expect([...mapped.linkRows]).toEqual(["b1", "b2"]);
   });
 
   it("copies code blocks", () => {
