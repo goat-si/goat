@@ -46,17 +46,22 @@ for (const [exe, scheme, directory] of [
       ]);
       await registerLinuxTarballDesktopEntry(opts);
       assert.equal(commands.filter(([file]) => file === "update-desktop-database").length, 1);
-      const customized = registered.map((line) => line.startsWith("Exec=") ? "Exec=/old/location %U" : line);
+      const customized = registered
+        .map((line) => line.startsWith("Exec=") ? "Exec = /old/location %U" : line)
+        .filter((line) => !line.startsWith("MimeType="));
+      if (exe === "goat2-desktop") customized.push("MimeType = text/plain;image/png;");
       customized.push(
         "NoDisplay=true", "Name[de]=Mein GOAT", "", "[Desktop Action Custom]",
         "Name=Custom action", "Exec=/usr/bin/custom-action",
       );
-      await writeFile(join(applicationsDir, entry), customized.join("\n"));
+      await writeFile(join(applicationsDir, entry), customized.join("\r\n"));
       await registerLinuxTarballDesktopEntry(opts);
-      const refreshed = await readFile(join(applicationsDir, entry), "utf8");
+      const refreshed = (await readFile(join(applicationsDir, entry), "utf8")).replaceAll("\r\n", "\n");
       assert.match(refreshed, /NoDisplay=true\nName\[de\]=Mein GOAT/u);
       assert.match(refreshed, /\[Desktop Action Custom\]\nName=Custom action\nExec=\/usr\/bin\/custom-action/u);
       assert.equal(refreshed.split("\n").find((line) => line.startsWith("Exec=")), registered.find((line) => line.startsWith("Exec=")));
+      const expectedMime = exe === "goat2-desktop" ? "text/plain;image/png;" : "";
+      assert.ok(refreshed.split("\n").includes(`MimeType=${expectedMime}x-scheme-handler/${scheme};`));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

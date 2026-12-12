@@ -37,6 +37,15 @@ function quoteExecPath(path: string): string {
   return escapeEntryValue(`"${path.replace(/[\\`"$]/gu, "\\$&").replaceAll("%", "%%")}"`);
 }
 
+function updateEntryKey(section: string, key: string, value: (current: string) => string): string {
+  const line = new RegExp(`^[\\t ]*${key}[\\t ]*=[\\t ]*([^\\r\\n]*)`, "mu");
+  if (line.test(section)) {
+    return section.replace(line, (_, current: string) => `${key}=${value(current)}`);
+  }
+  const eol = section.includes("\r\n") ? "\r\n" : "\n";
+  return section.replace(/^[^\r\n]+/u, (header) => `${header}${eol}${key}=${value("")}`);
+}
+
 /** Register the launcher shipped next to the executable before setting its URL association. */
 export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntryRefreshOptions): Promise<boolean> {
   const name = basename(options.execPath);
@@ -54,20 +63,27 @@ export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntr
   const applicationsDir = options.applicationsDir ?? join(dataHome(), "applications");
   const filePath = join(applicationsDir, entryName);
   const existing = await readFile(filePath, "utf8").catch(() => undefined);
-  const text = (existing ?? original).replace(/^\[Desktop Entry\](?:\r?\n(?!\[)[^\r\n]*)*/mu, (section) => section
+  const scheme = name === "goat2-desktop-nightly" ? "goat2-nightly" : "goat2";
+  const mime = `x-scheme-handler/${scheme}`;
+  const text = (existing ?? original).replace(/^[\t ]*\[Desktop Entry\][\t ]*(?:\r?\n(?![\t ]*\[)[^\r\n]*)*/mu, (section) => {
     // GLib validates the first word before decoding percent field codes. Keep the extracted
     // path as an argument to env so paths containing a literal percent sign can be launched.
-    .replace(/^Exec=.*$/mu, () => `Exec=env -- ${quoteExecPath(wrapper)} %U`)
-    .replace(/^TryExec=.*$/mu, () => `TryExec=${escapeEntryValue(wrapper)}`)
-    .replace(/^Icon=.*$/mu, () => `Icon=${escapeEntryValue(join(dir, "icon.png"))}`));
+    const command = updateEntryKey(section, "Exec", () => `env -- ${quoteExecPath(wrapper)} %U`);
+    const tryExec = updateEntryKey(command, "TryExec", () => escapeEntryValue(wrapper));
+    const icon = updateEntryKey(tryExec, "Icon", () => escapeEntryValue(join(dir, "icon.png")));
+    return updateEntryKey(icon, "MimeType", (current) => {
+      const entries = current.split(";").map((entry) => entry.trim()).filter(Boolean);
+      if (entries.includes(mime)) return current;
+      return [...entries, mime, ""].join(";");
+    });
+  });
   await mkdir(applicationsDir, { recursive: true });
   const run = options.execFile ?? defaultExecFile;
   if (text !== existing) {
     await writeFile(filePath, text, "utf8");
     await run("update-desktop-database", [applicationsDir]).catch(() => undefined);
   }
-  const scheme = name === "goat2-desktop-nightly" ? "goat2-nightly" : "goat2";
-  await run("xdg-mime", ["default", entryName, `x-scheme-handler/${scheme}`]);
+  await run("xdg-mime", ["default", entryName, mime]);
   return true;
 }
 
