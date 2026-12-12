@@ -141,3 +141,29 @@ describe("preload host endpoint (P4-A)", () => {
     assert.deepEqual(seen, ["t1"]);
   });
 });
+
+// #5624: a port-busy host's reasonKind and port survive the preload's rebuild of every endpoint main pushes (validated),
+// so the page can name the cause instead of showing only the raw stderr line.
+describe("preload host endpoint: a port another server holds (#5624)", () => {
+  const busy = "goat2-host: port 3874 is already used by another server on this machine (Address already in use (os error 48))";
+
+  it("keeps a valid port-busy kind and port on a down endpoint, and a change of kind alone is a change", () => {
+    const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
+    const seen: Endpoint[] = [];
+    host.onHostEndpointChanged((endpoint) => seen.push(endpoint));
+    push({ wsUrl: null, token: null, status: "down", reason: busy });
+    push({ wsUrl: null, token: null, status: "down", reason: busy, reasonKind: "port_busy", port: 3874 });
+    assert.equal(seen.length, 2);
+    assert.deepEqual({ ...host.getHostEndpoint() }, { wsUrl: null, token: null, status: "down", reason: busy, reasonKind: "port_busy", port: 3874 });
+  });
+
+  it("drops a kind it does not know or a port that is not one", () => {
+    const { host, push } = loadPreload({ wsUrl: null, token: null, build: BUILD });
+    for (const extra of [{ reasonKind: "disk_full", port: 3874 }, { reasonKind: "port_busy", port: 70_000 }, { reasonKind: "port_busy", port: "3874" }]) {
+      push({ wsUrl: null, token: null, status: "down", reason: busy, ...extra });
+      const endpoint = host.getHostEndpoint() as Endpoint & { readonly reasonKind?: unknown; readonly port?: unknown };
+      assert.equal(endpoint.reasonKind, undefined, JSON.stringify(extra));
+      assert.equal(endpoint.port, undefined, JSON.stringify(extra));
+    }
+  });
+});

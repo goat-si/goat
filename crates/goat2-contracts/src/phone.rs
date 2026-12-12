@@ -251,6 +251,14 @@ fn write_capacity<S: Serializer>(n: &u8, s: S) -> Result<S::Ok, S::Error> {
 
 crate::open_enum! { pub enum PhonePairingOutcome { Accepted => "accepted", Declined => "declined", Expired => "expired", Full => "full", } }
 
+crate::open_enum! {
+    /// Why this machine's live phone invite stopped pairing (phone_invite_ended): `replaced` by a newer invite (another
+    /// window, `goat2 connect invite`), `expired` at its end time, `cancelled` by cancel_phone_invite, `used` by an
+    /// accepted pairing (single use), `ended` when the host lost it otherwise (the Pen registration ended, or an invite
+    /// op on the node ended without an answer). A client treats an unknown value as ended.
+    pub enum PhoneInviteEndReason { Replaced => "replaced", Expired => "expired", Cancelled => "cancelled", Used => "used", Ended => "ended", }
+}
+
 /// Maximum number of scope strings carried on one paired device record or `phone_hello`.
 pub const MAX_PHONE_SCOPES: usize = 64;
 

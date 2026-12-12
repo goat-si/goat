@@ -39,6 +39,8 @@ const EMPTY_PHONES: PhonesFeed = {
   phones: null,
   pairings: [],
   ended: [],
+  endedInvites: [],
+  connection: 0,
   unavailable: null,
 };
 

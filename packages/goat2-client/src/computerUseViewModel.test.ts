@@ -179,3 +179,54 @@ describe("driver not installed and the Linux session checks", () => {
   });
 });
 
+
+describe("Linux readiness (#5679)", () => {
+  const session = (fields: Record<string, unknown> = {}) => ({
+    displayServer: "x11",
+    session: "ready",
+    atspi: "ready",
+    capture: "ready",
+    input: "ready",
+    ...fields,
+  });
+  const linux = (fields: Record<string, unknown>) =>
+    deriveComputerUseHelperStatus(perms({ platform: "linux", state: "ready", driverState: "installed", ...fields }), t, {
+      platform: "linux",
+      capability: true,
+    });
+
+  it("reads Partly ready while AT-SPI needs action and capture is limited, and names the installed driver", () => {
+    const view = linux({ linuxSession: session({ atspi: "action_needed", capture: "limited" }) });
+    expect(view.readinessKind).toBe("ready");
+    expect(view.healthLabel).toBe("settings.computerUse.health.partlyReady");
+    expect(view.healthTone).toBe("warn");
+    expect(view.statusSummary).toBe("settings.computerUse.summary.readyLinuxPartial");
+    expect(view.sourceBadge).toBe("settings.computerUse.source.driverInstalled");
+    expect(view.driverInstalled).toBe(true);
+  });
+
+  it("counts foreground-only X11 input as a gap, and portal checks that ask on first use as none", () => {
+    expect(linux({ linuxSession: session({ input: "limited" }) }).linuxGaps).toBe(true);
+    expect(linux({ linuxSession: session({ atspi: "unavailable" }) }).linuxGaps).toBe(true);
+    const wayland = linux({ linuxSession: session({ displayServer: "wayland", capture: "waiting", input: "waiting" }) });
+    expect(wayland.linuxGaps).toBe(false);
+    expect(wayland.healthLabel).toBe("settings.computerUse.health.ready");
+  });
+
+  it("reads Ready for a fully ready Linux session and keeps other states and macOS copy", () => {
+    const ready = linux({ linuxSession: session() });
+    expect(ready.healthLabel).toBe("settings.computerUse.health.ready");
+    expect(ready.healthTone).toBe("ready");
+    expect(ready.statusSummary).toBe("settings.computerUse.summary.ready");
+    expect(linux({ state: "driver_unavailable", driverState: "not_installed", linuxSession: session({ atspi: "action_needed" }) }).healthLabel).toBe(
+      "settings.computerUse.health.driverNotInstalled",
+    );
+    const mac = deriveComputerUseHelperStatus(perms({ state: "ready", driverState: "installed" }), t, { platform: "macos" });
+    expect(mac.sourceBadge).toBe("settings.computerUse.source.notDetected");
+    expect(mac.statusSummary).toBe("settings.computerUse.summary.ready");
+    expect(mac.driverInstalled).toBe(false);
+    // A driver version alone never contradicts the host's own driverState.
+    expect(linux({ driverState: "not_installed", driverVersion: "0.73.1", linuxSession: session() }).driverInstalled).toBe(false);
+    expect(linux({ driverState: undefined, driverVersion: "0.73.1", linuxSession: session() }).driverInstalled).toBe(true);
+  });
+});

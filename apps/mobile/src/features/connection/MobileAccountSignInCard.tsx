@@ -6,15 +6,18 @@
 import Constants from "expo-constants";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, View } from "react-native";
+import { ActivityIndicator, Linking, Platform, Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { runWithFinally } from "../../lib/asyncFinally";
+import { useStableCallback } from "../../lib/useStableCallback";
 import {
   buildDirectPkceOAuthUrl,
   buildMobileOAuthRedirectUri,
   createMobilePkceSession,
+  isMobileOAuthCallbackLink,
+  isNoBrowserAvailableError,
   mobileApprovalPollDeadlineMs,
   openSystemAuthBrowser,
   parseMobileOAuthCallback,
@@ -24,6 +27,7 @@ import {
   sanitizeMobileAuthError,
   startSignedMobileDeviceLogin,
   type MobileDeviceLoginStart,
+  type PkceSession,
 } from "../cloud/mobileOAuth";
 import {
   MOBILE_CLOUD_NOISE_KEY,
@@ -69,6 +73,23 @@ function extractAuthCallbackUrl(
     return browserResult.url;
   }
   return null;
+}
+
+/**
+ * One Google sign-in attempt in the system browser: its device login, PKCE session and auth URL. An attempt takes one
+ * callback, from the browser or (while paused on Android) from a link, and only while it is the current attempt.
+ */
+interface BrowserSignInFlow {
+  readonly gen: number;
+  readonly started: MobileDeviceLoginStart;
+  readonly noiseKey: string;
+  readonly pkce: PkceSession;
+  readonly redirectUri: string;
+  readonly authUrl: string;
+  /** A callback was taken for this attempt; any later one is ignored. */
+  consumed: boolean;
+  /** A browser shows this attempt now; Continue does not open a second one. */
+  browserOpen: boolean;
 }
 
 async function fetchAccountRoomKeyOverPen(
@@ -137,12 +158,17 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
   const approvalPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalStartRef = useRef<{ readonly requestId: string; readonly atMs: number } | null>(null);
   const signInFlowGenRef = useRef(0);
+  const browserFlowRef = useRef<BrowserSignInFlow | null>(null);
+  // An Android attempt the browser left before it finished (#5593): Continue reopens it, Cancel ends it.
+  const [pausedFlow, setPausedFlow] = useState<BrowserSignInFlow | null>(null);
   const approvalExpiredMessage = gt("The approval request expired. Tap Connect to try again.");
+  const timedOutMessage = gt("Sign-in timed out. Try again.");
 
   useEffect(() => {
     void mobileCloudSession.restore().catch(() => undefined);
     return () => {
       signInFlowGenRef.current += 1;
+      browserFlowRef.current = null;
       if (pollTimerRef.current) {
         clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -254,8 +280,14 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     setActiveDeviceLogin(null);
   };
 
+  const endBrowserFlow = () => {
+    browserFlowRef.current = null;
+    setPausedFlow(null);
+  };
+
   const handleCancelSignIn = () => {
     signInFlowGenRef.current += 1;
+    endBrowserFlow();
     stopPolling();
     mobileCloudSession.setError("");
   };
@@ -305,9 +337,125 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
     void pollStep();
   };
 
+  const isCurrentFlow = (flow: BrowserSignInFlow) =>
+    signInFlowGenRef.current === flow.gen && browserFlowRef.current === flow;
+
+  const failBrowserFlow = (flow: BrowserSignInFlow, message: string) => {
+    if (!isCurrentFlow(flow)) return;
+    endBrowserFlow();
+    stopPolling();
+    mobileCloudSession.setError(message);
+  };
+
+  // Fail-closed: NEVER poll `/v1/device/token` before an allowlisted callback matching `pkce.state` AND a successful
+  // handoff redemption. The attempt takes its first callback only; Cancel, a new attempt or unmount drop it.
+  const completeBrowserFlow = async (flow: BrowserSignInFlow, callbackUrl: string) => {
+    if (!isCurrentFlow(flow) || flow.consumed) return;
+    flow.consumed = true;
+    setPausedFlow(null);
+    if (Date.now() >= flow.started.expiresAtMs) {
+      failBrowserFlow(flow, timedOutMessage);
+      return;
+    }
+    const verified = parseMobileOAuthCallback(callbackUrl, flow.redirectUri, flow.pkce.state);
+    if (!verified.ok) {
+      failBrowserFlow(flow, verified.error);
+      return;
+    }
+    try {
+      // Redeem the verified handoff code + PKCE verifier fail-closed before polling the signed token.
+      await redeemMobileOAuthHandoff({
+        deviceCode: flow.started.deviceCode,
+        handoffCode: verified.code,
+        codeVerifier: flow.pkce.codeVerifier,
+      });
+    } catch (err: unknown) {
+      failBrowserFlow(flow, sanitizeMobileAuthError(err));
+      return;
+    }
+    if (!isCurrentFlow(flow)) return;
+    browserFlowRef.current = null;
+    startSignedTokenPolling(flow.started, flow.noiseKey, flow.gen);
+  };
+
+  const openBrowserForFlow = async (flow: BrowserSignInFlow) => {
+    if (!isCurrentFlow(flow) || flow.browserOpen || flow.consumed) return;
+    if (Date.now() >= flow.started.expiresAtMs) {
+      failBrowserFlow(flow, timedOutMessage);
+      return;
+    }
+    flow.browserOpen = true;
+    setPausedFlow(null);
+    let browserResult: Awaited<ReturnType<typeof openSystemAuthBrowser>>;
+    try {
+      browserResult = await openSystemAuthBrowser(flow.authUrl, flow.redirectUri);
+    } catch (err: unknown) {
+      flow.browserOpen = false;
+      // No browser to open the page in (#5608): say what to do instead of Expo's native error.
+      failBrowserFlow(
+        flow,
+        isNoBrowserAvailableError(err)
+          ? gt("No browser can open sign-in. Turn on or install a browser such as Chrome, then try again.")
+          : sanitizeMobileAuthError(err),
+      );
+      return;
+    }
+    flow.browserOpen = false;
+    if (!isCurrentFlow(flow)) return;
+    const callbackUrl = extractAuthCallbackUrl(browserResult);
+    if (callbackUrl !== null) {
+      await completeBrowserFlow(flow, callbackUrl);
+      return;
+    }
+    // Android answers "dismiss" whenever GOAT comes back to the front, through Back or through the app icon, so the
+    // attempt stays open for Continue until it expires (#5593). iOS "cancel" is the person's own Cancel.
+    if (
+      Platform.OS === "android" &&
+      browserResult.type === "dismiss" &&
+      Date.now() < flow.started.expiresAtMs
+    ) {
+      setPausedFlow(flow);
+      return;
+    }
+    failBrowserFlow(flow, gt("Sign-in was cancelled before verification completed."));
+  };
+
+  const handleContinueSignIn = () => {
+    const flow = browserFlowRef.current;
+    if (flow !== null) void openBrowserForFlow(flow);
+  };
+
+  const takeCallbackLink = useStableCallback((flow: BrowserSignInFlow, url: string) => {
+    // A link from another attempt (or anywhere else) leaves this one waiting; only its own state may end it.
+    if (isMobileOAuthCallbackLink(url, flow.redirectUri, flow.pkce.state)) {
+      void completeBrowserFlow(flow, url);
+    }
+  });
+  const expirePausedFlow = useStableCallback((flow: BrowserSignInFlow) =>
+    failBrowserFlow(flow, timedOutMessage),
+  );
+  // A browser that finished after GOAT came back hands its callback over as a link; the paused attempt takes it
+  // through the same checks. The attempt ends on its own when its device login expires.
+  // oxlint-disable-next-line goat/react-effect-budget -- listens for the paused sign-in's callback link and expiry
+  useEffect(() => {
+    if (pausedFlow === null) return;
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      takeCallbackLink(pausedFlow, url),
+    );
+    const expiry = setTimeout(
+      () => expirePausedFlow(pausedFlow),
+      Math.max(0, pausedFlow.started.expiresAtMs - Date.now()),
+    );
+    return () => {
+      subscription.remove();
+      clearTimeout(expiry);
+    };
+  }, [pausedFlow, takeCallbackLink, expirePausedFlow]);
+
   const handleGoogleSignIn = async () => {
     if (props.disabled) return;
     const flowGen = ++signInFlowGenRef.current;
+    endBrowserFlow();
     stopPolling();
     mobileCloudSession.setSigningIn();
     try {
@@ -331,33 +479,21 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         pkce,
         userCode: started.userCode,
       });
-
-      // Fail-closed: NEVER poll `/v1/device/token` before the system browser returns a verified
-      // allowlisted callback matching `pkce.state` AND handoff redemption succeeds.
-      const browserResult = await openSystemAuthBrowser(authUrl, redirectUri);
-      if (signInFlowGenRef.current !== flowGen) return;
-      const callbackUrl = extractAuthCallbackUrl(browserResult);
-      if (callbackUrl === null) {
-        stopPolling();
-        mobileCloudSession.setError(gt("Sign-in was cancelled before verification completed."));
-        return;
-      }
-      const verified = parseMobileOAuthCallback(callbackUrl, redirectUri, pkce.state);
-      if (!verified.ok) {
-        stopPolling();
-        mobileCloudSession.setError(verified.error);
-        return;
-      }
-      // Redeem the verified handoff code + PKCE verifier fail-closed before polling the signed token.
-      await redeemMobileOAuthHandoff({
-        deviceCode: started.deviceCode,
-        handoffCode: verified.code,
-        codeVerifier: pkce.codeVerifier,
-      });
-      if (signInFlowGenRef.current !== flowGen) return;
-      startSignedTokenPolling(started, noiseKey, flowGen);
+      const flow: BrowserSignInFlow = {
+        gen: flowGen,
+        started,
+        noiseKey,
+        pkce,
+        redirectUri,
+        authUrl,
+        consumed: false,
+        browserOpen: false,
+      };
+      browserFlowRef.current = flow;
+      await openBrowserForFlow(flow);
     } catch (err: unknown) {
       if (signInFlowGenRef.current !== flowGen) return;
+      endBrowserFlow();
       stopPolling();
       mobileCloudSession.setError(sanitizeMobileAuthError(err));
     }
@@ -393,6 +529,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
 
   const handleSignOut = async () => {
     signInFlowGenRef.current += 1;
+    endBrowserFlow();
     stopPolling();
     setCachedAssertionJson(null);
     await mobileCloudSession.signOut();
@@ -466,13 +603,31 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
         >
           <View className="flex-row items-center justify-between">
             <Text className="font-goat-medium text-sm text-foreground">
-              {gt("Finish sign-in in your browser")}
+              {pausedFlow !== null ? gt("Sign-in isn't finished") : gt("Finish sign-in in your browser")}
             </Text>
-            <ActivityIndicator size="small" />
+            {pausedFlow !== null ? null : <ActivityIndicator size="small" />}
           </View>
           <Text className="text-center font-goat-semibold text-xl tracking-[0.18em] text-foreground py-1">
             {activeDeviceLogin.userCode}
           </Text>
+          {pausedFlow !== null ? (
+            <>
+              <Text className="text-xs leading-relaxed text-foreground-muted">
+                {gt("You came back to GOAT before sign-in finished. Continue where you left off, or cancel.")}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Continue signing in")}
+                testID="mobile-account-continue-signin"
+                onPress={handleContinueSignIn}
+                className="min-h-[44px] items-center justify-center rounded-xl bg-foreground px-4 py-2.5"
+              >
+                <Text className="font-goat-semibold text-sm text-screen">
+                  {gt("Continue signing in")}
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
           <View className="flex-row gap-2">
             <Pressable
               accessibilityRole="button"

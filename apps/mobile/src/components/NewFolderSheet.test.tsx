@@ -2,6 +2,24 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+const navigation = vi.hoisted(() => {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    listeners,
+    addListener: (event: string, listener: () => void) => {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+      return () => set.delete(listener);
+    },
+    emit: (event: string) => {
+      for (const listener of [...(listeners.get(event) ?? [])]) listener();
+    },
+  };
+});
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ addListener: navigation.addListener }),
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -172,5 +190,33 @@ describe("NewFolderSheet", () => {
     });
     expect(sheet.create()?.disabled).toBe(false);
     expect(sheet.alert()).toBe("The folder could not be created.");
+  });
+
+  // #5648: Files starts the field at the selected folder; that folder exists, so Create waits for a name after it.
+  it("keeps Create off until a folder name follows the folder the field started in", async () => {
+    const sheet = mount({ initialName: "src/" });
+    expect(sheet.input()?.value).toBe("src/");
+    expect(sheet.create()?.disabled).toBe(true);
+    await act(async () => {
+      sheet.input()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(sheet.onSubmit).not.toHaveBeenCalled();
+    expect(sheet.onClose).not.toHaveBeenCalled();
+    expect(sheet.alert()).toBe("Type the new folder's name after src/.");
+    sheet.type("src/new");
+    expect(sheet.alert()).toBeNull();
+    expect(sheet.create()?.disabled).toBe(false);
+    await sheet.press();
+    expect(sheet.onSubmit).toHaveBeenCalledWith("src/new");
+  });
+
+  // #5648: a deep link that leaves the screen used to leave the sheet over the next screen.
+  it("closes when its screen loses focus, and only then", () => {
+    const sheet = mount({ initialName: "src/" });
+    expect(sheet.onClose).not.toHaveBeenCalled();
+    act(() => navigation.emit("focus"));
+    expect(sheet.onClose).not.toHaveBeenCalled();
+    act(() => navigation.emit("blur"));
+    expect(sheet.onClose).toHaveBeenCalledTimes(1);
   });
 });

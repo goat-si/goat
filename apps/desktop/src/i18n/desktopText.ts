@@ -325,6 +325,18 @@ export const DESKTOP_TEXT_EN = {
   updateRedactedHeader: "[redacted header]",
   updateTruncatedCause: "[truncated cause]",
   updateNestedCause: "{error}; caused by {cause}",
+  help: "Help", showLogs: "Show Logs", showCrashReports: "Show Crash Reports", copyDiagnostics: "Copy Diagnostics",
+  diagnosticsCopied: "Diagnostics copied",
+  diagnosticsCopiedDetail: "Paste them into your report. Tokens, keys and pairing links are removed.",
+  copyDetails: "Copy Details",
+  dataDirUnwritable: "GOAT can't write to its data folder",
+  dataDirUnwritableHelp: "Fix the folder's permissions, or start GOAT with GOAT2_DATA_DIR set to a folder you can write to. GOAT quits now.",
+  dataDirFull: "The disk with GOAT's data folder is full",
+  dataDirFullHelp: "Free up space on this disk, then open GOAT again. GOAT quits now.",
+  dataDirFailed: "GOAT can't use its data folder",
+  dataDirFailedHelp: "Check that the folder exists and GOAT can write to it, then open GOAT again. GOAT quits now.",
+  startupFailed: "GOAT couldn't start",
+  startupFailedHelp: "Part of the app failed to load. Reinstalling GOAT usually fixes this. GOAT quits now.",
 } as const;
 export type DesktopTextId = keyof typeof DESKTOP_TEXT_EN;
 export type DesktopTextVars = Readonly<Record<string, string | number>>;

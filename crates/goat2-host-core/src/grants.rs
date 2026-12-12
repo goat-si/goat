@@ -445,7 +445,8 @@ impl Host {
         }
     }
 
-    fn caller_live(&self, caller: &Caller) -> bool {
+    /// The caller's run is still the thread's live run (also the control and scheduled task gates).
+    pub(crate) fn caller_live(&self, caller: &Caller) -> bool {
         !self.is_shutting_down()
             && self.runtime_of(&caller.thread_id).is_some_and(|rt| {
                 rt.active_run.as_ref() == Some(&caller.run_id)

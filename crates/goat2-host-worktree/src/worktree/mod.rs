@@ -64,5 +64,8 @@ mod folder_access_tests;
 // Real git on every OS: the index refresh matters most on Windows.
 #[cfg(test)]
 mod index_refresh_tests;
+// #5650: worktree listing with a git before 2.36 (no `worktree list -z`).
+#[cfg(all(test, unix))]
+mod list_legacy_tests;
 #[cfg(all(test, unix))]
 mod tests;

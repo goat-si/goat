@@ -3,7 +3,7 @@
 import {
   normalizeWebLocale,
   t,
-  useWebLocale,
+  useWebCatalogRevision,
   type WebLocale,
   type WebTranslationKey,
   type WebTranslationVars,
@@ -264,6 +264,11 @@ export function getCuaCopy(locale?: CuaLocale | string | null): CuaCopyCatalog {
 
 /** getCuaCopy for components: re-renders when the language changes or its catalog finishes loading. */
 export function useCuaCopy(locale?: CuaLocale | string | null): CuaCopyCatalog {
-  useWebLocale();
+  // The revision is an argument on purpose: React Compiler memoizes this call on its arguments, and a hook value that is
+  // read and dropped kept the first (often English) copy after the catalog loaded (#5632).
+  return getCuaCopyAtRevision(locale, useWebCatalogRevision());
+}
+
+function getCuaCopyAtRevision(locale: CuaLocale | string | null | undefined, _revision: number): CuaCopyCatalog {
   return getCuaCopy(locale);
 }

@@ -20,7 +20,7 @@ import { threadContextsOutsideEnvironment } from "@goat2/shared/composerContextR
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import { useQuietThreadShells, useServerConfigs } from "../../state/entities";
+import { useServerConfigs } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import {
@@ -83,8 +83,7 @@ import {
 } from "@goat2/client-runtime/state/runtime";
 import { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { type VcsRef } from "@goat2/client-runtime/state/vcs";
-import { buildHomeProjectScopes, sortHomeProjectScopes } from "../home/homeThreadList";
-import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
+import { useHomeProjectScopes } from "../home/useHomeProjectScopes";
 import {
   providerOffersPlan,
   resolveProviderInteractionMode,
@@ -124,6 +123,8 @@ const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(n
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
+    /** Choose project is open: its project list loads even before a draft exists (#5610). */
+    pickingProject?: boolean;
     flowKey?: string;
     routeDraftId?: string;
     routePendingTaskId?: string;
@@ -131,22 +132,9 @@ export function NewTaskFlowProvider(
 ) {
   const isActive = props.active !== false;
   const projects = useNewTaskProjects();
-  const threads = useQuietThreadShells(isActive);
   const { savedConnectionsById } = useSavedRemoteConnections();
-  const groupingSettings = useMobileProjectGroupingSettings();
-
-  const projectScopes = isActive
-    ? sortHomeProjectScopes({
-        scopes: buildHomeProjectScopes({
-          projects,
-          environmentId: null,
-          projectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
-        }),
-        threads,
-        pendingTasks: [],
-        projectSortOrder: "updated_at",
-      })
-    : [];
+  // Read-only, so Choose project lists projects before a draft exists without starting one (#5610).
+  const projectScopes = useHomeProjectScopes(projects, isActive || props.pickingProject === true);
 
   const routeFlow = useNewTaskRouteFlow(props, projects);
   const { flowKey, state: flowState, read: readFlow, update: updateFlow } = routeFlow;
@@ -181,6 +169,12 @@ export function NewTaskFlowProvider(
     selectedEnvironmentIdOverride ??
     projects[0]?.environmentId ??
     null;
+  // A project or environment a person picked (or a saved draft reopened), as opposed to the first project's
+  // environment the flow falls back to; Add project keeps only a chosen one when it is offline (#5649).
+  const selectedEnvironmentChosen =
+    selectedProjectKey !== null ||
+    selectedEnvironmentIdOverride !== null ||
+    (props.routeDraftId !== undefined && stampedProject !== undefined);
   const editor = useMemo(
     () => ({
       flowKey,
@@ -918,6 +912,7 @@ export function NewTaskFlowProvider(
     activeNewTask,
     projectScopes,
     selectedEnvironmentId,
+    selectedEnvironmentChosen,
     selectedProjectKey,
     selectedModelKey,
     workspaceMode,

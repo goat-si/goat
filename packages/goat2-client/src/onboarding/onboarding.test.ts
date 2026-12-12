@@ -101,6 +101,12 @@ describe("classifyOnboardingError", () => {
   }> = [
     { name: "camera denied", input: "camera_denied: AVCaptureDevice permission denied", expected: "camera_denied" },
     { name: "disk full", input: "ENOSPC: no space left on device (SQLITE_FULL)", expected: "disk_full" },
+    // #5619: the host's own spelling of a failed settings write on each platform (Rust io::Error text).
+    { name: "disk full from the host (macOS, Linux)", input: "appearance settings not saved: No space left on device (os error 28)", expected: "disk_full" },
+    { name: "disk full from the host (Windows)", input: "appearance settings not saved: There is not enough space on the disk. (os error 112)", expected: "disk_full" },
+    { name: "disk quota (Linux)", input: "appearance settings not saved: Disk quota exceeded (os error 122)", expected: "disk_full" },
+    { name: "disk quota (macOS)", input: "appearance settings not saved: Disc quota exceeded (os error 69)", expected: "disk_full" },
+    { name: "a Linux errno that Windows uses for a full disk", input: "connect failed: Host is down (os error 112)", expected: "unknown" },
     { name: "port busy", input: "listen EADDRINUSE: address already in use 127.0.0.1:4312", expected: "port_busy" },
     { name: "mesh conflict", input: "This machine is already in a mesh with another home voter", expected: "non_solo_mesh_conflict" },
     { name: "wrong channel / outdated", input: "remote_outdated: client not supported, update GOAT 2", expected: "wrong_channel_or_version" },

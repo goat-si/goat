@@ -9,6 +9,7 @@ import type { OrderedBots } from "./botSettingsModel.ts";
 import { BORDER, SUBTLE, SURFACE } from "./ui.tsx";
 import { useRemoteBots } from "./RemoteBotsScope.tsx";
 import { useWebT } from "../../i18n/index.ts";
+import { displayBotPurpose } from "../../bot-home/copy.ts";
 
 function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfile; selected: boolean; unsaved: boolean; machineId: string | null; onSelect: (botId: string) => void }) {
   const tr = useWebT();
@@ -25,7 +26,7 @@ function BotRow({ bot, selected, unsaved, machineId, onSelect }: { bot: BotProfi
           {main ? <span data-main-badge="" style={{ ...text(11, MUTED, 500), border: "1px solid " + BORDER, borderRadius: 999, flexShrink: 0, paddingInline: 6 }}>{tr("settings.bot.picker.main")}</span> : null}
           {unsaved ? <span data-unsaved="" style={{ ...text(11, FAINT), flexShrink: 0, marginLeft: "auto" }}>{tr("settings.bot.picker.unsaved")}</span> : null}
         </span>
-        <span style={{ ...text(12, FAINT), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{bot.purpose || (main ? tr("settings.bot.picker.mainBot") : tr("settings.bot.picker.memberBot"))}</span>
+        <span style={{ ...text(12, FAINT), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{displayBotPurpose(bot, tr) || (main ? tr("settings.bot.picker.mainBot") : tr("settings.bot.picker.memberBot"))}</span>
       </span>
     </button>
   );
