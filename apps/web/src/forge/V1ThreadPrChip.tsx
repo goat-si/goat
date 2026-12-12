@@ -33,6 +33,7 @@ import {
   summarizePullRequestChecks,
 } from "./pullRequestPresentation.tsx";
 import { V1ThreadPrRows } from "./V1ThreadPrRows.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardWatchesPullRequest, V1ThreadPrWatchButton } from "./V1ThreadPrWatchButton.tsx";
 import { pullRequestCardClickProps, systemBrowserClickModifier } from "./pullRequestExternalClick.ts";
 
@@ -395,7 +396,7 @@ export function V1ThreadPrChip({
 
   const handleSwitcherKeyDown = (event: KeyboardEvent<HTMLElement>, currentIndex: number) => {
     const count = linkedPullRequests.length;
-    if (count === 0) return;
+    if (count === 0 || isImeComposingEvent(event)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       focusSwitcherAt((currentIndex + 1) % count);

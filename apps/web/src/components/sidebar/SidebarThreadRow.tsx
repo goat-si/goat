@@ -71,6 +71,7 @@ import { RelativeTimeLabel } from "../RelativeTimeLabel";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "~/runtime-overrides/client-runtime/state/shell.ts";
 import { cn } from "~/lib/utils";
+import { isImeComposingEvent } from "~/ui-state/ime";
 import { textDirection } from "~/textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ThreadHistoryArchiveHint } from "../ThreadHistoryArchiveHint";
@@ -734,7 +735,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onContextMenu(threadRef, { x: event.clientX, y: event.clientY });
   };
   const handleKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.target !== event.currentTarget) return;
+    if (event.target !== event.currentTarget || isImeComposingEvent(event)) return;
     if (
       event.key === "F2" &&
       !isRenaming &&

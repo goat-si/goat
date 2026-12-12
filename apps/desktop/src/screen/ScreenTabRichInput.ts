@@ -53,6 +53,20 @@ export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): Rea
   return steps;
 }
 
+type RichTextKey = Extract<RichTextStep, { readonly kind: "key" }>["key"];
+
+/** The CDP key events of a key step: Enter is a keyDown carrying "\r" so editors insert a line break, Tab a rawKeyDown. */
+const RICH_TEXT_KEY_EVENTS: Readonly<Record<RichTextKey, { readonly down: Record<string, unknown>; readonly up: Record<string, unknown> }>> = {
+  Enter: {
+    down: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: "\r", unmodifiedText: "\r" },
+    up: { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 },
+  },
+  Tab: {
+    down: { type: "rawKeyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 },
+    up: { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 },
+  },
+};
+
 export async function dispatchRichTextSteps<TOutcome extends { readonly kind: string }>(input: {
   readonly text: string;
   readonly primaryId: string;
@@ -83,59 +97,12 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
       const inserted = await input.sendStep("Input.insertText", { text: run.text }, reqId);
       if ("kind" in inserted) return inserted;
       if (idx === 0) primaryReceipt = inserted.receipt;
-    } else if (run.key === "Enter") {
-      const down = await input.sendStep(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyDown",
-          key: "Enter",
-          code: "Enter",
-          windowsVirtualKeyCode: 13,
-          nativeVirtualKeyCode: 13,
-          text: "\r",
-          unmodifiedText: "\r",
-        },
-        reqId,
-      );
-      if ("kind" in down) return down;
-      if (idx === 0) primaryReceipt = down.receipt;
-      const up = await input.sendStep(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyUp",
-          key: "Enter",
-          code: "Enter",
-          windowsVirtualKeyCode: 13,
-          nativeVirtualKeyCode: 13,
-        },
-        input.stepId(`t${idx}u`),
-      );
-      if ("kind" in up) return up;
     } else {
-      const down = await input.sendStep(
-        "Input.dispatchKeyEvent",
-        {
-          type: "rawKeyDown",
-          key: "Tab",
-          code: "Tab",
-          windowsVirtualKeyCode: 9,
-          nativeVirtualKeyCode: 9,
-        },
-        reqId,
-      );
+      const events = RICH_TEXT_KEY_EVENTS[run.key];
+      const down = await input.sendStep("Input.dispatchKeyEvent", { ...events.down }, reqId);
       if ("kind" in down) return down;
       if (idx === 0) primaryReceipt = down.receipt;
-      const up = await input.sendStep(
-        "Input.dispatchKeyEvent",
-        {
-          type: "keyUp",
-          key: "Tab",
-          code: "Tab",
-          windowsVirtualKeyCode: 9,
-          nativeVirtualKeyCode: 9,
-        },
-        input.stepId(`t${idx}u`),
-      );
+      const up = await input.sendStep("Input.dispatchKeyEvent", { ...events.up }, input.stepId(`t${idx}u`));
       if ("kind" in up) return up;
     }
   }

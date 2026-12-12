@@ -38,6 +38,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
+import { isImeComposingEvent } from "~/ui-state/ime";
 import { type TimestampFormat } from "@goat2/contracts/settings";
 import {
   TimelineRowCtx,
@@ -631,7 +632,7 @@ export function LiveWorkEntryTimelineRow({
         if (!isSelectionClick(event)) ctx.onToggleWorkGroup(row.groupId, row.id);
       }}
       onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || event.repeat) return;
+        if (event.target !== event.currentTarget || event.repeat || isImeComposingEvent(event)) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           ctx.onToggleWorkGroup(row.groupId, row.id);

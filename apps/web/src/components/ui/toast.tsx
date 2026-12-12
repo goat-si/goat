@@ -34,6 +34,7 @@ import {
 } from "./toast.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
+import { isImeComposingEvent } from "~/ui-state/ime";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;
@@ -240,7 +241,7 @@ function ToastDescriptionAndExpandable({
 
   const toggle = () => setOpen((v) => !v);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Enter" || event.key === " ") {
+    if (!isImeComposingEvent(event) && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       toggle();
     }

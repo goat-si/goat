@@ -22,6 +22,7 @@ import { HomeHostTag, HostControlTag } from "./FleetSummaryStrip";
 import { FleetVirtualList } from "./FleetVirtualList";
 import { formatGoatVersion, type FleetMachineVersions } from "./fleetVersions";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -322,7 +323,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         className="fleet-machines-grid"
         onClick={() => props.onSelect(machine.id)}
         onKeyDown={(event) => {
-          if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+          if (event.target === event.currentTarget && !isImeComposingEvent(event) && (event.key === "Enter" || event.key === " ")) {
             event.preventDefault();
             props.onSelect(machine.id);
           }

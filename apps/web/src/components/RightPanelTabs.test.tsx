@@ -166,19 +166,28 @@ describe("pull request tab snapshots", () => {
 });
 
 describe("panel tab keyboard", () => {
+  const tabKey = (key: string, ime: { isComposing?: boolean; keyCode?: number } = {}) => ({ key, ...ime });
+
   it("moves focus with arrows, wrapping at both ends, and jumps with Home and End", () => {
-    expect(panelTabKeyAction("ArrowRight", 0, 3)).toEqual({ type: "focus", index: 1 });
-    expect(panelTabKeyAction("ArrowRight", 2, 3)).toEqual({ type: "focus", index: 0 });
-    expect(panelTabKeyAction("ArrowLeft", 0, 3)).toEqual({ type: "focus", index: 2 });
-    expect(panelTabKeyAction("Home", 2, 3)).toEqual({ type: "focus", index: 0 });
-    expect(panelTabKeyAction("End", 0, 3)).toEqual({ type: "focus", index: 2 });
+    expect(panelTabKeyAction(tabKey("ArrowRight"), 0, 3)).toEqual({ type: "focus", index: 1 });
+    expect(panelTabKeyAction(tabKey("ArrowRight"), 2, 3)).toEqual({ type: "focus", index: 0 });
+    expect(panelTabKeyAction(tabKey("ArrowLeft"), 0, 3)).toEqual({ type: "focus", index: 2 });
+    expect(panelTabKeyAction(tabKey("Home"), 2, 3)).toEqual({ type: "focus", index: 0 });
+    expect(panelTabKeyAction(tabKey("End"), 0, 3)).toEqual({ type: "focus", index: 2 });
   });
 
   it("opens the focused tab only on Enter or Space and closes it on Delete", () => {
-    expect(panelTabKeyAction("Enter", 1, 3)).toEqual({ type: "activate" });
-    expect(panelTabKeyAction(" ", 1, 3)).toEqual({ type: "activate" });
-    expect(panelTabKeyAction("Delete", 1, 3)).toEqual({ type: "close" });
-    expect(panelTabKeyAction("Backspace", 1, 3)).toEqual({ type: "close" });
-    expect(panelTabKeyAction("a", 1, 3)).toBeNull();
+    expect(panelTabKeyAction(tabKey("Enter", { keyCode: 13 }), 1, 3)).toEqual({ type: "activate" });
+    expect(panelTabKeyAction(tabKey(" "), 1, 3)).toEqual({ type: "activate" });
+    expect(panelTabKeyAction(tabKey("Delete"), 1, 3)).toEqual({ type: "close" });
+    expect(panelTabKeyAction(tabKey("Backspace"), 1, 3)).toEqual({ type: "close" });
+    expect(panelTabKeyAction(tabKey("a"), 1, 3)).toBeNull();
+  });
+
+  it("does nothing for a key that belongs to an IME composition (isComposing or keyCode 229)", () => {
+    expect(panelTabKeyAction(tabKey("Enter", { isComposing: true }), 1, 3)).toBeNull();
+    expect(panelTabKeyAction(tabKey("Enter", { keyCode: 229 }), 1, 3)).toBeNull();
+    expect(panelTabKeyAction(tabKey("Backspace", { isComposing: true }), 1, 3)).toBeNull();
+    expect(panelTabKeyAction(tabKey("ArrowRight", { keyCode: 229 }), 0, 3)).toBeNull();
   });
 });

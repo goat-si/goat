@@ -396,7 +396,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       }
       return;
     }
-    const action = panelTabKeyAction(event.key, index, tabs.length);
+    const action = panelTabKeyAction(event, index, tabs.length);
     if (action === null) return;
     event.preventDefault();
     releaseTabLayout();

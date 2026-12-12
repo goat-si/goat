@@ -8,6 +8,7 @@ import { derivePenMachineSlug, isValidPenMachineName } from "../../onboarding/ma
 import { formatSasCode } from "../../onboarding/onboardingStyles.ts";
 import { Button, INK, MUTED, FAINT, text } from "../../providers/ui.tsx";
 import { CopyIcon, SignalIcon } from "./icons.tsx";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   classifyJoinInput,
   type AddMachineIdentityInfo,
@@ -265,7 +266,7 @@ export function AddMachinePenTab(props: AddMachinePenTabProps) {
                   }
                   onChange={(e) => props.onJoinInputChange(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !props.joinBusy && props.codeJoin.kind !== "starting") {
+                    if (e.key === "Enter" && !isImeComposingEvent(e) && !props.joinBusy && props.codeJoin.kind !== "starting") {
                       props.onSubmitJoin();
                     }
                   }}

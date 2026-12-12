@@ -147,9 +147,10 @@ export function planGuestKeyboardEvents(params: Record<string, unknown>): GuestK
     modifiers,
     skipIfUnhandled: true,
   };
-  // Enter requires a char("\r") event after rawKeyDown so HTML <form> submission and newlines fire reliably.
+  // Enter requires a char("\r") event after rawKeyDown so HTML <form> submission and newlines fire reliably. The plan
+  // reads the Electron key code it sends: this is agent CDP input, with no user keyboard event or IME composition.
   const enterChar: GuestKeyboardEvent[] =
-    type === "keyDown" && key === "Enter" && (text === "\r" || text === "\n")
+    type === "keyDown" && keyCode === "Enter" && (text === "\r" || text === "\n")
       ? [{ type: "char", keyCode: "\r", modifiers, skipIfUnhandled: true }]
       : [];
   return { events: [primary, ...enterChar], commands };

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "../../lib/utils";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { isSelectionClick } from "./selectionClick";
 
 const GroupedRows = createContext(false);
@@ -121,7 +122,7 @@ export function WorkLogButton({
       }}
       onKeyDown={(event) => {
         onKeyDown?.(event);
-        if (event.defaultPrevented || event.target !== event.currentTarget || event.repeat) return;
+        if (event.defaultPrevented || event.target !== event.currentTarget || event.repeat || isImeComposingEvent(event)) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           event.currentTarget.click();
