@@ -341,7 +341,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               return false;
             }
 
-            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends), Esc drops it.
+            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends).
             const offered = cb.suggestion;
             if (offered !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
               const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
@@ -350,16 +350,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 acceptSuggestion(view, offered);
                 return true;
               }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                offered.onDismiss();
-                return true;
-              }
             }
 
-            // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
-            if (!cb.disabled && cb.onEditorKeyDown?.(event)) {
+            // W5-S2 trigger menu keyboard routing runs before Enter-to-send and prompt history.
+            if (event.key !== "Escape" && !cb.disabled && cb.onEditorKeyDown?.(event)) {
               if (event.key === "Enter") {
                 lastMenuEnterPickAtRef.current = now;
               }
@@ -545,6 +539,24 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return false;
           },
           handleDOMEvents: {
+            keydown(view, event) {
+              if (event.key !== "Escape" || event.defaultPrevented) return false;
+              if (event.isComposing || event.keyCode === 229 || view.composing) {
+                event.stopPropagation();
+                return true;
+              }
+              const cb = callbacksRef.current;
+              if (cb.suggestion !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
+                event.preventDefault();
+                event.stopPropagation();
+                cb.suggestion.onDismiss();
+                return true;
+              }
+              if (!cb.disabled && cb.onEditorKeyDown?.(event)) return true;
+              // ProseMirror otherwise calls preventDefault on bare Escape, even when it takes no action.
+              // Skip its key handler so the unclaimed key can reach the window's Escape stack.
+              return !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+            },
             compositionend(view) {
               if (!deferredImeUpdateRef.current || syncingExternalRef.current) return false;
               deferredImeUpdateRef.current = false;

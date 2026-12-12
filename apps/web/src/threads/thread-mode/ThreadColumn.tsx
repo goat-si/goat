@@ -651,6 +651,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     browserAnnotations.length > 0 ||
     uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
   const primaryActionButton = (
     <ComposerPrimaryActionButton
@@ -752,6 +753,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>}
         <V1ThreadComposer
           variant="thread"
+          onShortcutStop={runningPrimary && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           providerUsage={card?.machine ? null : undefined}
           statusStrip={
             showCuaStrip ? (

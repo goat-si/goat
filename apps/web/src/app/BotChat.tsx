@@ -805,6 +805,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   };
   const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
+  const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
   const stopAndSend = (
     <ComposerPrimaryActionButton
@@ -843,6 +844,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          onShortcutStop={running && bot.threadId && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
           onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {
             const threadId = bot.threadId;
