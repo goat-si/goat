@@ -34,6 +34,11 @@ Inferred from code (paths at the baseline):
      on that refused standalone machines on paths that check before any gated tool ran on the
      thread since start: the proactive project-memory sync (`proactive/engine.rs`
      `verify_fence_now`) and a wait wake (`wake_fence_valid` in the actor's accept path).
+- Review R1 (2026-12-12) found a deletion path the flip makes reachable on every multi-machine
+  record: case A's `is_empty_main` read only the main bot's session thread, while
+  `delete_bot` also deletes every chat tab. A losing desktop whose main bot talked only in a
+  chat tab lost that conversation. Fixed: every chat of the bot (session thread and chat tabs,
+  open or closed) and a scheduled task on any of them make it not empty, so it is archived.
 - Upgrade audit of `bot/pool.rs` (join), `pool_brain.rs`, `pool_sync.rs`, `pool_view.rs`:
   - A losing desktop's main bot with any conversation, notes, instructions or scheduled task is
     demoted and archived as `<name> archive (<machine>)` with its thread whole and one notice
@@ -65,6 +70,9 @@ Inferred from code (paths at the baseline):
 - With no recorded gate decision, the three later gate checks treat a machine with no control
   record and a journal that never enrolled or named a main as not gated, which is what
   `output_allowed` decides for it. Anywhere else they still refuse.
+- A recorded "not gated" decision holds only while the join journal still says the machine never
+  enrolled, and the checkpoint decides whether to replicate right after its gate and before it
+  writes the claim (review R1 P2s).
 - With no control record the Pool keeps no timer: the join task (`pool::join_loop`) and the
   brain keeper (`pool_brain::keep_loop`) end once the installed control plane is `Disabled`
   (the slot is set once at server start and a disabled handle never becomes active), after the
@@ -93,6 +101,11 @@ Observed on this lane's commits (base `16b6fb7d646`), on an idle lane Mac:
     with `Err(Unconfirmed("no brain check preceded this write"))`.
   - no early end on `Disabled`: `the_pool_tasks_end_on_a_machine_without_a_control_record` FAILED
     (`the join ends without a control record: Elapsed(())` after 10 s).
+  - case A reading the session thread only:
+    `case_b_a_main_bot_that_talked_only_in_a_chat_tab_is_archived_with_the_tab` FAILED with
+    `Discarded { bot_id: BotId("goat") }` (the bot and its tab deleted) instead of `Archived`.
+  - a recorded not-gated decision kept after enrollment:
+    `a_not_gated_decision_from_before_the_join_enrolled_does_not_outlive_it` FAILED.
   - old checkpoint condition: the same test FAILED with
     `PoolNotPrimary("pool_not_joined: missing local machine or main bot")` instead of `Claimed`.
 - `cargo test -p goat2-control -p goat2-host-bot`: goat2-control 107 lib + 23 failover + 3 hardening
