@@ -67,10 +67,10 @@ test("a manifest is literals plus one import() into its folder, read without run
 test("collects feature folders in name order and renders a deterministic index", () => {
   tree({
     "apps/web/src/app/Shell.tsx": SHELL,
-    "apps/web/src/features/beta/manifest.ts": MANIFEST("beta", "thread.sidePanel"),
-    "apps/web/src/features/beta/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/alpha/manifest.ts": MANIFEST("alpha", "thread.stage", ', wireScenarios: ["media-png-first-load"]'),
-    "apps/web/src/features/alpha/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/beta/manifest.ts": MANIFEST("beta", "thread.sidePanel"),
+    "apps/web/src/slot-features/beta/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/alpha/manifest.ts": MANIFEST("alpha", "thread.stage", ', wireScenarios: ["media-png-first-load"]'),
+    "apps/web/src/slot-features/alpha/feature.tsx": "export default { slots: {} };\n",
   }, (root) => {
     const result = collectFeatures(root);
     assert.deepEqual(result.problems, []);
@@ -78,7 +78,7 @@ test("collects feature folders in name order and renders a deterministic index",
     assert.deepEqual(result.features.map((f) => f.id), ["goat.alpha", "goat.beta"]);
     const index = renderFeatureIndex(result.features, result.hostedSlots);
     assert.equal(index, renderFeatureIndex(collectFeatures(root).features, collectFeatures(root).hostedSlots));
-    assert.match(index, /load: \(\) => import\("\.\.\/features\/alpha\/feature\.tsx"\),/);
+    assert.match(index, /load: \(\) => import\("\.\.\/slot-features\/alpha\/feature\.tsx"\),/);
     assert.match(index, /budget: \{ entryBytes: 0, chunkGzipMax: 1000, idleTimers: 0, wireScenarios: \["media-png-first-load"\] \},/);
     assert.match(index, /\/\/ thread\.sidePanel: goat\.beta/);
     assert.ok(index.indexOf("goat.alpha") < index.indexOf("goat.beta\""));
@@ -89,17 +89,17 @@ test("collects feature folders in name order and renders a deterministic index",
 test("refuses what would not render or would break a budget", () => {
   tree({
     "apps/web/src/app/Shell.tsx": SHELL + 'export const T = <FeatureSlot slot={dynamic} props={p} />;\n',
-    "apps/web/src/features/chip/manifest.ts": MANIFEST("chip", "composer.chip"),
-    "apps/web/src/features/chip/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/named/manifest.ts": MANIFEST("other"),
-    "apps/web/src/features/named/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/noentry/manifest.ts": MANIFEST("noentry"),
-    "apps/web/src/features/wire/manifest.ts": MANIFEST("wire", "thread.stage", ', wireScenarios: ["no-such-scenario"]'),
-    "apps/web/src/features/wire/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/timer/manifest.ts": MANIFEST("timer"),
-    "apps/web/src/features/timer/feature.tsx": "setInterval(() => undefined, 1000);\nexport default { slots: {} };\n",
-    "apps/web/src/features/empty/README.md": "no manifest\n",
-    "apps/web/src/features/stray.ts": "export {};\n",
+    "apps/web/src/slot-features/chip/manifest.ts": MANIFEST("chip", "composer.chip"),
+    "apps/web/src/slot-features/chip/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/named/manifest.ts": MANIFEST("other"),
+    "apps/web/src/slot-features/named/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/noentry/manifest.ts": MANIFEST("noentry"),
+    "apps/web/src/slot-features/wire/manifest.ts": MANIFEST("wire", "thread.stage", ', wireScenarios: ["no-such-scenario"]'),
+    "apps/web/src/slot-features/wire/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/timer/manifest.ts": MANIFEST("timer"),
+    "apps/web/src/slot-features/timer/feature.tsx": "setInterval(() => undefined, 1000);\nexport default { slots: {} };\n",
+    "apps/web/src/slot-features/empty/README.md": "no manifest\n",
+    "apps/web/src/slot-features/stray.ts": "export {};\n",
   }, (root) => {
     const problems = collectFeatures(root).problems.join("\n");
     for (const pattern of [
@@ -109,8 +109,8 @@ test("refuses what would not render or would break a budget", () => {
       /noentry\/manifest\.ts: load imports \.\/feature\.tsx, which does not exist/,
       /wire scenario no-such-scenario is not in/,
       /timer\/feature\.tsx:1: setInterval keeps a timer/,
-      /features\/empty: no manifest\.ts/,
-      /features\/stray\.ts: only feature folders/,
+      /slot-features\/empty: no manifest\.ts/,
+      /slot-features\/stray\.ts: only feature folders/,
     ]) assert.match(problems, pattern);
     assert.deepEqual(collectFeatures(root).features, []);
   });
@@ -119,8 +119,8 @@ test("refuses what would not render or would break a budget", () => {
 test("--check fails on drift and passes once written", () => {
   tree({
     "apps/web/src/app/Shell.tsx": SHELL,
-    "apps/web/src/features/alpha/manifest.ts": MANIFEST("alpha"),
-    "apps/web/src/features/alpha/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/alpha/manifest.ts": MANIFEST("alpha"),
+    "apps/web/src/slot-features/alpha/feature.tsx": "export default { slots: {} };\n",
   }, (root) => {
     const result = collectFeatures(root);
     const target = NodePath.join(root, FEATURE_INDEX_FILE);

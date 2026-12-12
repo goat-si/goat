@@ -9,7 +9,7 @@
 //   - the entry closure names no key of a lazy English catalog group (apps/web/src/i18n/groups) as a string literal or
 //     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
 //     defines, would show untranslated;
-//   - each feature (apps/web/src/features/<name>/, P15-10) is its own chunk outside the entry closure, within its manifest's
+//   - each feature (apps/web/src/slot-features/<name>/, P15-10) is its own chunk outside the entry closure, within its manifest's
 //     budget.chunkGzipMax (the chunk whose facade is the manifest's load() target).
 // The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
 //

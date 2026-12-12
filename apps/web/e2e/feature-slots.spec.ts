@@ -85,7 +85,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.goto("/?fake=2R-1");
     await expect(page.locator('[data-bot-inspector="reviewer"]')).toBeVisible();
     expect(modules.has("/src/feature-slots/FeatureSlotHost.tsx")).toBe(true);
-    expect(modules.has("/src/features/bot-inspector/feature.tsx")).toBe(true);
+    expect(modules.has("/src/slot-features/bot-inspector/feature.tsx")).toBe(true);
     await page.screenshot({ path: test.info().outputPath(`feature-slot-bot-inspector-${scheme}.png`) });
   });
 
@@ -98,7 +98,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Media", exact: true }).click();
     await expect(page.locator("[data-media-tile]")).toHaveCount(ITEMS.length);
     await expect(page.locator("[data-media-prompt-bar]")).toBeVisible();
-    expect(modules.has("/src/features/media-studio/feature.tsx")).toBe(true);
+    expect(modules.has("/src/slot-features/media-studio/feature.tsx")).toBe(true);
     // Off the rail button, so its tooltip does not cover the studio's sidebar.
     await page.mouse.move(700, 600);
     await expect(page.getByText("Ctrl+Alt+6")).toBeHidden();

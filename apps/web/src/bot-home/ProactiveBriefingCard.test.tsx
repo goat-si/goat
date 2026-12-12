@@ -10,7 +10,7 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ProactiveBriefingCard } from "./ProactiveBriefingCard.tsx";
-import { ProactiveInspectorSection } from "../features/bot-inspector/ProactiveInspectorSection.tsx";
+import { ProactiveInspectorSection } from "../slot-features/bot-inspector/ProactiveInspectorSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

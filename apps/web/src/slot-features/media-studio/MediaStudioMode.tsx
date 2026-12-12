@@ -1,7 +1,7 @@
 // Media Studio: the rail's Media destination (mode "media"). One page holds the whole studio: the sidebar keeps the
 // library filters and the create options, the well is the gallery edge to edge with the prompt bar floating over it,
 // and any item opens full size in the lightbox. Generations run without a chat thread and land in the host's library.
-// It renders in the workspace's thread.stage slot (features/media-studio/manifest.ts), which hands it the frame.
+// It renders in the workspace's thread.stage slot (slot-features/media-studio/manifest.ts), which hands it the frame.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MEDIA_LIBRARY_FILTERS, mediaModelKey, type MediaLibraryFilter, type MediaLibraryItem } from "@goat2/client";
 import { SidebarResizeHandle, useThreadSidebarWidth } from "../../surfaces.ts";

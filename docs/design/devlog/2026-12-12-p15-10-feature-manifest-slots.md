@@ -3,7 +3,7 @@
 ## Goal
 
 A web or desktop feature (a panel, a page, a timeline item renderer) is added by dropping a folder under
-`apps/web/src/features/<name>/` with a static `manifest.ts` and regenerating `featureIndex.gen.ts`. No shell file
+`apps/web/src/slot-features/<name>/` with a static `manifest.ts` and regenerating `featureIndex.gen.ts`. No shell file
 changes, the entry bundle gains no bytes, and when the connected host lacks what the feature needs, the slot shows a
 localized "host too old" notice instead of a broken feature. Bot Inspector, Media Studio and the MCP app frame are the
 first three features moved onto this path, with unchanged behavior. There is no runtime plugin system: every feature is
@@ -40,7 +40,7 @@ Observed (commands run on the baseline):
   `FeatureModule`, and pure helpers: manifest validation, the `when` grammar (`key`, `!key`, `key=value`), slot
   selection (surface, `when`, `order`, then id) and the capability gate.
 - Codegen `scripts/generate-feature-index.ts` (`--write`, `--check`): parses each
-  `apps/web/src/features/*/manifest.ts` with the TypeScript compiler API and never runs it. A manifest is one exported
+  `apps/web/src/slot-features/*/manifest.ts` with the TypeScript compiler API and never runs it. A manifest is one exported
   object of literals plus `load: () => import("./<file>")` into its own folder; anything else is refused. The codegen
   validates the data with `@goat2/features`, refuses a registration into a slot no shell file hosts, and writes
   `apps/web/src/feature-slots/featureIndex.gen.ts` with the manifests as literals and a literal `import()` of each
@@ -50,7 +50,7 @@ Observed (commands run on the baseline):
   `feature-slots/FeatureSlotHost.tsx`, which holds the index, slot selection, the gate and the notices in one lazy chunk; each
   feature entry is another deferred surface. A new feature adds no module to the entry closure; the entry's code changes
   only in the index chunk's fixed-length hashed name (raw bytes equal; gzip may move by a few bytes).
-  `ENTRY_FORBIDDEN_MODULES` gains `src/features/`, `FeatureSlotHost.tsx` and the index.
+  `ENTRY_FORBIDDEN_MODULES` gains `src/slot-features/`, `FeatureSlotHost.tsx` and the index.
 - Per slot instance: `pending` (the bot panel skeleton, the stage frame with the route fallback, a 320px skeleton for
   MCP app rows, which render synchronously today), `failure` (`notice`: the existing `DeferredLoadFailedNotice`
   with retry; `throw`: to the route's `LazyRouteBoundary`, which reloads once), `frame` around notices, and a `loaded`
@@ -68,15 +68,16 @@ Observed (commands run on the baseline):
   barrel) only the five names they use. Never `src/app/`, `src/shell/`, `src/feature-slots/`, `main.tsx`,
   `App.tsx` or another feature. `src/feature-sdk/` imports app code only as types. Shell context reaches a feature
   only as slot props (Media Studio's rail width and title bar inset come in `layout`).
-  - `core-imports-feature = 0`: no production file outside `src/features/` imports a feature, except the generated
+  - `core-imports-feature = 0`: no production file outside `src/slot-features/` imports a feature, except the generated
     index's `import()` of each declared feature entry.
   - `feature-imports-core-internal = 0`: no feature import outside the allowlist, and no value import into app code from
     `src/feature-sdk/`.
 - Slots hosted in this slice: `thread.sidePanel` (bot chat inspector, `when: panel=bot`), `thread.stage` (rail
   destination page, `when: mode=media`), `timeline.itemRenderer` (`when: item=mcp-app`). The other four ids are
   reserved; the codegen refuses registrations there until a shell file hosts them.
-- Web features are not declared as lattice L3 units yet (see the audit line above); the two ratchets hold the boundary
-  until Part 13 moves the host hooks and i18n into the kit.
+- Slot features live in `apps/web/src/slot-features/<name>/`, outside the lattice's `src/features/` (see "Merge with
+  P13-2" below); to the frontend layer checker they are shell code, and the two ratchets hold their boundary until Part 13
+  moves the host hooks and i18n into the kit and they can become L3 units.
 
 ## Acceptance criteria and proofs
 
@@ -103,8 +104,8 @@ delta is computed against the baseline above.
 ## Build notes (B, 2026-12-13)
 
 - Moved with `git mv` (history kept): Bot Inspector and its ten inspector-only modules plus `visibleSpin.css` to
-  `apps/web/src/features/bot-inspector/`; Media Studio and its six studio-only modules to `features/media-studio/`;
-  `McpAppFrame.tsx` to `features/mcp-app/`, with their tests. Each folder has `manifest.ts` and `feature.tsx`
+  `apps/web/src/slot-features/bot-inspector/`; Media Studio and its six studio-only modules to `slot-features/media-studio/`;
+  `McpAppFrame.tsx` to `slot-features/mcp-app/`, with their tests. Each folder has `manifest.ts` and `feature.tsx`
   (the module load() resolves). Shared modules stay where they are and are listed in `scripts/lib/ratchet-features.ts`
   (36 files, each also imported by the shell; the ratchet flags a listed file only features import).
 - Shell: `app/Workspace.tsx` renders `<FeatureSlot slot="thread.sidePanel">` and `<FeatureSlot slot="thread.stage">` (995 -> 989
@@ -151,6 +152,23 @@ delta is computed against the baseline above.
   feed also sends `error` when a current host errors a live subscription (no resubscribe until reconnect); the ratchet still
   skips `.gen.` files other than the index and does not see `new URL(..., import.meta.url)`; GOAT 1's "Server update
   available" banner names both versions and offers the update, which `HostTooOldNotice` could link to (Fleet update).
+
+### Merge with P13-2 (#5547): slot features move to src/slot-features/ (2026-12-13)
+
+PR #5581 conflicted with origin/goat2 81a7d7b4f5 (P13-2), merged in once at eeb447aa51 (the only text conflict:
+`apps/web/v1-lift-manifest.json`, both lists kept). P13-2 moved the phone viewer to `apps/web/src/features/phone/` and
+declared `"features": "src/features/"` for the web app in `scripts/frontend-layers.json`, so every `src/features/<name>/`
+is now an L3 unit that may import only L0-L2 kit code and is reached through its `index.ts`. On the merge:
+
+- `pnpm check:frontend --changed origin/goat2` failed with 23 new L3 -> L4 violations, one per file of the three slot
+  features (they import i18n, host hooks, paper and the shared bot-home and media-gen modules, all shell today);
+- the codegen refused `apps/web/src/features/phone: no manifest.ts`.
+
+The layer checker fails on a grown allowlist or a loosened config, and the slot features cannot be L3 until i18n and the
+host hooks are kit code, so the three slot features moved with `git mv` to `apps/web/src/slot-features/` and the codegen,
+the two ratchets (including the template check for computed `import()`), entry isolation, the entry-bundle feature report,
+the registration test, the e2e module paths, `v1-lift-manifest.json` (sorted) and PROVENANCE follow the new folder.
+`src/features/` stays the lattice's (today only `phone`). Ratchet ids, limits and rules are unchanged.
 
 ## Active Branches/SHAs
 

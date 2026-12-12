@@ -15,13 +15,13 @@ export type FeatureRatchetId = (typeof FEATURE_RATCHET_IDS)[number];
 
 export const FEATURE_DESCRIPTIONS: Readonly<Record<FeatureRatchetId, string>> = {
   "core-imports-feature":
-    "Imports of apps/web/src/features/ from the rest of apps/web/src (types and import() included); only the generated feature index loads each feature's entry with import() (P15-10, scripts/lib/ratchet-features.ts)",
+    "Imports of apps/web/src/slot-features/ from the rest of apps/web/src (types and import() included); only the generated feature index loads each feature's entry with import() (P15-10, scripts/lib/ratchet-features.ts)",
   "feature-imports-core-internal":
-    "Imports in apps/web/src/features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)",
+    "Imports in apps/web/src/slot-features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)",
 };
 
 const WEB = "apps/web/src/";
-export const FEATURES_PREFIX = WEB + "features/";
+export const FEATURES_PREFIX = WEB + "slot-features/";
 export const FEATURE_SDK_PREFIX = WEB + "feature-sdk/";
 export const FEATURE_INDEX = WEB + "feature-slots/featureIndex.gen.ts";
 
@@ -217,13 +217,13 @@ function publicFor(target: string, site: ImportSite): string | null {
 
 /**
  * A computed import() (its specifier built at runtime): from a feature always a problem; from the shell a problem when it
- * is opaque, names features/, or starts in a folder that holds src/features/ or lies inside it.
+ * is opaque, names slot-features/, or starts in a folder that holds src/slot-features/ or lies inside it.
  */
 function computedImportProblem(file: string, site: ImportSite, fromFeature: boolean): string | null {
   if (fromFeature) return "import() builds its specifier at runtime (" + site.spec + "); a feature imports by a literal path";
   if (site.computed === "opaque") return "import(" + site.spec + ") loads a module the ratchets cannot see; use a string literal";
   const reaches = "; the shell reaches features only through " + FEATURE_INDEX;
-  if (/(?:^|\/)features\//.test(site.spec)) return "import(`" + site.spec + "`) may load a feature" + reaches;
+  if (/(?:^|\/)slot-features\//.test(site.spec)) return "import(`" + site.spec + "`) may load a feature" + reaches;
   const head = site.spec.slice(0, site.spec.indexOf("${}"));
   let base: string;
   if (head.startsWith("~/")) base = WEB + head.slice(2);

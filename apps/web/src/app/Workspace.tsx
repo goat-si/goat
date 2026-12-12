@@ -86,7 +86,7 @@ const UsageMode = lazy(() => import("../usage/UsageMode.tsx").then((m) => ({ def
 const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
 const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
 const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
-// Feature slots (P15-10): the bot inspector and Media Studio are features (src/features/), each its own chunk.
+// Feature slots (P15-10): the bot inspector and Media Studio are features (src/slot-features/), each its own chunk.
 const BOT_PANEL_SLOT = { panel: "bot" };
 const MEDIA_STAGE_SLOT = { mode: "media" };
 const STAGE_LAYOUT = { railWidth: RAIL_WIDTH, titlebarInsetLeft: TITLEBAR_INSET_LEFT };

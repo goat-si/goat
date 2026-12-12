@@ -99,7 +99,7 @@ async function settle() {
 }
 
 async function loadStudio() {
-  const { MediaStudioMode } = await import("../features/media-studio/MediaStudioMode.tsx");
+  const { MediaStudioMode } = await import("../slot-features/media-studio/MediaStudioMode.tsx");
   return MediaStudioMode;
 }
 

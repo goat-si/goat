@@ -1,5 +1,5 @@
 // @goat2/features: the compile-time feature manifest contract (P15-10). Apps list their features as static manifests
-// (apps/web/src/features/<name>/manifest.ts), scripts/generate-feature-index.ts collects them into a generated index,
+// (apps/web/src/slot-features/<name>/manifest.ts), scripts/generate-feature-index.ts collects them into a generated index,
 // and the app's slot host renders each registration. Pure: no React, no DOM, no dependencies.
 export {
   FEATURE_SURFACES,

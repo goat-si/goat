@@ -50,15 +50,15 @@ test("import sites read named, type-only, side-effect, dynamic and import-type f
 
 test("core-imports-feature: the shell reaches a feature only through the generated index's import()", () => {
   fixture({
-    "apps/web/src/features/a/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/a/manifest.ts": "export const manifest = {};\n",
+    "apps/web/src/slot-features/a/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/a/manifest.ts": "export const manifest = {};\n",
     "apps/web/src/feature-sdk/slots.ts": "export type X = 1;\n",
     "apps/web/src/feature-slots/featureIndex.gen.ts":
-      'import type { X } from "../feature-sdk/slots.ts";\nexport const M = [{ load: () => import("../features/a/feature.tsx") }];\n',
-    "apps/web/src/app/Shell.tsx": 'import feature from "../features/a/feature.tsx";\nexport const s = feature;\n',
-    "apps/web/src/app/Lazy.ts": 'export const m = () => import("../features/a/feature.tsx");\n',
-    "apps/web/src/app/Types.ts": 'import type { default as F } from "~/features/a/feature.tsx";\nexport type G = F;\n',
-    "apps/web/src/app/Shell.test.tsx": 'import feature from "../features/a/feature.tsx";\nvoid feature;\n',
+      'import type { X } from "../feature-sdk/slots.ts";\nexport const M = [{ load: () => import("../slot-features/a/feature.tsx") }];\n',
+    "apps/web/src/app/Shell.tsx": 'import feature from "../slot-features/a/feature.tsx";\nexport const s = feature;\n',
+    "apps/web/src/app/Lazy.ts": 'export const m = () => import("../slot-features/a/feature.tsx");\n',
+    "apps/web/src/app/Types.ts": 'import type { default as F } from "~/slot-features/a/feature.tsx";\nexport type G = F;\n',
+    "apps/web/src/app/Shell.test.tsx": 'import feature from "../slot-features/a/feature.tsx";\nvoid feature;\n',
   }, (root, files) => {
     assert.deepEqual(at(featureBoundaryFindings(root, files, read(root))), [
       "core-imports-feature apps/web/src/app/Lazy.ts:1",
@@ -67,8 +67,8 @@ test("core-imports-feature: the shell reaches a feature only through the generat
     ]);
   });
   fixture({
-    "apps/web/src/features/a/manifest.ts": "export const manifest = {};\n",
-    "apps/web/src/feature-slots/featureIndex.gen.ts": 'import { manifest } from "../features/a/manifest.ts";\nexport const M = [manifest];\n',
+    "apps/web/src/slot-features/a/manifest.ts": "export const manifest = {};\n",
+    "apps/web/src/feature-slots/featureIndex.gen.ts": 'import { manifest } from "../slot-features/a/manifest.ts";\nexport const M = [manifest];\n',
   }, (root, files) => {
     assert.deepEqual(at(featureBoundaryFindings(root, files, read(root))), ["core-imports-feature apps/web/src/feature-slots/featureIndex.gen.ts:1"]);
   });
@@ -78,9 +78,9 @@ test("feature-imports-core-internal: a feature imports only its public surfaces"
   const face = FEATURE_PUBLIC_FILES.find((f) => f.endsWith("bot-home/Face.tsx"));
   assert.ok(face);
   fixture({
-    "apps/web/src/features/a/feature.tsx": "export default { slots: {} };\n",
-    "apps/web/src/features/b/local.ts": "export const l = 1;\n",
-    "apps/web/src/features/b/x.tsx": [
+    "apps/web/src/slot-features/a/feature.tsx": "export default { slots: {} };\n",
+    "apps/web/src/slot-features/b/local.ts": "export const l = 1;\n",
+    "apps/web/src/slot-features/b/x.tsx": [
       'import { l } from "./local.ts";',
       'import { useState } from "react";',
       'import { HostProvider } from "../../host/HostProvider.tsx";',
@@ -108,14 +108,14 @@ test("feature-imports-core-internal: a feature imports only its public surfaces"
     const findings = own(featureBoundaryFindings(root, files, read(root)));
     assert.deepEqual(findings.map((f) => f.file + ":" + f.line).sort(), [
       "apps/web/src/feature-sdk/slots.ts:2",
-      "apps/web/src/features/b/x.tsx:10",
-      "apps/web/src/features/b/x.tsx:11",
-      "apps/web/src/features/b/x.tsx:12",
-      "apps/web/src/features/b/x.tsx:13",
-      "apps/web/src/features/b/x.tsx:14",
-      "apps/web/src/features/b/x.tsx:7",
-      "apps/web/src/features/b/x.tsx:8",
-      "apps/web/src/features/b/x.tsx:9",
+      "apps/web/src/slot-features/b/x.tsx:10",
+      "apps/web/src/slot-features/b/x.tsx:11",
+      "apps/web/src/slot-features/b/x.tsx:12",
+      "apps/web/src/slot-features/b/x.tsx:13",
+      "apps/web/src/slot-features/b/x.tsx:14",
+      "apps/web/src/slot-features/b/x.tsx:7",
+      "apps/web/src/slot-features/b/x.tsx:8",
+      "apps/web/src/slot-features/b/x.tsx:9",
     ]);
     assert.ok(findings.every((f) => f.ratchet === "feature-imports-core-internal"));
     const detail = (line: number) => findings.find((f) => f.file.endsWith("x.tsx") && f.line === line)?.detail ?? "";
@@ -131,7 +131,7 @@ test("a listed public surface must exist and be used outside the features", () =
   const face = FEATURE_PUBLIC_FILES.find((f) => f.endsWith("bot-home/Face.tsx")) ?? "";
   const copy = FEATURE_PUBLIC_FILES.find((f) => f.endsWith("bot-home/copy.ts")) ?? "";
   fixture({
-    "apps/web/src/features/a/x.tsx": 'import { Face } from "../../bot-home/Face.tsx";\nimport { c } from "../../bot-home/copy.ts";\nexport const v = [Face, c];\n',
+    "apps/web/src/slot-features/a/x.tsx": 'import { Face } from "../../bot-home/Face.tsx";\nimport { c } from "../../bot-home/copy.ts";\nexport const v = [Face, c];\n',
     "apps/web/src/bot-home/Face.tsx": "export const Face = 1;\n",
     "apps/web/src/bot-home/copy.ts": "export const c = 1;\n",
     "apps/web/src/app/Shell.tsx": 'import { c } from "../bot-home/copy.ts";\nexport const s = c;\n',
@@ -145,9 +145,9 @@ test("a listed public surface must exist and be used outside the features", () =
 
 test("computed import(): the shell may not build a path into the features, and a feature may not build any", () => {
   fixture({
-    "apps/web/src/features/a/feature.tsx": "export default 1;\n",
-    "apps/web/src/features/a/x.ts": "export const load = (n: string) => import(`./parts/${n}.ts`);\n",
-    "apps/web/src/app/Named.ts": "export const load = (n: string) => import(`../features/${n}/feature.tsx`);\n",
+    "apps/web/src/slot-features/a/feature.tsx": "export default 1;\n",
+    "apps/web/src/slot-features/a/x.ts": "export const load = (n: string) => import(`./parts/${n}.ts`);\n",
+    "apps/web/src/app/Named.ts": "export const load = (n: string) => import(`../slot-features/${n}/feature.tsx`);\n",
     "apps/web/src/app/Up.ts": "export const load = (n: string) => import(`../${n}`);\n",
     "apps/web/src/app/Opaque.ts": "export const load = (path: string) => import(path);\n",
     "apps/web/src/app/Local.ts": "export const load = (n: string) => import(`./pages/${n}.ts`);\n",
@@ -160,7 +160,7 @@ test("computed import(): the shell may not build a path into the features, and a
       "core-imports-feature apps/web/src/app/Named.ts:1",
       "core-imports-feature apps/web/src/app/Opaque.ts:1",
       "core-imports-feature apps/web/src/app/Up.ts:1",
-      "feature-imports-core-internal apps/web/src/features/a/x.ts:1",
+      "feature-imports-core-internal apps/web/src/slot-features/a/x.ts:1",
     ]);
   });
 });

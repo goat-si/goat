@@ -5,7 +5,7 @@ import { page } from "vitest/browser";
 import "./app.css";
 import "./index.css";
 import "./lift-entry.css";
-import { MediaStudioMode } from "./features/media-studio/MediaStudioMode.tsx";
+import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

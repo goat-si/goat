@@ -568,7 +568,7 @@ function McpAppRowPending() {
   );
 }
 
-/** An MCP app row renders through the timeline.itemRenderer slot (features/mcp-app). */
+/** An MCP app row renders through the timeline.itemRenderer slot (slot-features/mcp-app). */
 export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mcp-app" }> }) {
   const ctx = use(TimelineRowCtx);
   const { awaitingUser } = use(TimelineRowActivityCtx);

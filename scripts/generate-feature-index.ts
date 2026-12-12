@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Writes or checks apps/web/src/feature-slots/featureIndex.gen.ts from apps/web/src/features/*/manifest.ts (P15-10;
+// Writes or checks apps/web/src/feature-slots/featureIndex.gen.ts from apps/web/src/slot-features/*/manifest.ts (P15-10;
 // scripts/lib/feature-index-codegen.ts says what a manifest may hold).
 //
 //   node scripts/generate-feature-index.ts --write   regenerate the index

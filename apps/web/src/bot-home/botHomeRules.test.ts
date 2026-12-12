@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatAttachment, FleetMachine, LogLine } from "@goat2/contracts-rs";
 import { item, line } from "../host/fakeHost.ts";
 import type { BotRowData } from "../host/store.ts";
-import { suggestions, SUGGESTED_LIMIT } from "../features/bot-inspector/botSuggestions.ts";
+import { suggestions, SUGGESTED_LIMIT } from "../slot-features/bot-inspector/botSuggestions.ts";
 import type { HostClient } from "../host/client.ts";
 import { computersHubState, SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "./connectStatus.ts";
-import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../features/bot-inspector/libraryItems.ts";
+import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
 import { PINNED_CAP, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 
 const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowData["role"] = "member"): BotRowData =>

@@ -1,5 +1,5 @@
 // The public contract between the app shell and its features (P15-10): what each hosted slot hands a feature, and the
-// manifest and module types a feature declares (apps/web/src/features/<name>/manifest.ts). Features import this folder;
+// manifest and module types a feature declares (apps/web/src/slot-features/<name>/manifest.ts). Features import this folder;
 // it imports app code only as types, so it adds nothing to any chunk.
 import type { ComponentType, ReactNode } from "react";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";

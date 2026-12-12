@@ -1,4 +1,4 @@
-// P15-10 zero-core-diff registration. Adding a feature is a new folder under src/features/ plus the regenerated index:
+// P15-10 zero-core-diff registration. Adding a feature is a new folder under src/slot-features/ plus the regenerated index:
 // the codegen changes no shell file, and the production entry closure gains no byte (its code differs only in the index
 // chunk's hashed name), because the slot host reaches the index and every feature through import(). A build where the
 // shell imports the index statically is the control: there the same feature does add entry bytes.
@@ -54,9 +54,9 @@ function writeIndex(root: string): string {
 }
 
 function addSample(root: string) {
-  mkdirSync(join(root, "apps/web/src/features/sample"), { recursive: true });
-  writeFileSync(join(root, "apps/web/src/features/sample/manifest.ts"), SAMPLE_MANIFEST);
-  writeFileSync(join(root, "apps/web/src/features/sample/feature.tsx"), SAMPLE_MODULE);
+  mkdirSync(join(root, "apps/web/src/slot-features/sample"), { recursive: true });
+  writeFileSync(join(root, "apps/web/src/slot-features/sample/manifest.ts"), SAMPLE_MANIFEST);
+  writeFileSync(join(root, "apps/web/src/slot-features/sample/feature.tsx"), SAMPLE_MODULE);
 }
 
 interface Built {
@@ -82,7 +82,7 @@ async function buildEntry(indexFile: string, staticIndex: boolean): Promise<Buil
     enforce: "pre",
     resolveId(source, importer) {
       if (source.endsWith("featureIndex.gen.ts")) return indexFile;
-      const feature = /\/features\/([^/]+)\/feature\.tsx$/.exec(source);
+      const feature = /\/slot-features\/([^/]+)\/feature\.tsx$/.exec(source);
       if (feature && importer === indexFile) return "\0feature-stub:" + feature[1];
       return null;
     },
@@ -126,7 +126,7 @@ afterAll(() => {
 describe("adding a feature (P15-10)", () => {
   it("registers it in its slot by regenerating the index, with no change to any shell file", () => {
     const root = join(scratch, "repo");
-    cpSync(join(repoRoot, "apps/web/src/features"), join(root, "apps/web/src/features"), { recursive: true });
+    cpSync(join(repoRoot, "apps/web/src/slot-features"), join(root, "apps/web/src/slot-features"), { recursive: true });
     for (const file of [...SHELL_HOSTS, "scripts/metrics/wire/budgets.json"]) {
       mkdirSync(dirname(join(root, file)), { recursive: true });
       cpSync(join(repoRoot, file), join(root, file));
@@ -137,9 +137,9 @@ describe("adding a feature (P15-10)", () => {
     addSample(root);
     const after = writeIndex(root);
     const changed = [...files(root)].filter(([file, text]) => snapshot.get(file) !== text).map(([file]) => file);
-    expect(changed.filter((file) => !file.startsWith("apps/web/src/features/sample/"))).toEqual([FEATURE_INDEX_FILE]);
+    expect(changed.filter((file) => !file.startsWith("apps/web/src/slot-features/sample/"))).toEqual([FEATURE_INDEX_FILE]);
     expect(after).toMatch(/\/\/ timeline\.itemRenderer: goat\.mcp-app, goat\.sample/);
-    expect(after).toContain('load: () => import("../features/sample/feature.tsx"),');
+    expect(after).toContain('load: () => import("../slot-features/sample/feature.tsx"),');
     expect(after).toContain('requires: { hostCapabilities: ["artifacts"], contractsMin: 1 },');
     for (const file of SHELL_HOSTS) expect(files(root).get(file)).toBe(readFileSync(join(repoRoot, file), "utf8"));
   });

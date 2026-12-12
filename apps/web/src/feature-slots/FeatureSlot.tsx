@@ -1,5 +1,5 @@
 // The shell's slot host (P15-10). <FeatureSlot slot="..."> renders the features registered for that slot
-// (apps/web/src/features/<name>/manifest.ts, collected by scripts/generate-feature-index.ts into featureIndex.gen.ts).
+// (apps/web/src/slot-features/<name>/manifest.ts, collected by scripts/generate-feature-index.ts into featureIndex.gen.ts).
 // Slot selection, the capability gate and the feature index live in FeatureSlotHost.tsx, its own chunk, and every
 // feature is a further chunk, so the entry bundle holds no manifest and no feature (apps/web/entryIsolation.ts).
 import type { ReactNode } from "react";
