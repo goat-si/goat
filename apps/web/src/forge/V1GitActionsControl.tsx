@@ -9,8 +9,7 @@ import { useMachinePrTemplates } from "./useMachinePrTemplates";
 import { buildGitDialogSubmission, type GitActionInput, type PendingDefaultBranchAction } from "./gitDialogSubmission";
 import { ForkParentNotice } from "./ForkParentNotice";
 import { useMachineRepositoryParent } from "./useMachineRepositoryParent";
-import { deferredDialog } from "../deferredDialog";
-import type { PublishRepositoryDialog as PublishRepositoryDialogComponent } from "./PublishRepositoryDialog";
+import { PublishRepositoryDialog } from "./deferredPublishRepositoryDialog";
 import { useOpenLink } from "../browser/useOpenLink";
 // GOAT 2 seam (P3-G / S12): lifted from GOAT 1 `apps/web/src/components/GitActionsControl.tsx`
 // (:147-1345) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs` `GitStatusResult`,
@@ -128,14 +127,6 @@ export interface GitStatusSnapshot {
   readonly error: string | null;
   readonly pending: boolean;
 }
-
-// P14-4a: the publish dialog opens from one menu item, so it is its own chunk (deferredDialog.ts).
-const PublishRepositoryDialog = deferredDialog<Parameters<typeof PublishRepositoryDialogComponent>[0]>(
-  () => import("./PublishRepositoryDialog").then((m) => m.PublishRepositoryDialog),
-  (props) => props.open,
-  (props) => props.onOpenChange(false),
-);
-
 export function V1GitActionsControl(props: V1GitActionsControlProps) {
   const t = useWebT();
   const draft = useNewThreadDraft();
