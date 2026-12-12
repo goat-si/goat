@@ -108,12 +108,16 @@ impl AcpSession {
         let state = self.shared.state.lock().expect("state");
         let can_switch = crate::wire::find_model_config_option(&state.config_options).is_some()
             || state.setup.models.is_some();
-        crate::capabilities::negotiated_capabilities(
+        let mut caps = crate::capabilities::negotiated_capabilities(
             &self.shared.flavor.capabilities(),
             &init,
             can_switch,
             self.shared.flavor.steers_with_prompt(&init),
-        )
+        );
+        if caps.threads.can_fork_thread && self.shared.flavor.forks_at_message(&init) {
+            crate::capabilities::offer_turn_fork(&mut caps);
+        }
+        caps
     }
 }
 
@@ -262,6 +266,7 @@ impl AcpSession {
                 prompt_rpc_ids: HashMap::new(),
                 steered_inputs: Vec::new(),
                 permission_decline: None,
+                last_message_id: None,
             });
             let turn_before = shared.any_turn_started.swap(true, Ordering::SeqCst);
             if sent_preamble {
