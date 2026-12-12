@@ -146,6 +146,9 @@ export function useScopedUsageLedger(
     const forClient = client;
     const forTarget = target;
     const request = begin(forClient, key);
+    // Set by this effect's cleanup: a read that lands after the target, client or connection changed (or after
+    // unmount) never schedules a retry, so it cannot cancel a newer target's retry or read after unmount.
+    let disposed = false;
     void forClient
       .queryScopedUsageLedger(forTarget)
       .catch(() => null)
@@ -153,11 +156,12 @@ export function useScopedUsageLedger(
         settle(forClient, key, request, ledger);
         // Machines that missed this read while warming up answer a few seconds later: read once more, keeping
         // this answer on screen until that one lands. Only the newest read of this target schedules it.
-        if (ledger === null || !hasWarmingMachines(ledger)) return;
+        if (disposed || ledger === null || !hasWarmingMachines(ledger)) return;
         if (latestClientRef.current !== forClient || newest.current.get(key) !== request) return;
         cancelWarmingRetry();
         warmingRetry.current = setTimeout(() => {
           warmingRetry.current = null;
+          if (disposed) return;
           const retry = begin(forClient, key);
           void forClient
             .queryScopedUsageLedger(forTarget)
@@ -168,7 +172,10 @@ export function useScopedUsageLedger(
             });
         }, WARMING_RETRY_MS);
       });
-    return cancelWarmingRetry;
+    return () => {
+      disposed = true;
+      cancelWarmingRetry();
+    };
     // The target is read again only when its key, client, support flag, or connection epoch changes.
   }, [client, key, supported, connectionEpoch]);
 

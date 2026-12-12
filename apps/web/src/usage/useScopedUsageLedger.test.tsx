@@ -269,3 +269,43 @@ describe("useScopedUsageLedger warming machines", () => {
     expect(leaving.calls).toHaveLength(1);
   });
 });
+
+describe("useScopedUsageLedger warming retry after the page moved on", () => {
+  const warmingAnswer = () =>
+    ({
+      snapshot: { generatedAt: "cold" },
+      scope: {
+        machines: [{ machine: { nodeId: "studio", name: "studio" }, status: "unreachable", detail: "remote host usage request timed out" }],
+        omittedMachines: 0,
+      },
+    }) as unknown as ScopedUsageLedger;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("schedules nothing when the first read lands after the target changed or the page closed", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.render(true, { fleet: true });
+    h.render(true, { machine: { nodeId: "studio", name: "studio" } });
+    expect(h.calls).toHaveLength(2);
+    // The machine read warms up too and owns the one retry.
+    await act(async () => h.calls[1]?.done.resolve(warmingAnswer()));
+    // The fleet read lands late: it must neither cancel the machine's retry nor schedule its own.
+    await act(async () => h.calls[0]?.done.resolve(warmingAnswer()));
+    act(() => vi.advanceTimersByTime(WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls[2]?.target).toEqual({ machine: { nodeId: "studio", name: "studio" } });
+    act(() => vi.advanceTimersByTime(10 * WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(3);
+
+    const leaving = harness();
+    leaving.render(true, { fleet: true });
+    unmount?.();
+    unmount = null;
+    await act(async () => leaving.calls[0]?.done.resolve(warmingAnswer()));
+    act(() => vi.advanceTimersByTime(10 * WARMING_RETRY_MS));
+    expect(leaving.calls).toHaveLength(1);
+  });
+});
