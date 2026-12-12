@@ -413,11 +413,12 @@ pub(crate) fn start_legacy_sub(
                 .save_slot_auth_file(slot, flow_instance_id.as_str(), &bytes)
                 .map_err(|_| "Could not save the Grok sign-in. Try again.".to_owned())?;
             auth.slots()
-                .save_slot_record(
+                .save_xai_slot_record(
                     slot,
                     flow_instance_id.as_str(),
                     Some(slot.label().to_owned()),
                     email,
+                    &bytes,
                 )
                 .map_err(|_| "Could not persist Grok slot login state.".to_owned())?;
             Ok(())

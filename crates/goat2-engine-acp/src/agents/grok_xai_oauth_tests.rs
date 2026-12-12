@@ -400,7 +400,7 @@ fn the_slot_file_is_private_read_as_an_xai_sign_in_and_leaves_the_unified_slot_a
         .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &bytes)
         .unwrap();
     store
-        .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, email.clone())
+        .save_xai_slot_record(GrokAuthSlot::LegacySub, "grok", None, email.clone(), &bytes)
         .unwrap();
     let path = store.slot_auth_path(GrokAuthSlot::LegacySub, "grok");
     assert_eq!(
@@ -453,7 +453,7 @@ fn an_expired_or_foreign_xai_file_is_not_an_xai_sign_in() {
         .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &expired)
         .unwrap();
     store
-        .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, None)
+        .save_xai_slot_record(GrokAuthSlot::LegacySub, "grok", None, None, &expired)
         .unwrap();
     assert!(
         !store
@@ -462,6 +462,9 @@ fn an_expired_or_foreign_xai_file_is_not_an_xai_sign_in() {
     );
     store
         .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &fresh)
+        .unwrap();
+    store
+        .save_xai_slot_record(GrokAuthSlot::LegacySub, "grok", None, None, &fresh)
         .unwrap();
     assert!(
         store
@@ -507,12 +510,25 @@ fn a_replaced_xai_file_does_not_inherit_the_recorded_sign_in() {
         expires_in: Some(3600),
     };
     let (written, _) = legacy_slot_auth_file(&tokens("user-1"), crate::items::now_ms());
-    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &written).unwrap();
     store
-        .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, None)
+        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &written)
         .unwrap();
+    store
+        .save_xai_slot_record(GrokAuthSlot::LegacySub, "grok", None, None, &written)
+        .unwrap();
+    assert!(
+        store
+            .slot_status(GrokAuthSlot::LegacySub, "grok")
+            .xai_signed_in
+    );
     // Another program replaces the credentials with its own in-date xAI entry; the record stays.
     let (replaced, _) = legacy_slot_auth_file(&tokens("someone-else"), crate::items::now_ms());
-    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &replaced).unwrap();
-    assert!(!store.slot_status(GrokAuthSlot::LegacySub, "grok").xai_signed_in);
+    store
+        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &replaced)
+        .unwrap();
+    assert!(
+        !store
+            .slot_status(GrokAuthSlot::LegacySub, "grok")
+            .xai_signed_in
+    );
 }
