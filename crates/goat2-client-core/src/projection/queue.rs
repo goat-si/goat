@@ -61,8 +61,11 @@ pub(crate) struct OpQueue {
     head: u64,
     /// The queued text op each lane may still fold into.
     open: HashMap<LaneKey, u64>,
-    /// The revision of the last drained batch.
+    /// The revision the next batch starts from (the last drained one, or the native revision after a restart).
     revision: u64,
+    /// The highest revision ever handed out: a batch never reuses one, so a stale batch still on its way after a
+    /// restart can only be refused as a gap, never applied to rows it was not made for.
+    issued: u64,
 }
 
 impl OpQueue {
@@ -74,7 +77,8 @@ impl OpQueue {
         self.revision
     }
 
-    /// Forget every queued op and continue from `revision` (the revision the native feed holds).
+    /// Forget every queued op and continue from `revision` (the revision the native feed holds); the next batch still
+    /// gets a revision above every one handed out before.
     pub(crate) fn restart(&mut self, revision: u64) {
         self.head += self.ops.len() as u64;
         self.ops.clear();
@@ -184,7 +188,8 @@ impl OpQueue {
             ops.push(op);
         }
         let from_revision = self.revision;
-        self.revision += 1;
+        self.issued = self.issued.max(from_revision) + 1;
+        self.revision = self.issued;
         Some(RowBatch {
             from_revision,
             revision: self.revision,

@@ -523,7 +523,8 @@ impl RowOp {
 }
 
 /// Ops drained at once. `from_revision`: the revision the native feed must hold (0 before the first batch);
-/// `revision`: `from_revision + 1`; `has_more`: ops are still queued.
+/// `revision`: above `from_revision` and above every revision handed out before (`from_revision + 1` unless a
+/// `reset_window` went back to an older native revision); `has_more`: ops are still queued.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowBatch {
     pub from_revision: u64,

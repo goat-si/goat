@@ -1252,3 +1252,130 @@ fn markdown_reads_each_streamed_byte_once() {
         "tail renders stay bounded: {stats:?}"
     );
 }
+
+#[test]
+fn a_new_card_index_never_leaves_stale_rows() {
+    let mut w = World::thread("p");
+    let entries = || {
+        vec![FeedEntry::ChildCards {
+            parent_thread_id: "p".into(),
+            steer_label: None,
+        }]
+    };
+    w.set(entries());
+    w.cards(vec![card("c1", Some("p"), "running", true, "")]);
+    w.pump();
+    let row = child_row_id(&child_list_key("p"), None, "c1");
+    assert_eq!(w.row(&row)["status"], "running");
+    // Reconnect: a fresh index restarts instance revisions, so the same card arrives under the same revision.
+    let mut fresh = goat2_client_core::CardIndexes::new(None);
+    let mut failed = card("c1", Some("p"), "failed", false, "boom");
+    failed.latest_run_outcome = Some("failed".into());
+    let told = fresh.record_cards(vec![failed]);
+    w.indexes = fresh;
+    w.proj.apply_index_notifications(&w.indexes, &told);
+    w.pump();
+    assert_eq!(w.row(&row)["status"], "failed");
+}
+
+#[test]
+fn late_refusals_never_let_a_stale_batch_apply() {
+    use std::collections::VecDeque;
+    for seed in 1..=40u64 {
+        let mut rng = Lcg(seed * 7919);
+        let opts = ProjectorOptions {
+            show_unlisted_replies: seed % 2 == 0,
+            ..Default::default()
+        };
+        let mut w = World::new(thread_scope("t"), opts);
+        w.run_started("t", "run1");
+        let mut wire: VecDeque<String> = VecDeque::new();
+        let mut refusals: VecDeque<u64> = VecDeque::new();
+        let mut corrupted = 0;
+        let mut deliver = |w: &mut World,
+                           wire: &mut VecDeque<String>,
+                           refusals: &mut VecDeque<u64>,
+                           corrupt: bool,
+                           rng: &mut Lcg| {
+            while let Some(json) = wire.pop_front() {
+                let mut batch: serde_json::Value = serde_json::from_str(&json).unwrap();
+                let broken =
+                    corrupt && rng.below(6) == 0 && !batch["ops"].as_array().unwrap().is_empty();
+                if broken {
+                    batch["ops"][0]["op"] = "bogus".into();
+                    corrupted += 1;
+                }
+                let result = w.feed.try_apply_json(&batch.to_string());
+                if result["accepted"] == false {
+                    if !broken {
+                        assert_eq!(
+                            result["reason"], "revision_gap",
+                            "seed {seed}: a stale batch was applied: {result}"
+                        );
+                    }
+                    refusals.push_back(result["revision"].as_u64().unwrap());
+                }
+            }
+        };
+        for _ in 0..400 {
+            match rng.below(9) {
+                0 => {
+                    let mut entries: Vec<FeedEntry> = Vec::new();
+                    for k in 0..rng.below(6) {
+                        let key = format!("k{}", (k + rng.below(3)) % 6);
+                        if entries
+                            .iter()
+                            .any(|e| matches!(e, FeedEntry::Row(r) if r.key == key))
+                        {
+                            continue;
+                        }
+                        let item = format!("i{}", rng.below(3));
+                        entries.push(match rng.below(3) {
+                            0 => reply(&key, "t", &item, "", None).into(),
+                            1 => reply(&key, "t", &item, "", None)
+                                .hidden_while_blank()
+                                .into(),
+                            _ => user(&key, "x"),
+                        });
+                    }
+                    w.set(entries);
+                }
+                1 | 2 => {
+                    let item = format!("i{}", rng.below(3));
+                    w.say("t", &item, ["a ", "😀", " ", "b\n"][rng.below(4) as usize]);
+                }
+                3 => w.item_completed("t", "run1", &format!("i{}", rng.below(3))),
+                4 | 5 => {
+                    w.pump_core();
+                    if let Some(batch) = w.proj.drain(1 + rng.below(400)) {
+                        wire.push_back(batch.to_json());
+                    }
+                }
+                6 => deliver(&mut w, &mut wire, &mut refusals, true, &mut rng),
+                7 => {
+                    if let Some(native) = refusals.pop_front() {
+                        w.proj.reset_window(native);
+                    }
+                }
+                _ => w.pump_core(),
+            }
+        }
+        // Settle: deliver everything, answer every refusal, until nothing is refused.
+        for round in 0.. {
+            assert!(round < 20, "seed {seed} does not converge");
+            w.pump_core();
+            while let Some(batch) = w.proj.drain(1 << 20) {
+                wire.push_back(batch.to_json());
+            }
+            deliver(&mut w, &mut wire, &mut refusals, false, &mut rng);
+            if refusals.is_empty() {
+                break;
+            }
+            while let Some(native) = refusals.pop_front() {
+                w.proj.reset_window(native);
+            }
+        }
+        w.check();
+        let _ = corrupted;
+    }
+}

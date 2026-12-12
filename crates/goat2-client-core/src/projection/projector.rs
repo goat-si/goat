@@ -223,8 +223,9 @@ struct Listed {
     /// When the committed lanes last changed.
     committed_tick: u64,
     committed_nonblank: bool,
-    /// Child rows: the card's instance revision and the Steer title the body was built with.
-    card: Option<(u64, Option<String>)>,
+    /// Child rows: the card and the Steer title the body was built with (compared by content: instance revisions
+    /// restart with a new [CardIndexes], after a reconnect or an account switch).
+    card: Option<Box<(ChildCard, Option<String>)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -806,25 +807,16 @@ impl RowProjector {
             if placed.contains(&id) {
                 continue;
             }
-            listed.insert(
-                id.clone(),
-                self.card_listed(&id, held.rev, &held.card, steer_label),
-            );
+            listed.insert(id.clone(), self.card_listed(&id, &held.card, steer_label));
             rows.push(id);
         }
         rows
     }
 
-    fn card_listed(
-        &self,
-        id: &str,
-        rev: u64,
-        card: &ChildCard,
-        steer_label: Option<&str>,
-    ) -> Listed {
-        let stamp = (rev, steer_label.map(str::to_owned));
+    fn card_listed(&self, id: &str, card: &ChildCard, steer_label: Option<&str>) -> Listed {
+        let stamp = (card.clone(), steer_label.map(str::to_owned));
         if let Some(old) = self.listed.get(id)
-            && old.card.as_ref() == Some(&stamp)
+            && old.card.as_deref() == Some(&stamp)
         {
             return old.clone();
         }
@@ -836,7 +828,7 @@ impl RowProjector {
             hide_while_blank: false,
             committed_tick: 0,
             committed_nonblank: false,
-            card: Some(stamp),
+            card: Some(Box::new(stamp)),
         }
     }
 
@@ -851,10 +843,7 @@ impl RowProjector {
     ) -> bool {
         match indexes.card(thread_id, node_id) {
             Some(held) => {
-                listed.insert(
-                    id.to_owned(),
-                    self.card_listed(id, held.rev, &held.card, steer_label),
-                );
+                listed.insert(id.to_owned(), self.card_listed(id, &held.card, steer_label));
                 true
             }
             None => false,
