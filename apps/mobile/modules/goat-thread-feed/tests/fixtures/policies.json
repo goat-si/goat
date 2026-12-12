@@ -1,0 +1,413 @@
+{
+ "description": "Shared policy fixture for the native thread feed (TS reference, Swift, Kotlin).",
+ "htmlRenderNavigation": {
+  "uri": "http://127.0.0.1:4100/render/abc?t=1",
+  "cases": [
+   {
+    "url": "http://127.0.0.1:4100/render/abc?t=1",
+    "allow": true
+   },
+   {
+    "url": "http://127.0.0.1:4100/render/abc?t=1#top",
+    "allow": true
+   },
+   {
+    "url": "http://127.0.0.1:4100/render/abc?t=2",
+    "allow": false
+   },
+   {
+    "url": "http://127.0.0.1:4101/render/abc?t=1",
+    "allow": false
+   },
+   {
+    "url": "https://evil.test/",
+    "allow": false
+   },
+   {
+    "url": "",
+    "allow": false
+   }
+  ]
+ },
+ "mcpAppNavigation": {
+  "appUri": "https://Apps.Example.test/w",
+  "frameDomains": [
+   "https://cdn.example.test",
+   "https://*.widgets.test",
+   "https://pay.example.test:8443",
+   "http://plain.example.test",
+   "not a domain"
+  ],
+  "cases": [
+   {
+    "url": "about:blank",
+    "isTopFrame": true,
+    "platform": "ios",
+    "allow": true
+   },
+   {
+    "url": "about:blank#x",
+    "isTopFrame": false,
+    "platform": "android",
+    "allow": true
+   },
+   {
+    "url": "https://apps.example.test/w#frag",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": true
+   },
+   {
+    "url": "https://apps.example.test/w",
+    "isTopFrame": true,
+    "platform": "android",
+    "allow": true
+   },
+   {
+    "url": "https://apps.example.test/other",
+    "isTopFrame": true,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://cdn.example.test/lib.js",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": true
+   },
+   {
+    "url": "https://cdn.example.test/lib.js",
+    "isTopFrame": true,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://cdn.example.test/lib.js",
+    "isTopFrame": true,
+    "platform": "android",
+    "allow": true
+   },
+   {
+    "url": "https://a.b.widgets.test/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": true
+   },
+   {
+    "url": "https://widgets.test/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://pay.example.test/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://pay.example.test:8443/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": true
+   },
+   {
+    "url": "http://plain.example.test/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://user:pw@cdn.example.test/x",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "https://cdn.example.test/\nx",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   },
+   {
+    "url": "javascript:alert(1)",
+    "isTopFrame": false,
+    "platform": "android",
+    "allow": false
+   },
+   {
+    "url": "",
+    "isTopFrame": false,
+    "platform": "ios",
+    "allow": false
+   }
+  ]
+ },
+ "webViewLru": {
+  "steps": [
+   {
+    "op": "touch",
+    "id": "h1",
+    "granted": true,
+    "live": [
+     "h1"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "touch",
+    "id": "h2",
+    "granted": true,
+    "live": [
+     "h2",
+     "h1"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "touch",
+    "id": "h3",
+    "granted": true,
+    "live": [
+     "h3",
+     "h2"
+    ],
+    "evicted": [
+     "h1"
+    ]
+   },
+   {
+    "op": "touch",
+    "id": "h2",
+    "granted": true,
+    "live": [
+     "h2",
+     "h3"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "pressure",
+    "level": "memoryWarning",
+    "live": [
+     "h2"
+    ],
+    "evicted": [
+     "h3"
+    ]
+   },
+   {
+    "op": "touch",
+    "id": "h1",
+    "granted": true,
+    "live": [
+     "h1"
+    ],
+    "evicted": [
+     "h2"
+    ]
+   },
+   {
+    "op": "pressure",
+    "level": "background",
+    "live": [],
+    "evicted": [
+     "h1"
+    ]
+   },
+   {
+    "op": "touch",
+    "id": "h3",
+    "granted": false,
+    "live": [],
+    "evicted": []
+   },
+   {
+    "op": "pressure",
+    "level": "normal",
+    "live": [],
+    "evicted": []
+   },
+   {
+    "op": "touch",
+    "id": "h3",
+    "granted": true,
+    "live": [
+     "h3"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "touch",
+    "id": "h4",
+    "granted": true,
+    "live": [
+     "h4",
+     "h3"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "remove",
+    "id": "h3",
+    "live": [
+     "h4"
+    ],
+    "evicted": []
+   },
+   {
+    "op": "remove",
+    "id": "zz",
+    "live": [
+     "h4"
+    ],
+    "evicted": []
+   }
+  ]
+ },
+ "pinnedTailAnchor": {
+  "threshold": 24,
+  "steps": [
+   {
+    "op": "content",
+    "contentHeight": 1000,
+    "viewport": 800,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 200
+   },
+   {
+    "op": "scroll",
+    "offset": 200,
+    "contentHeight": 1000,
+    "viewport": 800,
+    "user": false,
+    "pinned": true,
+    "nearBottom": true,
+    "emit": null
+   },
+   {
+    "op": "scroll",
+    "offset": 100,
+    "contentHeight": 1000,
+    "viewport": 800,
+    "user": true,
+    "pinned": false,
+    "nearBottom": false,
+    "emit": {
+     "pinned": false,
+     "nearBottom": false
+    }
+   },
+   {
+    "op": "scroll",
+    "offset": 110,
+    "contentHeight": 1000,
+    "viewport": 800,
+    "user": true,
+    "pinned": false,
+    "nearBottom": false,
+    "emit": null
+   },
+   {
+    "op": "content",
+    "contentHeight": 1200,
+    "viewport": 800,
+    "pinned": false,
+    "nearBottom": false,
+    "target": null
+   },
+   {
+    "op": "scroll",
+    "offset": 380,
+    "contentHeight": 1200,
+    "viewport": 800,
+    "user": false,
+    "pinned": false,
+    "nearBottom": true,
+    "emit": {
+     "pinned": false,
+     "nearBottom": true
+    }
+   },
+   {
+    "op": "scroll",
+    "offset": 390,
+    "contentHeight": 1200,
+    "viewport": 800,
+    "user": true,
+    "pinned": true,
+    "nearBottom": true,
+    "emit": {
+     "pinned": true,
+     "nearBottom": true
+    }
+   },
+   {
+    "op": "content",
+    "contentHeight": 1500,
+    "viewport": 800,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 700
+   },
+   {
+    "op": "inset",
+    "contentHeight": 1500,
+    "viewport": 500,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 1000,
+    "emit": null
+   },
+   {
+    "op": "scroll",
+    "offset": 400,
+    "contentHeight": 1500,
+    "viewport": 500,
+    "user": true,
+    "pinned": false,
+    "nearBottom": false,
+    "emit": {
+     "pinned": false,
+     "nearBottom": false
+    }
+   },
+   {
+    "op": "inset",
+    "contentHeight": 1500,
+    "viewport": 800,
+    "pinned": false,
+    "nearBottom": false,
+    "target": null,
+    "emit": null
+   },
+   {
+    "op": "liftMode",
+    "mode": "persistent",
+    "pinned": false,
+    "nearBottom": false
+   },
+   {
+    "op": "inset",
+    "contentHeight": 1500,
+    "viewport": 450,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 1050,
+    "emit": {
+     "pinned": true,
+     "nearBottom": true
+    }
+   },
+   {
+    "op": "content",
+    "contentHeight": 300,
+    "viewport": 450,
+    "pinned": true,
+    "nearBottom": true,
+    "target": 0
+   }
+  ]
+ }
+}

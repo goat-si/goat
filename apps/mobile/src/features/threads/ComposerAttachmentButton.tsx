@@ -6,6 +6,19 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { Menu } from "../../components/ui/Menu";
 import { useSafeGT } from "../../i18n/safeGT";
 
+/**
+ * Runs a + menu choice. The menu calls back from native code, where an error that escapes (thrown or
+ * rejected) can reach React Native's fatal handler and close a release build.
+ */
+function runMenuAction(action: () => Promise<void> | void): void {
+  const report = (error: unknown) => console.warn("[composer] attachment action failed", error);
+  try {
+    void Promise.resolve(action()).catch(report);
+  } catch (error) {
+    report(error);
+  }
+}
+
 export function ComposerAttachmentButton(props: {
   readonly disabled?: boolean;
   readonly size?: "regular" | "large";
@@ -60,13 +73,14 @@ export function ComposerAttachmentButton(props: {
       actions={actions}
       onPressAction={({ nativeEvent }) => {
         if (nativeEvent.event === "photos") {
-          void props.onPickMedia();
+          runMenuAction(props.onPickMedia);
         } else if (nativeEvent.event === "camera") {
-          void props.onTakePhoto();
+          runMenuAction(props.onTakePhoto);
         } else if (nativeEvent.event === "files") {
-          void props.onPickFiles();
+          runMenuAction(props.onPickFiles);
         } else if (nativeEvent.event === "media-studio") {
-          props.onOpenMediaStudio?.();
+          const open = props.onOpenMediaStudio;
+          if (open) runMenuAction(open);
         }
       }}
     >

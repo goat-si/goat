@@ -1318,6 +1318,7 @@ name = "goat2-client-core"
 version = "0.0.0"
 dependencies = [
  "goat2-contracts",
+ "serde",
  "serde_json",
 ]
 
@@ -1331,6 +1332,10 @@ dependencies = [
  "thiserror",
  "uniffi 0.33.0",
 ]
+
+[[package]]
+name = "goat2-client-markdown"
+version = "0.0.0"
 
 [[package]]
 name = "goat2-contracts"

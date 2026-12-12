@@ -58,7 +58,8 @@ jobs:
   # Draft PRs skip this suite unless a maintainer applies `ci:run` or `ci:full` (runs automatically on ready_for_review).
   client-packages:
     name: client packages
-    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}"
+    # A Dependabot PR skips while DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it).
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
