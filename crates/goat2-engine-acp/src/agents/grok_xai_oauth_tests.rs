@@ -112,6 +112,7 @@ impl Pace for Clock {
     fn elapsed(&self) -> Duration {
         *self.now.lock().unwrap()
     }
+    // discipline-allow: test-fixed-sleep virtual clock: records the wait and advances a counter, never waits
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         *self.now.lock().unwrap() += wait;
         self.waits.lock().unwrap().push(wait);
