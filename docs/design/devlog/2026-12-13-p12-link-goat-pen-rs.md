@@ -146,8 +146,8 @@ Grok 4.7 (codex, xhigh), plan review at `acae4ae5a3`: **GO-with-fixes**, no P0, 
 
 | commit | layer |
 |---|---|
-| `a887bbdffa` | `expo-module.config.json`, `GoatPenRs.podspec`, Gradle wiring with `verifyGoatPenRsNativeLibs`, `scripts/build-goat-pen-rs.sh` (ios, android, check-host, preflight), `scripts/link-state.cjs`, `scripts/elf-page-align.cjs`, `plugins/withGoatPenRs.cjs`, release scripts, lazy socket table in both `GoatPenRsModule`s, tests |
-| next | README "Linking", TestFlight runbook, this entry |
+| `7053794dae` | `expo-module.config.json`, `GoatPenRs.podspec`, Gradle wiring with `verifyGoatPenRsNativeLibs`, `scripts/build-goat-pen-rs.sh` (ios, android, check-host, preflight), `scripts/link-state.cjs`, `scripts/elf-page-align.cjs`, `plugins/withGoatPenRs.cjs`, release scripts, lazy socket table in both `GoatPenRsModule`s, tests |
+| `367ce86dad`, `3b0675fd2e` | README "Linking", TestFlight runbook; the release decision moved to `scripts/lib/mobile-goat-pen-rs.ts` (ratchet: file length) |
 
 Decisions made while building:
 
