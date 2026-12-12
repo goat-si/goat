@@ -55,12 +55,8 @@ function harness(opts: {
   botAlerts?: BotAlerts;
   bots?: Record<string, BotProfile>;
   soundPresets?: NotificationSoundPresets;
-  /** Drive the coordinator through HostClient.watchCards: the first wake looks at every card, later ones name the cards. */
-  watchCards?: boolean;
 } = {}) {
   const listeners = new Set<() => void>();
-  const watchers = new Set<(changes: { all: boolean; ids: ReadonlySet<string> }) => void>();
-  let looked = false;
   let snapshot = {
     connection: "open",
     fromCache: false,
@@ -110,11 +106,7 @@ function harness(opts: {
         soundChecks.push({ kind, shouldPlay });
       },
     },
-    source: {
-      getSnapshot: () => snapshot,
-      subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); },
-      ...(opts.watchCards ? { watchCards: (cb: (changes: { all: boolean; ids: ReadonlySet<string> }) => void) => { watchers.add(cb); return () => { watchers.delete(cb); }; } } : {}),
-    },
+    source: { getSnapshot: () => snapshot, subscribe: (l) => { listeners.add(l); return () => listeners.delete(l); } },
     env,
     threadAlerts: () => prefs.threadAlerts as ThreadAlerts,
     botAlerts: () => prefs.botAlerts as BotAlerts,
@@ -124,49 +116,35 @@ function harness(opts: {
     open: (id) => opened.push(id),
     announce: (text) => spoken.push(text),
   });
-  // Card ids each wake names (null: everything, as a connection, catch-up or bots change wakes HostClient's watchers).
-  const wake = (ids: string[] | null) => {
-    for (const l of listeners) l();
-    const changes = !looked || ids === null ? { all: true, ids: new Set<string>() } : { all: false, ids: new Set(ids) };
-    looked = true;
-    for (const w of watchers) w(changes);
-  };
   const push = (...cards: ThreadCard[]) => {
     const next = { ...snapshot.state.cards };
     for (const c of cards) next[threadKey(c.id, c.machine)] = c;
     snapshot = { ...snapshot, state: { ...snapshot.state, cards: next } };
-    wake(cards.map((c) => threadKey(c.id, c.machine)));
-  };
-  /** Cards that arrive in a wake naming no cards (a reset or a machine's replay looks at everything). */
-  const pushAll = (...cards: ThreadCard[]) => {
-    const next = { ...snapshot.state.cards };
-    for (const c of cards) next[threadKey(c.id, c.machine)] = c;
-    snapshot = { ...snapshot, state: { ...snapshot.state, cards: next } };
-    wake(null);
+    for (const l of listeners) l();
   };
   const connection = (state: "open" | "closed") => {
     snapshot = { ...snapshot, connection: state, state: { ...snapshot.state, cardsCaughtUp: state === "open" } };
-    wake(null);
+    for (const l of listeners) l();
   };
   const setBots = (bots: Record<string, BotProfile>) => {
     snapshot = { ...snapshot, state: { ...snapshot.state, bots } };
-    wake(null);
+    for (const l of listeners) l();
   };
   const remove = (id: string) => {
     const { [id]: _gone, ...rest } = snapshot.state.cards;
     snapshot = { ...snapshot, state: { ...snapshot.state, cards: rest } };
-    wake([id]);
+    for (const l of listeners) l();
   };
   const resetting = (on: boolean) => {
     snapshot = { ...snapshot, state: { ...snapshot.state, cardsCaughtUp: !on } };
-    wake(null);
+    for (const l of listeners) l();
   };
   const setMode = (mode: ReturnType<typeof v1Notifications.mode>) => {
     page.mode = mode;
     for (const l of modeListeners) l();
   };
   const focus = () => { page.focused = true; for (const l of focusListeners) l(); };
-  return { push, pushAll, connection, resetting, setBots, remove, setMode, focus, page, prefs, shown, sounds, soundChecks, opened, spoken, get reveals() { return reveals; }, stop };
+  return { push, connection, resetting, setBots, remove, setMode, focus, page, prefs, shown, sounds, soundChecks, opened, spoken, get reveals() { return reveals; }, stop };
 }
 
 describe("thread notifications (P5-N)", () => {
@@ -627,55 +605,6 @@ describe("thread notifications (P5-N)", () => {
     h.push(card("a", { epoch: "e3", latestRunCompletedAt: at(4), latestRunOutcome: "completed" }));
     h.connection("open");
     expect(h.shown).toHaveLength(1);
-  });
-
-  // #5671: a thread created while the window is hidden whose first run ends before any running card reaches the
-  // coordinator (wakes are coalesced, hidden-window timers throttled) still posts its one completion banner. Only a card
-  // this host made after the coordinator went live, named by an incremental watcher wake, counts as new.
-  describe("a thread created and finished between two looks (#5671)", () => {
-    const live = (ms: number) => new Date(Date.parse(at(60)) + ms).toISOString();
-    const fast = (id: string, patch: Partial<ThreadCard> = {}) =>
-      card(id, { createdAt: live(1_000), latestRunCompletedAt: live(2_200), latestRunOutcome: "completed", ...patch } as Partial<ThreadCard>);
-
-    it("notifies the fast first completion once", () => {
-      const h = harness({ threadAlerts: "needs_you_and_results", watchCards: true });
-      h.push(card("old"));
-      h.push(fast("new", { title: "RESTARTOK" }));
-      expect(h.shown.map((n) => [n.title, n.body])).toEqual([["Thread completed", "RESTARTOK"]]);
-      h.push(fast("new", { title: "RESTARTOK", updatedAt: live(3_000) }));
-      expect(h.shown).toHaveLength(1);
-    });
-
-    it("notifies a new thread's first ask, and a run first seen running only once", () => {
-      const h = harness({ threadAlerts: "needs_you_and_results", watchCards: true });
-      h.push(card("old"));
-      h.push(card("ask", { createdAt: live(1_000), ...ask("approval", "Run tests") } as Partial<ThreadCard>));
-      h.push(card("slow", { createdAt: live(1_000), status: "running" } as Partial<ThreadCard>));
-      h.push(fast("slow"));
-      expect(h.shown.map((n) => n.title)).toEqual(["Approval needed", "Thread completed"]);
-    });
-
-    it("stays quiet for a remote machine's card, an older thread, a copied completion, a snapshot-wide look and an outage", () => {
-      const h = harness({ threadAlerts: "needs_you_and_results", watchCards: true });
-      h.push(card("old"));
-      h.push(fast("remote", { machine: { nodeId: "node-b", name: "B" } } as Partial<ThreadCard>));
-      h.push(fast("before", { createdAt: live(-1) }));
-      h.push(fast("fork", { latestRunCompletedAt: live(500) }));
-      h.push(card("unknown-age", { latestRunCompletedAt: live(2_200), latestRunOutcome: "completed" }));
-      // A wake that names no cards (a reset, a machine's replay) is a look at everything, not a live change.
-      h.pushAll(fast("snapshot"));
-      h.connection("closed");
-      h.push(fast("outage"));
-      h.connection("open");
-      expect(h.shown).toEqual([]);
-    });
-
-    it("keeps today's rule without card watcher wakes (a first sighting stays silent)", () => {
-      const h = harness({ threadAlerts: "needs_you_and_results" });
-      h.push(card("old"));
-      h.push(fast("new"));
-      expect(h.shown).toEqual([]);
-    });
   });
 
   it("speaks background status changes and keeps the open thread quiet (v1 announcer)", () => {

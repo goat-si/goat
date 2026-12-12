@@ -4,6 +4,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import "./recessedOnboarding.css";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { openSafeExternalUrl, sanitizeExternalUrl } from "../settings/AccountSignInSheet.tsx";
 import { formatEarlyAccessInputChange, isValidEarlyAccessCode, normalizeEarlyAccessCode } from "../settings/EarlyAccessRedeemCard.tsx";
 import { OnboardingDiagnosticsBanner } from "../settings/onboarding/OnboardingDiagnosticsBanner.tsx";
@@ -191,6 +192,9 @@ export function CloudAuthGate({
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handoffCode, setHandoffCode] = useState("");
   const [handoffSubmitting, setHandoffSubmitting] = useState(false);
+  // #5660: the Enter that ends an IME composition in a code field never submits these forms.
+  const imeHandoffForm = useImeSafeFormProps();
+  const imeInviteForm = useImeSafeFormProps();
   const [handoffError, setHandoffError] = useState<string | null>(null);
   // The browser refused the sign-in tab: the waiting state says so and its link opens the page.
   const [tabBlocked, setTabBlocked] = useState(false);
@@ -647,6 +651,7 @@ export function CloudAuthGate({
                     </button>
                     {handoffOpen ? (
                       <form
+                        {...imeHandoffForm}
                         data-auth-gate-handoff-panel=""
                         onSubmit={(e) => void handleSubmitHandoff(e)}
                         style={{ display: "flex", flexDirection: "column", gap: 8 }}
@@ -767,7 +772,7 @@ export function CloudAuthGate({
                   </button>
                 </>
               ) : (
-                <form onSubmit={(e) => void handleRedeem(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <form {...imeInviteForm} onSubmit={(e) => void handleRedeem(e)} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                   <label
                     htmlFor="cloud-auth-invite-input"
                     style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}

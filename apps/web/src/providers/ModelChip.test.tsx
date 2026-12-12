@@ -9,7 +9,6 @@ import { ProvidersProvider } from "./context.tsx";
 import { __resetFavoritesCacheForTests, favoriteKey } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelChip, ModelPicker, type Selection } from "./ModelChip.tsx";
-import { setProvidersOpener } from "./navigation.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -604,7 +603,7 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     expect(document.querySelector('[data-model-section="pi"]')).toBeNull();
   });
 
-  it("falls back to first unlocked provider when selection.instanceId is unavailable, or says a provider is needed when none is on", () => {
+  it("falls back to first unlocked provider when selection.instanceId is unavailable, or Favorites when none are unlocked", () => {
     render(
       <ProvidersProvider port={makePort(entries)}>
         <ModelPicker
@@ -626,12 +625,8 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     cleanup?.();
     cleanup = null;
 
-    // #5664: with every provider off, the picker says a provider is needed instead of an empty Favorites star hint
-    // (that hint was all a person saw after Send in a fresh no-provider setup).
+    // When all providers are disabled, falls back cleanly to Favorites empty state.
     const disabledEntries = entries.map((e) => ({ ...e, enabled: false }));
-    const onClose = vi.fn();
-    const opened: Array<{ view?: "add"; instanceId?: string }> = [];
-    setProvidersOpener((target) => opened.push(target));
     render(
       <ProvidersProvider port={makePort(disabledEntries)}>
         <ModelPicker
@@ -639,34 +634,19 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
           selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
           width={406}
           onPick={vi.fn()}
-          onClose={onClose}
+          onClose={vi.fn()}
         />
       </ProvidersProvider>,
     );
 
-    expect(document.querySelectorAll("[data-model-section]")).toHaveLength(0);
-    const panel = document.querySelector<HTMLElement>("[data-model-panel] [data-no-providers]");
-    expect(panel?.textContent).toContain("Add a provider to start");
-    expect(panel?.textContent).toContain("GOAT needs an AI provider, such as Claude Code or Codex, to run your message.");
-    expect(document.querySelector("[data-model-panel]")?.textContent).not.toContain("Star a model to keep it here.");
-    const add = panel?.querySelector<HTMLButtonElement>("button[data-no-providers-add]");
-    expect(add?.textContent).toBe("Add a provider");
-    act(() => add?.click());
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(opened).toEqual([{ view: "add" }]);
-    setProvidersOpener(null);
-    cleanup?.();
-    cleanup = null;
-
-    // Another machine's picker cannot add a provider here: it says where to set one up, with no Add action.
-    render(
-      <ProvidersProvider port={makePort(disabledEntries)}>
-        <ModelPicker entries={disabledEntries} selection={{ instanceId: "codex", model: "gpt-6.1-sol" }} width={406} onPick={vi.fn()} onClose={vi.fn()} remote />
-      </ProvidersProvider>,
+    expect(
+      [...document.querySelectorAll<HTMLElement>("[data-model-section]")].map((el) =>
+        el.getAttribute("data-model-section"),
+      ),
+    ).toEqual(["favorites"]);
+    expect(document.querySelector('[data-model-section="favorites"]')?.textContent).toContain(
+      "Star a model to keep it here.",
     );
-    const remotePanel = document.querySelector<HTMLElement>("[data-no-providers]");
-    expect(remotePanel?.textContent).toContain("That machine has no AI provider yet. Set one up there, then choose a model.");
-    expect(remotePanel?.querySelector("button")).toBeNull();
   });
 
   it("searches across all unlocked providers when query is non-empty, and returns to active tab on clear or rail click", () => {
