@@ -229,7 +229,7 @@ describe("prepareBundledCompileCache", () => {
     try {
       const report = () => ({ problems: [] as string[], checks: [] as string[] });
       const check = async (r: { problems: string[]; checks: string[] }) =>
-        checkPreparedCompileCache({ platform: here as TargetPlatform, arch: "x64", appPath, versionKey: "0.2.0-abc123", label: "pkg", ...r });
+        checkPreparedCompileCache({ platform: here as TargetPlatform, arch: "x64", appPath, version: "0.2.0", shortSha: "abc123", label: "pkg", ...r });
       const none = report();
       await check(none);
       assert.deepEqual(none, { problems: [], checks: ["pkg: no prepared compile cache (the first launch compiles)"] });

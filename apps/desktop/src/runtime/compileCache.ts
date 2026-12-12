@@ -98,6 +98,8 @@ export interface PreparedManifest {
 const SAFE_KEY = /^[A-Za-z0-9._-]+$/u;
 /** Set by the AppImage runtime to the image's path. */
 const APPIMAGE_ENV = "APPIMAGE";
+/** desktop.log detail of a prepare run outside a packaged app (never shown in the UI). */
+const PREPARE_NEEDS_PACKAGED_APP = "a prepare run needs a packaged app";
 
 export function compileCacheRoot(input: { readonly platform: NodeJS.Platform; readonly homeDir: string; readonly bundleId: string; readonly userDataDir: string }): string {
   return input.platform === "darwin"
@@ -176,7 +178,7 @@ export function enableMainCompileCache(input: {
 /** A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache. */
 export function enablePreparingCompileCache(input: { readonly api: CompileCacheApi; readonly resourcesDir: string | null }): CompileCacheOutcome {
   if (input.resourcesDir === null) {
-    return { source: "prepare", status: "failed", directory: null, versionDir: null, message: "a prepare run needs a packaged app" };
+    return { source: "prepare", status: "failed", directory: null, versionDir: null, message: PREPARE_NEEDS_PACKAGED_APP };
   }
   return enableAt(input.api, { directory: join(input.resourcesDir, COMPILE_CACHE_DIR_NAME), portable: true }, "prepare", null);
 }

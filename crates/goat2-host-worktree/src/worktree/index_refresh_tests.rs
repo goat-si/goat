@@ -336,6 +336,7 @@ async fn a_worktree_goat_creates_is_not_hashed_on_every_read() {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut hashed = probe.lock_free_status(&created.path).0;
     while hashed > 0 && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded poll (10 s) for the background pass's result, not a timing assumption
         tokio::time::sleep(Duration::from_millis(250)).await;
         hashed = probe.lock_free_status(&created.path).0;
     }

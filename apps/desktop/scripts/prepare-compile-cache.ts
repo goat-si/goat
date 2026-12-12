@@ -23,6 +23,7 @@ import {
   COMPILE_CACHE_DIR_NAME,
   PREPARED_DIST_PREFIX,
   PREPARED_MANIFEST_FILE,
+  compileCacheVersionKey,
   parsePreparedManifest,
 } from "../src/runtime/compileCache.ts";
 
@@ -156,12 +157,8 @@ export function verifyPreparedCompileCache(listing: readonly PreparedListingEntr
 
 /** The prepared folder's listing and manifest text (null: no folder). */
 export async function readPreparedCompileCache(preparedDir: string): Promise<{ readonly listing: PreparedListingEntry[]; readonly manifestText: string | null } | null> {
-  let names: Awaited<ReturnType<typeof readdir>>;
-  try {
-    names = await readdir(preparedDir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
+  const names = await readdir(preparedDir, { withFileTypes: true }).catch(() => null);
+  if (names === null) return null;
   const listing: PreparedListingEntry[] = [];
   for (const entry of names) {
     const kind = entry.isSymbolicLink() ? "other" : entry.isFile() ? "file" : entry.isDirectory() ? "dir" : "other";
@@ -275,12 +272,13 @@ export async function prepareBundledCompileCache(options: {
   return { status: "prepared", entries: options.chunks.length, preparedDir: layout.preparedDir };
 }
 
-/** verify-release-artifacts: checks the prepared cache a shipped desktop app carries (none is allowed). */
+/** verify-release-artifacts: checks the prepared cache a shipped desktop app of version and shortSha carries (none is allowed). */
 export async function checkPreparedCompileCache(params: {
   readonly platform: TargetPlatform;
   readonly arch: TargetArch;
   readonly appPath: string;
-  readonly versionKey: string;
+  readonly version: string;
+  readonly shortSha: string;
   readonly label: string;
   readonly problems: string[];
   readonly checks: string[];
@@ -291,7 +289,8 @@ export async function checkPreparedCompileCache(params: {
     params.checks.push(params.label + ": no prepared compile cache (the first launch compiles)");
     return;
   }
-  const issues = verifyPreparedCompileCache(read.listing, read.manifestText, { platform: params.platform, arch: params.arch, versionKey: params.versionKey, electron: null, chunks: null });
+  const versionKey = compileCacheVersionKey(params.version, params.shortSha);
+  const issues = verifyPreparedCompileCache(read.listing, read.manifestText, { platform: params.platform, arch: params.arch, versionKey, electron: null, chunks: null });
   if (issues.length > 0) for (const issue of issues) params.problems.push(params.label + ": prepared compile cache: " + issue);
   else params.checks.push(params.label + ": prepared compile cache (" + (read.listing.length - 1) + " entries)");
 }

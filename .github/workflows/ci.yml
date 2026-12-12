@@ -780,10 +780,11 @@ jobs:
 
       # Part 4 bench tooling (Node built-ins only, no pnpm install): the ademark schema, diff and host-boot harness,
       # which boots scripts/bench/ademark/fake-host.ts so no goat2-host build or packaged app is needed, and the
-      # build-info.json writer that stamps hostVersion for every desktop packager.
-      - name: Test the ademark bench harness and build-info writer
+      # build-info.json writer that stamps hostVersion for every desktop packager, and the prepared compile cache
+      # packaging hook (P14-7) with a fake app run.
+      - name: Test the ademark bench harness, build-info writer and compile cache hook
         shell: bash
-        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts
+        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts apps/desktop/scripts/prepare-compile-cache.test.ts
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;

@@ -12,7 +12,9 @@
 //! in the second the checkout wrote the index, the entries stay racily clean, so once that second is
 //! over (at most 2 s away) a background pass refreshes a copy whose timestamp is set back to the
 //! checkout's second and installs it through git's own `index.lock`, only if the real index is still
-//! the one it copied. A failure is logged and never fails the creation.
+//! the one it copied. The pass holds the repository's admin lock ([`super::admin::lock`]), so GOAT's
+//! own `git worktree remove` never meets its copy in the worktree's admin folder. A failure is logged
+//! and never fails the creation.
 //!
 //! Accuracy: `update-index --refresh` only records new stat data for an entry whose contents it read
 //! and found equal to the index; a changed file keeps its old stat data and stays reported. An entry
@@ -101,13 +103,18 @@ pub async fn refresh_new_worktree_index(git: &Git, worktree: &Path) -> IndexRefr
 
 /// The background pass: refreshes a private copy of `index` whose timestamp is `checkout_second` (so
 /// git compares every entry of that second by content and smudges a changed one), then installs it
-/// with [`install_refreshed_copy`].
+/// with [`install_refreshed_copy`], all under the repository's admin lock (a worktree removed
+/// meanwhile ends it before anything is written).
 pub async fn deferred_refresh(
     git: &Git,
     worktree: &Path,
     index: &Path,
     checkout_second: u64,
 ) -> DeferredOutcome {
+    let _admin = match super::admin::lock(git, worktree).await {
+        Ok(guard) => guard,
+        Err(error) => return DeferredOutcome::Failed(format!("admin lock: {error}")),
+    };
     let copied = match IndexStamp::read(index) {
         Ok(stamp) => stamp,
         Err(error) => return DeferredOutcome::Failed(format!("index unreadable: {error}")),
@@ -158,8 +165,10 @@ fn take_lock(copy: &Path, lock: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
         Err(_) => {}
     }
+    // The source is opened first, so a failure to open it never leaves a lock behind.
+    let mut source = File::open(copy)?;
     let mut out = OpenOptions::new().write(true).create_new(true).open(lock)?;
-    let written = io::copy(&mut File::open(copy)?, &mut out).and_then(|_| out.sync_all());
+    let written = io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
     if let Err(error) = written {
         drop(out);
         let _ = std::fs::remove_file(lock);
