@@ -48,6 +48,16 @@ or `goat2_engine_api::process::scrub_host_runtime_env` (Rust), never `{ ...proce
 
 - Linux release binaries link against glibc 2.28: never call a newer glibc symbol directly (for example use
   `libc::syscall(libc::SYS_gettid)`, not `libc::gettid()`).
+- Linux source builds on glibc older than 2.38 (Ubuntu 22.04, Debian 12): the prebuilt static ONNX Runtime behind
+  goat2-host's default `semantic-onnx` needs glibc 2.38 and GCC 13's libstdc++, so goat2-memory's build script stops
+  the build with a `cargo::error` (goat-si/goat#5544). Add `--features goat2-host/semantic-onnx-dynamic` to every
+  cargo command that builds goat2-host (`check`, `clippy` and rust-analyzer's `cargo.features` too); other packages
+  that turn on `semantic-onnx` add `goat2-memory/semantic-onnx-dynamic` to the features they pass (goat2-host-memory's
+  `bekko_rss`: `--features semantic-onnx,goat2-memory/semantic-onnx-dynamic`); tests that run ONNX
+  inference then need `ORT_DYLIB_PATH` set to the pinned 1.31.1 `libonnxruntime.so` (README "Build & test"). Scripts
+  that run cargo for goat2-host themselves with its default features (`scripts/mesh-start.sh`, `scripts/mesh-30.sh`,
+  `scripts/device-real-e2e.sh`, `scripts/part1-demo.sh`, `scripts/lane-merge.sh`, `scripts/ci-rust-tests.sh`) stop
+  the same way there: run them on glibc 2.38 or newer.
 - macOS: tests that compare paths canonicalize both sides; a home or data folder can be a symlink onto another volume.
 - iOS and Android: drive devices through GOAT Phone Use, reuse `GOAT Dev iPhone` / `GOAT Dev iPad` / `goat-dev`, and
   shut everything down at the end (`AGENTS.md` section 8).

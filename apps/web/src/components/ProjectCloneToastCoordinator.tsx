@@ -3,7 +3,7 @@ import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import {
   projectCloneDisplayName,
   projectCloneProgressSummary,

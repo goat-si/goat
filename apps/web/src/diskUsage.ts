@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostStatus } from "./host/hostStatus";
-import type { AtomCommandResult, EnvironmentAtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult, EnvironmentAtomCommand } from "~/lib/atomCommands.ts";
 import type { EnvironmentId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 

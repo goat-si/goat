@@ -6,7 +6,7 @@ import { EnvironmentId, type ServerProvider } from "@goat2/contracts";
 import type {
   ConnectionCatalogEntry,
   EnvironmentConnectionPresentation,
-} from "../runtime-overrides/client-runtime/connection/index.ts";
+} from "../lib/environmentConnection.ts";
 import * as Option from "effect/Option";
 import type { ThreadCard } from "@goat2/contracts-rs";
 

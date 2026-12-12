@@ -3,8 +3,8 @@
 // (useGoatBotFaceMotion, :110-170: a face moves only while reading or working, on screen, in a visible tab, without
 // reduced motion, and only if it holds the page's one motion, header first, then list, then rail). v1's file also reads
 // a conversation's turn items for its session faces, which GOAT 2 passes in as the face input instead.
-import { deadlineStore } from "~/runtime-overrides/client-runtime/clock.ts";
-import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "~/runtime-overrides/client-runtime/goatBot/index.ts";
+import { deadlineStore } from "~/lib/clock.ts";
+import { advanceGoatBotFace, goatBotFaceKey, type GoatBotFaceInput } from "@goat2/client-runtime/goatBot/face";
 import {
   createFaceMotionArbiter,
   faceMotionEligible,

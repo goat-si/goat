@@ -21,7 +21,7 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
   ThreadUserInputQuestion,
-} from "../runtime-overrides/client-runtime/state/threadRequests.ts";
+} from "../lib/threadRequests.ts";
 import { webT } from "../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";

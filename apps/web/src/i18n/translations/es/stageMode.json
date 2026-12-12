@@ -1,0 +1,15 @@
+{
+  "stageMode.actions": "Acciones",
+  "stageMode.appLock": "AppLock",
+  "stageMode.appLockOffHint": "Solo ver: tus clics y teclas dejan al agente seguir",
+  "stageMode.appLockOnHint": "Tu clic o tecla pausa al agente aquí",
+  "stageMode.bootedByYou": "Iniciado por ti — GOAT no lo apagará",
+  "stageMode.empty": "Ahora no hay ninguna superficie en vivo",
+  "stageMode.noActions": "Aún no hay acciones",
+  "stageMode.plan": "Plan",
+  "stageMode.railLabel": "Plan y acciones",
+  "stageMode.region": "Escenario",
+  "stageMode.surfaces": "Superficies en vivo",
+  "stageMode.yielding": "Pausando al agente…",
+  "stageMode.yourDevice": "Tu dispositivo — GOAT no lo apagará"
+}

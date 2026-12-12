@@ -2,8 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryReclaim.ts";
 import {
-  desktopIdleReclaimAvailable,
   hasRunningThread,
   idleReclaimSignals,
   idleReclaimViewOf,
@@ -69,11 +69,9 @@ describe("desktop idle reclaim signals", () => {
     const render = async (view: IdleReclaimView) => {
       await act(async () => root.render(createElement(Probe, { view })));
     };
-    expect(desktopIdleReclaimAvailable()).toBe(false);
     await render(idleReclaimViewOf(ui, true));
     expect(sent).toEqual([]);
     (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", noteRendererActivity: (kind: string) => sent.push(kind) };
-    expect(desktopIdleReclaimAvailable()).toBe(true);
     await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, true));
     expect(sent).toEqual(["thread-switch"]);
     await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, true));
@@ -84,5 +82,30 @@ describe("desktop idle reclaim signals", () => {
     (window as { goat2Desktop?: unknown }).goat2Desktop = { platform: "darwin", noteRendererActivity: () => { throw new Error("gone"); } };
     await render(idleReclaimViewOf({ ...ui, threadId: "t3" }, false));
     await act(async () => root.unmount());
+  });
+
+  it("starts the page's own reclaim pass on the same signals without the desktop bridge (P14-6)", async () => {
+    const passes: Array<Pick<IdleReclaimPass, "reason" | "busy">> = [];
+    const unregister = registerIdleReclaimer(({ reason, busy }) => passes.push({ reason, busy }));
+    function Probe({ view }: { view: IdleReclaimView }) {
+      useDesktopIdleReclaimSignals(view);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    const render = async (view: IdleReclaimView) => {
+      await act(async () => root.render(createElement(Probe, { view })));
+    };
+    try {
+      await render(idleReclaimViewOf(ui, true));
+      expect(passes).toEqual([]);
+      await render(idleReclaimViewOf({ ...ui, threadId: "t2" }, true));
+      expect(passes).toEqual([{ reason: "thread-switch", busy: true }]);
+      await render(idleReclaimViewOf({ ...ui, threadId: "t2", panelOpen: false }, false));
+      // jsdom has no requestIdleCallback, so each candidate runs its own pass at once.
+      expect(passes.slice(1)).toEqual([{ reason: "panel-close", busy: false }, { reason: "stream-idle", busy: false }]);
+    } finally {
+      unregister();
+      await act(async () => root.unmount());
+    }
   });
 });

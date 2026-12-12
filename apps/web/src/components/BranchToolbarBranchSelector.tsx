@@ -10,7 +10,7 @@ import { scopeProjectRef, scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,

@@ -3,7 +3,7 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
 } from "@goat2/contracts";
-import { executeAtomQuery } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { executeAtomQuery } from "~/lib/atomCommands.ts";
 import { resolveTerminalLinkTarget } from "../../terminal-links";
 import { AsyncResult } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useState, type RefObject } from "react";

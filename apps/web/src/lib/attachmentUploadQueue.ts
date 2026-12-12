@@ -6,13 +6,13 @@ import {
 } from "@goat2/contracts";
 import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
 import { createAttachmentUploadRegistry } from "@goat2/client-runtime/state/attachmentUploadRegistry";
-import { resolveAssetUrl } from "~/runtime-overrides/client-runtime/state/assets.ts";
+import { resolveAssetUrl } from "~/lib/assetUrl.ts";
 import {
   deletePendingAttachmentUpload,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
   type PersistedAttachmentVerification,
-} from "~/runtime-overrides/client-runtime/state/attachments.ts";
+} from "~/lib/attachmentUpload.ts";
 import { create } from "zustand";
 import * as Option from "effect/Option";
 import * as Data from "effect/Data";

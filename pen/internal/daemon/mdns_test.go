@@ -50,6 +50,7 @@ func startMDNSNode(t *testing.T, ctx context.Context, rs *relaytest.Server, st *
 }
 
 func TestDaemonMDNSDiscoveryMeshFilterAndDirectCandidates(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -116,7 +117,7 @@ func TestDaemonMDNSDiscoveryMeshFilterAndDirectCandidates(t *testing.T) {
 	}
 
 	// Verify directURLsForMember includes A's dialable LAN endpoint and excludes loopback, metadata, and link-local.
-	aPort := netip.MustParseAddrPort(a.d.DirectAddr()).Port()
+	aPort := directPort(t, a)
 	wantURL := "ws://" + netip.AddrPortFrom(netip.MustParseAddr("192.168.50.10"), aPort).String()
 	memberA := memberNamed(t, b, "a")
 	urls := b.d.directURLsForMember(memberA)
@@ -138,6 +139,7 @@ func TestDaemonMDNSDiscoveryMeshFilterAndDirectCandidates(t *testing.T) {
 }
 
 func TestDaemonMDNSShutdownBroadcastsGoodbyeAndCleanExit(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -285,6 +287,7 @@ func TestStopOpWritesDownMarkerBeforeStopping(t *testing.T) {
 }
 
 func TestDaemonMDNSRefreshOnMeshSwitch(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -360,6 +363,7 @@ func mdnsRunning(d *Daemon) bool {
 // mDNS runs only with the listener, from startup on and through direct.set (slice 2b review r1: a node started without
 // a listener runs no mDNS even though nobody sends it direct.set).
 func TestMDNSFollowsTheListener(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
