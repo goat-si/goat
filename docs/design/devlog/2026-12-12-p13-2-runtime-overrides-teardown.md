@@ -132,7 +132,17 @@ Fresh on `adb4b44060` (the code head; the devlog commit after it changes this fi
 
 ## D: done
 
-Pending: the Ready PR against `goat2`, `pull_request.link`, Fast CI and the `ci:web` opt-in slice green on the exact head.
+Gate round 2 on `ce6bd8477a` (the fix round, after the rebase): A-Gate PASS (P1 resolved; one P3 fix forward: a future
+caller of `createPhoneViewer` could leave out `presentRgbaSnapshot`, whose absence the option's comment documents);
+Codex `xai/grok-4.7` xhigh PASS with no findings; Codex `anthropic/claude-opus-5-5` xhigh PASS (two P3: this section, and
+the rebased batch 2 commit message still quoting its pre-rebase allowlist numbers, which the squash message replaces).
+
+Delivery: a Ready PR against `goat2`, not merged (`goat2` is under the owner's merge freeze), linked with
+`pull_request.link`. Fast CI on the exact head is the merge gate. The owner's 2026-12-13 rule also asks for the affected
+opt-in slice (`ci:web`) on the exact head; its web unit job runs `timeline/minimapLift.test.ts` and
+`timeline/timelineWorkEntryRowAdaptation.test.ts`, which `bfe73db6cf` (#5525, IME Enter guards in `TimelineMinimap.tsx`
+and `TimelineWorkEntryRow.tsx`) left failing on `goat2`. Updating those GOAT 1 pins changes existing test expectations,
+so it waits for the coordinator's call. The PR and its CI runs carry the final receipts.
 
 ## Open Gaps
 
