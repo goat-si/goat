@@ -133,8 +133,15 @@ Snapshot hooks now take a selector (`apps/web/src/lib/selectedSnapshot.ts`, six 
 | components/chat/ChatTerminalDrawers.tsx | draft thread keys |
 | forge/usePrReview.ts | this review scope's groups |
 | useComposerAttachmentUploads.ts | upload states of this draft's attachments (an attachment added after the render falls back to `readAttachmentUpload`, as a missing state already did) |
-| Goat2BrowserHost.tsx (tabs by thread), agentCursorStore.ts (cursor summaries), preview/SpacesChip.tsx (tabs and panels), sidebar/ThreadSidebarList.tsx (visit times), composer/useThreadComposerState.ts (stash entries), hooks/usePullRequestLinking.ts (links by thread) | Whole-collection consumers: each draws or answers for every entry, so the selection stays the collection under `useShallow` (it skips only emits that leave the entries equal) and a comment says why. No render saving is claimed for these seven |
+| Goat2BrowserHost.tsx (tabs by thread), agentCursorStore.ts (cursor summaries), preview/SpacesChip.tsx (tabs and panels), sidebar/ThreadSidebarList.tsx (visit times, through `useThreadLastVisitedTimes` in `uiStateStore.ts`), composer/useThreadComposerState.ts (stash entries), hooks/usePullRequestLinking.ts (links by thread) | Whole-collection consumers: each draws or answers for every entry, so the selection stays the collection under `useShallow` (it skips only emits that leave the entries equal) and a comment says why. No render saving is claimed for these seven |
 | apps/mobile existing-thread-settings-route.tsx (2 calls) | Reviewed exemption `HOT_MAP_CONTEXT_READERS`; file untouched |
+
+oxlint's stricter `goat2/store-selector-hygiene` (`.oxlintrc.json`) follows the same change: the six snapshot hooks that take a
+selector now leave its `selectorlessHooks` list (only `useCloudAccountStore`, which keeps its boolean form, stays), and
+ThreadFind.tsx and ThreadStatusLineBanner.tsx leave the warn-only override, so their selectors are checked at error level.
+The one whole-map read it still warns about moved with the sidebar's visit times into `useThreadLastVisitedTimes`
+(`uiStateStore.ts`, now the override's only file); ThreadSidebarList.tsx stays at the 1000-line cap the `goat2` tip
+brought it to. Looking each row's visit time up per row is the follow-up that clears that warning.
 
 ### loop-string-concat
 
