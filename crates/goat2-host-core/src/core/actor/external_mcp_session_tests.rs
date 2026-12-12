@@ -383,6 +383,81 @@ async fn mcp_server_write_does_not_cancel_queued_continuation() {
 }
 
 #[tokio::test]
+async fn fresh_bot_prompt_restarts_even_when_continuation_is_queued() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let thread = bot.session_thread_id.clone();
+    send_test_input(&host, &thread, "mcp-priority-input-1").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's active turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    send_test_input(&host, &thread, "mcp-priority-input-2").await;
+    assert!(fake.emit(
+        &thread,
+        EngineEvent::ContinuationRequested {
+            key: "priority-continue-key".into(),
+            text: "continue".into(),
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .store()
+            .fold(&thread)
+            .map(|fold| fold.queued_inputs.len())
+            .unwrap_or_default()
+            < 2
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for both queued inputs
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fresh prompt and continuation must both be queued");
+
+    // Bot queue policy puts the person's fresh prompt ahead of the continuation. The MCP write
+    // happens while the first turn is still active, so that turn is not interrupted; the restart
+    // must still happen before the fresh prompt rather than being skipped because a continuation
+    // is somewhere in the queue.
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .remove(&host.inner.settings, "private-server")
+        .unwrap();
+    assert!(fake.finish_turn(&thread, "first done"));
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.start_external_mcp_servers().len() < 2 || fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the restarted fresh prompt
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the fresh prompt must restart the stale session");
+    assert!(
+        fake.start_external_mcp_servers()[1].is_empty(),
+        "the fresh prompt's replacement session must not receive the removed server"
+    );
+    assert!(
+        !fake.calls().iter().any(|call| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Continuation { thread_id, key, .. }
+                    if thread_id == &thread && key.as_str() == "priority-continue-key"
+            )
+        }),
+        "the fresh prompt must win queue priority instead of running the continuation first"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn mcp_server_write_does_not_replace_non_resumable_session() {
     let (_dir, host, fake, bot) = revocation_host().await;
     let thread = bot.session_thread_id.clone();
