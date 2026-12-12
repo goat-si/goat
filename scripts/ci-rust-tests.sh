@@ -117,7 +117,11 @@ elif which == "coverage":
     counts = {}
     for n in names:
         counts[family(n)] = counts.get(family(n), 0) + 1
-    print("ci-rust-tests coverage: every workspace crate runs in a rust-tests shard (" + ", ".join(k + " " + str(v) for k, v in sorted(counts.items())) + ")")
+    shards = ", ".join(k + " " + str(v) for k, v in sorted(counts.items()) if k != "platform-only")
+    if PLATFORM_ONLY:
+        print("ci-rust-tests coverage: every workspace crate runs in a rust-tests shard except PLATFORM_ONLY " + " ".join(sorted(PLATFORM_ONLY)) + " (" + shards + ")")
+    else:
+        print("ci-rust-tests coverage: every workspace crate runs in a rust-tests shard (" + shards + ")")
 else:
     sys.exit("unknown meta query: " + which)
 ' "$@" <<<"$META"

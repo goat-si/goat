@@ -78,6 +78,12 @@ class Fixture:
 
 
 class LiveWorkspaceTests(unittest.TestCase):
+    def test_the_script_is_committed_executable(self) -> None:
+        # ci.yml runs scripts/ci-rust-tests.sh as a command (not through bash): without the bit every shard exits 126.
+        mode = subprocess.check_output(["git", "ls-files", "-s", "scripts/ci-rust-tests.sh"], cwd=REPO_ROOT, text=True).split()[0]
+        self.assertEqual(mode, "100755")
+        self.assertTrue(os.access(SCRIPT, os.X_OK))
+
     @unittest.skipUnless(HAS_CARGO, "needs cargo for cargo metadata")
     def test_the_ci_matrix_tests_every_workspace_crate(self) -> None:
         meta = json.loads(
