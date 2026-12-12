@@ -16,7 +16,7 @@ import { uuidv4 } from "../../lib/uuid";
 import {
   readHotShellSnapshotSync,
   scheduleHotShellComposerDraftWrite,
-  updateHotShellComposerDraftSync,
+  updateHotShellComposerDraftAsync,
 } from "../../persistence/hot-shell-store";
 import { useProjects } from "../../state/entities";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
@@ -131,7 +131,7 @@ export function ThreadHydratingShell(props: {
       if (draftKey !== null) {
         setEditedDraftKey(draftKey);
         setComposerDraftText(draftKey, "");
-        updateHotShellComposerDraftSync(draftKey, "");
+        void updateHotShellComposerDraftAsync(draftKey, "");
       } else {
         setLocalFallbackDraft("");
       }

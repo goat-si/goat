@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ScopedUsageLedger } from "@goat2/client";
-import { useScopedUsageLedger, type ScopedUsageLedgerState, type UsageLedgerTarget } from "./useScopedUsageLedger.ts";
+import { WARMING_RETRY_MS, hasWarmingMachines, useScopedUsageLedger, type ScopedUsageLedgerState, type UsageLedgerTarget } from "./useScopedUsageLedger.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -181,5 +181,131 @@ describe("useScopedUsageLedger stale answers", () => {
     await act(async () => callsB[1]?.done.resolve(answer("host-b-reconnected")));
     expect((state as ScopedUsageLedgerState | null)?.status).toBe("ready");
     expect((state as ScopedUsageLedgerState | null)?.ledger?.snapshot.generatedAt).toBe("host-b-reconnected");
+  });
+});
+
+describe("useScopedUsageLedger warming machines", () => {
+  const warming = (tag: string, detail = "remote host usage request timed out") =>
+    ({
+      snapshot: { generatedAt: tag },
+      scope: {
+        machines: [
+          { machine: { nodeId: "here", name: "here" }, status: "reporting" },
+          { machine: { nodeId: "studio", name: "studio" }, status: "unreachable", detail },
+        ],
+        omittedMachines: 0,
+      },
+    }) as unknown as ScopedUsageLedger;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("recognises only warm-up misses as worth another read", () => {
+    expect(hasWarmingMachines(warming("a"))).toBe(true);
+    expect(hasWarmingMachines(warming("a", "remote host closed before returning usage snapshot"))).toBe(true);
+    expect(hasWarmingMachines(warming("a", "the remote could not be reached: the machine is offline"))).toBe(false);
+    expect(hasWarmingMachines(answer("a"))).toBe(false);
+  });
+
+  it("reads once more after a warm-up miss, shows that answer, and never repeats", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.render(true, { fleet: true });
+    await act(async () => h.calls[0]?.done.resolve(warming("cold")));
+    expect(h.state?.ledger?.snapshot.generatedAt).toBe("cold");
+
+    act(() => vi.advanceTimersByTime(WARMING_RETRY_MS - 1));
+    expect(h.calls).toHaveLength(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1]?.refresh).toBe(false);
+    expect(h.state?.ledger?.snapshot.generatedAt).toBe("cold");
+
+    // Even a retry that still finds a warming machine is the last automatic read.
+    await act(async () => h.calls[1]?.done.resolve(warming("warmer")));
+    expect(h.state?.status).toBe("ready");
+    expect(h.state?.ledger?.snapshot.generatedAt).toBe("warmer");
+    act(() => vi.advanceTimersByTime(10 * WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(2);
+  });
+
+  it("keeps the first answer when the retry fails", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.render(true, { fleet: true });
+    await act(async () => h.calls[0]?.done.resolve(warming("cold")));
+    act(() => vi.advanceTimersByTime(WARMING_RETRY_MS));
+    await act(async () => h.calls[1]?.done.resolve(null));
+    expect(h.state?.status).toBe("ready");
+    expect(h.state?.ledger?.snapshot.generatedAt).toBe("cold");
+  });
+
+  it("drops the pending retry on a manual refresh, on unmount, and for answers with no warming machine", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.render(true, { fleet: true });
+    await act(async () => h.calls[0]?.done.resolve(warming("cold")));
+    act(() => {
+      void h.state?.refresh();
+    });
+    expect(h.calls).toHaveLength(2);
+    expect(h.calls[1]?.refresh).toBe(true);
+    act(() => vi.advanceTimersByTime(2 * WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(2);
+
+    const quiet = harness();
+    quiet.render(true, { fleet: true });
+    await act(async () => quiet.calls[0]?.done.resolve(answer("all-reporting")));
+    act(() => vi.advanceTimersByTime(2 * WARMING_RETRY_MS));
+    expect(quiet.calls).toHaveLength(1);
+
+    const leaving = harness();
+    leaving.render(true, { fleet: true });
+    await act(async () => leaving.calls[0]?.done.resolve(warming("cold")));
+    unmount?.();
+    unmount = null;
+    act(() => vi.advanceTimersByTime(2 * WARMING_RETRY_MS));
+    expect(leaving.calls).toHaveLength(1);
+  });
+});
+
+describe("useScopedUsageLedger warming retry after the page moved on", () => {
+  const warmingAnswer = () =>
+    ({
+      snapshot: { generatedAt: "cold" },
+      scope: {
+        machines: [{ machine: { nodeId: "studio", name: "studio" }, status: "unreachable", detail: "remote host usage request timed out" }],
+        omittedMachines: 0,
+      },
+    }) as unknown as ScopedUsageLedger;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("schedules nothing when the first read lands after the target changed or the page closed", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.render(true, { fleet: true });
+    h.render(true, { machine: { nodeId: "studio", name: "studio" } });
+    expect(h.calls).toHaveLength(2);
+    // The machine read warms up too and owns the one retry.
+    await act(async () => h.calls[1]?.done.resolve(warmingAnswer()));
+    // The fleet read lands late: it must neither cancel the machine's retry nor schedule its own.
+    await act(async () => h.calls[0]?.done.resolve(warmingAnswer()));
+    act(() => vi.advanceTimersByTime(WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(3);
+    expect(h.calls[2]?.target).toEqual({ machine: { nodeId: "studio", name: "studio" } });
+    act(() => vi.advanceTimersByTime(10 * WARMING_RETRY_MS));
+    expect(h.calls).toHaveLength(3);
+
+    const leaving = harness();
+    leaving.render(true, { fleet: true });
+    unmount?.();
+    unmount = null;
+    await act(async () => leaving.calls[0]?.done.resolve(warmingAnswer()));
+    act(() => vi.advanceTimersByTime(10 * WARMING_RETRY_MS));
+    expect(leaving.calls).toHaveLength(1);
   });
 });

@@ -16,7 +16,7 @@ import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { useMemo } from "react";
-import { Platform, Pressable, ScrollView, View } from "react-native";
+import { FlatList, Platform, Pressable, View } from "react-native";
 import { ScreenStack } from "react-native-screens";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -26,7 +26,11 @@ import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { environmentThreadDetails } from "../../state/threads";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
-import { SubagentRow } from "./SubagentRow";
+import {
+  SubagentRow,
+  useSubagentProviders,
+  type SubagentProviderList,
+} from "./SubagentRow";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { SubagentStopButton } from "./SubagentStopButton";
 import { ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
@@ -61,6 +65,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   const turn = useThreadTurnSubagents(target);
   const subagents = turn?.subagents ?? [];
   const hasLiveAgent = (turn?.liveCount ?? 0) > 0;
+  const providers = useSubagentProviders(target.environmentId);
   const hosts = useThreadContextHosts(
     subagents.some((subagent) => subagent.remote !== undefined) ? target.environmentId : null,
   );
@@ -95,45 +100,48 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   };
 
   const content = (
-    <ScrollView
+    <FlatList
+      data={subagents}
+      keyExtractor={(subagent) => subagent.id}
       nestedScrollEnabled
       className="flex-1"
       // UIKit must inset content beneath the floating translucent iOS header.
       contentInsetAdjustmentBehavior={Platform.OS === "ios" ? "automatic" : "never"}
       contentContainerClassName="px-5 pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
-    >
-      {subagents.length === 0 ? (
+      initialNumToRender={12}
+      maxToRenderPerBatch={10}
+      windowSize={5}
+      ListEmptyComponent={
         <Text className="pt-6 text-center text-sm text-foreground-muted">
           No agents in this turn.
         </Text>
-      ) : (
-        subagents.map((subagent) => {
-          const group = workflowGroups.get(subagent.id);
-          return group === undefined ? (
-            <View key={subagent.id} className="border-b border-border">
-              <AgentRow
-                subagent={subagent}
-                environmentId={target.environmentId}
-                resolveHost={(host) => hosts.resolve(host)}
-                tickSeconds={hasLiveAgent}
-                onOpen={openChildThread}
-              />
-            </View>
-          ) : (
-            <ThreadWorkflowGroup
-              key={subagent.id}
-              environmentId={target.environmentId}
+      }
+      renderItem={({ item: subagent }) => {
+        const group = workflowGroups.get(subagent.id);
+        return group === undefined ? (
+          <View className="border-b border-border">
+            <AgentRow
               subagent={subagent}
-              group={group}
-              onOpen={(threadId) =>
-                openChildThread({ environmentId: target.environmentId, threadId })
-              }
+              environmentId={target.environmentId}
+              providers={providers}
+              resolveHost={(host) => hosts.resolve(host)}
+              tickSeconds={hasLiveAgent}
+              onOpen={openChildThread}
             />
-          );
-        })
-      )}
-    </ScrollView>
+          </View>
+        ) : (
+          <ThreadWorkflowGroup
+            environmentId={target.environmentId}
+            subagent={subagent}
+            group={group}
+            onOpen={(threadId) =>
+              openChildThread({ environmentId: target.environmentId, threadId })
+            }
+          />
+        );
+      }}
+    />
   );
 
   if (Platform.OS === "ios") {
@@ -188,6 +196,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
 function AgentRow(props: {
   readonly environmentId: EnvironmentId;
   readonly subagent: OrchestrationV2Subagent;
+  readonly providers: SubagentProviderList;
   readonly resolveHost: (host: string) => EnvironmentId | undefined;
   readonly tickSeconds: boolean;
   readonly onOpen: (open: SubagentOpenTarget) => void;
@@ -200,6 +209,7 @@ function AgentRow(props: {
       <SubagentRow
         environmentId={props.environmentId}
         subagent={subagent}
+        providers={props.providers}
         openable={open !== null}
         elapsed={<AgentElapsed subagent={subagent} tickSeconds={props.tickSeconds} />}
       />

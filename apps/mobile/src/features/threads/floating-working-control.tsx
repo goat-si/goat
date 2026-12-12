@@ -3,7 +3,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 import type { SubagentPillSegment } from "@goat2/client-runtime/state/thread-subagents";
 import { formatDuration } from "@goat2/client/orchestration-timing";
 import { GlassContainer, GlassView } from "expo-glass-effect";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type LayoutChangeEvent,
   Pressable,
@@ -92,7 +92,6 @@ export function FloatingWorkingControl(props: {
   const [queueWidth, setQueueWidth] = useState(0);
   const [actionWidth, setActionWidth] = useState(0);
   const [extensionWidth, setExtensionWidth] = useState(0);
-  const [stopPressed, setStopPressed] = useState(false);
   const extensionStatus = props.extensionStatus ?? null;
   const action =
     props.status?.kind === "stop" || props.status?.kind === "background"
@@ -287,28 +286,12 @@ export function FloatingWorkingControl(props: {
           className="h-[44px] flex-row items-center pr-1"
         >
           {/* A neutral button in a 44pt target; it turns red only while a finger is on it. */}
-          <Pressable
-            accessibilityRole="button"
+          <StopWorkingButton
             accessibilityLabel={action.accessibilityLabel}
-            accessibilityState={{ disabled: action.disabled }}
             disabled={action.disabled}
+            label={action.label}
             onPress={action.onPress}
-            onPressIn={() => setStopPressed(true)}
-            onPressOut={() => setStopPressed(false)}
-            style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
-            className={`items-center justify-center px-1 ${action.disabled ? "opacity-50" : ""}`}
-          >
-            <View
-              className={`h-[30px] items-center justify-center rounded-full px-3 ${stopPressed && !action.disabled ? "bg-danger/15" : "bg-subtle"}`}
-            >
-              <Text
-                className={`font-goat-medium text-xs ${stopPressed && !action.disabled ? "text-danger-foreground" : "text-foreground"}`}
-                numberOfLines={1}
-              >
-                {action.label}
-              </Text>
-            </View>
-          </Pressable>
+          />
         </View>
       ) : null}
     </View>
@@ -708,3 +691,37 @@ function ScrollToEndButton(props: { readonly disabled?: boolean; readonly onPres
     />
   );
 }
+
+const StopWorkingButton = memo(function StopWorkingButton(props: {
+  readonly accessibilityLabel: string;
+  readonly disabled: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+}) {
+  const [pressed, setPressed] = useState(false);
+  const active = pressed && !props.disabled;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityState={{ disabled: props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      style={{ minHeight: MIN_HIT_TARGET, minWidth: MIN_HIT_TARGET }}
+      className={`items-center justify-center px-1 ${props.disabled ? "opacity-50" : ""}`}
+    >
+      <View
+        className={`h-[30px] items-center justify-center rounded-full px-3 ${active ? "bg-danger/15" : "bg-subtle"}`}
+      >
+        <Text
+          className={`font-goat-medium text-xs ${active ? "text-danger-foreground" : "text-foreground"}`}
+          numberOfLines={1}
+        >
+          {props.label}
+        </Text>
+      </View>
+    </Pressable>
+  );
+});

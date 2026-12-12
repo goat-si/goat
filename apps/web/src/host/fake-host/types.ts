@@ -70,6 +70,8 @@ export interface FakeWorld {
   };
   epoch: string;
   workspaceRestoreScene?: boolean;
+  /** The "worktree-handoff" scene: handoff_worktree moves the thread to a demo worktree (its setup script fails). */
+  worktreeHandoffScene?: boolean;
   cleanupPreview?: { requiresConfirmation: boolean };
   bots: BotProfile[];
   threads: Record<string, FakeThread>;

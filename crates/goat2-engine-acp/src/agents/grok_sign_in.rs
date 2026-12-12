@@ -27,7 +27,8 @@ pub const API_KEY_METHOD_ID: &str = "api-key";
 pub const API_KEY_FIELD: &str = "apiKey";
 /// Slot A (`<data_dir>/auth/grok-unified/`): official `grok login` for unified Grok Build / Cursor.
 pub const UNIFIED_OAUTH_METHOD_ID: &str = "grok-unified-oauth";
-/// Slot B (`<data_dir>/auth/grok-legacy-sub/`): official `grok login` for legacy Grok subscription.
+/// Slot B (`<data_dir>/auth/grok-legacy-sub/`): the xAI account's own device sign-in for a legacy
+/// Grok subscription ([super::grok_xai_oauth]).
 pub const LEGACY_SUB_OAUTH_METHOD_ID: &str = "grok-legacy-sub-oauth";
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -55,7 +56,8 @@ pub fn setup() -> ProviderSetup {
 /// Advertised Grok sign-in methods:
 /// - `api-key` stays first for backward compatibility with existing flows/tests.
 /// - `grok-unified-oauth` signs into isolated Slot A (`<data_dir>/auth/grok-unified/`) via `grok login`.
-/// - `grok-legacy-sub-oauth` signs into isolated Slot B (`<data_dir>/auth/grok-legacy-sub/`) via `grok login`.
+/// - `grok-legacy-sub-oauth` signs into isolated Slot B (`<data_dir>/auth/grok-legacy-sub/`) with the
+///   xAI account's own device sign-in.
 pub fn methods() -> Vec<ProviderAuthMethod> {
     vec![
         ProviderAuthMethod {
@@ -84,7 +86,7 @@ pub fn methods() -> Vec<ProviderAuthMethod> {
             can_remove: None,
             name: "Legacy Grok subscription".to_owned(),
             description: Some(
-                "Sign in via official `grok login` in GOAT 2's isolated legacy subscription slot."
+                "Sign in directly with your xAI / Grok account in GOAT 2's isolated legacy subscription slot."
                     .to_owned(),
             ),
             r#type: ProviderAuthMethodType::Agent,
@@ -115,7 +117,7 @@ pub(crate) fn merged_env_has_key(target: &ProviderTarget) -> bool {
 /// Start an in-app Grok sign-in flow for `target`:
 /// - `None` or `Some("api-key")`: xAI API key credentials flow (v1 `makeGrokAuth`).
 /// - `Some("grok-unified-oauth")`: official `grok login` inside isolated Slot A.
-/// - `Some("grok-legacy-sub-oauth")`: official `grok login` inside isolated Slot B.
+/// - `Some("grok-legacy-sub-oauth")`: the xAI account's device sign-in into isolated Slot B.
 pub fn start(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -127,6 +129,9 @@ pub fn start(
         .grok_auth()
         .ok_or_else(|| EngineError::Unsupported("auth_start".into()))?;
     if let Some(slot) = method_id.as_deref().and_then(slot_for_method_id) {
+        if slot == GrokAuthSlot::LegacySub {
+            return super::grok_xai_oauth::start_legacy_sub(auth, target, updates);
+        }
         return start_slot_oauth(factory, auth, target, slot, updates);
     }
     if method_id

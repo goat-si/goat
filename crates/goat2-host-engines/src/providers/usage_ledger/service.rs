@@ -11,6 +11,9 @@
 //! - Holds the parsed events in memory only while they are used: with no subscriber, a ledger left
 //!   unused for [`DEFAULT_RELEASE_AFTER`] is dropped and reopened from the cursor file by the next
 //!   scan (PERF-P0-02; 128K events held ~47 MB live plus allocator retention).
+//! - Optionally warms up a cold headless host: with no subscriber and no persisted snapshot, one
+//!   scan runs [DEFAULT_COLD_WARMUP_DELAY] after start, so peers reading /mesh/usage get real
+//!   totals instead of waiting on a first full scan.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -42,6 +45,10 @@ use super::types::{
 
 /// Default periodic refresh interval while at least one WS subscriber is active.
 pub const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long after start a cold idle host waits before its one warm-up scan ([UsageLedgerService::set_cold_warmup]):
+/// long enough to keep the scan off the boot path.
+pub const DEFAULT_COLD_WARMUP_DELAY: Duration = Duration::from_secs(2);
 
 /// Minimum retry backoff after a failed remote pricing catalog fetch (avoids tight offline retries).
 pub const PRICING_REFRESH_ERROR_BACKOFF: Duration = Duration::from_secs(60 * 60);
@@ -99,6 +106,8 @@ struct Inner {
     ledger: Mutex<Option<UsageLedger>>,
     /// Idle time after which a ledger nobody subscribes to is released (milliseconds).
     release_after_ms: AtomicU64,
+    /// Delay before a cold idle host scans once by itself (milliseconds); [COLD_WARMUP_OFF] = off.
+    cold_warmup_ms: AtomicU64,
     /// When the resident ledger was last used (opened, scanned, repriced).
     ledger_used_at: Mutex<Instant>,
     /// The last cursor save failed: the resident ledger holds state the cursor file lacks.
@@ -148,6 +157,13 @@ impl Inner {
 
     fn release_after(&self) -> Duration {
         Duration::from_millis(self.release_after_ms.load(Ordering::Acquire))
+    }
+
+    fn cold_warmup_delay(&self) -> Option<Duration> {
+        match self.cold_warmup_ms.load(Ordering::Acquire) {
+            COLD_WARMUP_OFF => None,
+            ms => Some(Duration::from_millis(ms)),
+        }
     }
 
     fn idle_for(&self) -> Duration {
@@ -269,6 +285,7 @@ impl UsageLedgerService {
                 pricing_auto_refresh,
                 ledger: Mutex::new(None),
                 release_after_ms: AtomicU64::new(duration_ms(DEFAULT_RELEASE_AFTER)),
+                cold_warmup_ms: AtomicU64::new(COLD_WARMUP_OFF),
                 ledger_used_at: Mutex::new(Instant::now()),
                 cursor_unsaved: AtomicBool::new(false),
                 tx,
@@ -364,6 +381,17 @@ impl UsageLedgerService {
             .release_after_ms
             .store(duration_ms(after), Ordering::Release);
         self.inner.wake.notify_one();
+    }
+
+    /// Turns on the cold-start warm-up: when the background loop starts with no snapshot (no scan
+    /// and nothing persisted to hydrate) and nobody subscribes, it scans once by itself after
+    /// `delay`, so a headless host has real totals before a peer's /mesh/usage asks. `None` (the
+    /// default) keeps a cold idle host unscanned. Call before [Self::start_background].
+    pub fn set_cold_warmup(&self, delay: Option<Duration>) {
+        self.inner.cold_warmup_ms.store(
+            delay.map_or(COLD_WARMUP_OFF, |d| duration_ms(d).min(COLD_WARMUP_OFF - 1)),
+            Ordering::Release,
+        );
     }
 
     /// True while the parsed events are held in memory.
@@ -840,6 +868,11 @@ impl UsageLedgerService {
         // Pre-hydrate any persisted SQLite wire snapshot (< 1ms, no filesystem scan) so the first
         // subscriber or peer `/mesh/usage` request paints immediately at 0ms.
         let _ = self.hydrate_persisted_if_cold().await;
+        if !self.has_snapshot()
+            && let Some(delay) = self.inner.cold_warmup_delay()
+        {
+            self.warm_up_cold(delay).await;
+        }
         loop {
             if self.inner.tx.receiver_count() > 0 {
                 if !self.has_scanned() {
@@ -890,6 +923,25 @@ impl UsageLedgerService {
                     let _ = self.run_single_flight_scan(true).await;
                 }
             }
+        }
+    }
+
+    /// Cold-start warm-up ([Self::set_cold_warmup]): a headless host has no subscriber, so without
+    /// this it held no totals until a peer's /mesh/usage asked and then waited on a full disk scan.
+    /// Waits `delay` (or an earlier wake), then scans once unless a subscriber now drives the
+    /// loop. The scan persists its snapshot, so the next restart hydrates instead of scanning; the
+    /// idle loop then releases the ledger as usual. The task is aborted on shutdown.
+    async fn warm_up_cold(&self, delay: Duration) {
+        tokio::select! {
+            () = self.inner.wake.notified() => {}
+            () = tokio::time::sleep(delay) => {}
+        }
+        if self.inner.tx.receiver_count() > 0 {
+            return;
+        }
+        let explicit = self.inner.explicit_wake.swap(false, Ordering::AcqRel);
+        if explicit || !self.has_snapshot() {
+            let _ = self.run_single_flight_scan(explicit).await;
         }
     }
 
@@ -1027,6 +1079,9 @@ impl UsageLedgerService {
 fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
+
+/// [Inner::cold_warmup_ms] value for a host that never warms up by itself.
+const COLD_WARMUP_OFF: u64 = u64::MAX;
 
 /// Empty wire snapshot with zeroed aggregates across all four windows.
 pub fn empty_wire_snapshot() -> WireSnapshot {

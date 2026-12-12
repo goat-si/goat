@@ -242,28 +242,36 @@ function notifyListenersForKeys(
   }
 }
 
-export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
+export function recordGoat2ThreadCards(wire: Goat2Wire, cards: ReadonlyArray<ThreadCard>): void {
+  if (cards.length === 0) return;
   const reg = registryFor(wire);
-  const key = cardRegistryKey(card.id, card.machine);
-  const previous = reg.cards.get(key);
-  reg.cards.set(key, card);
-  if (!ownCardViewEqual(previous, card)) {
-    notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(card)]);
+  const changedOwn = new Set<string>();
+  const changedParents = new Set<string>();
+  for (const card of cards) {
+    const key = cardRegistryKey(card.id, card.machine);
+    const previous = reg.cards.get(key);
+    reg.cards.set(key, card);
+    if (!ownCardViewEqual(previous, card)) {
+      changedOwn.add(cardOwnKey(card));
+    }
+    if (previous === undefined) {
+      reg.launchers?.add(card);
+      for (const childKey of launcherChangeKeys(reg, card)) changedParents.add(childKey);
+    }
+    if (childCardViewEqual(previous, card)) {
+      continue;
+    }
+    for (const parentKey of parentKeysForCard(wire, reg, card)) changedParents.add(parentKey);
+    if (previous) {
+      for (const parentKey of parentKeysForCard(wire, reg, previous)) changedParents.add(parentKey);
+    }
   }
-  const parents = new Set<string>();
-  if (previous === undefined) {
-    reg.launchers?.add(card);
-    for (const childKey of launcherChangeKeys(reg, card)) parents.add(childKey);
-  }
-  if (childCardViewEqual(previous, card)) {
-    if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
-    return;
-  }
-  for (const parentKey of parentKeysForCard(wire, reg, card)) parents.add(parentKey);
-  if (previous) {
-    for (const parentKey of parentKeysForCard(wire, reg, previous)) parents.add(parentKey);
-  }
-  if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
+  if (changedOwn.size > 0) notifyListenersForKeys(reg.ownCardListeners, changedOwn);
+  if (changedParents.size > 0) notifyListenersForKeys(reg.childCardListeners, changedParents);
+}
+
+export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
+  recordGoat2ThreadCards(wire, [card]);
 }
 
 export function removeGoat2ThreadCard(

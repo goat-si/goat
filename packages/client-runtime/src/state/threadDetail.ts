@@ -523,6 +523,41 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-queue-count:${key}`));
   });
 
+  const turnSubagentsEqual = (
+    a: ThreadTurnSubagents | null,
+    b: ThreadTurnSubagents | null,
+  ): boolean => {
+    if (a === b) return true;
+    if (a === null || b === null) return false;
+    if (
+      a.runId !== b.runId ||
+      a.liveCount !== b.liveCount ||
+      a.settledCount !== b.settledCount ||
+      a.subagents.length !== b.subagents.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < a.subagents.length; i += 1) {
+      const left = a.subagents[i];
+      const right = b.subagents[i];
+      if (left === undefined || right === undefined) return false;
+      if (
+        left.id !== right.id ||
+        left.status !== right.status ||
+        left.title !== right.title ||
+        left.role !== right.role ||
+        left.childThreadId !== right.childThreadId ||
+        left.completedAt !== right.completedAt ||
+        left.startedAt !== right.startedAt ||
+        left.result !== right.result ||
+        left.progress !== right.progress
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const turnSubagentsAtomFamily = Atom.family((key: string) => {
     let previous: Pick<ThreadStructure, "runs" | "subagents"> | null = null;
     let value: ThreadTurnSubagents | null = null;
@@ -537,7 +572,10 @@ export function createEnvironmentThreadDetailAtoms<E>(
       ) {
         const { runs, subagents } = projection;
         previous = { runs, subagents };
-        value = deriveThreadTurnSubagents(previous);
+        const next = deriveThreadTurnSubagents(previous);
+        if (!turnSubagentsEqual(value, next)) {
+          value = next;
+        }
       }
       return value;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-turn-subagents:${key}`));

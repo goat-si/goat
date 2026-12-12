@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { Atom } from "effect/reactivity";
-import { useContext, useSyncExternalStore } from "react";
+import { useCallback, useContext, useSyncExternalStore } from "react";
 
 import { frameRenderRegistry } from "./frame-aware-registry";
 
@@ -12,7 +12,10 @@ import { frameRenderRegistry } from "./frame-aware-registry";
 export function useFrameAtomValue<A>(atom: Atom.Atom<A>): A {
   const registry = useContext(RegistryContext);
   const renderRegistry = frameRenderRegistry(registry);
-  const subscribe = (onChange: () => void) => renderRegistry.subscribe(atom, onChange);
-  const read = () => registry.get(atom);
+  const subscribe = useCallback(
+    (onChange: () => void) => renderRegistry.subscribe(atom, onChange),
+    [renderRegistry, atom],
+  );
+  const read = useCallback(() => registry.get(atom), [registry, atom]);
   return useSyncExternalStore(subscribe, read, read);
 }

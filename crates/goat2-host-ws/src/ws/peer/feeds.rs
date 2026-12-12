@@ -223,7 +223,10 @@ pub(super) async fn resolve_peer_usage_snapshot(
         // Truly cold cache (never scanned yet): wait up to PEER_USAGE_REFRESH_TIMEOUT for the
         // first scan to populate real totals. If it still has not finished in time, close the
         // socket without sending zeros so the fleet rollup reports the peer as unreachable rather
-        // than quietly counting zero usage (while keeping the background scan running).
+        // than quietly counting zero usage. The scan outlives this request: subscribing wakes the
+        // ledger's own background loop to scan, and the scan this query starts runs on the
+        // blocking pool, so either one finishes, publishes and persists after we give up and the
+        // next read answers at once.
         let _ = host.watch_usage();
         tokio::time::timeout(PEER_USAGE_REFRESH_TIMEOUT, host.query_usage(false))
             .await
@@ -247,8 +250,7 @@ pub(super) async fn usage_connection(
     refresh: bool,
 ) {
     let mut members = app.access.subscribe_members();
-    let deadline = tokio::time::Instant::now()
-        + std::time::Duration::from_secs(goat2_contracts::limits::MESH_HELLO_WAIT_SECS);
+    let deadline = tokio::time::Instant::now() + PEER_USAGE_SERVER_DEADLINE;
     let hello = HostFrame::MeshHello {
         hello: this_hello(),
         machine: machine.clone(),

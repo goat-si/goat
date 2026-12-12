@@ -1,5 +1,5 @@
 import type { RunId } from "@goat2/contracts";
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import { startTransition, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { copyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import type { ThreadFeedInteractionState } from "./types";
 
@@ -30,40 +30,46 @@ export function useThreadFeedRowActions(input: {
 
   const onToggleWorkGroup = (groupId: string, anchorKey?: string) => {
     suspendEndScrollMaintenanceForDisclosure(anchorKey ?? `work-toggle:${groupId}`);
-    setInteractionState((current) => ({
-      ...current,
-      expandedWorkGroups: {
-        ...current.expandedWorkGroups,
-        [groupId]: !(current.expandedWorkGroups[groupId] ?? false),
-      },
-    }));
+    startTransition(() => {
+      setInteractionState((current) => ({
+        ...current,
+        expandedWorkGroups: {
+          ...current.expandedWorkGroups,
+          [groupId]: !(current.expandedWorkGroups[groupId] ?? false),
+        },
+      }));
+    });
   };
 
   // Lone rows share their group's disclosure state so opened details survive a second call joining.
   const onToggleWorkRow = (rowId: string, anchorKey?: string, groupId?: string) => {
     suspendEndScrollMaintenanceForDisclosure(anchorKey ?? null);
-    setInteractionState((current) => {
-      const expanded = !(current.expandedWorkRows[rowId] ?? false);
-      return {
-        ...current,
-        expandedWorkRows: { ...current.expandedWorkRows, [rowId]: expanded },
-        ...(groupId === undefined
-          ? {}
-          : { expandedWorkGroups: { ...current.expandedWorkGroups, [groupId]: expanded } }),
-      };
+    startTransition(() => {
+      setInteractionState((current) => {
+        const expanded = !(current.expandedWorkRows[rowId] ?? false);
+        return {
+          ...current,
+          expandedWorkRows: { ...current.expandedWorkRows, [rowId]: expanded },
+          ...(groupId === undefined
+            ? {}
+            : { expandedWorkGroups: { ...current.expandedWorkGroups, [groupId]: expanded } }),
+        };
+      });
     });
   };
 
   const onToggleTurnFold = (runId: RunId) => {
     suspendEndScrollMaintenanceForDisclosure(`run-fold:${runId}`);
-    setInteractionState((current) => {
-      const next = new Set(current.expandedTurnIds);
-      if (next.has(runId)) {
-        next.delete(runId);
-      } else {
-        next.add(runId);
-      }
-      return { ...current, expandedTurnIds: next };
+    startTransition(() => {
+      setInteractionState((current) => {
+        const next = new Set(current.expandedTurnIds);
+        if (next.has(runId)) {
+          next.delete(runId);
+        } else {
+          next.add(runId);
+        }
+        return { ...current, expandedTurnIds: next };
+      });
     });
   };
   return { onCopyWorkRow, onToggleWorkGroup, onToggleWorkRow, onToggleTurnFold };

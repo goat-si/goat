@@ -74,8 +74,11 @@ export function ComposerEditor({
   const changeText = (incoming: string) => {
     const before = draftKey ? getComposerDraftSnapshot(draftKey) : draft;
     // A pasted thread link (Copy thread, an agent's goat-thread:// link) becomes a thread chip, as on the web.
+    // Guard reading quietThreadShellsAtom behind a multi-character insertion so single-character
+    // typing or backspacing never forces a synchronous full-fleet shell scan on every keystroke.
+    const mayContainPaste = incoming.length - before.text.length >= 2;
     const chipped =
-      draftKey && environmentId && !props.readOnly && props.editable !== false
+      mayContainPaste && draftKey && environmentId && !props.readOnly && props.editable !== false
         ? chipPastedThreadLinks({
             previousText: before.text,
             text: incoming,

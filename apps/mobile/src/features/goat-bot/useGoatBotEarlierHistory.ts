@@ -63,7 +63,14 @@ export function useGoatBotEarlierHistory(input: {
       viewportHeight: layoutMeasurement.height,
       contentHeight: contentSize.height,
     });
-    if (readingAboveEnd === atEnd) setReadingAboveEnd(!atEnd);
+    // Only leave end-follow when the person actually dragged/flung away from the bottom;
+    // programmatic content growth during streaming must never flip readingAboveEnd on and
+    // fight maintainScrollAtEnd.
+    if (atEnd) {
+      if (readingAboveEnd) setReadingAboveEnd(false);
+    } else if (current.armed && !readingAboveEnd) {
+      setReadingAboveEnd(true);
+    }
     if (!controls || !upward) return;
     const pageKey = nextAutoLoadEarlierPageKey({
       cursor: controls.cursor ?? null,
@@ -108,6 +115,7 @@ export function useGoatBotEarlierHistory(input: {
     },
     /** The Load earlier and Retry button. */
     loadEarlier,
+    readingAboveEnd,
     maintainVisibleContentPosition: readingAboveEnd ? HOLD_VISIBLE_ROWS : undefined,
   };
 }

@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
+use crate::byos::grok_cli_video;
 use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
@@ -337,7 +338,8 @@ impl MediaGenService {
         .await
     }
 
-    /// Generate or edit a video via official BYOK APIs and persist it into thread blobs (+ optional `output_path`).
+    /// Generate or edit a video via official BYOK APIs or signed-in Grok CLI and persist it into
+    /// thread blobs (+ optional `output_path`).
     pub async fn generate_video(
         &self,
         ctx: &MediaExecutionContext,
@@ -345,11 +347,13 @@ impl MediaGenService {
     ) -> Result<MediaGenerationResult, MediaGenError> {
         Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
+        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
         let validated = validate_generate_video_live(
             args,
             &policy,
             |name| self.has_allowlisted_secret(name),
+            &live,
             &prefs,
         )?;
 
@@ -476,6 +480,30 @@ impl MediaGenService {
                         &self.endpoints,
                     )
                     .await?
+                }
+                GROK_CLI_PROVIDER => {
+                    match grok_cli_video::run_video(
+                        &validated,
+                        first_frame.as_ref(),
+                        last_frame.as_ref(),
+                        &keyframes,
+                        &references,
+                        self.byos_runtime.cli_runner.as_ref(),
+                        self.endpoints.download_policy,
+                    )
+                    .await
+                    {
+                        Ok(out) => out,
+                        Err(err) => {
+                            if matches!(
+                                err,
+                                MediaGenError::AuthMissing(_) | MediaGenError::Provider(_)
+                            ) {
+                                self.invalidate_live_capabilities_cache().await;
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
                 other => {
                     return Err(MediaGenError::UnsupportedCapability(format!(
