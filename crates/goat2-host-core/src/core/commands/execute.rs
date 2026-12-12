@@ -220,7 +220,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SetPush { .. }
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
-        | Command::ReadPage { .. } | Command::FindInThread { .. }
+        | Command::ReadPage { .. }
+        | Command::FindInThread { .. }
         | Command::ResyncItem { .. }
         | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }

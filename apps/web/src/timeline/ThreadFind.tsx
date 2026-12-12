@@ -9,19 +9,38 @@ import { ThreadFindBar } from "../components/chat/ThreadFindBar.tsx";
 import { Button } from "../components/ui/button";
 import { TextSearchIcon } from "../components/solar";
 import { useWebT } from "../i18n/index.ts";
-import { openHistorySearch } from "../historySearch/historySearch.ts";
+const loadHistorySearch = () => import("../historySearch/historySearch.ts");
 import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider.tsx";
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import type { HostThreadFindResult, MergedThreadFindMatch } from "./threadFindHostMerge.ts";
+import type { HostThreadFindResult, MergedThreadFindMatch, SelectedFind } from "./threadFindHostMerge.ts";
 
 export type { HostThreadFindResult, MergedThreadFindMatch };
 
 const HOST_FIND_DEBOUNCE_MS = 120;
-const errCode = (e: unknown) => (typeof e === "object" && e !== null && "code" in e ? (e as { code?: unknown }).code : undefined);
-const entryIdOf = ({ item }: OrchestrationV2ProjectedTurnItem) =>
+const loadHostMergeMod = () => import("./threadFindHostMerge.ts");
+const entryIdOf = ({ item }: OrchestrationV2ProjectedTurnItem): string =>
   item.type === "user_message" || item.type === "assistant_message" ? item.messageId : item.id;
+const UNSUPPORTED_CODES = new Set<unknown>(["unsupported", "remote_outdated", "bad_frame"]);
+
+function resolveLoadedFindView(
+  open: boolean, trimmed: string, connected: boolean, hasOlder: boolean,
+  items: readonly OrchestrationV2ProjectedTurnItem[],
+  loadedMatches: ReturnType<typeof findProjectedMatches>,
+  selected: SelectedFind | null, scopeChanged: boolean,
+  start: { entryId: string; occurrence: number } | undefined, startAnchor: number,
+) {
+  const matches: MergedThreadFindMatch[] = loadedMatches.map((m) => ({ ...m, loaded: true }));
+  const index = selected ? Math.max(0, matches.findIndex((m) => m.entryId === selected.entryId && m.occurrence === selected.occurrence)) : initialFindIndex(items, matches, start);
+  const startResolved = !start || !hasOlder || startAnchor >= 0;
+  return {
+    matches, total: matches.length, index,
+    opening: selected || scopeChanged || !startResolved ? undefined : matches[index],
+    active: matches[index] ?? null, wantLoad: false, foldRun: null as string | null, needOlder: false,
+    needStart: Boolean(open && trimmed && connected && start && hasOlder && startAnchor < 0),
+  };
+}
 
 export function findProjectedMatches(
   items: readonly OrchestrationV2ProjectedTurnItem[],
@@ -42,14 +61,14 @@ export function findProjectedMatches(
   });
 }
 
-type MergeFn = (typeof import("./threadFindHostMerge.ts"))["mergeThreadFindMatches"];
+type HostMergeMod = typeof import("./threadFindHostMerge.ts");
 type HostFindState = {
   readonly key: string | null;
   readonly status: "idle" | "loading" | "ready" | "error" | "unsupported";
   readonly result: HostThreadFindResult | null;
-  readonly merge: MergeFn | null;
+  readonly mod: HostMergeMod | null;
 };
-const IDLE_HOST_FIND: HostFindState = { key: null, status: "idle", result: null, merge: null };
+const IDLE_HOST_FIND: HostFindState = { key: null, status: "idle", result: null, mod: null };
 
 export function ThreadFind({
   enabled, threadKey, historyThreadId = null, items, cwd, skills, hasOlder, loading, pageError,
@@ -68,7 +87,7 @@ export function ThreadFind({
   const open = enabled && stored.threadKey === threadKey;
   const query = open ? stored.query : "";
   const trimmed = query.trim();
-  const [selected, setSelected] = useState<{ entryId: string; altEntryId?: string | undefined; occurrence: number; userNavigated: boolean } | null>(null);
+  const [selected, setSelected] = useState<SelectedFind | null>(null);
   const [navigationId, setNavigationId] = useState(0);
   const [hostFind, setHostFind] = useState<HostFindState>(IDLE_HOST_FIND);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -77,46 +96,27 @@ export function ThreadFind({
 
   const selectionScope = `${stored.focusRequestId}\0${threadKey}`;
   const [selectedScope, setSelectedScope] = useState(selectionScope);
-  if (selectedScope !== selectionScope) { setSelectedScope(selectionScope); setSelected(null); }
+  const scopeChanged = selectedScope !== selectionScope;
+  if (scopeChanged) { setSelectedScope(selectionScope); setSelected(null); }
 
   const hostKey = open && trimmed ? `${threadKey}\0${query}\0${retryNonce}` : null;
-  const hostResult = hostKey !== null && hostFind.key === hostKey && hostFind.status === "ready" ? hostFind.result : null;
-  const hostUnsupported = !onFindInThread || (hostFind.key === hostKey && hostFind.status === "unsupported");
-  const hostLoading = Boolean(onFindInThread) && hostKey !== null && connected && !hostUnsupported && (hostFind.key !== hostKey || hostFind.status === "loading");
-  const hostFailed = hostKey !== null && hostFind.key === hostKey && hostFind.status === "error";
+  const hasHost = Boolean(onFindInThread);
+  const hs = hostKey && hostFind.key === hostKey ? hostFind.status : "idle";
+  const hostUnsupported = !hasHost || hs === "unsupported";
+  const hostLoading = hasHost && hostKey !== null && connected && !hostUnsupported && (hs === "idle" || hs === "loading");
+  const hostFailed = hs === "error";
 
   const loadedMatches = findProjectedMatches(items, query, cwd, skills);
-  const { matches, total } = hostResult && hostFind.merge
-    ? hostFind.merge({ items, loadedMatches, hostResult, oldestLoadedSeq, foldedTurns, composedThreadId })
-    : { matches: loadedMatches.map((m): MergedThreadFindMatch => ({ ...m, loaded: true })), total: loadedMatches.length };
-
-  let index = 0;
-  if (selected) {
-    const hit = (m: MergedThreadFindMatch) => m.entryId === selected.entryId || (selected.altEntryId !== undefined && m.entryId === selected.altEntryId);
-    const exact = matches.findIndex((m) => hit(m) && m.occurrence === selected.occurrence);
-    index = exact >= 0 ? exact : Math.max(0, matches.findIndex(hit));
-  } else if (stored.start) {
-    const direct = matches.findIndex((m) => m.entryId === stored.start?.entryId && m.occurrence >= (stored.start?.occurrence ?? 0));
-    index = direct >= 0 ? direct : initialFindIndex(items, matches, stored.start);
-  } else {
-    index = Math.max(0, matches.findIndex((m) => m.loaded));
-  }
-
-  const startResolved = !stored.start || !hasOlder || findStartAnchor(items, stored.start) >= 0 || matches.some((m) => m.entryId === stored.start?.entryId);
-  const opening = selected || selectedScope !== selectionScope || !startResolved ? undefined : matches[index];
+  const startAnchor = stored.start ? findStartAnchor(items, stored.start) : -1;
+  const view = hs === "ready" && hostFind.result && hostFind.mod
+    ? hostFind.mod.resolveHostFindView({ open, trimmed, connected, hasOlder, items, loadedMatches, hostResult: hostFind.result, selected, scopeChanged, start: stored.start, foldedTurns, oldestLoadedSeq, composedThreadId, initialIndex: initialFindIndex, startAnchor })
+    : resolveLoadedFindView(open, trimmed, connected, hasOlder, items, loadedMatches, selected, scopeChanged, stored.start, startAnchor);
+  const { matches, total, index, opening, active, wantLoad, foldRun, needOlder, needStart } = view;
   if (opening) setSelected({ entryId: opening.entryId, altEntryId: opening.altEntryId, occurrence: opening.occurrence, userNavigated: Boolean(stored.start && opening.entryId === stored.start.entryId) });
-
-  const active = matches[index] ?? null;
-  const wantLoad = Boolean(open && trimmed && connected && active && !active.loaded && (selected?.userNavigated || (stored.start !== undefined && active.entryId === stored.start.entryId)));
-  const foldRun = wantLoad && active?.runId && foldedTurns?.some((t) => t.runId === active.runId) ? active.runId : null;
-  const passedSeq = active?.sourceThreadId === undefined && active?.seq !== undefined && oldestLoadedSeq !== undefined && oldestLoadedSeq <= active.seq;
-  const needOlder = wantLoad && !foldRun && hasOlder && !passedSeq;
-  const needStart = Boolean(open && trimmed && connected && stored.start && hasOlder && findStartAnchor(items, stored.start) < 0 && !matches.some((m) => m.entryId === stored.start?.entryId));
 
   const runHostFind = useEffectEvent((q: string, signal: AbortSignal) => onFindInThread?.(q, signal));
   const loadOlder = useEffectEvent(() => (onLoadOlderBatch ?? onLoadOlder)());
   const expandFold = useEffectEvent((runId: string) => onExpandFoldedTurn?.(runId));
-  const hasHost = Boolean(onFindInThread);
 
   const cancelPending = () => {
     const c = reqRef.current;
@@ -142,19 +142,19 @@ export function ThreadFind({
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       if (controller.signal.aborted) return;
-      setHostFind({ key: hostKey, status: "loading", result: null, merge: null });
+      setHostFind({ key: hostKey, status: "loading", result: null, mod: null });
       const p = runHostFind(query, controller.signal);
       if (!p) return;
-      void Promise.all([p, import("./threadFindHostMerge.ts")]).then(
+      void Promise.all([p, loadHostMergeMod()]).then(
         ([result, mod]) => {
           if (reqRef.current?.key === hostKey) reqRef.current = null;
-          if (!controller.signal.aborted) setHostFind({ key: hostKey, status: "ready", result, merge: mod.mergeThreadFindMatches });
+          if (!controller.signal.aborted) setHostFind({ key: hostKey, status: "ready", result, mod });
         },
         (e: unknown) => {
           if (reqRef.current?.key === hostKey) reqRef.current = null;
-          const code = errCode(e);
-          if (controller.signal.aborted || code === "aborted") return;
-          setHostFind({ key: hostKey, status: code === "unsupported" || code === "remote_outdated" || code === "bad_frame" ? "unsupported" : "error", result: null, merge: null });
+          const c = (e as { code?: unknown } | null)?.code;
+          if (controller.signal.aborted || c === "aborted") return;
+          setHostFind({ key: hostKey, status: UNSUPPORTED_CODES.has(c) ? "unsupported" : "error", result: null, mod: null });
         },
       );
     }, HOST_FIND_DEBOUNCE_MS);
@@ -189,7 +189,7 @@ export function ThreadFind({
         </Button>
       ) : null}
       {historyThreadId === null ? null : (
-        <Button size="icon-xs" variant="ghost" data-thread-find-history="" aria-label={historyLabel} title={historyLabel} onClick={() => openHistorySearch({ threadId: historyThreadId, projectId: null, query: trimmed })}>
+        <Button size="icon-xs" variant="ghost" data-thread-find-history="" aria-label={historyLabel} title={historyLabel} onClick={() => void loadHistorySearch().then((m) => m.openHistorySearch({ threadId: historyThreadId, projectId: null, query: trimmed }))}>
           <TextSearchIcon />
         </Button>
       )}

@@ -110,33 +110,25 @@ export abstract class HostClientThreads extends HostClientCommands {
     const target = this.resolveThreadTarget(threadKey, this.snapshot.state.cards[threadKey]?.machine);
     const reqId = newId();
     return new Promise((resolve, reject) => {
-      const done = () => { sig?.removeEventListener("abort", onAbort); };
-      const onAbort = () => {
-        const entry = this.threadFinds.get(reqId);
-        if (!entry) return;
+      const finish = (err?: unknown) => {
+        const e = this.threadFinds.get(reqId);
+        if (!e) return;
         this.threadFinds.delete(reqId);
-        this.timers.clearTimeout(entry.timer);
-        reject(fail("aborted"));
+        this.timers.clearTimeout(e.timer);
+        sig?.removeEventListener("abort", onAbort);
+        if (err !== undefined) reject(err instanceof Error ? err : new Error(String(err)));
       };
-      const timer = this.timers.setTimeout(() => {
-        if (!this.threadFinds.delete(reqId)) return;
-        done();
-        reject(fail("timeout"));
-      }, this.commandTimeoutMs);
+      const onAbort = () => finish(fail("aborted"));
+      const timer = this.timers.setTimeout(() => finish(fail("timeout")), this.commandTimeoutMs);
       this.threadFinds.set(reqId, {
-        resolve: (f) => { done(); resolve(f); },
-        reject: (e) => { done(); reject(e); },
+        resolve: (f) => { sig?.removeEventListener("abort", onAbort); resolve(f); },
+        reject: (e) => { sig?.removeEventListener("abort", onAbort); reject(e); },
         timer,
       });
       sig?.addEventListener("abort", onAbort, { once: true });
       try {
         this.send({ type: "find_in_thread", reqId, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}), query, ...(options?.includeInherited ? { includeInherited: true } : {}) });
-      } catch (e) {
-        this.threadFinds.delete(reqId);
-        this.timers.clearTimeout(timer);
-        done();
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
+      } catch (e) { finish(e); }
     });
   }
 
