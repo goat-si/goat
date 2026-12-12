@@ -229,6 +229,10 @@ async function buildAndCheck(argv) {
   const firstFrame = {};
   for (const [mode, routes] of Object.entries(START_MODE_ROUTES)) {
     const names = firstFrameChunkNames(bundle, routes);
+    // No chunk for a route: it is either in the entry closure (the forbidden-module check names it) or gone from the
+    // build, and then START_MODE_ROUTES no longer names what main.tsx awaits.
+    const inEntry = (route) => initial.some((fileName) => Object.keys(bundle[fileName].modules ?? {}).some((id) => normalize(id).endsWith(route)));
+    if (!names) for (const route of routes.filter((r) => !inEntry(r))) problems.push("no chunk or entry module for " + route + " (" + mode + "): update START_MODE_ROUTES");
     const frame = names ? measureChunks(bundle, names) : size;
     firstFrame[mode] = { chunks: names ?? initial, ...frame };
     console.log("first-frame JS, " + mode + ": " + line(frame) + (names ? " (entry + " + (names.length - initial.length) + " route chunks)" : " (routes in the entry)"));
