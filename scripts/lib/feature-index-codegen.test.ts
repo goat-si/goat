@@ -108,7 +108,7 @@ test("refuses what would not render or would break a budget", () => {
       /named\/manifest\.ts: id goat\.other must be goat\.named/,
       /noentry\/manifest\.ts: load imports \.\/feature\.tsx, which does not exist/,
       /wire scenario no-such-scenario is not in/,
-      /timer\/feature\.tsx: setInterval keeps a timer/,
+      /timer\/feature\.tsx:1: setInterval keeps a timer/,
       /features\/empty: no manifest\.ts/,
       /features\/stray\.ts: only feature folders/,
     ]) assert.match(problems, pattern);

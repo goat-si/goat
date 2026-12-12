@@ -230,7 +230,10 @@ export function collectFeatures(root: string): CollectResult {
   return { features, hostedSlots: hosted, problems };
 }
 
-/** budget.idleTimers is 0: a feature never starts a bare interval (lib/visibleInterval.ts stops while hidden). */
+/**
+ * budget.idleTimers is 0: a feature never names setInterval (a call, window.setInterval, (0, setInterval)(...) or a
+ * reference passed on); lib/visibleInterval.ts is the interval that stops while the page is hidden.
+ */
 function idleTimerProblems(root: string, folder: string): string[] {
   const files: string[] = [];
   walk(root, folder, files);
@@ -238,7 +241,14 @@ function idleTimerProblems(root: string, folder: string): string[] {
   for (const file of files.sort()) {
     if (TEST_OR_GENERATED.test(file)) continue;
     const text = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
-    if (/\bsetInterval\s*\(/.test(text)) out.push(file + ": setInterval keeps a timer while the feature is idle (budget.idleTimers is 0); use lib/visibleInterval.ts");
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    let line = 0;
+    const visit = (node: ts.Node) => {
+      if (line === 0 && ts.isIdentifier(node) && node.text === "setInterval") line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+      else ts.forEachChild(node, visit);
+    };
+    visit(source);
+    if (line > 0) out.push(file + ":" + line + ": setInterval keeps a timer while the feature is idle (budget.idleTimers is 0); use lib/visibleInterval.ts");
   }
   return out;
 }

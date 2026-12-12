@@ -3,6 +3,7 @@
 // quiet bottom collapsible Suggested section (collapsed by default). Library lists the chat's files and mounts only
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import type { InspectorTab } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
@@ -43,8 +44,6 @@ import { useBotSidebarCopy, type BotSidebarCopy } from "../../bot-home/sidebarCo
 import { taskListState } from "../../bot-home/taskListState.ts";
 import "../../bot-home/botHome.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
-
-export type InspectorTab = "activity" | "library" | "settings";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 

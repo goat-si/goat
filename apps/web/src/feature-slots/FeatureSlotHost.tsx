@@ -18,7 +18,11 @@ const NO_CONTEXT = {};
 
 export function FeatureSlotHost(props: FeatureSlotProps): ReactNode {
   const entries = selectForSlot(FEATURE_MANIFESTS, props.slot, SURFACE, props.context ?? NO_CONTEXT);
-  return entries.map((entry) => <FeatureEntry key={entry.manifest.id} manifest={entry.manifest} slot={props} />);
+  // Nothing registered here: keep the slot's frame (a stage keeps its top bar and rail) around nothing.
+  if (entries.length === 0) return props.frame ? props.frame(null) : null;
+  return entries.map((entry) => (
+    <FeatureEntry key={entry.manifest.id + " " + (entry.registration.when ?? "")} manifest={entry.manifest} slot={props} />
+  ));
 }
 
 function FeatureEntry({ manifest, slot }: { readonly manifest: WebFeatureManifest; readonly slot: FeatureSlotProps }): ReactNode {

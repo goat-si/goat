@@ -142,3 +142,25 @@ test("a listed public surface must exist and be used outside the features", () =
     assert.ok(listed.some((f) => /missing/.test(f.detail)));
   });
 });
+
+test("computed import(): the shell may not build a path into the features, and a feature may not build any", () => {
+  fixture({
+    "apps/web/src/features/a/feature.tsx": "export default 1;\n",
+    "apps/web/src/features/a/x.ts": "export const load = (n: string) => import(`./parts/${n}.ts`);\n",
+    "apps/web/src/app/Named.ts": "export const load = (n: string) => import(`../features/${n}/feature.tsx`);\n",
+    "apps/web/src/app/Up.ts": "export const load = (n: string) => import(`../${n}`);\n",
+    "apps/web/src/app/Opaque.ts": "export const load = (path: string) => import(path);\n",
+    "apps/web/src/app/Local.ts": "export const load = (n: string) => import(`./pages/${n}.ts`);\n",
+    "apps/web/src/i18n/load.ts": "export const load = (l: string) => import(`./lifted-translations/${l}.json`);\n",
+    "apps/web/src/app/Glob.ts": "export const all = import.meta.glob(\"../**/feature.tsx\");\n",
+    "apps/web/src/app/LocalGlob.ts": "export const pages = import.meta.glob([\"./pages/*.tsx\"]);\n",
+  }, (root, files) => {
+    assert.deepEqual(at(featureBoundaryFindings(root, files, read(root))), [
+      "core-imports-feature apps/web/src/app/Glob.ts:1",
+      "core-imports-feature apps/web/src/app/Named.ts:1",
+      "core-imports-feature apps/web/src/app/Opaque.ts:1",
+      "core-imports-feature apps/web/src/app/Up.ts:1",
+      "feature-imports-core-internal apps/web/src/features/a/x.ts:1",
+    ]);
+  });
+});

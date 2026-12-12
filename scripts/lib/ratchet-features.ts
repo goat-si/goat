@@ -106,6 +106,11 @@ interface ImportSite {
   readonly kind: "static" | "dynamic" | "type";
   /** Imported names of a named import or re-export; null for default, namespace, side-effect or dynamic imports. */
   readonly names: readonly string[] | null;
+  /**
+   * An import() whose specifier is not a string literal: "template" (spec is the template's static text, its first part
+   * resolvable) or "opaque" (any other expression; spec is its source text). Absent for a literal specifier.
+   */
+  readonly computed?: "template" | "opaque";
 }
 
 export function importSites(file: string, text: string): ImportSite[] {
@@ -122,10 +127,32 @@ export function importSites(file: string, text: string): ImportSite[] {
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       const named = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((e) => (e.propertyName ?? e.name).text) : null;
       out.push({ spec: node.moduleSpecifier.text, line: line(node), kind: node.isTypeOnly ? "type" : "static", names: named });
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      out.push({ spec: node.arguments[0].text, line: line(node), kind: "dynamic", names: null });
+    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0]) {
+      const argument = node.arguments[0];
+      if (ts.isStringLiteralLike(argument)) out.push({ spec: argument.text, line: line(node), kind: "dynamic", names: null });
+      else if (ts.isTemplateExpression(argument)) {
+        const text = argument.head.text + argument.templateSpans.map((span) => "${}" + span.literal.text).join("");
+        out.push({ spec: text, line: line(node), kind: "dynamic", names: null, computed: "template" });
+      } else out.push({ spec: argument.getText(source), line: line(node), kind: "dynamic", names: null, computed: "opaque" });
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
       out.push({ spec: node.argument.literal.text, line: line(node), kind: "type", names: null });
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      ts.isMetaProperty(node.expression.expression) &&
+      node.expression.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+      node.expression.name.text === "glob"
+    ) {
+      // import.meta.glob("./x/*.ts" | [...]): each pattern is a computed import whose head runs to its first "*".
+      const first = node.arguments[0];
+      const patterns = first && ts.isArrayLiteralExpression(first) ? [...first.elements] : first ? [first] : [];
+      for (const pattern of patterns) {
+        if (ts.isStringLiteralLike(pattern)) {
+          const star = pattern.text.indexOf("*");
+          const text = star === -1 ? pattern.text : pattern.text.slice(0, star) + "${}" + pattern.text.slice(star + 1);
+          out.push({ spec: text, line: line(node), kind: "dynamic", names: null, computed: "template" });
+        } else out.push({ spec: pattern.getText(source), line: line(node), kind: "dynamic", names: null, computed: "opaque" });
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -188,6 +215,25 @@ function publicFor(target: string, site: ImportSite): string | null {
   return "imports " + target + ", which is not a public surface for features";
 }
 
+/**
+ * A computed import() (its specifier built at runtime): from a feature always a problem; from the shell a problem when it
+ * is opaque, names features/, or starts in a folder that holds src/features/ or lies inside it.
+ */
+function computedImportProblem(file: string, site: ImportSite, fromFeature: boolean): string | null {
+  if (fromFeature) return "import() builds its specifier at runtime (" + site.spec + "); a feature imports by a literal path";
+  if (site.computed === "opaque") return "import(" + site.spec + ") loads a module the ratchets cannot see; use a string literal";
+  const reaches = "; the shell reaches features only through " + FEATURE_INDEX;
+  if (/(?:^|\/)features\//.test(site.spec)) return "import(`" + site.spec + "`) may load a feature" + reaches;
+  const head = site.spec.slice(0, site.spec.indexOf("${}"));
+  let base: string;
+  if (head.startsWith("~/")) base = WEB + head.slice(2);
+  else if (head.startsWith("./") || head.startsWith("../")) base = NodePath.posix.join(NodePath.posix.dirname(file), head);
+  else return null;
+  const normal = NodePath.posix.normalize(base);
+  const dir = head.endsWith("/") ? normal.replace(/\/?$/, "/") : NodePath.posix.dirname(normal) + "/";
+  return dir.startsWith(FEATURES_PREFIX) || FEATURES_PREFIX.startsWith(dir) ? "import(`" + site.spec + "`) starts in " + dir + ", which holds features" + reaches : null;
+}
+
 export function featureBoundaryFindings(root: string, files: readonly string[], read: (file: string) => string): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   /** Modules the rest of the app imports too: a listed public file must be one of them. */
@@ -199,6 +245,13 @@ export function featureBoundaryFindings(root: string, files: readonly string[], 
     const feature = featureOf(file);
     const inSdk = file.startsWith(FEATURE_SDK_PREFIX);
     for (const site of importSites(file, read(file))) {
+      if (site.computed) {
+        const problem = computedImportProblem(file, site, feature !== null);
+        if (problem !== null) {
+          findings.push({ ratchet: feature !== null ? "feature-imports-core-internal" : "core-imports-feature", file, line: site.line, detail: problem });
+        }
+        continue;
+      }
       const target = resolveSpec(root, file, site.spec);
       if (target === null) continue;
       const at = { file, line: site.line };

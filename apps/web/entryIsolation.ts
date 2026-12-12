@@ -32,8 +32,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
   // Feature slots (P15-10): every feature (src/features/<name>/, the bot inspector, Media Studio and the MCP app frame
   // among them), the generated feature index and the slot host that reads it. FeatureSlot.tsx loads them on demand.
-  /[\\/]src[\\/]features[\\/]/,
-  /[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]features[\\/]/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
   // The Fleet Update modal and the Add a machine dialog.
   /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,

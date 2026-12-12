@@ -13,23 +13,27 @@ type HostStatus = Extract<HostFrame, { type: "host_status" }>;
 
 const fixtures = vi.hoisted(() => {
   const loads: string[] = [];
-  const listeners = new Set<(status: unknown) => void>();
+  type Event = "status" | "error" | "reset";
+  const listeners = new Set<(status: unknown, event: Event) => void>();
   let status: unknown = null;
+  let event: Event = "reset";
   const client = {
-    watchHostStatus(cb: (status: unknown) => void) {
+    watchHostStatus(cb: (status: unknown, event: Event) => void) {
       listeners.add(cb);
-      cb(status);
+      cb(status, event);
       return () => listeners.delete(cb);
     },
   };
-  const push = (next: unknown) => {
+  const push = (next: unknown, nextEvent: Event = next === null ? "reset" : "status") => {
     status = next;
-    for (const cb of [...listeners]) cb(next);
+    event = nextEvent;
+    for (const cb of [...listeners]) cb(next, nextEvent);
   };
-  return { loads, client, push, reset: () => { status = null; listeners.clear(); loads.length = 0; } };
+  return { loads, client, push, reset: () => { status = null; event = "reset"; listeners.clear(); loads.length = 0; } };
 });
 
 function SampleCard({ row }: TimelineItemSlotProps) {
+  sampleRenders.push(row.id);
   return createElement("p", { "data-sample-card": "" }, "sample card " + row.id);
 }
 
@@ -49,6 +53,8 @@ const SAMPLE: WebFeatureManifest = {
   },
   budget: { entryBytes: 0, chunkGzipMax: 1000, idleTimers: 0 },
 };
+
+const sampleRenders: string[] = [];
 
 const FREE: WebFeatureManifest = {
   ...SAMPLE,
@@ -78,6 +84,7 @@ afterEach(() => {
   root = null;
   container = null;
   fixtures.reset();
+  sampleRenders.length = 0;
   setWebLocaleForTest("en");
 });
 
@@ -163,6 +170,44 @@ describe("feature slot host", () => {
     expect(fixtures.loads).toEqual(["goat.sample"]);
     await act(async () => fixtures.push(status({ contractsVersion: 1 })));
     expect(view.querySelector("[data-feature-host-too-old='goat.sample']")).not.toBeNull();
+  });
+
+  it("remounts from the live status, never from one cached while no gated slot was mounted", async () => {
+    fixtures.push(status({ artifacts: true, contractsVersion: 1 }));
+    await render("sample-card");
+    await settle();
+    expect(sampleRenders.length).toBeGreaterThan(0);
+    act(() => root?.unmount());
+    container?.remove();
+    // The host drops the capability while nothing gated is mounted.
+    fixtures.push(status({ contractsVersion: 1 }));
+    sampleRenders.length = 0;
+    const view = await render("sample-card");
+    await settle();
+    expect(sampleRenders).toEqual([]);
+    expect(view.querySelector("[data-feature-host-too-old='goat.sample']")?.getAttribute("data-missing-capabilities")).toBe("artifacts");
+  });
+
+  it("shows the host-too-old notice on a host that refuses subscribe_host_status", async () => {
+    fixtures.push(null, "error");
+    const view = await render("sample-card");
+    await settle();
+    expect(view.querySelector("[data-feature-host-too-old='goat.sample']")).not.toBeNull();
+    expect(view.querySelector("[data-pending]")).toBeNull();
+    expect(fixtures.loads).toEqual([]);
+  });
+
+  it("keeps a rendered feature mounted across a reconnect", async () => {
+    fixtures.push(status({ artifacts: true, contractsVersion: 1 }));
+    const view = await render("sample-card");
+    await settle();
+    const card = view.querySelector("[data-sample-card]");
+    expect(card).not.toBeNull();
+    await act(async () => fixtures.push(null, "reset"));
+    expect(view.querySelector("[data-sample-card]")).toBe(card);
+    expect(view.querySelector("[data-pending]")).toBeNull();
+    await act(async () => fixtures.push(status({ artifacts: true, contractsVersion: 1 })));
+    expect(view.querySelector("[data-sample-card]")).toBe(card);
   });
 });
 
