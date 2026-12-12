@@ -7,7 +7,7 @@ mod support;
 use goat2_client_core::{COMMAND_OUTPUT_TAIL_UTF16, LogEvent, StreamScope, utf16_len};
 use goat2_client_ffi::{
     ChangeListener, ChangeSignal, ClientCoreEngine, EngineConfig, IngestFrame, ListenerError,
-    TransportActivity, WindowEntry, WindowRequest,
+    WindowEntry, WindowRequest,
 };
 use std::sync::{Arc, Mutex, mpsc};
 use support::{Mirror, append, command_output, cursor, log, replace, scope, within_deadline};
@@ -89,7 +89,7 @@ fn script() -> Vec<Vec<IngestFrame>> {
 }
 
 fn full_view(engine: &ClientCoreEngine, s: &StreamScope) -> Mirror {
-    Mirror::from_window(engine, s, 8 * 1024 * 1024).0
+    Mirror::from_window(engine, s, 8 * 1024 * 1024)
 }
 
 #[test]
@@ -107,14 +107,22 @@ fn a_window_plus_later_changes_rebuilds_the_engine_at_every_step() {
                     engine.drain_changes(700).unwrap();
                 }
             }
-            let (mut mirror, revision) = Mirror::from_window(&engine, &s, page_bytes);
+            // The window, with the next script step ingested between every two pages.
+            let mut next_step = at;
+            let mut mirror = Mirror::from_window_with(&engine, &s, page_bytes, || {
+                if let Some(frames) = steps.get(next_step) {
+                    engine.ingest_batch(s.clone(), frames.clone()).unwrap();
+                    next_step += 1;
+                }
+            });
+            mirror.drain_all(&engine, 500);
             assert_eq!(
                 mirror.comparable(),
                 full_view(&engine, &s).comparable(),
-                "paged window equals one page (step {at}, pages of {page_bytes})"
+                "window at step {at} (pages of {page_bytes}), through step {next_step}"
             );
             // After the window: the new consumer applies every drained change.
-            for (step, frames) in steps.iter().enumerate().skip(at) {
+            for (step, frames) in steps.iter().enumerate().skip(next_step) {
                 engine.ingest_batch(s.clone(), frames.clone()).unwrap();
                 mirror.drain_all(&engine, 500);
                 assert_eq!(
@@ -123,13 +131,6 @@ fn a_window_plus_later_changes_rebuilds_the_engine_at_every_step() {
                     "window at step {at} (pages of {page_bytes}), after step {step}"
                 );
             }
-            let reached = mirror.drain_all(&engine, 500);
-            assert!(reached >= revision);
-            assert_eq!(
-                mirror.comparable(),
-                full_view(&engine, &s).comparable(),
-                "window at step {at} (pages of {page_bytes}) converges"
-            );
         }
     }
 }
@@ -147,7 +148,7 @@ fn a_window_reports_its_sources_and_pages_within_the_budget() {
             s.clone(),
             WindowRequest {
                 source_thread: Some("t".into()),
-                start: 0,
+                after: None,
                 byte_budget: 200,
             },
         )
@@ -166,7 +167,7 @@ fn a_window_reports_its_sources_and_pages_within_the_budget() {
         cost <= 200 || first.entries.len() == 1,
         "a page fits the budget or holds one entry"
     );
-    assert!(first.next_start.is_some());
+    assert!(first.next.is_some());
     // The tool output is the cut tail, never more than the core keeps.
     let all = full_view(&engine, &s);
     let output = all
@@ -182,13 +183,13 @@ fn a_window_reports_its_sources_and_pages_within_the_budget() {
             s,
             WindowRequest {
                 source_thread: Some("other".into()),
-                start: 0,
+                after: None,
                 byte_budget: 1 << 20,
             },
         )
         .unwrap();
     assert!(other.entries.is_empty());
-    assert_eq!(other.next_start, None);
+    assert_eq!(other.next, None);
 }
 
 /// Forwards wakes to a drainer thread, as the native bridge does.
@@ -197,10 +198,6 @@ struct Forward(Mutex<mpsc::Sender<()>>);
 impl ChangeListener for Forward {
     fn on_changes_available(&self, _signal: ChangeSignal) -> Result<(), ListenerError> {
         let _ = self.0.lock().unwrap().send(());
-        Ok(())
-    }
-
-    fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         Ok(())
     }
 }
@@ -294,4 +291,48 @@ fn held_end(engine: &ClientCoreEngine, s: &StreamScope, n: u64) -> u64 {
         .iter()
         .find(|(key, _)| key.1.item_id == item)
         .map_or(0, |(_, held)| held.base + utf16_len(&held.text))
+}
+
+#[test]
+fn an_item_removed_between_pages_does_not_hide_the_next_one() {
+    let engine = ClientCoreEngine::new(EngineConfig::default()).unwrap();
+    let s = scope("t");
+    engine.open_scope(s.clone()).unwrap();
+    let mut frames = vec![cursor("t", "e1", 1), run_started(2, "r1")];
+    frames.extend([
+        append("t", "a", 0, "A"),
+        append("t", "b", 0, "B"),
+        append("t", "c", 0, "C"),
+    ]);
+    engine.ingest_batch(s.clone(), frames).unwrap();
+    while engine.drain_changes(u64::MAX).unwrap().has_more {}
+
+    let mut mirror = Mirror::default();
+    let first = mirror.window_page(&engine, &s, None, 65);
+    assert_eq!(first.entries.len(), 1);
+    // Between pages: the first item completes (cleared) and the second grows.
+    engine
+        .ingest_batch(
+            s.clone(),
+            vec![
+                log(
+                    "t",
+                    LogEvent::ItemCompleted {
+                        seq: 3,
+                        run_id: "r1".into(),
+                        item_id: "a".into(),
+                        output_persisted: true,
+                    },
+                ),
+                append("t", "b", 1, "!"),
+            ],
+        )
+        .unwrap();
+    let mut next = first.next;
+    while let Some(cursor) = next {
+        next = mirror.window_page(&engine, &s, Some(cursor), 65).next;
+    }
+    mirror.drain_all(&engine, 500);
+    assert_eq!(mirror.comparable(), full_view(&engine, &s).comparable());
+    assert_eq!(full_view(&engine, &s).held.len(), 2, "b and c are held");
 }

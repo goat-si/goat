@@ -1,4 +1,4 @@
-//! The listener Swift and Kotlin implement.
+//! The listeners Swift and Kotlin implement.
 
 use crate::records::{ChangeSignal, TransportActivity};
 
@@ -18,19 +18,26 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for ListenerError {
     }
 }
 
-/// Receives engine wake-ups. Calls arrive on whatever thread ingested the frames, never while the engine holds a
-/// lock, so a listener may call any engine method (including `drain_changes`) from inside a call. Keep calls short
-/// and never block on the thread that calls the engine (no `DispatchQueue.main.sync`, no `runBlocking`): hop to
-/// your own queue or coroutine first. A call that throws or panics is caught, counted in
-/// `EngineStats::listener_failures` and skipped. A call already started can still arrive after `unsubscribe`
-/// returns. The engine holds the listener strongly: a listener that holds the engine must `unsubscribe` (or hold
-/// it weakly), or both leak.
+// Both listeners: calls arrive on whatever thread ingested the frames, never while the engine holds a lock, so a
+// listener may call any engine method from inside a call. Keep calls short and never block on the thread that calls
+// the engine (no `DispatchQueue.main.sync`, no `runBlocking`): hop to your own queue or thread first. A call that
+// throws or panics is caught, counted in `EngineStats::listener_failures` and skipped. A call already started can
+// still arrive after `unsubscribe` returns. The engine holds listeners strongly: a listener that holds the engine
+// must `unsubscribe` (or hold it weakly), or both leak.
+
+/// The one consumer of the change queue (`ClientCoreEngine::subscribe`).
 #[uniffi::export(foreign)]
 pub trait ChangeListener: Send + Sync {
-    /// Changes are queued. Arrives once per drain cycle: after it, the next one comes only once some
-    /// `drain_changes` call has run (and right away on `subscribe` when changes are pending).
+    /// Changes are queued: schedule `drain_changes` until `has_more` is false. Arrives once per drain cycle: the next
+    /// one comes only after some `drain_changes` call (and right away on `subscribe` when changes are pending). Throw
+    /// when the call will not lead to a drain (the listener is closing): the engine then re-arms the wake for the
+    /// next change.
     fn on_changes_available(&self, signal: ChangeSignal) -> Result<(), ListenerError>;
+}
 
-    /// The coalesced transport heartbeat (see `EngineConfig::activity_interval_ms`).
+/// A receiver of the coalesced transport heartbeat (`ClientCoreEngine::subscribe_activity`, see
+/// `EngineConfig::activity_interval_ms`).
+#[uniffi::export(foreign)]
+pub trait ActivityListener: Send + Sync {
     fn on_transport_activity(&self, activity: TransportActivity) -> Result<(), ListenerError>;
 }

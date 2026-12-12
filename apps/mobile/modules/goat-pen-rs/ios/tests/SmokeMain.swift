@@ -104,7 +104,7 @@ struct SmokeMain {
     expect(collected.text("a") == "안녕하세요 😀! 끝", "appended from another task")
 
     let window = try engine.snapshotWindow(
-      scope: scope, request: WindowRequest(sourceThread: nil, start: 0, byteBudget: 4096))
+      scope: scope, request: WindowRequest(sourceThread: nil, after: nil, byteBudget: 4096))
     expect(window.sources.first?.newestRunId == "r1", "window sources")
     if case let .text(snapshot)? = window.entries.first {
       expect(snapshot.text == "안녕하세요 😀! 끝", "window text")
@@ -112,8 +112,23 @@ struct SmokeMain {
       expect(false, "window holds the text entry")
     }
 
+    // One drainer per engine: a second change listener is refused; a heartbeat-only bridge is fine.
+    let observer = GoatClientCoreBridge(
+      engine: engine, onBatch: nil, onActivity: { collected.beat($0) }, onError: { collected.fail($0) })
+    try observer.start()
+    do {
+      _ = try engine.subscribe(listener: observer)
+      expect(false, "a second change listener is refused")
+    } catch let error as ClientCoreError {
+      expect(error == .ChangeListenerTaken, "ChangeListenerTaken: \(error)")
+    }
+    observer.close()
+
     bridge.close()
-    expect(try engine.stats().listeners == 0, "close unsubscribes")
+    let stats = try engine.stats()
+    expect(!stats.changeListener && stats.activityListeners == 0, "close unsubscribes: \(stats)")
+    // A closed bridge refuses a wake, so the engine re-arms it instead of losing it.
+    expect((try? bridge.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 1))) == nil, "closed bridge throws")
     expect(collected.errorCount == 0, "no bridge errors")
     print("smoke: ok")
   }

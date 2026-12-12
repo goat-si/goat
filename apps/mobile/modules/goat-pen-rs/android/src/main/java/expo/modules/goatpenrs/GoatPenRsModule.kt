@@ -7,8 +7,9 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
  * Expo entrypoint of the Rust client core (P12-8 scaffold). Not linked yet: the module folder has no
- * expo-module.config.json until P12-9 builds the Rust library into the app and wires the native feed.
- * JavaScript receives only the coalesced transport heartbeat; text deltas stay native.
+ * expo-module.config.json until P12-9 builds the Rust library into the app and wires the native feed, which becomes
+ * the engine's one change listener. Until then this module takes only the transport heartbeat; text deltas never
+ * reach JavaScript.
  */
 class GoatPenRsModule : Module() {
   private var bridge: GoatClientCoreBridge? = null
@@ -21,7 +22,7 @@ class GoatPenRsModule : Module() {
       try {
         val created = GoatClientCoreBridge(
           engine = ClientCoreEngine(defaultEngineConfig()),
-          onBatch = { /* P12-9: the native thread feed applies batches here. */ },
+          onBatch = null,
           onActivity = { activity ->
             sendEvent(
               "onTransportActivity",
@@ -43,6 +44,7 @@ class GoatPenRsModule : Module() {
 
     OnDestroy {
       bridge?.let { current ->
+        // close() waits for the worker, so no drain runs when the engine is freed.
         current.close()
         current.engine.close()
       }
@@ -55,7 +57,7 @@ class GoatPenRsModule : Module() {
         "revision" to stats.revision.toDouble(),
         "pendingChanges" to stats.pendingChanges.toDouble(),
         "scopes" to stats.scopes.toDouble(),
-        "listeners" to stats.listeners.toDouble(),
+        "activityListeners" to stats.activityListeners.toDouble(),
         "listenerFailures" to stats.listenerFailures.toDouble(),
       )
     }

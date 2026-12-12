@@ -5,8 +5,8 @@ mod support;
 
 use goat2_client_core::{CHANGE_OVERHEAD_BYTES, ClientCore, LogEvent, utf16_len};
 use goat2_client_ffi::{
-    ChangeListener, ChangeSignal, ClientCoreEngine, ClientCoreError, EngineConfig, IngestFrame,
-    ListenerError, SystemClock, TransportActivity, WindowRequest,
+    ActivityListener, ChangeListener, ChangeSignal, ClientCoreEngine, ClientCoreError,
+    EngineConfig, IngestFrame, ListenerError, SystemClock, TransportActivity, WindowRequest,
 };
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use support::{
@@ -183,9 +183,17 @@ fn inputs_are_bounded() {
     // A zero budget still makes progress (the core always hands out the first change).
     assert!(!engine.drain_changes(0).unwrap().changes.is_empty());
 
+    // One drainer; heartbeat listeners up to max_listeners.
     engine.subscribe(Arc::new(Recorder::default())).unwrap();
     assert_eq!(
         engine.subscribe(Arc::new(Recorder::default())),
+        Err(ClientCoreError::ChangeListenerTaken)
+    );
+    engine
+        .subscribe_activity(Arc::new(Recorder::default()))
+        .unwrap();
+    assert_eq!(
+        engine.subscribe_activity(Arc::new(Recorder::default())),
         Err(ClientCoreError::TooManyListeners { max: 1 })
     );
 }
@@ -232,7 +240,7 @@ fn listeners_wake_once_per_drain_cycle() {
     let (engine, _) = engine();
     let s = scope("t");
     let recorder = Arc::new(Recorder::default());
-    engine.subscribe(recorder.clone()).unwrap();
+    let id = engine.subscribe(recorder.clone()).unwrap();
     assert!(
         recorder.wakes().is_empty(),
         "nothing pending, no wake on subscribe"
@@ -265,16 +273,24 @@ fn listeners_wake_once_per_drain_cycle() {
         .unwrap();
     assert_eq!(recorder.wakes().len(), 2);
 
-    // A late subscriber is woken at once when changes are pending.
+    // remove_scope queues ScopeRemoved and wakes; nobody drains it.
     engine.remove_scope(s).unwrap();
+    assert_eq!(recorder.wakes().len(), 3);
+    // A new change listener is woken at once when changes are pending, and unsubscribing the old one (whose wake
+    // was never followed by a drain) re-armed, so the next change wakes the new one too.
+    assert!(engine.unsubscribe(id).unwrap());
     let late = Arc::new(Recorder::default());
     engine.subscribe(late.clone()).unwrap();
     assert_eq!(late.wakes().len(), 1);
-    assert_eq!(
-        recorder.wakes().len(),
-        3,
-        "remove_scope queued ScopeRemoved and woke"
-    );
+    engine.open_scope(scope("u")).unwrap();
+    engine
+        .ingest_batch(
+            scope("u"),
+            vec![cursor("u", "e", 1), append("u", "a", 0, "x")],
+        )
+        .unwrap();
+    assert_eq!(late.wakes().len(), 2);
+    assert_eq!(recorder.wakes().len(), 3);
 }
 
 /// A listener that, on every wake, calls back into the engine: mutations, drains, snapshots, (un)subscribes.
@@ -302,7 +318,7 @@ impl ChangeListener for Reentrant {
                 s.clone(),
                 WindowRequest {
                     source_thread: None,
-                    start: 0,
+                    after: None,
                     byte_budget: 4096,
                 },
             )
@@ -315,7 +331,9 @@ impl ChangeListener for Reentrant {
                     vec![append("t", "inner", 0, "from the listener")],
                 )
                 .unwrap();
-            let extra = engine.subscribe(Arc::new(Recorder::default())).unwrap();
+            let extra = engine
+                .subscribe_activity(Arc::new(Recorder::default()))
+                .unwrap();
             engine.unsubscribe(extra).unwrap();
         }
         while engine.drain_changes(64).unwrap().has_more {}
@@ -324,7 +342,9 @@ impl ChangeListener for Reentrant {
         }
         Ok(())
     }
+}
 
+impl ActivityListener for Reentrant {
     fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         let engine = self
             .engine
@@ -350,6 +370,7 @@ fn listeners_may_call_back_into_the_engine() {
         });
         listener.engine.set(Arc::downgrade(&engine)).unwrap();
         let id = engine.subscribe(listener.clone()).unwrap();
+        engine.subscribe_activity(listener.clone()).unwrap();
         engine.ingest_batch(s.clone(), run_start("t")).unwrap();
         engine
             .ingest_batch(s.clone(), vec![append("t", "a", 0, "x")])
@@ -360,7 +381,7 @@ fn listeners_may_call_back_into_the_engine() {
         engine
             .ingest_batch(s.clone(), vec![append("t", "a", 1, "y")])
             .unwrap();
-        assert_eq!(engine.stats().unwrap().listeners, 0);
+        assert!(!engine.stats().unwrap().change_listener);
         assert_eq!(
             engine.stats().unwrap().pending_changes,
             0,
@@ -375,11 +396,7 @@ struct CallsOnDrop {
     dropped: Arc<Mutex<bool>>,
 }
 
-impl ChangeListener for CallsOnDrop {
-    fn on_changes_available(&self, _signal: ChangeSignal) -> Result<(), ListenerError> {
-        Ok(())
-    }
-
+impl ActivityListener for CallsOnDrop {
     fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         Ok(())
     }
@@ -395,21 +412,17 @@ impl Drop for CallsOnDrop {
     }
 }
 
-/// Unsubscribes another listener while the engine is calling listeners.
+/// Unsubscribes another heartbeat listener while the engine is calling heartbeat listeners.
 struct Unsubscriber {
     engine: Weak<ClientCoreEngine>,
     target: OnceLock<u64>,
 }
 
-impl ChangeListener for Unsubscriber {
-    fn on_changes_available(&self, _signal: ChangeSignal) -> Result<(), ListenerError> {
+impl ActivityListener for Unsubscriber {
+    fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         if let (Some(engine), Some(id)) = (self.engine.upgrade(), self.target.get()) {
             engine.unsubscribe(*id).unwrap();
         }
-        Ok(())
-    }
-
-    fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         Ok(())
     }
 }
@@ -424,7 +437,7 @@ fn the_last_listener_reference_drops_outside_every_lock() {
         // Dropped by unsubscribe.
         let dropped = Arc::new(Mutex::new(false));
         let id = engine
-            .subscribe(Arc::new(CallsOnDrop {
+            .subscribe_activity(Arc::new(CallsOnDrop {
                 engine: Arc::downgrade(&engine),
                 dropped: dropped.clone(),
             }))
@@ -437,32 +450,24 @@ fn the_last_listener_reference_drops_outside_every_lock() {
             engine: Arc::downgrade(&engine),
             target: OnceLock::new(),
         });
-        engine.subscribe(unsubscriber.clone()).unwrap();
+        engine.subscribe_activity(unsubscriber.clone()).unwrap();
         let dropped = Arc::new(Mutex::new(false));
         let victim = engine
-            .subscribe(Arc::new(CallsOnDrop {
+            .subscribe_activity(Arc::new(CallsOnDrop {
                 engine: Arc::downgrade(&engine),
                 dropped: dropped.clone(),
             }))
             .unwrap();
         unsubscriber.target.set(victim).unwrap();
-        let mut frames = run_start("t");
-        frames.push(append("t", "a", 0, "wake"));
-        engine.ingest_batch(s, frames).unwrap();
+        engine.ingest_batch(s, run_start("t")).unwrap();
         assert!(*dropped.lock().unwrap());
-        assert_eq!(engine.stats().unwrap().listeners, 1);
+        assert_eq!(engine.stats().unwrap().activity_listeners, 1);
     });
 }
 
 struct Failing;
 
-impl ChangeListener for Failing {
-    fn on_changes_available(&self, _signal: ChangeSignal) -> Result<(), ListenerError> {
-        Err(ListenerError::Failed {
-            reason: "thrown by the app".into(),
-        })
-    }
-
+impl ActivityListener for Failing {
     fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         Err(ListenerError::Failed {
             reason: "thrown by the app".into(),
@@ -476,7 +481,9 @@ impl ChangeListener for Panicking {
     fn on_changes_available(&self, _signal: ChangeSignal) -> Result<(), ListenerError> {
         panic!("listener bug");
     }
+}
 
+impl ActivityListener for Panicking {
     fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         panic!("listener bug");
     }
@@ -487,24 +494,24 @@ fn a_failing_listener_is_counted_and_skipped() {
     let (engine, _) = engine();
     let s = scope("t");
     engine.open_scope(s.clone()).unwrap();
-    engine.subscribe(Arc::new(Failing)).unwrap();
     engine.subscribe(Arc::new(Panicking)).unwrap();
+    engine.subscribe_activity(Arc::new(Failing)).unwrap();
+    engine.subscribe_activity(Arc::new(Panicking)).unwrap();
     let recorder = Arc::new(Recorder::default());
-    engine.subscribe(recorder.clone()).unwrap();
+    engine.subscribe_activity(recorder.clone()).unwrap();
 
     let mut frames = run_start("t");
     frames.push(append("t", "a", 0, "wake"));
     engine.ingest_batch(s.clone(), frames).unwrap();
-    assert_eq!(recorder.wakes().len(), 1);
+    // The wake panicked; both failing heartbeat listeners failed; the recorder still got the heartbeat.
     assert_eq!(recorder.beats().len(), 1);
-    // Two listeners failed on the wake and on the heartbeat.
-    assert_eq!(engine.stats().unwrap().listener_failures, 4);
-    // The engine keeps working: the panic happened outside every engine lock.
-    engine.drain_changes(u64::MAX).unwrap();
+    assert_eq!(engine.stats().unwrap().listener_failures, 3);
+    // The engine keeps working (the panic happened outside every engine lock), and the failed wake re-armed.
     engine
         .ingest_batch(s, vec![append("t", "a", 4, "!")])
         .unwrap();
-    assert_eq!(recorder.wakes().len(), 2);
+    assert_eq!(engine.stats().unwrap().listener_failures, 4);
+    assert!(engine.drain_changes(u64::MAX).unwrap().changes.len() == 1);
 }
 
 #[test]
@@ -512,7 +519,7 @@ fn the_heartbeat_is_coalesced_on_the_leading_edge() {
     let (engine, clock) = engine();
     let s = scope("t");
     let recorder = Arc::new(Recorder::default());
-    engine.subscribe(recorder.clone()).unwrap();
+    engine.subscribe_activity(recorder.clone()).unwrap();
     engine.open_scope(s.clone()).unwrap();
 
     // Frames count as activity even when the scope ignores them: the socket is alive.
@@ -594,10 +601,6 @@ impl ChangeListener for FailsOnce {
                 reason: "thrown before draining".into(),
             });
         }
-        Ok(())
-    }
-
-    fn on_transport_activity(&self, _activity: TransportActivity) -> Result<(), ListenerError> {
         Ok(())
     }
 }

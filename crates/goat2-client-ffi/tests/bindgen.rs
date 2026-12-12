@@ -96,6 +96,7 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "func drainChanges(byteBudget: UInt64) throws  -> ChangeBatch",
         "func snapshotWindow(",
         "func subscribe(listener: ChangeListener) throws  -> UInt64",
+        "func subscribeActivity(listener: ActivityListener) throws  -> UInt64",
         "func unsubscribe(id: UInt64) throws  -> Bool",
         "func takeTransportActivity() throws  -> TransportActivity?",
         "func onChangesAvailable(signal: ChangeSignal) throws",
@@ -118,6 +119,8 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
         "fun `ingestBatch`(`scope`: StreamScope, `frames`: List<IngestFrame>): IngestReport",
         "fun `drainChanges`(`byteBudget`: kotlin.ULong): ChangeBatch",
         "fun `subscribe`(`listener`: ChangeListener): kotlin.ULong",
+        "fun `subscribeActivity`(`listener`: ActivityListener): kotlin.ULong",
+        "interface ActivityListener",
         "sealed class Change",
         "sealed class StreamKind",
         "data class ThreadKey",
@@ -126,4 +129,10 @@ fn swift_and_kotlin_bindings_generate_deterministically() {
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }
+    // minSdk 24: java_8_compatible must keep Reference.reachabilityFence (API 28) out of the bindings. UniFFI
+    // ignores unknown config keys, so a typo would otherwise only show up as a crash on Android 7-8.
+    assert!(
+        !kotlin.contains("Reference.reachabilityFence("),
+        "Kotlin bindings call reachabilityFence; is java_8_compatible set in uniffi.toml?"
+    );
 }

@@ -8,8 +8,8 @@ use goat2_client_core::{
     ThreadKey, utf16_len,
 };
 use goat2_client_ffi::{
-    ChangeListener, ChangeSignal, ClientCoreEngine, IngestFrame, ListenerError, MonotonicClock,
-    TransportActivity, WindowEntry, WindowRequest,
+    ActivityListener, ChangeListener, ChangeSignal, ClientCoreEngine, IngestFrame, ListenerError,
+    MonotonicClock, TransportActivity, WindowCursor, WindowEntry, WindowRequest,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,7 +119,9 @@ impl ChangeListener for Recorder {
         self.wakes.lock().unwrap().push(signal);
         Ok(())
     }
+}
 
+impl ActivityListener for Recorder {
     fn on_transport_activity(&self, activity: TransportActivity) -> Result<(), ListenerError> {
         self.beats.lock().unwrap().push(activity);
         Ok(())
@@ -157,64 +159,91 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    /// Every page of `scope`'s window, pages of `page_bytes`.
-    pub fn from_window(
+    /// Apply one window page (`after`: the previous page's cursor); returns the page's continuation.
+    pub fn window_page(
+        &mut self,
+        engine: &ClientCoreEngine,
+        scope: &StreamScope,
+        after: Option<WindowCursor>,
+        page_bytes: u64,
+    ) -> PageNext {
+        let page = engine
+            .snapshot_window(
+                scope.clone(),
+                WindowRequest {
+                    source_thread: None,
+                    after,
+                    byte_budget: page_bytes,
+                },
+            )
+            .unwrap();
+        let entries = page.entries.clone();
+        self.insert_entries(scope, page.entries);
+        PageNext {
+            entries,
+            next: page.next,
+        }
+    }
+
+    fn insert_entries(&mut self, scope: &StreamScope, entries: Vec<WindowEntry>) {
+        for entry in entries {
+            match entry {
+                WindowEntry::Text { snapshot } => {
+                    self.held.insert(
+                        (scope.clone(), snapshot.item, StreamLane::Text),
+                        Held {
+                            kind: snapshot.kind,
+                            base: 0,
+                            text: snapshot.text,
+                            rev: 0,
+                            finished_run_id: None,
+                        },
+                    );
+                }
+                WindowEntry::ToolOutput { snapshot } => {
+                    self.held.insert(
+                        (scope.clone(), snapshot.item, StreamLane::ToolOutput),
+                        Held {
+                            kind: snapshot.kind,
+                            base: snapshot.base,
+                            text: snapshot.text,
+                            rev: snapshot.rev,
+                            finished_run_id: snapshot.finished_run_id,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every page of a scope's window, pages of page_bytes, calling between() after each page that has a next one.
+    pub fn from_window_with(
         engine: &ClientCoreEngine,
         scope: &StreamScope,
         page_bytes: u64,
-    ) -> (Self, u64) {
+        mut between: impl FnMut(),
+    ) -> Self {
         let mut mirror = Self::default();
-        let mut start = 0;
-        let mut revision = None;
+        let mut after: Option<WindowCursor> = None;
         loop {
-            let page = engine
-                .snapshot_window(
-                    scope.clone(),
-                    WindowRequest {
-                        source_thread: None,
-                        start,
-                        byte_budget: page_bytes,
-                    },
-                )
-                .unwrap();
-            // Paging in this test happens with no frames between pages.
-            assert_eq!(*revision.get_or_insert(page.revision), page.revision);
-            for entry in page.entries {
-                match entry {
-                    WindowEntry::Text { snapshot } => {
-                        mirror.held.insert(
-                            (scope.clone(), snapshot.item, StreamLane::Text),
-                            Held {
-                                kind: snapshot.kind,
-                                base: 0,
-                                text: snapshot.text,
-                                rev: 0,
-                                finished_run_id: None,
-                            },
-                        );
-                    }
-                    WindowEntry::ToolOutput { snapshot } => {
-                        mirror.held.insert(
-                            (scope.clone(), snapshot.item, StreamLane::ToolOutput),
-                            Held {
-                                kind: snapshot.kind,
-                                base: snapshot.base,
-                                text: snapshot.text,
-                                rev: snapshot.rev,
-                                finished_run_id: snapshot.finished_run_id,
-                            },
-                        );
-                    }
-                }
-            }
-            match page.next_start {
+            let page = mirror.window_page(engine, scope, after.clone(), page_bytes);
+            match page.next {
                 Some(next) => {
-                    assert!(next > start, "every page makes progress");
-                    start = next;
+                    assert!(
+                        after.as_ref().is_none_or(|a| &next > a),
+                        "every page makes progress"
+                    );
+                    after = Some(next);
+                    between();
                 }
-                None => return (mirror, revision.unwrap_or(0)),
+                None => return mirror,
             }
         }
+    }
+
+    /// Every page of a scope's window, with no frames between pages.
+    pub fn from_window(engine: &ClientCoreEngine, scope: &StreamScope, page_bytes: u64) -> Self {
+        Self::from_window_with(engine, scope, page_bytes, || {})
     }
 
     /// The comparable view: live text keeps kind and text only.
@@ -337,4 +366,10 @@ pub fn byte_at(text: &str, unit: u64) -> usize {
     }
     assert_eq!(seen, unit, "unit past the end");
     text.len()
+}
+
+/// One applied window page and where the next one starts.
+pub struct PageNext {
+    pub entries: Vec<WindowEntry>,
+    pub next: Option<WindowCursor>,
 }

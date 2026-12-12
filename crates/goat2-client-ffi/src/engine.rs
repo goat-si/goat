@@ -2,8 +2,9 @@
 //!
 //! Locking contract:
 //! - Three locks (core, listeners, activity), never two held at once, and none held while a listener runs: the
-//!   engine decides what to signal under a lock, releases it, copies the listener list out of its own lock, then
-//!   calls the listeners. A listener may therefore call back into the engine from any thread.
+//!   engine decides what to signal under a lock, releases it, copies the listeners out of their own lock, then calls
+//!   them. A listener may therefore call back into the engine from any thread.
+//! - One change listener drains the queue; heartbeat listeners are separate and may be many.
 //! - Every input is bounded: frames per `ingest_batch`, bytes per `drain_changes` and `snapshot_window`, listeners.
 //! - A Rust panic inside an exported call is caught by UniFFI and reaches Swift or Kotlin as an error. If it
 //!   happened while the core lock was held, the core state is unknown, and every later call returns
@@ -11,10 +12,10 @@
 
 use crate::activity::{ActivityState, MonotonicClock, SystemClock};
 use crate::error::ClientCoreError;
-use crate::listener::{ChangeListener, ListenerError};
+use crate::listener::{ActivityListener, ChangeListener, ListenerError};
 use crate::records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, ScopeWindow, SourceWindow,
-    TransportActivity, WindowEntry, WindowRequest,
+    TransportActivity, WindowCursor, WindowEntry, WindowRequest,
 };
 use goat2_client_core::{
     AppendOutcome, CHANGE_OVERHEAD_BYTES, ChangeBatch, ClientCore, CursorOutcome, StreamScope,
@@ -47,10 +48,12 @@ impl CoreState {
     }
 }
 
+/// The one change listener (the drainer) and the heartbeat listeners. Ids come from one counter.
 #[derive(Default)]
 struct Listeners {
     next_id: u64,
-    entries: BTreeMap<u64, Arc<dyn ChangeListener>>,
+    change: Option<(u64, Arc<dyn ChangeListener>)>,
+    activity: BTreeMap<u64, Arc<dyn ActivityListener>>,
 }
 
 /// The mobile client core. Build one per signed-in host connection; it is safe to share across threads.
@@ -77,13 +80,11 @@ fn locked<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>, ClientCoreError> {
     mutex.lock().map_err(|_| ClientCoreError::Poisoned)
 }
 
-/// The listener and heartbeat locks guard plain counters and a map that every update leaves whole, so a poisoned
+/// The listener and heartbeat locks guard plain counters and maps that every update leaves whole, so a poisoned
 /// guard is still consistent.
 fn plain<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-type ListenerCall<'a> = &'a dyn Fn(&dyn ChangeListener) -> Result<(), ListenerError>;
 
 impl ClientCoreEngine {
     /// An engine reading time from `clock` (tests drive the heartbeat with a manual clock).
@@ -112,9 +113,7 @@ impl ClientCoreEngine {
         Ok(read(&locked(&self.state)?.core))
     }
 
-    /// Run `change` on the core under its lock, then send the wake-up it owes with no lock held. A wake that
-    /// reached no listener, or that a listener failed (threw before it could drain), re-arms: otherwise nothing
-    /// would wake anyone until some other code drains.
+    /// Run `change` on the core under its lock, then send the wake-up it owes with no lock held.
     fn mutate<R>(&self, change: impl FnOnce(&mut ClientCore) -> R) -> Result<R, ClientCoreError> {
         let (out, wake) = {
             let mut state = locked(&self.state)?;
@@ -122,35 +121,37 @@ impl ClientCoreEngine {
             (out, state.take_wake())
         };
         if let Some(signal) = wake {
-            let delivered =
-                self.each_listener(&|listener| listener.on_changes_available(signal.clone()));
-            if !delivered {
-                locked(&self.state)?.wake_armed = true;
-            }
+            self.wake(signal)?;
         }
         Ok(out)
     }
 
-    /// Call every listener held now, with no engine lock held. The copies drop after the loop, also unlocked: the
-    /// last drop of a foreign listener runs Swift or Kotlin code. True when there was a listener and every call
-    /// succeeded.
-    fn each_listener(&self, call: ListenerCall<'_>) -> bool {
-        let listeners: Vec<Arc<dyn ChangeListener>> =
-            plain(&self.listeners).entries.values().cloned().collect();
-        let mut delivered = !listeners.is_empty();
-        for listener in &listeners {
-            delivered &= self.call_listener(&**listener, call);
+    /// Wake the change listener with no engine lock held. A wake that reached no listener, or that the listener
+    /// refused (it threw, or it is closing), re-arms: otherwise nothing would wake anyone until some code drains.
+    fn wake(&self, signal: ChangeSignal) -> Result<(), ClientCoreError> {
+        let listener = plain(&self.listeners)
+            .change
+            .as_ref()
+            .map(|(_, listener)| listener.clone());
+        let delivered = listener.is_some_and(|listener| {
+            self.call(|| listener.on_changes_available(signal))
+            // The copy drops here, unlocked: the last drop of a foreign listener runs Swift or Kotlin code.
+        });
+        if !delivered {
+            self.rearm()?;
         }
-        delivered
+        Ok(())
+    }
+
+    fn rearm(&self) -> Result<(), ClientCoreError> {
+        locked(&self.state)?.wake_armed = true;
+        Ok(())
     }
 
     /// One listener call; false (and counted) when it threw or panicked.
-    fn call_listener(&self, listener: &dyn ChangeListener, call: ListenerCall<'_>) -> bool {
+    fn call(&self, call: impl FnOnce() -> Result<(), ListenerError>) -> bool {
         // A thrown Swift/Kotlin error arrives as Err; a panic in a Rust listener stops here.
-        let ok = matches!(
-            catch_unwind(AssertUnwindSafe(|| call(listener))),
-            Ok(Ok(()))
-        );
+        let ok = matches!(catch_unwind(AssertUnwindSafe(call)), Ok(Ok(())));
         if !ok {
             self.listener_failures.fetch_add(1, Ordering::Relaxed);
         }
@@ -162,7 +163,12 @@ impl ClientCoreEngine {
         let signal =
             plain(&self.activity).record(frames, bytes, now_ms, self.config.activity_interval_ms);
         if let Some(activity) = signal {
-            self.each_listener(&|listener| listener.on_transport_activity(activity.clone()));
+            // Copied out of the lock; the copies drop after the loop, also unlocked.
+            let listeners: Vec<Arc<dyn ActivityListener>> =
+                plain(&self.listeners).activity.values().cloned().collect();
+            for listener in &listeners {
+                self.call(|| listener.on_transport_activity(activity.clone()));
+            }
         }
         Ok(())
     }
@@ -250,25 +256,36 @@ fn window(
             source_thread,
         });
     }
-    let total = all.len() as u64;
-    let start = request.start.min(total);
+    let mut all: Vec<(WindowCursor, WindowEntry)> = all
+        .into_iter()
+        .map(|entry| (entry.cursor(), entry))
+        .filter(|(key, _)| request.after.as_ref().is_none_or(|after| key > after))
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
     let mut entries = Vec::new();
     let mut used = 0u64;
-    let mut next = start;
-    for entry in all.into_iter().skip(start as usize) {
+    let mut rest = all.into_iter();
+    let mut last = None;
+    for (key, entry) in rest.by_ref() {
         let cost = entry.cost();
         if !entries.is_empty() && used.saturating_add(cost) > budget {
-            break;
+            // Not taken: the next page starts at this entry.
+            return ScopeWindow {
+                revision: core.revision(),
+                sources,
+                entries,
+                next: last,
+            };
         }
         used = used.saturating_add(cost);
         entries.push(entry);
-        next += 1;
+        last = Some(key);
     }
     ScopeWindow {
         revision: core.revision(),
         sources,
         entries,
-        next_start: (next < total).then_some(next),
+        next: None,
     }
 }
 
@@ -384,37 +401,81 @@ impl ClientCoreEngine {
         self.read(|core| window(core, &scope, &request, budget))
     }
 
-    /// Add a listener; returns its id. When changes are pending it is woken right away (before this returns).
+    /// Set the change listener, the one consumer that drains the change queue (two drainers would each get an
+    /// arbitrary share of the changes); returns its id. Refused while one is set. When changes are pending it is woken
+    /// right away, before this returns.
     pub fn subscribe(&self, listener: Arc<dyn ChangeListener>) -> Result<u64, ClientCoreError> {
         let id = {
             let mut listeners = plain(&self.listeners);
-            let max = self.config.max_listeners;
-            if listeners.entries.len() >= max as usize {
-                return Err(ClientCoreError::TooManyListeners {
-                    max: u64::from(max),
-                });
+            if listeners.change.is_some() {
+                return Err(ClientCoreError::ChangeListenerTaken);
             }
             listeners.next_id += 1;
             let id = listeners.next_id;
-            listeners.entries.insert(id, listener.clone());
+            listeners.change = Some((id, listener.clone()));
             id
         };
-        let pending = self.read(|core| (core.revision(), core.pending_changes()))?;
+        let pending = match self.read(|core| (core.revision(), core.pending_changes())) {
+            Ok(pending) => pending,
+            Err(error) => {
+                let removed = plain(&self.listeners).change.take();
+                drop(removed);
+                return Err(error);
+            }
+        };
         if let (revision, pending_changes @ 1..) = pending {
-            self.call_listener(&*listener, &|l| {
-                l.on_changes_available(ChangeSignal {
-                    revision,
-                    pending_changes,
-                })
-            });
+            let signal = ChangeSignal {
+                revision,
+                pending_changes,
+            };
+            if !self.call(|| listener.on_changes_available(signal)) {
+                self.rearm()?;
+            }
         }
         Ok(id)
     }
 
-    /// Remove a listener. False when the id is not held. The engine's reference drops after the lock is released.
+    /// Add a heartbeat listener (at most `max_listeners`); returns its id.
+    pub fn subscribe_activity(
+        &self,
+        listener: Arc<dyn ActivityListener>,
+    ) -> Result<u64, ClientCoreError> {
+        let mut listeners = plain(&self.listeners);
+        let max = self.config.max_listeners;
+        if listeners.activity.len() >= max as usize {
+            return Err(ClientCoreError::TooManyListeners {
+                max: u64::from(max),
+            });
+        }
+        listeners.next_id += 1;
+        let id = listeners.next_id;
+        listeners.activity.insert(id, listener);
+        Ok(id)
+    }
+
+    /// Remove the change listener or a heartbeat listener by id. False when the id is not held. The engine's
+    /// reference drops after the lock is released; removing the change listener re-arms the wake, so the next one
+    /// is woken even if a wake was still out to this one.
     pub fn unsubscribe(&self, id: u64) -> Result<bool, ClientCoreError> {
-        let removed = plain(&self.listeners).entries.remove(&id);
-        Ok(removed.is_some())
+        let (change, activity) = {
+            let mut listeners = plain(&self.listeners);
+            if listeners
+                .change
+                .as_ref()
+                .is_some_and(|(held, _)| *held == id)
+            {
+                (listeners.change.take(), None)
+            } else {
+                (None, listeners.activity.remove(&id))
+            }
+        };
+        let was_change = change.is_some();
+        let found = was_change || activity.is_some();
+        drop((change, activity));
+        if was_change {
+            self.rearm()?;
+        }
+        Ok(found)
     }
 
     /// Count socket frames the native side consumed without passing them to the engine (other frame types), so the
@@ -443,11 +504,13 @@ impl ClientCoreEngine {
                 core.scopes().len() as u64,
             )
         })?;
+        let listeners = plain(&self.listeners);
         Ok(EngineStats {
             revision,
             pending_changes,
             scopes,
-            listeners: plain(&self.listeners).entries.len() as u64,
+            change_listener: listeners.change.is_some(),
+            activity_listeners: listeners.activity.len() as u64,
             listener_failures: self.listener_failures.load(Ordering::Relaxed),
         })
     }

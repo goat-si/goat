@@ -59,7 +59,8 @@ Grok 4.7 (review task, GO-with-fixes) and the Opus 5.5 advisor (`aside exec`). F
 - `uniffi` default features off keeps `macro-scaffolding` explicitly (workspace dep); `uniffi =0.33.0` pinned. The
   generator bin's `bindgen-cli` feature also needs `uniffi/cargo-metadata`, or bindgen ignores `uniffi.toml` (found by
   generating: default names and package `uniffi.goat_client_core`).
-- `#[uniffi::export(foreign)]` (`with_foreign` is a deprecated alias in 0.33). Listener methods return
+- `#[uniffi::export(foreign)]` (`with_foreign` is a deprecated alias for `rust, foreign` in 0.33; no Rust listener
+  crosses to Swift/Kotlin, so `foreign` suffices). Listener methods return
   `Result<(), ListenerError>` with `From<UnexpectedUniFFICallbackError>`: a Swift/Kotlin throw becomes `Err`, not a Rust
   panic. Swift listener methods are `throws`.
 - The last drop of a foreign listener runs Swift/Kotlin code: `unsubscribe` and the dispatch copy drop it after every
@@ -85,7 +86,7 @@ Known gap (core-owned, not this lane's paths): `TextSnapshot` has no `base`, so 
 restarted at a nonzero offset cannot be resumed exactly from a window (tool outputs carry `base`). Adding `base` to the
 core record breaks this crate's build at `src/types.rs` on purpose; follow-up for the client-core owner.
 
-## Verification (head of this branch, mac-studio)
+## Verification (first build, 04a88a600e, mac-studio)
 
 - `cargo fmt --all --check`: clean.
 - `cargo test -p goat2-client-ffi`: 14 passed (10 contract, 3 snapshot/concurrency, 1 bindgen: Swift + Kotlin generated
@@ -104,3 +105,52 @@ NOT RUN: iOS/Android target builds (`aarch64-apple-ios`, `aarch64-linux-android`
 installing toolchain targets is owner-only). NOT RUN: Kotlin compile of the bindings and `GoatClientCoreBridge.kt` /
 `GoatPenRsModule.kt` (no kotlinc or JDK here); the Kotlin bindings are generated and checked for their signatures.
 NOT RUN: Expo glue `GoatPenRsModule.swift` compile (needs ExpoModulesCore; the module is not autolinked until P12-9).
+
+## Post-build review (C gate)
+
+Grok 4.7 (continued A-gate reviewer, FIX-FIRST) and the Opus 5.5 advisor (`aside exec`, final diff). Both found the
+same P1; the advisor found two more. All fixed:
+
+- Paging by position lost items (both). `snapshot_window` rebuilt the entry list per page and skipped `start`
+  entries, so an item cleared between pages shifted the next item off every page; the apply rule then skipped that
+  item's appends for good. Grok's frames (items a, b, c; page 1 holds a; a completes and b grows; page 2 skips b) are now
+  `an_item_removed_between_pages_does_not_hide_the_next_one` (RED before the fix: the mirror held only c). Fix: entries
+  in `(source_thread, lane, item_id)` order, pages continue after a `WindowCursor` key, so each page is a consistent view
+  of its own keys and the per-item replay argument holds across pages taken at different revisions. The step matrix now
+  ingests the next script step between every two pages.
+- Several drainers split one queue (advisor). Every listener was woken and could drain, so two consumers would each
+  get an arbitrary share of the changes (and the Expo module's bridge drained and dropped batches). Now one
+  `ChangeListener` per engine (`subscribe`, a second is refused with `ChangeListenerTaken`) and many `ActivityListener`s
+  for the heartbeat (`subscribe_activity`). The Expo modules take only the heartbeat until P12-9's feed drains.
+- Wake gaps (advisor): a failed subscribe-time wake re-arms; removing the change listener re-arms (RED -> GREEN: the
+  late-listener assertion in `listeners_wake_once_per_drain_cycle` gets 1 wake instead of 2 without it); a poisoned
+  core read inside `subscribe` removes the listener before returning; closed bridges throw (Swift
+  `ListenerError.Failed`, Kotlin `ListenerException.Failed`, also on a rejected executor) so the engine counts the wake as
+  undelivered and re-arms it.
+- P2s taken: both bridges hop the heartbeat to their own queue/thread; Swift `start()` serializes with `close()` (a
+  lifecycle lock held across `subscribe`, whose synchronous wake takes only the state lock); Kotlin `close()` awaits the
+  worker before the module closes the engine; Swift module events and stats are `Double` like Kotlin, through a
+  Sendable event sink; the bindgen test asserts no `Reference.reachabilityFence(` in the Kotlin output;
+  `generate-bindings.sh --out` only accepts its own folder or a scratch folder (it empties the folder);
+  `release-mobile` keeps the symbol table (`strip = "none"`) so the platform build strips and Android keeps an
+  unstripped copy for crash symbolication. Noted for P12-9: 16 KB page alignment of the Android `.so`.
+
+Final verification after the C-gate fixes is recorded below.
+
+## Verification (after the C-gate fixes, mac-studio)
+
+- `cargo fmt --all --check`: clean. `cargo clippy -p goat2-client-ffi --all-targets --no-deps -- -D warnings`: clean, with and
+  without `--features bindgen-cli`.
+- `cargo test -p goat2-client-ffi`: 15 passed (10 contract, 4 snapshot/concurrency incl. the between-pages sequence, 1
+  bindgen). `cargo test -p goat2-pen-rs`: 4 passed (unchanged crate).
+- `scripts/generate-bindings.sh --check`: deterministic; the debug staticlib exports 68 engine methods; the Swift 6 smoke
+  test (now also: a second change listener refused with `ChangeListenerTaken`, a heartbeat-only bridge, a closed bridge
+  throwing) compiles with no warnings and passes. `--out /tmp/x` and `--out .` are refused.
+- `python3 scripts/check-layers.py --manifests`: ok, 58 crates, 0 violations. `pnpm check:ratchets` and
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: see the PR (run on the pushed head).
+- `Cargo.lock`: additions only (no existing package changed version; existing references to `uniffi`, `askama_*`,
+  `cargo-platform` gained version qualifiers because two versions are now in the lock).
+- Size (host arm64 cdylib, `release-mobile` with the symbol table kept): 886 KiB; 618 KiB after `strip -x`.
+
+NOT RUN: iOS/Android target builds (targets not installed; owner-only). NOT RUN: Kotlin compile (no kotlinc/JDK on
+mac-studio). NOT RUN: Expo glue compile (`GoatPenRsModule.swift` needs ExpoModulesCore; not autolinked until P12-9).

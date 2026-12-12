@@ -5,7 +5,8 @@
 #
 #   generate-bindings.sh [--out DIR] [--check]
 #
-# --out    where to write (default: apps/mobile/modules/goat-pen-rs/generated, git-ignored); emptied first.
+# --out    where to write (default: apps/mobile/modules/goat-pen-rs/generated, git-ignored); emptied first, so it must
+#          be that folder, a folder inside it, or a folder under ~/.cache/goat2/scratch/.
 # --check  also prove the output: a second generation must be byte-identical, the staticlib must export the
 #          UniFFI scaffolding, and on macOS a Swift 6 smoke test (ios/tests/SmokeMain.swift) is compiled against the
 #          bindings and the bridge and run. Scratch output goes to ~/.cache/goat2/scratch/goat-pen-rs/.
@@ -23,6 +24,14 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# The output folder is deleted before each generation: accept only folders this script owns.
+out_parent="$(cd "$(dirname "$out")" 2>/dev/null && pwd)" || { echo "--out parent does not exist: $out" >&2; exit 2; }
+out="$out_parent/$(basename "$out")"
+case "$out" in
+  "$module_dir/generated" | "$module_dir/generated/"?* | "$HOME/.cache/goat2/scratch/"?*) ;;
+  *) echo "refusing --out $out: use $module_dir/generated or a folder under ~/.cache/goat2/scratch/" >&2; exit 2 ;;
+esac
 
 cd "$repo_root"
 case "$(uname -s)" in

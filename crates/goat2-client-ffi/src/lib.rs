@@ -21,11 +21,11 @@ mod types;
 pub use activity::{MonotonicClock, SystemClock};
 pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
-pub use listener::{ChangeListener, ListenerError};
+pub use listener::{ActivityListener, ChangeListener, ListenerError};
 pub use records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,
     MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, ScopeWindow, SourceWindow,
-    TransportActivity, WindowEntry, WindowRequest,
+    TransportActivity, WindowCursor, WindowEntry, WindowRequest,
 };
 
 /// The default limits (see [EngineConfig]).

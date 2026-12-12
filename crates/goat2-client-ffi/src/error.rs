@@ -6,7 +6,10 @@ pub enum ClientCoreError {
     /// `ingest_batch` got more frames than `EngineConfig::max_ingest_frames`; split the batch.
     #[error("a batch of {frames} frames is over the limit of {max}")]
     BatchTooLarge { frames: u64, max: u64 },
-    /// `subscribe` with `EngineConfig::max_listeners` listeners already held.
+    /// `subscribe` while a change listener is set: the queue has one drainer. Unsubscribe the old one first.
+    #[error("a change listener is already subscribed")]
+    ChangeListenerTaken,
+    /// `subscribe_activity` with `EngineConfig::max_listeners` heartbeat listeners already held.
     #[error("{max} listeners are already subscribed")]
     TooManyListeners { max: u64 },
     /// An `EngineConfig` value is out of range.

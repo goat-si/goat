@@ -189,3 +189,6 @@ inherits = "release"
 opt-level = "s"
 codegen-units = 1
 panic = "unwind"
+# Keep the symbol table: Xcode strips the app when it links the staticlib, and the Android Gradle plugin strips the
+# .so it packages while keeping the unstripped copy for crash symbolication. Still no debug info (release default).
+strip = "none"

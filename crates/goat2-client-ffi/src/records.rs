@@ -1,8 +1,8 @@
 //! Records and enums that exist only at the FFI boundary.
 
 use goat2_client_core::{
-    CHANGE_OVERHEAD_BYTES, DEFAULT_LINE_WINDOW, LogEvent, TextAppendInput, TextSnapshot,
-    ThreadCursor, ToolOutputSnapshot,
+    CHANGE_OVERHEAD_BYTES, DEFAULT_LINE_WINDOW, LogEvent, StreamLane, TextAppendInput,
+    TextSnapshot, ThreadCursor, ToolOutputSnapshot,
 };
 
 /// Most frames one `ingest_batch` call may carry (`EngineConfig::max_ingest_frames` upper bound).
@@ -28,7 +28,7 @@ pub struct EngineConfig {
     pub max_snapshot_bytes: u64,
     /// Least time between two `on_transport_activity` calls (1000 ms; 0..=15000).
     pub activity_interval_ms: u64,
-    /// Listeners held at once (8; 1..=64).
+    /// Heartbeat listeners held at once (8; 1..=64).
     pub max_listeners: u32,
 }
 
@@ -156,11 +156,20 @@ pub struct TransportActivity {
 pub struct WindowRequest {
     /// One source thread, or every source thread the scope holds state for.
     pub source_thread: Option<String>,
-    /// Index of the first entry to return (`next_start` of the previous page; 0 first).
-    pub start: u64,
+    /// Return entries after this key (`next` of the previous page; `None` for the first page).
+    pub after: Option<WindowCursor>,
     /// Bytes of text to return at most (each entry also costs 64); clamped to `max_snapshot_bytes`. An entry larger
     /// than the budget comes alone on its page.
     pub byte_budget: u64,
+}
+
+/// The key of one window entry. Pages list entries in `(source_thread, lane, item_id)` order and continue after a
+/// key, never at a position, so an item added or removed between pages never shifts another item off a page.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, uniffi::Record)]
+pub struct WindowCursor {
+    pub source_thread: String,
+    pub lane: StreamLane,
+    pub item_id: String,
 }
 
 /// A held value of one item.
@@ -171,6 +180,18 @@ pub enum WindowEntry {
 }
 
 impl WindowEntry {
+    pub(crate) fn cursor(&self) -> WindowCursor {
+        let (item, lane) = match self {
+            Self::Text { snapshot } => (&snapshot.item, StreamLane::Text),
+            Self::ToolOutput { snapshot } => (&snapshot.item, StreamLane::ToolOutput),
+        };
+        WindowCursor {
+            source_thread: item.source_thread.clone(),
+            lane,
+            item_id: item.item_id.clone(),
+        }
+    }
+
     pub(crate) fn cost(&self) -> u64 {
         let text = match self {
             Self::Text { snapshot } => snapshot.text.len(),
@@ -187,20 +208,24 @@ pub struct SourceWindow {
     pub newest_run_id: Option<String>,
 }
 
-/// One page of what a scope holds, taken under one lock at `revision`.
+/// One page of what a scope holds, taken under one lock at `revision`. Pages of one window may come from different
+/// revisions; each holds its own entries as they were at its revision.
 ///
-/// Changes queued before `revision` and not drained yet still come out of `drain_changes`. Apply them over the
-/// window as follows and the held state equals the engine's once a drained batch reaches `revision`:
+/// Changes queued before a page and not drained yet still come out of `drain_changes`. Apply them, once the last page
+/// is in, as follows and the held state equals the engine's once a drained batch reaches the last page's `revision`:
 /// `TextAppended` appends only the UTF-16 units past the held end (`offset` past the held end, or an item not
 /// held: skip it, a later reset or replace of that item is queued), `ItemCleared` and `ToolOutputFinished` of an
 /// item not held are no-ops, every other change applies as usual.
+///
+/// Live text entries carry no `base` (`TextSnapshot`): they are exact for text that starts at stream offset 0, which
+/// is every live text except one a `replace` frame restarted at a nonzero offset.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScopeWindow {
     pub revision: u64,
     pub sources: Vec<SourceWindow>,
     pub entries: Vec<WindowEntry>,
-    /// `start` of the next page, `None` on the last page.
-    pub next_start: Option<u64>,
+    /// `after` for the next page, `None` on the last page.
+    pub next: Option<WindowCursor>,
 }
 
 /// Counters for diagnostics.
@@ -209,7 +234,9 @@ pub struct EngineStats {
     pub revision: u64,
     pub pending_changes: u64,
     pub scopes: u64,
-    pub listeners: u64,
+    /// A change listener is set.
+    pub change_listener: bool,
+    pub activity_listeners: u64,
     /// Listener calls that panicked or threw (each is caught and skipped).
     pub listener_failures: u64,
 }

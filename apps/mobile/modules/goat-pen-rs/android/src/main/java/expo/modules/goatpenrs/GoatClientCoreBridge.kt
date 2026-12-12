@@ -1,75 +1,104 @@
 package expo.modules.goatpenrs
 
+import expo.modules.goatpenrs.core.ActivityListener
 import expo.modules.goatpenrs.core.ChangeBatch
 import expo.modules.goatpenrs.core.ChangeListener
 import expo.modules.goatpenrs.core.ChangeSignal
 import expo.modules.goatpenrs.core.ClientCoreEngine
+import expo.modules.goatpenrs.core.ListenerException
 import expo.modules.goatpenrs.core.TransportActivity
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeUnit
 
 /**
- * Connects a [ClientCoreEngine] (crates/goat2-client-ffi) to the app's native feed.
+ * Connects a [ClientCoreEngine] (crates/goat2-client-ffi) to the app.
  *
- * The engine calls [onChangesAvailable] and [onTransportActivity] on whatever thread ingested the frames, with no
- * Rust lock held. This bridge never blocks there: a wake only schedules a drain on its own single thread, which
- * drains until hasMore is false and hands each batch to onBatch; the heartbeat goes straight to onActivity (the JS
- * side touches its silence watchdog and socket governor lease with it). The engine holds this bridge strongly while
- * subscribed, so call [close] when the feed goes away.
+ * The engine calls this bridge on whatever thread ingested the frames, with no Rust lock held, and the bridge never
+ * blocks there: a wake schedules a drain on its own single thread (until hasMore is false, each batch to onBatch),
+ * and each heartbeat is handed to onActivity on that thread (the JS side touches its silence watchdog and socket
+ * governor lease with it). With onBatch null the bridge takes only the heartbeat and leaves the change queue to its
+ * one drainer. Once closed it throws from every engine call, so a wake it can no longer serve is re-armed for the next
+ * listener. The engine holds the bridge strongly while subscribed: call [close] when done.
  */
 class GoatClientCoreBridge(
   val engine: ClientCoreEngine,
   private val drainBudget: ULong = 64uL * 1024uL,
-  private val onBatch: (ChangeBatch) -> Unit,
+  private val onBatch: ((ChangeBatch) -> Unit)?,
   private val onActivity: (TransportActivity) -> Unit,
   private val onError: (Throwable) -> Unit,
-) : ChangeListener, AutoCloseable {
-  private val drainer: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "goat-client-core-drain").apply { isDaemon = true }
+) : ChangeListener, ActivityListener, AutoCloseable {
+  private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "goat-client-core").apply { isDaemon = true }
   }
-  private val subscription = AtomicReference<ULong?>(null)
+  private val lock = Any()
+  @Volatile private var closed = false
+  private var changeId: ULong? = null
+  private var activityId: ULong? = null
 
-  /** Subscribe to the engine. Pending changes are drained right away. */
+  /** Subscribe for the heartbeat and, with onBatch, as the engine's change listener (pending changes drain at once). */
   fun start() {
-    val id = engine.subscribe(this)
-    if (!subscription.compareAndSet(null, id)) engine.unsubscribe(id)
+    synchronized(lock) {
+      if (closed || activityId != null) return
+      activityId = engine.subscribeActivity(this)
+      if (onBatch == null) return
+      try {
+        changeId = engine.subscribe(this)
+      } catch (error: Throwable) {
+        close()
+        throw error
+      }
+    }
   }
 
-  /** Unsubscribe and stop the drain thread. A wake already in flight can still drain once. */
+  /** Unsubscribe and stop the worker thread, waiting briefly for a drain in progress so the engine can be closed. */
   override fun close() {
-    subscription.getAndSet(null)?.let { id ->
+    val ids = synchronized(lock) {
+      closed = true
+      listOfNotNull(changeId, activityId).also {
+        changeId = null
+        activityId = null
+      }
+    }
+    for (id in ids) {
       try {
         engine.unsubscribe(id)
       } catch (error: Throwable) {
         onError(error)
       }
     }
-    drainer.shutdown()
+    worker.shutdown()
+    worker.awaitTermination(2, TimeUnit.SECONDS)
   }
 
   override fun onChangesAvailable(signal: ChangeSignal) {
-    try {
-      drainer.execute { drain() }
-    } catch (_: RejectedExecutionException) {
-      // Closed: nothing drains any more.
-    }
+    schedule { drain() }
   }
 
   override fun onTransportActivity(activity: TransportActivity) {
-    onActivity(activity)
+    schedule { if (!closed) onActivity(activity) }
+  }
+
+  private fun schedule(task: () -> Unit) {
+    if (closed) throw ListenerException.Failed("bridge closed")
+    try {
+      worker.execute(task)
+    } catch (_: RejectedExecutionException) {
+      throw ListenerException.Failed("bridge closed")
+    }
   }
 
   private fun drain() {
+    val consume = onBatch ?: return
     try {
-      while (true) {
+      while (!closed) {
         val batch = engine.drainChanges(drainBudget)
-        if (batch.changes.isNotEmpty()) onBatch(batch)
+        if (batch.changes.isNotEmpty()) consume(batch)
         if (!batch.hasMore) return
       }
     } catch (error: Throwable) {
-      onError(error)
+      if (!closed) onError(error)
     }
   }
 }
