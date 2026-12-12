@@ -248,16 +248,17 @@ mod tests {
             Some(link.clone())
         );
 
-        let output = std::process::Command::new("powershell.exe")
+        let mut powershell = std::process::Command::new("powershell.exe");
+        powershell
             .args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "(Get-Location).Path; Test-Path -LiteralPath './sum.test.cjs'",
+                "(Get-Location).Path; Test-Path -LiteralPath './sum.test.cjs'; Test-Path env:GOAT2_DATA_DIR",
             ])
-            .current_dir(&link)
-            .output()
-            .unwrap();
+            .current_dir(&link);
+        goat2_engine_api::process::scrub_host_runtime_env(&mut powershell);
+        let output = powershell.output().unwrap();
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         let location = stdout.lines().next().unwrap_or_default().trim_end();
@@ -269,6 +270,10 @@ mod tests {
         assert!(
             stdout.lines().any(|line| line.trim() == "True"),
             "relative test file missing from output"
+        );
+        assert!(
+            stdout.lines().any(|line| line.trim() == "False"),
+            "host runtime data-dir variable reached the PowerShell child: {stdout}"
         );
     }
 }
