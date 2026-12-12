@@ -374,7 +374,8 @@ test("one mutating run at a time; a lock is taken over only from an owner that i
   fs.mkdirSync(lock + ".takeover");
   assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead), /taking the lock/);
   assert.equal(owner(), 13);
-  assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead, () => Date.now() + 120_000), /died while taking the lock; .*remove .*\.lock\.takeover/);
+  const twoMinutesLater = fs.statSync(lock + ".takeover").mtimeMs + 120_000;
+  assert.throws(() => acquireLock(lock, { pid: 15, lstart: "w" }, () => dead, () => twoMinutesLater), /died while taking the lock; .*remove .*\.lock\.takeover/);
   assert.equal(owner(), 13);
   assert.equal(fs.existsSync(lock + ".takeover"), true);
   fs.rmdirSync(lock + ".takeover");
