@@ -102,6 +102,10 @@ afterEach(() => {
   installForgePort(null);
 });
 
+// The Pull Requests route (PullsMode) and its list (V1PullRequestsScreen) are lazy chunks: the first visit after a rail
+// click waits for both, which a loaded CI Chromium served after expect.poll's 1 s default (ci:full 49018194842).
+const LAZY_ROUTE = { timeout: 15_000 };
+
 describe("PullsScreen (Chromium browser)", () => {
   it("keeps the view switch, New issue and the detail pane controls on one aligned top row", async () => {
     await page.viewport(1440, 900);
@@ -118,7 +122,7 @@ describe("PullsScreen (Chromium browser)", () => {
       await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
       mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
       const rowSelect = '[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]';
-      await expect.poll(() => mount.querySelector(rowSelect)).not.toBeNull();
+      await expect.poll(() => mount.querySelector(rowSelect), LAZY_ROUTE).not.toBeNull();
       if (!mount.querySelector("[data-pulls-detail-pane]")) mount.querySelector<HTMLButtonElement>(rowSelect)!.click();
       await expect.poll(() => mount.querySelector('[data-pulls-detail-pane] [aria-label="Close pull request detail"]')).not.toBeNull();
 
@@ -173,11 +177,11 @@ describe("PullsScreen (Chromium browser)", () => {
       await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
       mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
       if (initialSupport) {
-        await expect.poll(() => requests.includes(involvement)).toBe(true);
+        await expect.poll(() => requests.includes(involvement), LAZY_ROUTE).toBe(true);
         supported = false;
         await page.getByRole("button", { name: "Refresh pull requests" }).click();
       }
-      await expect.poll(() => mount.querySelector('[aria-label="Filter by involvement"] [role="tab"][aria-selected="true"]')?.textContent ?? "").toContain("All");
+      await expect.poll(() => mount.querySelector('[aria-label="Filter by involvement"] [role="tab"][aria-selected="true"]')?.textContent ?? "", LAZY_ROUTE).toContain("All");
       await expect.poll(() => JSON.parse(window.localStorage.getItem("goat2.pullRequests.preferences") ?? "{}").involvement).toBe("all");
       await expect.poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"]')).not.toBeNull();
       expect(requests.filter((value) => value === involvement)).toHaveLength(initialSupport ? 1 : 0);
@@ -209,7 +213,7 @@ describe("PullsScreen (Chromium browser)", () => {
       flushSync(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-03T12:05:00Z") }}><App ui={store} scene={null} /></HostProvider>));
       await expect.poll(() => mount.querySelector('[data-rail-dest="pullRequests"] [role="button"]')).not.toBeNull();
       mount.querySelector<HTMLElement>('[data-rail-dest="pullRequests"] [role="button"]')!.click();
-      await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "").toContain("Label filtering is unavailable");
+      await expect.poll(() => mount.querySelector('[data-pulls-label-unavailable]')?.textContent ?? "", LAZY_ROUTE).toContain("Label filtering is unavailable");
       expect(mount.querySelector('[data-pulls-empty]')).toBeNull();
     } finally {
       root.unmount(); client.close(); fakeHost.close(); mount.remove();
@@ -280,7 +284,7 @@ describe("PullsScreen (Chromium browser)", () => {
       pullsBtn.click();
 
       await expect
-        .poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]'))
+        .poll(() => mount.querySelector('[data-pulls-row="github.com/goat-si/goat#901"] button[data-pulls-row-select]'), LAZY_ROUTE)
         .not.toBeNull();
 
       expect(store.get().mode).toBe("pulls");

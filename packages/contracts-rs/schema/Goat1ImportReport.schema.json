@@ -1,0 +1,138 @@
+{
+  "$defs": {
+    "Goat1ImportProblem": {
+      "additionalProperties": false,
+      "description": "One GOAT 1 thread, or part of one, the import could not bring over.",
+      "properties": {
+        "detail": {
+          "description": "What went wrong, without message text or paths.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The GOAT 1 thread id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "detail"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Summary of an import from a GOAT 1 data folder (`command_result.value.goat1Import`).",
+  "properties": {
+    "attachmentsCopied": {
+      "description": "Attachment files copied into the imported threads.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "attachmentsSkipped": {
+      "description": "Attachments left out: the file was missing, not a plain file, or over the size limit.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dryRun": {
+      "description": "Nothing was written: the counts say what an import would do.",
+      "type": "boolean"
+    },
+    "itemsImported": {
+      "description": "Finished items written into the imported threads.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "itemsSkipped": {
+      "description": "Items left out: kinds GOAT 2 has no item for, items outside any run, and items that did\nnot convert.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "problems": {
+      "description": "At most [GOAT1_IMPORT_MAX_PROBLEMS] entries.",
+      "items": {
+        "$ref": "#/$defs/Goat1ImportProblem"
+      },
+      "type": "array"
+    },
+    "problemsTruncated": {
+      "description": "More problems happened than `problems` lists.",
+      "type": "boolean"
+    },
+    "projectsCreated": {
+      "description": "GOAT 2 projects created for GOAT 1 projects whose folder still exists.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "projectsMatched": {
+      "description": "GOAT 1 projects matched to an existing GOAT 2 project with the same folder.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "runsImported": {
+      "description": "Runs written into the imported threads.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadsAlreadyPresent": {
+      "description": "Threads left alone because GOAT 2 already has a thread with their id (an earlier import).",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadsFailed": {
+      "description": "Threads that could not be imported; each is named in `problems`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadsFound": {
+      "description": "GOAT 1 threads in the source database that were not deleted there.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "threadsImported": {
+      "description": "Threads imported (on a dry run: that would be).",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "dryRun",
+    "threadsFound",
+    "threadsImported",
+    "threadsAlreadyPresent",
+    "threadsFailed",
+    "runsImported",
+    "itemsImported",
+    "itemsSkipped",
+    "projectsMatched",
+    "projectsCreated",
+    "attachmentsCopied",
+    "attachmentsSkipped",
+    "problems",
+    "problemsTruncated"
+  ],
+  "title": "Goat1ImportReport",
+  "type": "object"
+}

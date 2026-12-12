@@ -9,5 +9,5 @@ const dist = join(homedir(), ".cache/goat2/scratch/p5u2/s25/dist");
 export default defineConfig({
   testDir: "e2e", testMatch: "many-threads.spec.ts", timeout: 180_000,
   use: { baseURL: "http://localhost:5793", browserName: "chromium", actionTimeout: 5000 },
-  webServer: { command: `VITE_GOAT2_MODE=prototype vite build --outDir ${dist} --emptyOutDir && vite preview --outDir ${dist} --port 5793 --strictPort`, url: "http://localhost:5793", reuseExistingServer: false, timeout: 300_000 },
+  webServer: { command: `node scripts/vite-prototype.mjs build --outDir ${dist} --emptyOutDir && vite preview --outDir ${dist} --port 5793 --strictPort`, url: "http://localhost:5793", reuseExistingServer: false, timeout: 300_000 },
 });

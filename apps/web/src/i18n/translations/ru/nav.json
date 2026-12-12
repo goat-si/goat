@@ -4,6 +4,8 @@
   "nav.dragHereToPin": "Перетащите сюда, чтобы закрепить",
   "nav.expandNeedsYou": "Развернуть «Требуется ваше участие»",
   "nav.fleet": "Парк машин",
+  "nav.history.back": "Назад",
+  "nav.history.forward": "Вперёд",
   "nav.inbox": "Входящие",
   "nav.inboxWaitingAria": "Входящие, ждут вас: {count}",
   "nav.inboxWaitingTitle": "Входящие · ждут вас: {count}",

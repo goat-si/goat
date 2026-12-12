@@ -208,10 +208,10 @@ fn accepted(seq: u64, id: &str) -> LogLine {
         seq,
         LogEvent::RunAccepted(RunAccepted {
             run_id: RunId::new(id),
-            engine_turn_ref: EngineTurnRef {
+            engine_turn_ref: Some(EngineTurnRef {
                 driver: EngineDriver::Codex,
                 id: "turn".into(),
-            },
+            }),
             actual_execution: None,
         }),
     )

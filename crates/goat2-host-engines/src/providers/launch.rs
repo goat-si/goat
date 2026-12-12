@@ -151,7 +151,19 @@ impl Providers {
                 }
                 None => {
                     let home = self.homes.join(&instance.instance_id);
-                    let prepared = prepare_home(&self.homes, &home);
+                    let prepared = prepare_home(&self.homes, &home).and_then(|()| {
+                        // A Claude account's sign-in files live in its home: made this user's
+                        // alone like the default Claude home (#5548), what an older one holds too.
+                        if instance.driver != goat2_engine_claude::engine::DRIVER {
+                            return Ok(());
+                        }
+                        crate::engine::claude::secure_claude_home(&home).map_err(|err| {
+                            std::io::Error::new(
+                                err.kind(),
+                                "a Claude home could not be made private",
+                            )
+                        })
+                    });
                     (home, prepared)
                 }
             };

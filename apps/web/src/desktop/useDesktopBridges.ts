@@ -2,6 +2,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
+//   and opens Settings at the page a settings link names (#5621)
 // - onOpenFile: validates containment and opens a workspace file in the matching non-bot thread's right-panel Files viewer
 //   (both wait until the host's cards have caught up, then replay in arrival order)
 // - setPowerSaveBlock: ref-counted per-mode power-save block while any local (non-fenced, non-remote) thread is running
@@ -16,7 +17,7 @@ import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
 
 import type { Goat2DesktopBridge as DesktopBridge, DesktopPowerSaveBlockMode } from "../env.d.ts";
-export type { DesktopThreadDeepLink } from "../env.d.ts";
+export type { DesktopDeepLink, DesktopSettingsDeepLink, DesktopThreadDeepLink } from "../env.d.ts";
 export type Goat2DesktopBridge = Partial<DesktopBridge>;
 export type PowerSaveBlockMode = DesktopPowerSaveBlockMode;
 
@@ -26,6 +27,8 @@ export const ACTIVE_LOCAL_RUNS_POWER_KEY = "goat2:active-local-runs";
 export const MAX_PENDING_DESKTOP_EVENTS = 32;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+/** A settings page a deep link may open (apps/desktop/src/app/deepLinks.ts parseSettingsDeepLink builds this shape). */
+const SETTINGS_DEEP_LINK_PATH_RE = /^\/settings(?:\/[a-z0-9][a-z0-9-]{0,63}){0,3}$/;
 const CONTROL_OR_WHITESPACE_RE = /[\s\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 const MAX_THREAD_ID_LENGTH = 256;
@@ -344,6 +347,7 @@ export type UseDesktopBridgesOptions = (
 
 type PendingDesktopEvent =
   | { readonly kind: "deep-link"; readonly threadId: string }
+  | { readonly kind: "settings-link"; readonly path: string }
   | { readonly kind: "open-file"; readonly filePath: string };
 
 /** A source of the local host's settings (HostClient.watchSettings): null while unknown or refused. */
@@ -412,6 +416,11 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         revealWindow();
         return;
       }
+      if (event.kind === "settings-link") {
+        setUi({ mode: "settings", settingsPath: event.path, settingsSearch: {} });
+        revealWindow();
+        return;
+      }
       const match = resolveOpenFileTarget(event.filePath, cards, options.activeThreadId);
       if (match) {
         setUi({ mode: "threads", threadId: match.threadId });
@@ -432,6 +441,14 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
 
     if (bridge.onDeepLink) {
       const unsubscribe = bridge.onDeepLink((event) => {
+        if (event.kind === "settings") {
+          if (!SETTINGS_DEEP_LINK_PATH_RE.test(event.path)) return;
+          // Settings needs no cards: with nothing queued before it, it opens at once, also while the host has not caught
+          // up (the place to fix a host that never does). Behind queued links or files it keeps their order: none is lost.
+          if (pendingRef.current.length === 0) handle({ kind: "settings-link", path: event.path });
+          else receive({ kind: "settings-link", path: event.path });
+          return;
+        }
         if (event.kind !== "thread") return;
         const threadId = sanitizeDeepLinkThreadId(event.threadId);
         if (threadId === null) return;

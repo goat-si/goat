@@ -1,0 +1,6 @@
+{
+  "type": "phone_invite_ended",
+  "subId": "phones",
+  "inviteId": "AAAAAAAAAAAAAAAA",
+  "reason": "replaced"
+}

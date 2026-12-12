@@ -101,6 +101,7 @@
   "fleet.add.tailscaleDownload": "下载 Tailscale",
   "fleet.add.tailscaleMissing": "这台设备未安装 Tailscale。安装后即可通过你的 tailnet 连接设备。",
   "fleet.add.tailscaleOff": "这台设备上的 Tailscale 已关闭。打开它即可通过你的 tailnet 连接设备。",
+  "fleet.add.tailscaleSignIn": "登录 Tailscale 以连接你的设备。",
   "fleet.add.title": "添加设备",
   "fleet.add.trustBody": "{host} 提供了此密钥。GOAT 将保存该密钥，并以 {alias} 身份连接。",
   "fleet.add.trustCheck": "如果你的服务器服务商显示了主机密钥，请核对两者是否一致。",

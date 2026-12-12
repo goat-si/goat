@@ -50,8 +50,6 @@ type Translate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 export function machineStatusText(row: NewThreadMachineRow, t: Translate): string {
   if (row.reconnecting) return t("fleet.status.reconnecting");
   if (row.linkConnecting) return t("fleet.add.connectingShort");
-  // The host keeps only a last-known record of a machine it cannot reach now: never call that one online.
-  if (row.lastKnown && row.state === "online") return t("fleet.status.lastKnown");
   switch (row.state) {
     case "online": {
       const parts = [row.health === "critical" ? t("newThread.machine.overloaded") : row.health === "elevated" ? t("newThread.machine.underLoad") : t("settings.machines.status.online")];

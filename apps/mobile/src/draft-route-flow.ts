@@ -14,6 +14,10 @@ export function draftRouteFlowProps(state: NavigationState) {
     active:
       draftRoute !== undefined &&
       state.routes.findLast((route) => route.name === "Thread") === draftRoute,
+    // New thread opens Choose project directly before any draft exists (#5610); its project list must still load.
+    pickingProject: state.routes
+      .slice(0, state.index + 1)
+      .some((route) => route.name === "NewTaskProject"),
     flowKey: draftRoute === undefined ? undefined : newTaskFlowKey(draftRoute),
     routeDraftId: Array.isArray(draftParams?.draftId)
       ? draftParams.draftId[0]

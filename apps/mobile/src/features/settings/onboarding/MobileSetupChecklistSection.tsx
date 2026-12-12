@@ -6,6 +6,7 @@ import {
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
 } from "@goat2/client";
+import type { CuaHostStatus, EnvironmentId } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
@@ -17,9 +18,12 @@ import { OnboardingDiagnosticsBanner } from "../../../components/ui/OnboardingDi
 import { useSafeGT, type SafeGTFn } from "../../../i18n/safeGT";
 import { useNotificationPermissionStatus } from "../../../lib/useNotificationPermissionStatus";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
+import { useEnvironmentQuery } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
 import { useRemoteConnections } from "../../../state/use-remote-environment-registry";
 import { useConnectionsReady } from "../../../state/workspace";
 import type { SettingsSurfaceVisibility } from "../SettingsRouteScreen.logic";
+import { checklistHeaderStacks, computerUseChecklistSignal } from "./checklistModel";
 
 function stepTitle(id: OnboardingChecklistStepId, gt: SafeGTFn): string {
   switch (id) {
@@ -86,6 +90,11 @@ export function MobileSetupChecklistSection(props: {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const updatePreferences = useAtomSet(updateMobilePreferencesAtom);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [headerWidths, setHeaderWidths] = useState({ header: 0, action: 0, title: 0, progress: 0 });
+  const [lastComputerUse, setLastComputerUse] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly status: CuaHostStatus;
+  } | null>(null);
 
   const preferences = AsyncResult.isSuccess(preferencesResult) ? preferencesResult.value : {};
   const dismissed = preferences.onboardingChecklistDismissed === true;
@@ -98,6 +107,31 @@ export function MobileSetupChecklistSection(props: {
   );
   const notificationsReady =
     notificationStatus === "enabled" && preferences.goatBotLocalAlerts !== false;
+  // Computer Use is set up on a computer, so the step reads the first live paired computer's own status (#5643). The
+  // check starts a short probe on that host, so a dismissed checklist does not ask until it is opened again.
+  const computerUseEnvironment =
+    connectedEnvironments.find((env) => env.connectionState === "connected") ?? null;
+  const checksComputerUse = computerUseEnvironment !== null && (!dismissed || reviewOpen);
+  const freshComputerUse = useEnvironmentQuery(
+    checksComputerUse
+      ? serverEnvironment.computerUse({ environmentId: computerUseEnvironment.environmentId, input: {} })
+      : null,
+  ).data;
+  // A refresh that fails can come back with no value; the same computer's last answer stays until a new one arrives.
+  if (
+    checksComputerUse &&
+    freshComputerUse !== null &&
+    (lastComputerUse?.status !== freshComputerUse ||
+      lastComputerUse.environmentId !== computerUseEnvironment.environmentId)
+  ) {
+    setLastComputerUse({ environmentId: computerUseEnvironment.environmentId, status: freshComputerUse });
+  }
+  const computerUseStatus = !checksComputerUse
+    ? null
+    : (freshComputerUse ??
+      (lastComputerUse?.environmentId === computerUseEnvironment.environmentId
+        ? lastComputerUse.status
+        : null));
 
   const checkpoint = parseOnboardingCheckpoint(preferences.onboardingCheckpointJson ?? null);
   const recovery = reconcileOnboardingCheckpoint(
@@ -144,10 +178,10 @@ export function MobileSetupChecklistSection(props: {
         completed: false,
         skipped: skippedSet.has("providers"),
       },
-      computer_use: {
-        applicable: false,
-        completed: false,
-      },
+      computer_use: computerUseChecklistSignal(
+        computerUseStatus,
+        skippedSet.has("computer_use"),
+      ),
     },
   });
 
@@ -165,8 +199,17 @@ export function MobileSetupChecklistSection(props: {
       case "providers":
         navigation.navigate("SettingsProviderAccounts");
         return;
-      case "account":
       case "computer_use":
+        // The computer's own page shows what Computer Use still needs there.
+        if (computerUseEnvironment !== null) {
+          navigation.navigate("SettingsEnvironmentDetail", {
+            environmentId: computerUseEnvironment.environmentId,
+          });
+          return;
+        }
+        navigation.navigate("SettingsEnvironments");
+        return;
+      case "account":
         navigation.navigate("SettingsEnvironments");
         return;
     }
@@ -190,29 +233,62 @@ export function MobileSetupChecklistSection(props: {
         done: checklist.completedCount,
         total: checklist.totalCount,
       });
+  // Large text (Android 200%) or a long translation leaves the title no room beside the action (#5609).
+  const headerStacks = checklistHeaderStacks({
+    headerWidth: headerWidths.header,
+    actionWidth: headerWidths.action,
+    titleWidth: Math.max(headerWidths.title, headerWidths.progress),
+  });
+  const measure = (key: keyof typeof headerWidths, width: number) =>
+    setHeaderWidths((current) => (current[key] === width ? current : { ...current, [key]: width }));
+  // The lines' widths add up to a text's one-line width wherever it wraps.
+  const oneLineWidth = (lines: ReadonlyArray<{ readonly width: number }>) =>
+    Math.ceil(lines.reduce((sum, line) => sum + line.width, 0));
 
   return (
     <View className="gap-2">
-      <View className="flex-row items-center justify-between gap-2 px-1">
-        <View className="min-w-0 flex-1">
-          <Text textRole="footnote" className="font-goat-medium text-foreground-muted">
-            {gt("Setup checklist")}
-          </Text>
-          <Text tabular className="text-xs text-foreground-muted">
-            {progressText}
-          </Text>
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={isCollapsed ? gt("Show checklist") : gt("Hide checklist")}
-          accessibilityState={{ expanded: !isCollapsed }}
-          onPress={toggleCollapsed}
-          className="min-h-11 items-center justify-center rounded-xl border border-border bg-grouped-card px-3 py-2 active:opacity-70"
+      <View className="px-1">
+        <View
+          testID="setup-checklist-header"
+          onLayout={(event) => measure("header", event.nativeEvent.layout.width)}
+          className={headerStacks ? "gap-2" : "flex-row items-center justify-between gap-2"}
         >
-          <Text className="text-xs font-goat-medium text-foreground">
-            {isCollapsed ? gt("Show checklist") : gt("Hide checklist")}
-          </Text>
-        </Pressable>
+          <View className={headerStacks ? "min-w-0" : "min-w-0 flex-1"}>
+            <Text
+              testID="setup-checklist-title"
+              textRole="footnote"
+              className="font-goat-medium text-foreground-muted"
+              onTextLayout={(event) => measure("title", oneLineWidth(event.nativeEvent.lines))}
+            >
+              {gt("Setup checklist")}
+            </Text>
+            <Text
+              testID="setup-checklist-progress"
+              tabular
+              className="text-xs text-foreground-muted"
+              onTextLayout={(event) => measure("progress", oneLineWidth(event.nativeEvent.lines))}
+            >
+              {progressText}
+            </Text>
+          </View>
+          <Pressable
+            testID="setup-checklist-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={isCollapsed ? gt("Show checklist") : gt("Hide checklist")}
+            accessibilityState={{ expanded: !isCollapsed }}
+            onPress={toggleCollapsed}
+            onLayout={(event) => measure("action", event.nativeEvent.layout.width)}
+            className={
+              headerStacks
+                ? "min-h-11 items-center justify-center self-start rounded-xl border border-border bg-grouped-card px-3 py-2 active:opacity-70"
+                : "min-h-11 items-center justify-center rounded-xl border border-border bg-grouped-card px-3 py-2 active:opacity-70"
+            }
+          >
+            <Text className="text-xs font-goat-medium text-foreground">
+              {isCollapsed ? gt("Show checklist") : gt("Hide checklist")}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {!isCollapsed ? (
