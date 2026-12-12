@@ -120,8 +120,10 @@ budgeted files, and its baseline only goes down), and no tool reads it by path. 
 
 ## Invariants
 
-- No file under `apps/` changes; every caller keeps its import path.
-- Moved code is the same bytes apart from import specifiers and the `URL` declarations (`git diff -M` shows renames).
+- No production file under `apps/` changes, and every caller keeps its import path (one line of
+  `apps/web/src/lib/ratchets.test.ts` names the new ratchet id).
+- Moved code is the same bytes apart from import specifiers, the `URL` declaration in `src/shared/safeErrorLog.ts` and the
+  `DOMException` declaration in `runtime/storageMigration.test.ts` (`git diff -B -M` shows copies and renames).
 - `goat2-client-impure-imports` stays 0; no ratchet max goes up.
 
 ## Plan audit (A-Gate, on efec52fe43)
@@ -138,7 +140,7 @@ also applied the 57-file move to a scratch copy of the base and ran the gates. A
   `export ... from` specifier from the AST; Zone A had no such finding today.
 - Zone tsconfig and globals (both, P2): only ECMAScript libs, include/files inside the zone, no `paths`, `baseUrl`,
   `typeRoots`, `customConditions`, `jsx` or `jsxImportSource`; Zone B globals only from `runtime/webGlobals.d.ts`,
-  with a pinned member list and no `extends`; Zone A `.d.ts` files and scripts may declare no global; Zone B production
+  with a pinned list of member names and no `extends`; Zone A `.d.ts` files and scripts may declare no global; Zone B production
   code may not declare a global locally or read `globalThis` (Zone A keeps its per-file `declare const URL` convention).
 - `src/goldenFixtures.test.ts` reads `../fixtures/golden/*.json` (opus, P2): tests may read `fixtures/`.
 - Surface parity roots (opus, P2): `packages/goat2-client/runtime/` joins `sharedCore.scanRoots`,
@@ -162,7 +164,7 @@ real tree measured 0 under the old scanner too). Fixed, each with a fixture that
   `563bc80f32` (A-Gate); Zone B production code now may not `declare` any non-exported top-level name, allowlisted
   ones included, so a narrower local `URL` cannot add `URL.canParse`.
 - `runtime/webGlobals.d.ts` forms (grok P1, opus P3): classes, namespaces, enums, type aliases and functions other than
-  `atob`/`btoa` are findings for an allowlisted name, so the member pin cannot be bypassed.
+  `atob`/`btoa` are findings for an allowlisted name, so no other declaration form can add a member name.
 - Inherited tsconfig options (grok P1, opus P3): each zone tsconfig goes through `ts.parseJsonConfigFileContent`
   (extends resolved); lib, types and the remapping options are checked on the effective options, a config error is a
   finding, and the leaf must set its own include.
@@ -189,9 +191,66 @@ real tree measured 0 under the old scanner too). Fixed, each with a fixture that
 step; the web and mobile tests that import moved modules; `node apps/web/scripts/check-entry-bundle.mjs` on the base
 and the head (entry and first-frame sizes compared); actionlint.
 
+## Code review (C-Gate) round 2 (on c15aec7d8a)
+
+Both reviewers continued their round-1 conversation (`continueFrom`) and probed the scanner at c15aec7d8a. Codex
+`xai/grok-4.7` xhigh: PASS (all five round-1 P1s closed; P3: two `docs/PROVENANCE.md` rows named moved files inside a
+brace or list, fixed in `00565a3799` together with two more such rows). Codex `anthropic/claude-opus-5-5` xhigh: PASS (no
+P0/P1/P2); its P3s are fix-forward items under Open Gaps.
+
+## Merge of origin/goat2 (before the PR)
+
+Merged `origin/goat2` `c7b8b1fd6d` (6 commits: #5556, #5565, #5570 and three more) as `658320fb68`, no conflicts. The
+Fast TypeScript step sits beside #5565's runner changes and actionlint stays clean; `ime-enter-guard-missing` (now 0)
+and the oxlint baseline (9 warnings) moved upstream; `ts-orphan-exports-and-stubs` measures 253 / 254 after an upstream
+change wired an export (not lowered here).
+
+## Verification Proofs
+
+On `658320fb68` (the merged code head; the devlog commit on top changes only this file), Linux lane machine:
+
+- RED first: `scripts/lib/ratchet-client-core.test.ts` failed before each scanner step (missing exports, then the
+  Zone B, A-Gate and C-Gate fixtures); GREEN now, 8/8.
+- `pnpm check:ratchets` exit 0: `goat2-client-impure-imports` 0/0, `goat2-client-runtime-zone-impure-imports` 0/0,
+  `client-runtime-nonshim-prod-files` 415/415 (was 464), unwired seams pass.
+- `pnpm check:frontend --changed origin/goat2` ok (843 allowlisted, 0 new, 0 added, 0 loosened, 0 grown);
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; `node scripts/check-surface-parity.ts` 0 findings.
+- `pnpm -r typecheck` exit 0 (`@goat2/client` runs `tsc` for both zones).
+- `@goat2/client` 224 files / 2175 tests; `@goat2/client-runtime` 425 files / 4756 tests (the tests that stayed reach the
+  moved code through the forwarders).
+- The Fast CI parity step and moved-module consumers: web 5 files / 58 tests (`coreParity`, `embeddedScriptTokens`,
+  `composer/modelShortName`, `providerPort`, `lib/ratchets`); mobile unit 5 files / 53 tests (`coreParity`,
+  `highlights.parity`, `hermesRuntimeSafety`, `startupModuleGraph`, `platformExportsCoverage`); mobile react 1 file /
+  3 tests (`MobileGoatBotHomeWorker`).
+- `pnpm --filter @goat2/oxlint-plugin test` 232/232; `pnpm lint:oxlint` exit 0 (9 warnings, 0 errors).
+- actionlint 1.7.11 (the build `workflow-lint.yml` pins, checksum verified) exit 0.
+- `node apps/web/scripts/check-entry-bundle.mjs` passes, and the base packages built the same way give identical
+  numbers: entry 8,058,511 B raw / 2,442,165 B gzip, first frame identical in all five start states (before the merge:
+  identical too, 9,537,479 / 2,895,147 B).
+- `pnpm install --frozen-lockfile` accepts the 3-line lockfile change.
+- Metro (on the package contents of `ac84857711`, unchanged since): `expo export:embed --platform android --dev false`
+  exit 0; the bundle holds 46 of the 49 moved modules from their new paths (34 under `runtime/`, 12 under
+  `src/shared/`), each once, behind 43 bundled forwarders.
+
+NOT RUN: an iOS Metro bundle or simulator boot (no `apps/mobile` change; Linux machine).
+NOT RUN: the scanner tests on Windows.
+NOT RUN: Fast CI and the `ci:web`/`ci:mobile` opt-in jobs on GitHub (they run on the PR).
+
+## Open Gaps
+
+1. Later batches: the files listed under "Left for later batches"; the 8 held back for test-only exports need those
+   exports removed or wired first.
+2. Scanner follow-ups (C-Gate round 2, P3, fix forward): production files may import a `__tests__/` helper; `import
+   defer` is not read (tsc reports it); an intersection inside a member's type in `runtime/webGlobals.d.ts` still widens
+   that member, so the pin covers member names only; `globalThis` as a property name is a false positive; `rootDirs` and
+   `moduleSuffixes` are not refused, string export targets are not type-checked and a JSONC tsconfig throws; `extends` is
+   resolved from the scanner's repository root, not the measured one; Zone A's file-local declarations stay unrestricted
+   (today `URL`, `TextEncoder`, `TextDecoder`, `setTimeout`, `clearTimeout`).
+3. `scripts/unwired-seams-baseline.json` can be lowered to 253 by the lane that wired the export.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/p13-m1m2-goat2-client-runtime-zone` | P13-M1/M2 lane | this slice | in progress (2026-12-13) |
+| `feat/p13-m1m2-goat2-client-runtime-zone` | P13-M1/M2 lane | this slice | code head `658320fb68` (merged `origin/goat2` `c7b8b1fd6d`), PR open (2026-12-13) |
 
