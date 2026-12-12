@@ -448,25 +448,6 @@ const PENDING_CAPTURE_FILE = "composer-camera-pending.json";
 type ImagePickerModule = Awaited<ReturnType<typeof loadImagePicker>>;
 type CameraPickerResult = Awaited<ReturnType<ImagePickerModule["launchCameraAsync"]>>;
 
-/**
- * iOS raises an uncatchable NSInvalidArgumentException when UIImagePickerController is given a
- * camera source it lacks (expo-image-picker sets it unchecked), so iOS opens the camera only on a
- * real iPhone or iPad: never the Simulator, an iPad build on a Mac, or when the device is unknown.
- */
-async function canOpenCamera(platformOS: string): Promise<boolean> {
-  if (platformOS !== "ios") return true;
-  try {
-    const Device = await import("expo-device");
-    return (
-      Device.isDevice === true &&
-      (Device.deviceType === Device.DeviceType.PHONE ||
-        Device.deviceType === Device.DeviceType.TABLET)
-    );
-  } catch {
-    return false;
-  }
-}
-
 async function pendingCaptureFile() {
   const { File, Paths } = await import("expo-file-system");
   return new File(Paths.document, PENDING_CAPTURE_FILE);
@@ -572,6 +553,7 @@ async function attachCameraShot(asset: {
 /**
  * Takes one photo with the device camera for the message being written. `target` names the thread
  * draft a shot recovered after an Android process death goes to (recoverPendingComposerCameraPhoto).
+ * Never rejects: the result carries any failure, since the + menu calls this from a native callback.
  */
 export async function captureComposerPhoto(input: {
   readonly existingCount: number;
@@ -584,10 +566,63 @@ export async function captureComposerPhoto(input: {
       refusal: null,
     };
   }
-  const { Platform } = await import("react-native");
-  if (!(await canOpenCamera(Platform.OS))) {
-    return { attachments: [], error: null, refusal: "camera-unavailable" };
+  try {
+    const { Platform } = await import("react-native");
+    return Platform.OS === "ios"
+      ? await captureIosComposerPhoto()
+      : await captureComposerPhotoWithImagePicker(Platform.OS, input.target ?? null);
+  } catch (error) {
+    return {
+      attachments: [],
+      error: error instanceof Error && error.message ? error.message : "Could not take photo.",
+      refusal: null,
+    };
   }
+}
+
+/**
+ * iOS opens the camera through GOAT's presenter (GoatCameraCaptureModule.swift): it checks the
+ * device has a camera before choosing it, asks for access itself and keeps the app's screen in the
+ * window while the camera is up. expo-image-picker presented it full screen, and the composer's
+ * Take Photo closed the TestFlight app (builds 29947809 and 29950872).
+ */
+async function captureIosComposerPhoto(): Promise<ComposerCameraCaptureResult> {
+  const { captureIosCameraPhoto } = await import("../native/GoatCameraCapture");
+  // The camera covers the app; guard against deferred restarts mid-capture.
+  const endHandoff = beginForegroundHandoff();
+  let outcome: Awaited<ReturnType<typeof captureIosCameraPhoto>>;
+  try {
+    outcome = await captureIosCameraPhoto();
+  } finally {
+    endHandoff();
+  }
+  switch (outcome.status) {
+    case "captured": {
+      const shot = await attachCameraShot({ uri: outcome.uri, fileName: null });
+      return {
+        attachments: shot.attachment ? [shot.attachment] : [],
+        error: shot.error,
+        refusal: null,
+      };
+    }
+    case "denied":
+      return { attachments: [], error: null, refusal: "permission-denied" };
+    case "unavailable":
+      return { attachments: [], error: null, refusal: "camera-unavailable" };
+    case "failed":
+      return { attachments: [], error: outcome.message, refusal: null };
+    // A second tap while the camera is opening, or the person closed it: nothing to say.
+    case "canceled":
+    case "busy":
+      return { attachments: [], error: null, refusal: null };
+  }
+}
+
+/** The Android camera through expo-image-picker, with recovery after a process death. */
+async function captureComposerPhotoWithImagePicker(
+  platformOS: string,
+  target: ComposerCameraTarget | null,
+): Promise<ComposerCameraCaptureResult> {
   let imagePicker: ImagePickerModule;
   try {
     imagePicker = await loadImagePicker();
@@ -613,7 +648,7 @@ export async function captureComposerPhoto(input: {
     };
   }
 
-  if (Platform.OS === "android") await rememberPendingCapture(input.target ?? null);
+  if (platformOS === "android") await rememberPendingCapture(target);
   // The camera sends the app to the background; guard against deferred restarts mid-capture.
   const endHandoff = beginForegroundHandoff();
   let result: CameraPickerResult;
@@ -627,7 +662,7 @@ export async function captureComposerPhoto(input: {
         exif: false,
         quality: 1,
       }),
-      Platform.OS,
+      platformOS,
     );
   } catch (error) {
     const code = (error as { readonly code?: unknown } | null)?.code;
@@ -644,7 +679,7 @@ export async function captureComposerPhoto(input: {
     };
   } finally {
     endHandoff();
-    if (Platform.OS === "android") await forgetPendingCapture();
+    if (platformOS === "android") await forgetPendingCapture();
   }
   const asset = result.canceled ? undefined : result.assets[0];
   if (asset === undefined) {
