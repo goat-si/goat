@@ -58,4 +58,8 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]KeyboardShortcutsDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
   /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
+  // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
+  // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
+  /[\\/]src[\\/]features[\\/]stage[\\/]/,
+  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
 ];

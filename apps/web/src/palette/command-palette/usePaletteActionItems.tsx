@@ -3,6 +3,7 @@ import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts";
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
+import { stagePaletteItems } from "../stagePaletteItems";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
@@ -199,6 +200,7 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   } = ctx;
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     browserClaimPaletteItem(),
+    ...stagePaletteItems(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];
   actionItems.push({

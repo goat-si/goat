@@ -112,6 +112,7 @@ import ns_sidebar from "./fr/sidebar.json";
 import ns_sidebarUndo from "./fr/sidebarUndo.json";
 import ns_sourceControl from "./fr/sourceControl.json";
 import ns_split from "./fr/split.json";
+import ns_stage from "./fr/stage.json";
 import ns_status from "./fr/status.json";
 import ns_terminal from "./fr/terminal.json";
 import ns_thread from "./fr/thread.json";
@@ -242,6 +243,7 @@ const catalog = {
   ...ns_sidebarUndo,
   ...ns_sourceControl,
   ...ns_split,
+  ...ns_stage,
   ...ns_status,
   ...ns_terminal,
   ...ns_thread,

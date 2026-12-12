@@ -1,0 +1,18 @@
+{
+  "stage.actions": "アクション",
+  "stage.appLock": "AppLock",
+  "stage.appLockOffHint": "表示のみ: クリックやキー入力ではエージェントは止まりません",
+  "stage.appLockOnHint": "ここでクリックかキー入力をするとエージェントが一時停止します",
+  "stage.bootedByYou": "あなたが起動 — GOAT はシャットダウンしません",
+  "stage.empty": "いまライブ画面はありません",
+  "stage.enter": "ステージモード",
+  "stage.exit": "ステージモードを終了",
+  "stage.noActions": "まだアクションはありません",
+  "stage.paletteEnter": "ステージモードに切り替え",
+  "stage.plan": "計画",
+  "stage.railLabel": "計画とアクション",
+  "stage.region": "ステージ",
+  "stage.surfaces": "ライブ画面",
+  "stage.yielding": "エージェントを一時停止しています…",
+  "stage.yourDevice": "あなたのデバイス — GOAT は電源を切りません"
+}

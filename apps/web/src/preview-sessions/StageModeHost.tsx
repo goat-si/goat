@@ -1,0 +1,318 @@
+// Stage Mode's shell adapter (Part 15 P15-4). Feeds the L3 feature (features/stage) from what the agent screen cards
+// already read: preview cards (useComputerUseSessions, device hub sessions), the existing live frame pictures
+// (PreviewSessionPicture: subscribePreviewFrames and device frames, nothing new), agent cursor events, the thread's
+// screen receipts and todo list, and DeviceServiceState.bootedBy. Loaded only while a thread's stage is open
+// (V1StartedThreadCanvas deferredSurface; apps/web/entryIsolation.ts keeps it out of the entry chunk), so a closed stage
+// costs no subscription, timer or frame.
+import { useState, useSyncExternalStore } from "react";
+import type { LogLine, TurnItem } from "@goat2/contracts-rs";
+import {
+  StageRail,
+  StageViewport,
+  pickStageSurface,
+  stageActionRows,
+  stageDeviceOwnership,
+  stageKeystroke,
+  type StageActionRow,
+  type StageCopy,
+  type StageHudState,
+  type StageIcons,
+  type StagePlanStep,
+  type StageSurface,
+} from "../features/stage/index.ts";
+import { BrowserUseIcon, ComputerUseIcon, PhoneUseIcon, type SurfaceUseKind } from "../components/icons/SurfaceUseIcons.tsx";
+import { LockIcon, PresentationIcon, RotateCcwIcon, SquareIcon, XIcon } from "../components/solar/index.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import type { HostClient } from "../host/client.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useDeviceState } from "../state/device.ts";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
+import { subscribeHostAgentCursors, useAgentCursorForTab, useDesktopAgentCursor } from "../browser/agentCursorStore.ts";
+import { useExplicitTakeoverTabs } from "../browser/personHold.ts";
+import { deriveComposerTasksPresentation } from "../composer/threadComposerBanners.ts";
+import { surfaceActivityActionForToken, surfaceActivityVerbKey } from "../timeline/surfaceActivityChips.ts";
+import { TimelineThreadContext } from "../timeline/threadContext.ts";
+import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
+import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
+import { extractRuntimeTabId } from "../host/agentCursor.ts";
+import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
+import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
+import { DeviceLiveView } from "../device/DeviceLiveView.tsx";
+import { useLiveViewControl } from "./livePictureSource.ts";
+import { isBrowserCardTakenOver, runtimeTabIdForCard } from "./surfaceStopControls.ts";
+import { useDesktopHolds } from "./desktopHolds.ts";
+import { usePreviewCardControls } from "./previewCardControls.ts";
+import { cuaReleaseBrowserLease, cuaYield } from "./cuaYield.ts";
+import type { PreviewCard } from "./PreviewSessionStack.tsx";
+
+const EMPTY_LINES: ReadonlyArray<LogLine> = [];
+// One ref function per client, so the stage pane attaches its agent cursor subscription once (not on every render).
+const cursorSubscriptionRefs = new WeakMap<HostClient, (node: HTMLElement | null) => (() => void) | undefined>();
+function cursorSubscriptionRef(client: HostClient): (node: HTMLElement | null) => (() => void) | undefined {
+  let ref = cursorSubscriptionRefs.get(client);
+  if (!ref) {
+    ref = (node) => (node ? subscribeHostAgentCursors(client) : undefined);
+    cursorSubscriptionRefs.set(client, ref);
+  }
+  return ref;
+}
+const EMPTY_RUNNING: Readonly<Record<string, TurnItem>> = {};
+const noopSubscribe = () => () => {};
+
+function useThreadActivity(client: HostClient | null, threadId: string) {
+  const subscribe = client?.subscribe ?? noopSubscribe;
+  const lines = useSyncExternalStore(subscribe, () => client?.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES);
+  const running = useSyncExternalStore(subscribe, () => client?.getSnapshot().state.threads[threadId]?.running ?? EMPTY_RUNNING);
+  const isRunning = useSyncExternalStore(subscribe, () => Boolean(client?.getSnapshot().state.cards[threadId]?.activeRunId));
+  return { lines, running, isRunning };
+}
+
+/** Whether a screen operation ran on the surface `card` shows: the HUD's keystroke chip names only that surface's keys. */
+function actedOn(row: StageActionRow, card: PreviewCard): boolean {
+  const target = row.target;
+  if (target === null) return false;
+  if (card.kind === "device") return target.kind === "phone";
+  if (card.kind === "desktop") return target.kind === "app" && target.label === card.target;
+  if (card.kind !== "browser" || target.kind !== "tab") return false;
+  if (target.tabId && card.tabId) return (extractRuntimeTabId(target.tabId) ?? target.tabId) === card.tabId;
+  return normalizeBrowserDomain(target.label) === normalizeBrowserDomain(card.target);
+}
+
+/** The surface family a screen operation belongs to, for its verb ("Read" on a page, "Observed" on an app). */
+function surfaceUseForMethod(method: string): SurfaceUseKind {
+  if (method.startsWith("phone_")) return "phone";
+  if (method.includes("tab") || method === "read_page") return "browser";
+  return "computer";
+}
+
+function useStageCopy(): StageCopy {
+  const t = useWebT();
+  return {
+    region: t("stage.region"),
+    railLabel: t("stage.railLabel"),
+    surfaces: t("stage.surfaces"),
+    exit: t("stage.exit"),
+    appLock: t("stage.appLock"),
+    appLockOnHint: t("stage.appLockOnHint"),
+    appLockOffHint: t("stage.appLockOffHint"),
+    resume: t("previewSessions.resume"),
+    stop: t("previewSessions.stop"),
+    stopHint: t("previewSessions.stopEsc"),
+    inControl: t("previewSessions.inControl"),
+    yielding: t("stage.yielding"),
+    bootedByYou: t("stage.bootedByYou"),
+    yourDevice: t("stage.yourDevice"),
+    physical: t("previewSessions.devicePhysical"),
+    simulator: t("previewSessions.deviceSimulator"),
+    empty: t("stage.empty"),
+    plan: t("stage.plan"),
+    actions: t("stage.actions"),
+    noActions: t("stage.noActions"),
+    typing: t("screenCell.live.typing"),
+    status: {
+      working: t("previewSessions.working"),
+      waiting: t("previewSessions.waiting"),
+      paused: t("previewSessions.paused"),
+      stopped: t("previewSessions.stopped"),
+    },
+    action: (row: StageActionRow) => {
+      const use = surfaceUseForMethod(row.method);
+      const key = surfaceActivityActionForToken(row.method, use) ?? surfaceActivityActionForToken(row.verb, use);
+      return key ? t(surfaceActivityVerbKey(key, row.state === "running")) : row.verb;
+    },
+  };
+}
+
+const STAGE_ICONS: StageIcons = {
+  stage: <PresentationIcon className="size-4" />,
+  exit: <XIcon className="size-4" />,
+  stop: <SquareIcon className="size-3 fill-current" />,
+  resume: <RotateCcwIcon className="size-3.5" />,
+  lock: <LockIcon className="size-3.5" />,
+  desktop: <ComputerUseIcon className="size-4" />,
+  browser: <BrowserUseIcon className="size-4" />,
+  device: <PhoneUseIcon className="size-4" />,
+};
+
+/** The left column's header: the agent's plan (the thread's todo list) and its screen actions. */
+export function StageModeRail({ threadId }: { readonly threadId: string }) {
+  const client = useOptionalHostClient();
+  const copy = useStageCopy();
+  const { lines, running, isRunning } = useThreadActivity(client, threadId);
+  const tasks = deriveComposerTasksPresentation(lines, running, isRunning);
+  const plan: StagePlanStep[] = (tasks?.steps ?? []).map((step, index) => ({
+    id: String(index),
+    text: step.step,
+    status: step.status === "inProgress" ? "running" : step.status,
+  }));
+  return <StageRail copy={copy} plan={plan} actions={stageActionRows(lines, running)} />;
+}
+
+/** The right 62%: the thread's live surfaces with the Glow HUD, AppLock yield, Resume, Stop and Exit. */
+export function StageModeSurface({ threadId }: { readonly threadId: string }) {
+  const t = useWebT();
+  const copy = useStageCopy();
+  const { cards, stopped, client } = useComputerUseSessions();
+  const { state: deviceState, refresh: refreshDevices } = useDeviceState(GOAT2_ENVIRONMENT_ID);
+  const desktopHeld = useDesktopHolds((state) => state.held[threadId] === true);
+  const explicitTakeovers = useExplicitTakeoverTabs();
+  const setStage = usePreviewSessionStack((state) => state.setStage);
+  const controls = usePreviewCardControls({ client, stopped, threadId, refreshDevices });
+  const { lines, running } = useThreadActivity(client, threadId);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [appLock, setAppLock] = useState(true);
+
+  const deviceCards = deviceSessionsToPreviewCards({
+    state: deviceState,
+    threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
+  });
+  const stageCards: PreviewCard[] = [
+    ...cards,
+    ...deviceCards.filter((device) => !cards.some((card) => card.id === device.id)),
+  ].filter((card) => card.threadId === threadId && card.kind !== "unresolved");
+  const toSurface = (card: PreviewCard): StageSurface => {
+    const yielded =
+      (card.kind === "desktop" && ((!card.machine && stopped) || desktopHeld)) ||
+      (card.kind === "browser" && card.status !== "stopped" && isBrowserCardTakenOver(card, explicitTakeovers)) ||
+      (card.kind === "device" && card.status === "paused");
+    const device =
+      card.kind === "device" ? deviceState.devices.find((item) => item.hostId === card.deviceHostId && item.id === card.deviceId) : undefined;
+    const deviceHost =
+      card.kind === "device" && card.deviceHostId && card.deviceHostId !== "local"
+        ? (deviceState.hosts.find((host) => host.id === card.deviceHostId)?.label ?? card.deviceHostId)
+        : null;
+    const place = card.machine ? card.machine.name.trim() || card.machine.nodeId : deviceHost;
+    return {
+      id: card.id,
+      kind: card.kind === "desktop" || card.kind === "browser" ? card.kind : "device",
+      title: card.target,
+      status: yielded && card.status !== "stopped" ? "paused" : card.status,
+      yielded,
+      ...(card.kind === "device"
+        ? {
+            device: { platform: card.devicePlatform ?? "ios", physical: card.devicePhysical === true },
+            ownership: stageDeviceOwnership(device, deviceState) ?? undefined,
+          }
+        : {}),
+      ...(place ? { place } : {}),
+    };
+  };
+  const baseSurfaces = stageCards.map(toSurface);
+  const picked = pickStageSurface(baseSurfaces, selectedId);
+  const selectedCard = picked ? stageCards.find((card) => card.id === picked.id) ?? null : null;
+  const liveTarget =
+    selectedCard?.threadId && (selectedCard.kind === "desktop" || selectedCard.kind === "browser")
+      ? {
+          threadId: selectedCard.threadId,
+          surface: selectedCard.kind,
+          ...(selectedCard.kind === "browser" && selectedCard.tabId ? { tabId: selectedCard.tabId } : {}),
+          ...(selectedCard.machine ? { machine: selectedCard.machine } : {}),
+        }
+      : null;
+  // The person's live-view lease on the shown surface (the yield the host granted) counts as holding it.
+  const liveControl = useLiveViewControl(client, liveTarget);
+  const youHold = liveControl?.controller === "you" && selectedCard?.status !== "stopped";
+  const surfaces = baseSurfaces.map((surface) =>
+    youHold && surface.id === picked?.id ? { ...surface, yielded: true, status: "paused" as const } : surface,
+  );
+  const cursorThread = selectedCard?.threadId ?? threadId;
+  const desktopCursor = useDesktopAgentCursor(cursorThread, selectedCard?.kind === "desktop" ? (selectedCard.runId ?? "") : "");
+  const tabCursor = useAgentCursorForTab(
+    cursorThread,
+    selectedCard?.kind === "browser" ? (selectedCard.tabId ?? null) : null,
+    selectedCard?.kind === "browser" ? runtimeTabIdForCard(selectedCard) : null,
+  );
+  const cursor = selectedCard?.kind === "desktop" ? desktopCursor.snapshot : selectedCard?.kind === "browser" ? tabCursor.snapshot : null;
+  const hud: StageHudState = {
+    point: cursor?.point ?? null,
+    phase: cursor?.phase ?? (selectedCard?.status === "working" ? "resting" : null),
+    needsYou: cursor?.needsYou === true || selectedCard?.status === "waiting",
+    keystroke: selectedCard ? stageKeystroke(stageActionRows(lines, running).filter((row) => actedOn(row, selectedCard))) : null,
+  };
+  const cardFor = (surface: StageSurface) => stageCards.find((card) => card.id === surface.id) ?? null;
+  const desktopCount = stageCards.filter((card) => card.kind === "desktop" && card.status !== "stopped").length;
+  const reportYieldError = (error: unknown) => controls.reportError(t("handoff.action.takeOver"), error);
+  const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
+  // Esc stops the shown surface, as its Stop button does, but only while focus is in the stage pane: bare Escape
+  // anywhere else never stops computer use (#4688).
+  useEscapeLayer({
+    tier: "overlayPanel",
+    enabled: selectedCard !== null && selectedCard.status !== "stopped",
+    claims: (event) =>
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.target instanceof Element &&
+      event.target.closest("[data-stage-surface-pane]") !== null &&
+      !escapeOwnedAbove(event.target),
+    onEscape: () => {
+      if (selectedCard) controls.stop(selectedCard);
+    },
+  });
+  return (
+    <StageViewport
+      copy={copy}
+      icons={STAGE_ICONS}
+      surfaces={surfaces}
+      selectedId={picked?.id ?? null}
+      onSelect={setSelectedId}
+      hud={hud}
+      appLock={appLock}
+      onAppLockChange={setAppLock}
+      paneRef={client ? cursorSubscriptionRef(client) : undefined}
+      renderPicture={(surface) => {
+        const card = cardFor(surface);
+        if (!card) return null;
+        // A phone or simulator shows its interactive stream (the Device tab's own view, one live view per device), so
+        // the person's input reaches it once the agent paused; Escape stays the stage's stop there.
+        if (card.kind === "device" && card.deviceId) {
+          const device = deviceState.devices.find((item) => item.hostId === card.deviceHostId && item.id === card.deviceId);
+          return (
+            <DeviceLiveView
+              environmentId={GOAT2_ENVIRONMENT_ID}
+              platform={card.devicePlatform ?? "ios"}
+              deviceId={card.deviceId}
+              deviceName={device?.name ?? card.target}
+              physical={card.devicePhysical === true}
+              hostId={card.deviceHostId ?? "local"}
+              visible
+              allowPhoneView
+              escapeLayer={false}
+            />
+          );
+        }
+        return (
+          <TimelineThreadContext.Provider value={card.threadId ?? null}>
+            <PreviewSessionPicture
+              card={card}
+              stopped={stopped && !card.machine}
+              agentCursor={card.kind === "desktop" && card.threadId !== undefined}
+              allowUnscopedCursor={desktopCount <= 1}
+              interactiveLiveView={appLock}
+              liveControlToggle={false}
+            />
+          </TimelineThreadContext.Provider>
+        );
+      }}
+      onYield={(surface) => {
+        setSelectedId(surface.id);
+        const card = cardFor(surface);
+        return card ? cuaYield(card, client, reportYieldError) : Promise.resolve(false);
+      }}
+      onResume={(surface) => {
+        const card = cardFor(surface);
+        if (!card) return;
+        cuaReleaseBrowserLease(card, client, reportResumeError);
+        controls.resume(card);
+      }}
+      onStop={(surface) => {
+        const card = cardFor(surface);
+        if (card) controls.stop(card);
+      }}
+      onExit={() => setStage(threadId, false)}
+    />
+  );
+}

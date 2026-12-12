@@ -140,7 +140,8 @@ function inferSurfaceFromToken(raw: string): SurfaceUseKind | null {
   return null;
 }
 
-function mapActionToken(
+/** The activity a screen operation's method or verb names (fixed host vocabulary), or null when it names none. */
+export function surfaceActivityActionForToken(
   raw: string,
   surface: SurfaceUseKind,
 ): SurfaceActivityActionKey | null {
@@ -292,18 +293,18 @@ function resolvePrimaryAction(
     const call = calls[i];
     if (!call) continue;
     const mapped =
-      mapActionToken(call.method, surface) ?? mapActionToken(call.verb, surface);
+      surfaceActivityActionForToken(call.method, surface) ?? surfaceActivityActionForToken(call.verb, surface);
     if (mapped !== null) return mapped;
   }
   const steps = screenRun.steps ?? [];
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const step = steps[i];
     if (!step) continue;
-    const mapped = mapActionToken(step, surface);
+    const mapped = surfaceActivityActionForToken(step, surface);
     if (mapped !== null) return mapped;
   }
   if (screenRun.action) {
-    return mapActionToken(screenRun.action, surface);
+    return surfaceActivityActionForToken(screenRun.action, surface);
   }
   return null;
 }

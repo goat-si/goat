@@ -1,6 +1,6 @@
 // Adapted from GOAT 1 AgentScreenCardsToggle.tsx @916b5ccc1b2; GOAT 2 session adapter.
 import type { MachineRef } from "@goat2/contracts-rs";
-import { ListIcon, SquareIcon } from "../components/solar/index.tsx";
+import { ListIcon, PresentationIcon, SquareIcon } from "../components/solar/index.tsx";
 import { toastManager } from "../components/ui/toast";
 import { useWebT } from "../i18n/index.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
@@ -22,6 +22,7 @@ import {
 } from "./surfaceStopControls.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
+import { preloadStageMode } from "./stageModeSurfaces.ts";
 
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
@@ -31,6 +32,9 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const shown = usePreviewSessionStack((s) => isPreviewStackShown(s, threadId));
   const hidden = usePreviewSessionStack((s) => s.hidden[threadId] ?? EMPTY);
   const setShown = usePreviewSessionStack((s) => s.setShown);
+  const stageOpen = usePreviewSessionStack((s) => s.stage[threadId] === true);
+  const setStage = usePreviewSessionStack((s) => s.setStage);
+  const setStageAvailable = usePreviewSessionStack((s) => s.setStageAvailable);
   const own = cards.filter((card) => card.threadId === threadId);
   const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
   const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
@@ -119,9 +123,17 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
     hidden.includes(JSON.stringify([session.threadId, "device", session.hostId, session.deviceId])),
   );
   if (!own.length && !hasDevice && !canStop) return null;
+  // Stage Mode (P15-4) is offered while this thread has a live surface; the button's lifetime is that availability,
+  // which the command palette reads for its Enter / Exit stage mode entry (a React 19 ref with cleanup, no effect).
+  const trackStageAvailable = (node: HTMLButtonElement | null) => {
+    if (!node) return;
+    setStageAvailable(threadId, true);
+    return () => setStageAvailable(threadId, false);
+  };
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
     {canStop && <HintTooltip label={stopHint} describe><button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button></HintTooltip>}
     {(own.length > 0 || hasDevice) && <HintTooltip label={t(pressed ? "previewSessions.hide" : "previewSessions.show")}><button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button></HintTooltip>}
+    {(own.length > 0 || hasDevice) && <HintTooltip label={t(stageOpen ? "stage.exit" : "stage.enter")}><button type="button" data-stage-toggle="" ref={trackStageAvailable} className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("stage.enter")} aria-pressed={stageOpen} onPointerEnter={preloadStageMode} onFocus={preloadStageMode} onClick={() => setStage(threadId, !stageOpen)}><PresentationIcon className="size-4" /></button></HintTooltip>}
   </span>;
 }
 const EMPTY: readonly string[] = [];
