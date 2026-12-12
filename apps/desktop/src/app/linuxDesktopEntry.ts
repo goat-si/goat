@@ -53,15 +53,16 @@ export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntr
   }
   const applicationsDir = options.applicationsDir ?? join(dataHome(), "applications");
   const filePath = join(applicationsDir, entryName);
-  const text = original
+  const existing = await readFile(filePath, "utf8").catch(() => undefined);
+  const text = (existing ?? original).replace(/^\[Desktop Entry\](?:\r?\n(?!\[)[^\r\n]*)*/mu, (section) => section
     // GLib validates the first word before decoding percent field codes. Keep the extracted
     // path as an argument to env so paths containing a literal percent sign can be launched.
     .replace(/^Exec=.*$/mu, () => `Exec=env -- ${quoteExecPath(wrapper)} %U`)
     .replace(/^TryExec=.*$/mu, () => `TryExec=${escapeEntryValue(wrapper)}`)
-    .replace(/^Icon=.*$/mu, () => `Icon=${escapeEntryValue(join(dir, "icon.png"))}`);
+    .replace(/^Icon=.*$/mu, () => `Icon=${escapeEntryValue(join(dir, "icon.png"))}`));
   await mkdir(applicationsDir, { recursive: true });
   const run = options.execFile ?? defaultExecFile;
-  if (text !== await readFile(filePath, "utf8").catch(() => undefined)) {
+  if (text !== existing) {
     await writeFile(filePath, text, "utf8");
     await run("update-desktop-database", [applicationsDir]).catch(() => undefined);
   }

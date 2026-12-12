@@ -46,6 +46,17 @@ for (const [exe, scheme, directory] of [
       ]);
       await registerLinuxTarballDesktopEntry(opts);
       assert.equal(commands.filter(([file]) => file === "update-desktop-database").length, 1);
+      const customized = registered.map((line) => line.startsWith("Exec=") ? "Exec=/old/location %U" : line);
+      customized.push(
+        "NoDisplay=true", "Name[de]=Mein GOAT", "", "[Desktop Action Custom]",
+        "Name=Custom action", "Exec=/usr/bin/custom-action",
+      );
+      await writeFile(join(applicationsDir, entry), customized.join("\n"));
+      await registerLinuxTarballDesktopEntry(opts);
+      const refreshed = await readFile(join(applicationsDir, entry), "utf8");
+      assert.match(refreshed, /NoDisplay=true\nName\[de\]=Mein GOAT/u);
+      assert.match(refreshed, /\[Desktop Action Custom\]\nName=Custom action\nExec=\/usr\/bin\/custom-action/u);
+      assert.equal(refreshed.split("\n").find((line) => line.startsWith("Exec=")), registered.find((line) => line.startsWith("Exec=")));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
