@@ -1,0 +1,5 @@
+{
+  "stage.enter": "ステージモード",
+  "stage.exit": "ステージモードを終了",
+  "stage.paletteEnter": "ステージモードに切り替え"
+}

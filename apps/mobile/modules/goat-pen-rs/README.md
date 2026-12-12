@@ -74,6 +74,33 @@ and generates from a host debug build. Mobile builds use `cargo build -p goat2-c
 panic into a Swift/Kotlin error; the symbol table is kept for the platform build to strip). `cargo test -p
 goat2-client-ffi` also generates both bindings in process.
 
+## Conversation cache (Part 12 P12-15)
+
+`ConversationCache` (`crates/goat2-client-ffi/src/cache.rs`) puts `crates/goat2-client-cache` behind the same library:
+thread baselines in one SQLite WAL file whose connections are all closed whenever the app may be suspended (iOS kills a
+suspended app that holds a file lock with `0xdead10cc`). The facade owns the lifecycle generation and takes five calls:
+`will_resign_active` (optional work refused), `did_enter_background` (20 ms drain, then every connection closed),
+`background_time_expiring` (close now), `will_enter_foreground` and `did_become_active` (one new generation per return;
+the file reopens on first use). It never opens the file in the background, and work stamped with an older generation never
+commits.
+
+- `ios/GoatConversationCacheHost.swift`, `android/.../GoatConversationCacheHost.kt`: the cache file
+  (`goat-conversation-cache/conversations.sqlite` in Application Support on iOS, `noBackupFilesDir` on Android), and the
+  participant that the platform lifecycle drives. iOS sets `FileProtectionType.completeUntilFirstUserAuthentication` on the
+  directory before any file exists and on db, -wal and -shm (never `.complete`: SQLite maps -shm, and that mapping faults
+  once the phone locks), and excludes the directory from backups.
+- Lifecycle: `NativeSuspension` in goat-native-controls on iOS (fed by `GoatBackgroundGraceSubscriber` and
+  `GoatBackgroundQuiesceModule`; it holds a background task from didEnterBackground until every participant has no open
+  connection) and in goat-pen on Android (`ProcessLifecycleOwner`). Both run participants on their own serial queue or
+  thread. With no participant, which is every launch where `mobile.conversationCache` is `"off"`, the hooks only record
+  the app state.
+- `GoatConversationCacheModule` (`start`, `loadBaseline`, `saveBaseline`, `removeScopes`, `listScopes`, `clear`,
+  `status`): every call on the module's own serial queue. JS (`src/connection/conversation-cache.ts`) starts it only
+  with the flag on; with the flag off `clear` deletes an earlier launch's files without opening SQLite.
+- Linking adds a dependency on goat-native-controls (`NativeSuspension`) to this module's podspec, next to GoatPenNative.
+  The library now carries SQLite (rusqlite `bundled`): the linking slice must check the app's final link for duplicate or
+  mixed `sqlite3_*` symbols against expo-sqlite's SQLite.
+
 ## Transport bridge (Part 9 P9-1)
 
 `goat2-pen-rs` (this folder's `Cargo.toml`) is a small, FFI-shaped API over `crates/goat2-mobile-transport` (the

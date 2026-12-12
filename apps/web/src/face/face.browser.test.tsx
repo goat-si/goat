@@ -3,7 +3,8 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { expect, it, vi } from "vitest";
-import { goatBotFaceMotion, type GoatBotFaceState } from "~/runtime-overrides/client-runtime/goatBot/index.ts";
+import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
+import { goatBotFaceMotion } from "@goat2/client/bot-face-motion";
 import { demoWorld } from "../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { setReducedMotion } from "../hooks/useAppearancePrefs.ts";

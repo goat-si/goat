@@ -11,7 +11,7 @@ import {
 import {
   mapAtomCommandResult,
   type AtomCommandResult,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";

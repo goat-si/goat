@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -327,12 +328,20 @@ func TestTheInviteAnswerCarriesTheNodesDirectCandidates(t *testing.T) {
 		// 192.168.1.20 is not this test machine's: the self-probe (lanaddrs.go) is told it answers.
 		o.DirectProbe = func(context.Context, netip.AddrPort) error { return nil }
 	})
-	port := netip.MustParseAddrPort(a.d.DirectAddr()).Port()
 	in := time.Now().Add(5 * time.Minute).UnixMilli()
+	want := []any{}
+	if runtime.GOOS == "windows" {
+		// Windows is relay only (docs/design/pen-lan-off.md rule 3): it refuses the LAN listener, so its invites carry
+		// no direct candidates.
+		if addr := a.d.DirectAddr(); addr != "" {
+			t.Fatalf("Windows listens on %q, want no LAN listener", addr)
+		}
+	} else {
+		port := directPort(t, a)
+		want = []any{fmt.Sprintf("100.101.1.2:%d", port), fmt.Sprintf("192.168.1.20:%d", port)}
+	}
 	answersAre(t, opsOnce(t, a, "goat2", inviteOp("AAAAAAAAAAAAAAAA", fresh(t), in)),
-		map[string]any{"t": "invite", "id": "AAAAAAAAAAAAAAAA", "direct": []any{
-			fmt.Sprintf("100.101.1.2:%d", port), fmt.Sprintf("192.168.1.20:%d", port),
-		}},
+		map[string]any{"t": "invite", "id": "AAAAAAAAAAAAAAAA", "direct": want},
 	)
 	b := hookedFounder(t, ctx, rs, func(o *Options) { o.InterfaceAddrs = func() []IfaceAddr { return ifaces } })
 	answersAre(t, opsOnce(t, b, "goat2", inviteOp("AAAAAAAAAAAAAAAA", fresh(t), in)),

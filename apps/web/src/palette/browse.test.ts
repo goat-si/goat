@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getFilesystemBrowsePath } from '~/runtime-overrides/client-runtime/state/filesystem.ts';
+import { getFilesystemBrowsePath } from '~/lib/filesystemBrowse.ts';
 import { browseErrorMessage, browseRequestPath, filterFilesystemBrowseEntries, getFilesystemBrowseTabCompletion } from './browse';
 
 const entries = [

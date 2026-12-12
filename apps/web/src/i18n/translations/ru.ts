@@ -35,6 +35,7 @@ import ns_deviceUi from "./ru/deviceUi.json";
 import ns_diskWarning from "./ru/diskWarning.json";
 import ns_dock from "./ru/dock.json";
 import ns_editFromHere from "./ru/editFromHere.json";
+import ns_featureSlots from "./ru/featureSlots.json";
 import ns_files from "./ru/files.json";
 import ns_fleet from "./ru/fleet.json";
 import ns_fleetUpdates from "./ru/fleetUpdates.json";
@@ -113,6 +114,8 @@ import ns_sidebar from "./ru/sidebar.json";
 import ns_sidebarUndo from "./ru/sidebarUndo.json";
 import ns_sourceControl from "./ru/sourceControl.json";
 import ns_split from "./ru/split.json";
+import ns_stage from "./ru/stage.json";
+import ns_stageMode from "./ru/stageMode.json";
 import ns_status from "./ru/status.json";
 import ns_terminal from "./ru/terminal.json";
 import ns_thread from "./ru/thread.json";
@@ -166,6 +169,7 @@ const catalog = {
   ...ns_diskWarning,
   ...ns_dock,
   ...ns_editFromHere,
+  ...ns_featureSlots,
   ...ns_files,
   ...ns_fleet,
   ...ns_fleetUpdates,
@@ -244,6 +248,8 @@ const catalog = {
   ...ns_sidebarUndo,
   ...ns_sourceControl,
   ...ns_split,
+  ...ns_stage,
+  ...ns_stageMode,
   ...ns_status,
   ...ns_terminal,
   ...ns_thread,

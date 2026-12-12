@@ -2,7 +2,7 @@
 import { EnvironmentId } from "@goat2/contracts";
 import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vitest";
-import type { DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import type { DeviceFrameSink } from "~/device/frame.ts";
 import type { HevcStreamOptions } from "~/device/hevcStreamClient";
 
 const streamMock = vi.hoisted(() => ({
@@ -21,8 +21,8 @@ const streamMock = vi.hoisted(() => ({
   callbacks: null as { onInputConnected?: (connected: boolean, detail?: string) => void } | null,
 }));
 
-vi.mock("~/runtime-overrides/client-runtime/device/frame.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("~/runtime-overrides/client-runtime/device/frame.ts")>();
+vi.mock("~/device/frame.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/device/frame.ts")>();
   return {
     ...actual,
     createCanvasFrameSink: (canvas: HTMLCanvasElement, onFrame?: (w: number, h: number) => void) => {
@@ -60,8 +60,8 @@ vi.mock("~/state/device", async (importOriginal) => {
   };
 });
 
-vi.mock("~/runtime-overrides/client-runtime/device/stream.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("~/runtime-overrides/client-runtime/device/stream.ts")>();
+vi.mock("~/device/stream.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/device/stream.ts")>();
   return {
     ...actual,
     createDeviceStreamClient: (

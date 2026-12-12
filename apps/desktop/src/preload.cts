@@ -780,6 +780,7 @@ if (hostTrusted) {
     }
   });
 }
+if (hostTrusted && (info as { bench?: unknown }).bench === true) (require("./bench/benchProbe.ts") as typeof import("./bench/benchProbe.ts")).installPreloadBenchProbe(ipcRenderer, () => hostEndpoint.status, hostEndpointListeners); // Part 14 bench mode only
 const trustedDesktopApi = Object.freeze({
   noteRendererActivity: (kind: string): void => ipcRenderer.send("goat2:renderer-activity", kind),
   openPermissionGuide: (pane: string, target?: PermissionGuideTargetInput): Promise<boolean> => {

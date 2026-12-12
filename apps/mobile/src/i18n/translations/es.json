@@ -3729,5 +3729,10 @@
   "61e9c3c9568ba06e": "No se pudo abrir {machine}",
   "50bf2b8a3a608cd7": "{machine} aún no tiene proyectos",
   "37972349be2f79da": "Añade un proyecto en {machine} desde GOAT en un ordenador o vincula este teléfono con {machine}, y luego inicia el hilo aquí.",
-  "50c7bd6ca13e822c": "Proyectos en {machine}"
+  "50c7bd6ca13e822c": "Proyectos en {machine}",
+  "8c20db9d51d5cbd5": "Caché de conversaciones",
+  "74f9d1fa59078a07": "Caché nativa de conversaciones",
+  "7ba73124d9b892b1": "Experimental. Abre las conversaciones desde una caché en este teléfono que se cierra cada vez que GOAT sale de la pantalla. Se aplica la próxima vez que se inicie GOAT.",
+  "e2a3d27e2555b3a0": "Activada en este inicio.",
+  "97ef3183d7345973": "Desactivada en este inicio."
 }

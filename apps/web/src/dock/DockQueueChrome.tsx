@@ -7,7 +7,7 @@ import type { RuntimeRequestId } from "@goat2/contracts";
 import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
-} from "../runtime-overrides/client-runtime/state/threadRequests.ts";
+} from "../lib/threadRequests.ts";
 import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, LockIcon } from "../components/solar/index.tsx";
 import type { WebTranslationKey } from "../i18n/index.ts";
 import { allowComputerUsePane, canRequestHelperPermission } from "../host/computerUsePermissionRequest.ts";

@@ -156,6 +156,11 @@
           "const": "invalid_request",
           "description": "The request was malformed.",
           "type": "string"
+        },
+        {
+          "const": "too_many_sign_ins",
+          "description": "Too many sign-ins for other machines are waiting for the browser on this machine (the\nhome host's cap per machine or in all); finish or let one expire, then try again.",
+          "type": "string"
         }
       ]
     },

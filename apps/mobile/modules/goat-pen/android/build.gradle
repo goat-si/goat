@@ -11,6 +11,9 @@ android {
 dependencies {
   implementation project(':expo-modules-core')
   implementation 'androidx.biometric:biometric:1.1.0'
+  // NativeSuspension (P12-15) follows ProcessLifecycleOwner; the app already resolves this version through
+  // goat-agent-notifications.
+  implementation 'androidx.lifecycle:lifecycle-process:2.9.3'
   compileOnly files('libs/goatpen.aar')
   testImplementation 'junit:junit:4.13.2'
 }

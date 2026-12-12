@@ -8,6 +8,7 @@ import { closeShortcutsHelp as closeShortcutsHelpFn } from "./shortcutsHelpStore
 import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./deferredExpandedImageDialog.ts";
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
+import { featureSlotHost } from "./feature-slots/FeatureSlot.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./terminal/deferredThreadTerminals.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
@@ -22,7 +23,7 @@ export const appendArtifactRevisionDraft: typeof Api.appendArtifactRevisionDraft
 };
 export { addComposerFolders, notifyFileAttachmentsUnavailable } from "./composer/folderDrop.ts";
 import { ProviderInstanceId } from "@goat2/contracts";
-import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "./runtime-overrides/client-runtime/providerSkills.ts";
+import { resolveProviderSkillsForCwd, resolveProviderSlashCommandsForCwd } from "./lib/providerSkills.ts";
 import { useProviderWorkspaceSnapshotRefresh } from "./components/chat/useProviderWorkspaceSnapshotRefresh.ts";
 import { GOAT2_ENVIRONMENT_ID } from "./environment.ts";
 import { tryToServerProvider } from "./providerPort.ts";
@@ -177,7 +178,7 @@ const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
 // Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
 // P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
 // P14-4b: and the terminal drawer and panel (terminal/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
-const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel];
+const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };

@@ -291,6 +291,7 @@ pub(super) async fn host_status(
                     &tx,
                     HostFrame::HostStatus {
                         sub_id: sub_id.clone(),
+                        contracts_version: goat2_contracts::HOST_CONTRACTS_VERSION,
                         // P1 backlog 2026-12-03: whether each provider instance reaches its model route.
                         provider_routes: value.provider_routes.clone(),
                         git_text_generation: value.git_text_generation,

@@ -196,6 +196,58 @@ pub fn requires_fork_create(frame: &ClientFrame) -> bool {
     )
 }
 
+/// Log a remote `VcsDiff` failure on the owner host (#5532).
+pub fn log_remote_vcs_diff_error(
+    thread_id: &goat2_contracts::ThreadId,
+    scope: &goat2_contracts::DiffScope,
+    stage: &str,
+    err: &goat2_contracts::CommandError,
+) {
+    tracing::warn!(
+        target: "goat2_host_core::ws::remote_panel",
+        thread = %thread_id,
+        scope = %scope.as_str(),
+        stage,
+        reason = %err.reason,
+        message = %err.message,
+        "remote checkpoint diff failed"
+    );
+}
+
+/// Annotate and log an `Unavailable` remote `VcsDiff` result on the owner host, surfacing critical
+/// disk pressure when present (#5532).
+pub fn finalize_remote_vcs_diff(
+    thread_id: &goat2_contracts::ThreadId,
+    scope: &goat2_contracts::DiffScope,
+    diff: &mut goat2_contracts::DiffList,
+    disk_critical: bool,
+) {
+    if diff.state != goat2_contracts::DiffListState::Unavailable {
+        return;
+    }
+    if disk_critical {
+        let mentions_disk = diff.message.as_deref().is_some_and(|m| {
+            let lower = m.to_ascii_lowercase();
+            lower.contains("disk_pressure") || lower.contains("disk space")
+        });
+        if !mentions_disk {
+            let base = diff
+                .message
+                .take()
+                .unwrap_or_else(|| "Checkpoint is unavailable.".to_owned());
+            diff.message = Some(format!("{base} (disk_pressure: low disk space on host)"));
+        }
+    }
+    tracing::warn!(
+        target: "goat2_host_core::ws::remote_panel",
+        thread = %thread_id,
+        scope = %scope.as_str(),
+        disk_critical,
+        message = diff.message.as_deref().unwrap_or("unavailable"),
+        "remote checkpoint diff returned unavailable"
+    );
+}
+
 #[cfg(test)]
 mod forge_write_tests {
     use super::*;

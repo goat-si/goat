@@ -213,6 +213,9 @@ impl Actor {
                         pending_finish: None,
                         answered_turn: None,
                         streamed_text: HashSet::new(),
+                        saw_user_message: false,
+                        hook_block_reason: None,
+                        reported_hooks: HashSet::new(),
                     });
                     self.announce();
                     self.finish_dispatch(TurnStartResult::Accepted {

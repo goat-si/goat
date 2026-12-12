@@ -30,8 +30,11 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
-  // The bot inspector (app/Workspace.tsx), the Fleet Update modal and the Add a machine dialog.
-  /[\\/]src[\\/]bot-home[\\/]BotInspector\.tsx$/,
+  // Feature slots (P15-10): every feature (src/slot-features/<name>/, the bot inspector, Media Studio and the MCP app frame
+  // among them), the generated feature index and the slot host that reads it. FeatureSlot.tsx loads them on demand.
+  /[\\/]apps[\\/]web[\\/]src[\\/]features[\\/]/,
+  /[\\/]apps[\\/]web[\\/]src[\\/]feature-slots[\\/](FeatureSlotHost\.tsx|featureIndex\.gen\.ts)$/,
+  // The Fleet Update modal and the Add a machine dialog.
   /[\\/]src[\\/]updates[\\/]UpdateEverythingDialog\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]AddMachineDialog\.tsx$/,
   // The app-root browser host (surfaces.ts lazy); preview cards find hosted tabs through browser/hostedBrowserTabs.ts.
@@ -83,4 +86,10 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // English the first frame never names (i18n/coreCatalog.ts): the lazy catalog groups and the whole-catalog module.
   /[\\/]src[\\/]i18n[\\/]groups[\\/]/,
   /[\\/]src[\\/]i18n[\\/]translations[\\/]en\.ts$/,
+  // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
+  /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
+  // Stage Mode (Part 15 P15-4, devlog 2026-12-12-p15-4-stage-mode): the feature and its shell adapter load only while a
+  // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
+  /[\\/]src[\\/]features[\\/]stage[\\/]/,
+  /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
 ];

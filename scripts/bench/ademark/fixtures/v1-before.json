@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "sha": "1111111111111111111111111111111111111111",
+  "capturedAt": "2026-12-01T10:00:00.000Z",
+  "official": true,
+  "machine": {
+    "os": "darwin",
+    "osRelease": "25.1.0",
+    "arch": "arm64",
+    "cpuModel": "Apple M4",
+    "cpuCount": 10,
+    "memoryMb": 16384
+  },
+  "metrics": {
+    "A1_cold_start_s": {
+      "value": 1.5,
+      "samples": [
+        1.4,
+        1.5,
+        1.6
+      ]
+    },
+    "A5_at_rest_mb": {
+      "value": 400,
+      "samples": [
+        390,
+        400,
+        410
+      ]
+    },
+    "A6_idle_cpu_pct": {
+      "value": 0.3
+    },
+    "B1_sidecall_tokens": {
+      "value": 0
+    },
+    "H1_host_announce_ms": {
+      "value": 41.2,
+      "samples": [
+        40.1,
+        41.2,
+        43
+      ]
+    },
+    "H2_host_ready_ms": {
+      "value": 55,
+      "samples": [
+        54,
+        55,
+        57
+      ]
+    },
+    "H3_host_rss_mb": {
+      "value": 38.5,
+      "samples": [
+        38.1,
+        38.5,
+        39
+      ]
+    },
+    "H4_host_children": {
+      "value": 1,
+      "samples": [
+        1,
+        1,
+        1
+      ]
+    }
+  }
+}
+

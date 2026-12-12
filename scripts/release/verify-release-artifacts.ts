@@ -102,8 +102,8 @@ async function verifyAppBundle(
     if (issues.length === 0) ctx.checks.push(`${label}: Info.plist metadata and bundle ID`);
     else for (const issue of issues) ctx.problems.push(`${label}: Info.plist: ${issue}`);
   }
-  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // the Linux/Windows fuse policy, read from the shipped .app
-  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks });
+  const { checkMacDesktopFuses } = await import("./desktop-fuses.ts"); // fuses 7/7 in every framework slice; signed: codesign-verified bytes
+  await checkMacDesktopFuses({ appPath, infoPlist: infoRes.ok ? infoRes.dict : null, label, problems: ctx.problems, checks: ctx.checks, signing: { requireSigned: ctx.requireSigning, team: ctx.team, runner: ctx.runner } });
 
   const entRes = await readXmlDict(ctx.runner, "codesign", ["-d", "--entitlements", "-", "--xml", appPath]);
   if (!entRes.ok) {
@@ -485,6 +485,7 @@ export async function verifyPlatformArtifacts(
             const exeName = options.channel === "nightly" ? "goat2-desktop-nightly" : "goat2-desktop"; // archived exe: macOS fuse policy
             const { checkDesktopFuses } = await import("./desktop-fuses.ts");
             await checkDesktopFuses({ platform: "linux", appDir: appRoot, exeName, label: desktopName, problems, checks });
+            await (await import("../../apps/desktop/scripts/prepare-compile-cache.ts")).checkPreparedCompileCache({ platform: "linux", arch, appPath: appRoot, version, shortSha, label: desktopName, problems, checks });
             const desktopCuaOk = await verifyCuaDriverFiles({ binDir: join(appRoot, "resources", "bin"), label: desktopName, prefix: "resources/bin", platform: "linux", arch, problems, checks });
             if (tree.smokeReady) {
               const resBin = join(appRoot, "resources", "bin");
@@ -523,9 +524,10 @@ export async function verifyPlatformArtifacts(
         bundledPublicKeySha256 = await inspectWindowsStagedAppDir({
           stagedAppDir, channel: options.channel, arch, problems, checks,
         });
-        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity
+        const exeName = `${options.channel === "nightly" ? "GOAT 2 (Nightly)" : "GOAT 2"}.exe`; // installed exe: fuses + integrity; reported signed: read post-sign
         const { checkDesktopFuses } = await import("./desktop-fuses.ts");
-        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks });
+        await checkDesktopFuses({ platform: "windows", appDir: stagedAppDir, exeName, label: `${desktopName} installed ${exeName}`, problems, checks, signing: { requireSigned: authenticodeScopes.includes("desktop-exe"), ...(options.authenticode !== undefined ? { trust: options.authenticode.trust } : {}), runner } });
+        await (await import("../../apps/desktop/scripts/prepare-compile-cache.ts")).checkPreparedCompileCache({ platform: "win32", arch, appPath: stagedAppDir, version, shortSha, label: `${desktopName} installed`, problems, checks });
         await verifyCuaDriverFiles({ binDir: join(stagedAppDir, "resources", "bin"), label: "staged-app-dir", prefix: "resources/bin", platform: "windows", arch, problems, checks });
         const installedLabel = `${desktopName} installed`;
         await checkAuthenticodeScope({ expected: options.authenticode, scope: "desktop-exe", label: installedLabel, files: [join(stagedAppDir, exeName)], runner, problems, checks });

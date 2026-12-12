@@ -193,6 +193,8 @@ pub mod methods {
     pub const TURN_PLAN_UPDATED: &str = "turn/plan/updated";
     pub const ITEM_STARTED: &str = "item/started";
     pub const ITEM_COMPLETED: &str = "item/completed";
+    pub const HOOK_STARTED: &str = "hook/started";
+    pub const HOOK_COMPLETED: &str = "hook/completed";
     pub const AGENT_MESSAGE_DELTA: &str = "item/agentMessage/delta";
     pub const PLAN_DELTA: &str = "item/plan/delta";
     pub const REASONING_SUMMARY_DELTA: &str = "item/reasoning/summaryTextDelta";

@@ -2,7 +2,7 @@
 // local iOS Simulator management (/api/device/*, /api/device/events, /api/device-hub/ticket).
 import { useAtomValue } from "@effect/atom-react";
 import type { DeviceHubAccess } from "../../../../packages/client-runtime/src/device/hubAccess";
-import { type AtomCommand, runAtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { type AtomCommand, runAtomCommand } from "~/lib/atomCommands.ts";
 import type {
   DeviceActionInput,
   DeviceCloseInput,

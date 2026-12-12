@@ -54,11 +54,20 @@ every connection; report (`QuiesceReport`). Overlaps:
 - `resume_writes` during a drain returns `Deferred` at once (it must not block `willEnterForeground`): the epoch
   moves now, so the drained work turns stale; the drain still closes everything and ends in `Resuming`.
 
-## Native hook contract (for the P12-8 UniFFI facade)
+## Native hook contract
 
 The facade owns the generation: one `u64` per process, passed to every call below. It is **not**
 `GoatBackgroundQuiesceModule`'s private `generation` (that one counts background *and* foreground transitions and
 never leaves the module). All three calls block: call them on a background queue, never on the main thread.
+
+Since P12-15 this contract is implemented: `ConversationCache` in `crates/goat2-client-ffi/src/cache.rs` owns the
+generation and maps the five lifecycle calls below onto `pause_writes`, `quiesce_and_close` and `resume_writes`
+(opening the cache lazily and never in the background). On iOS `NativeSuspension`
+(`apps/mobile/modules/goat-native-controls/ios/NativeSuspension.swift`) runs them on its own serial queue, fed by
+`GoatBackgroundGraceSubscriber` and `GoatBackgroundQuiesceModule`, and holds a background task from
+didEnterBackground until every participant has no open connection. On Android its twin
+(`apps/mobile/modules/goat-pen/android/.../NativeSuspension.kt`) follows `ProcessLifecycleOwner` (ON_PAUSE, ON_STOP,
+ON_START, ON_RESUME). The table is the contract the facade implements:
 
 | iOS event | today's hook | call |
 |---|---|---|
@@ -74,8 +83,9 @@ first new `g`) into `StaleGeneration`, including a COMMIT in flight. Work submit
 process must open the file with the same settings (WAL, PERSIST_WAL, NO_CKPT_ON_CLOSE): a process without
 PERSIST_WAL that closes last deletes `-wal`/`-shm`.
 
-Android maps the same calls onto BackgroundQuiesce (`onPause` -> pause, background mark -> quiesce, `onResume` ->
-resume). `open_connection_count()` and `active_transaction_count()` are the facade's health checks after a quiesce.
+Android maps the same calls onto the process lifecycle (ON_PAUSE -> pause, ON_STOP -> quiesce, ON_START / ON_RESUME ->
+resume, one generation per return). `open_connection_count()` and `active_transaction_count()` are the facade's
+health checks after a quiesce.
 
 ## Tests
 

@@ -4,7 +4,8 @@ name: client packages
 # packages/v1/*), the package closure used by mobile and the providers. No CI job ran them, so 22 of
 # 24 suites failed at setup unnoticed until 87467264f37. A workflow of its own so it is not a release gate yet: the
 # release gate (scripts/goat2-release.ts, goat2-release.yml) needs a green run of the whole ci.yml workflow on the SHA,
-# so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry.
+# so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry. packages/goat2-client is watched too:
+# client-runtime's one-line forwarders and the tests that stayed in client-runtime reach the code that moved there (P13-M2).
 
 on:
   push:
@@ -18,6 +19,7 @@ on:
       - "packages/pen-protocol/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
+      - "packages/goat2-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -36,6 +38,7 @@ on:
       - "packages/pen-protocol/**"
       - "packages/contracts-rs/**"
       - "packages/usage-model/**"
+      - "packages/goat2-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
