@@ -1,8 +1,8 @@
 // The palette's appearance modes and theme-save failure toast, which the always-mounted palette shell
-// (CommandPalette.tsx) uses for its shortcut; the theme picker items stay in CommandPaletteThemeItems.tsx with the open
+// (components/CommandPalette.tsx) uses for its shortcut; the theme picker items stay in components/CommandPaletteThemeItems.tsx with the open
 // palette's chunk (P14-4a).
 import { MonitorIcon, MoonIcon, SunIcon } from "~/components/solar";
-import { stackedThreadToast, toastManager } from "./ui/toast";
+import { stackedThreadToast, toastManager } from "./components/ui/toast";
 
 export const APPEARANCE_OPTIONS = [
   { mode: "system", label: "System", icon: MonitorIcon },

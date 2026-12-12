@@ -18,6 +18,7 @@ pub(crate) struct Candidate {
     pub(crate) lang: Lang,
     pub(crate) stamp: Stamp,
     /// `(device, inode)` as the walk saw it (Unix): a read keeps only this very file.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) identity: Option<(u64, u64)>,
 }
 
