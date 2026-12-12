@@ -227,7 +227,7 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     expect(getComputedStyle(modelPanel).borderRadius).toBe("12px");
   });
 
-  it("renders harmonized OLED Dark elevated carbon surfaces (#161618 / #111113 / #1C1C1F) with zero bevels and crisp RailMorePopover", async () => {
+  it("renders harmonized OLED Dark elevated carbon surfaces (#202023 / #1B1B1E / #27272B) with zero bevels and crisp RailMorePopover", async () => {
     await page.viewport(1280, 800);
     document.documentElement.classList.add("dark");
     mount(
@@ -255,37 +255,37 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     await expect.poll(() => document.querySelector("[data-rail-more-popover]")).not.toBeNull();
 
     const menu = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
-    expect(getComputedStyle(menu).backgroundColor).toBe("rgb(22, 22, 24)");
+    expect(getComputedStyle(menu).backgroundColor).toBe("rgb(32, 32, 35)");
     expect(getComputedStyle(menu).backdropFilter).toBe("none");
 
     const popover = document.querySelector<HTMLElement>('[data-slot="popover-popup"]')!;
-    expect(getComputedStyle(popover).backgroundColor).toBe("rgb(22, 22, 24)");
+    expect(getComputedStyle(popover).backgroundColor).toBe("rgb(32, 32, 35)");
     expect(getComputedStyle(popover, "::before").boxShadow).toBe("none");
 
     const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
-    expect(getComputedStyle(dialog).backgroundColor).toBe("rgb(17, 17, 19)");
+    expect(getComputedStyle(dialog).backgroundColor).toBe("rgb(27, 27, 30)");
     expect(getComputedStyle(dialog).backdropFilter).toBe("none");
 
     const palette = document.querySelector<HTMLElement>('[data-slot="command-dialog-popup"]')!;
-    expect(getComputedStyle(palette).backgroundColor).toBe("rgb(17, 17, 19)");
+    expect(getComputedStyle(palette).backgroundColor).toBe("rgb(27, 27, 30)");
     expect(getComputedStyle(palette, "::before").boxShadow).toBe("none");
 
     const tooltip = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]')!;
-    expect(getComputedStyle(tooltip).backgroundColor).toBe("rgb(28, 28, 31)");
+    expect(getComputedStyle(tooltip).backgroundColor).toBe("rgb(39, 39, 43)");
     expect(getComputedStyle(tooltip, "::before").boxShadow).toBe("none");
 
     const toast = document.querySelector<HTMLElement>("[data-test-toast]")!;
-    expect(getComputedStyle(toast).backgroundColor).toBe("rgb(22, 22, 24)");
+    expect(getComputedStyle(toast).backgroundColor).toBe("rgb(32, 32, 35)");
     expect(getComputedStyle(toast).backdropFilter).toBe("none");
 
     const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-backdrop"]')!;
     expect(getComputedStyle(backdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.52)");
 
     const modelPanel = document.querySelector<HTMLElement>("[data-model-panel]")!;
-    expect(getComputedStyle(modelPanel).backgroundColor).toBe("rgb(22, 22, 24)");
+    expect(getComputedStyle(modelPanel).backgroundColor).toBe("rgb(32, 32, 35)");
 
     const railMore = document.querySelector<HTMLElement>("[data-rail-more-popover]")!;
-    expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(22, 22, 24)");
+    expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(32, 32, 35)");
     expect(getComputedStyle(railMore).borderRadius).toBe("12px");
   });
 });

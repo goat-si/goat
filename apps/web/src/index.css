@@ -1467,18 +1467,18 @@ html[data-glass-solid] {
   @variant dark {
     color-scheme: dark;
     --blue: #339cff;
-    --goat-composer-fill: #161b22;
+    --goat-composer-fill: #1f252f;
     --goat-hairline: rgb(255 255 255 / 9.5%);
-    /* Slate dark matte user bubble (#161b22) with crisp hairline rim. */
-    --goat-person-message: #161b22;
+    /* Slate dark matte user bubble (#1f252f) with crisp hairline rim. */
+    --goat-person-message: #1f252f;
     --goat-person-message-foreground: var(--foreground);
-    /* Soft slate-charcoal well (#0d1117) with crisp lifted tactile surfaces. */
-    --background: #0d1117;
-    --surface-raised: #161b22;
+    /* Soft slate-charcoal well (#171b22) with crisp lifted tactile surfaces. */
+    --background: #171b22;
+    --surface-raised: #1f252f;
     --foreground: #f1f2f4;
-    --card: #161b22;
+    --card: #1f252f;
     --card-foreground: var(--foreground);
-    --popover: #1c2128;
+    --popover: #272d38;
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
     --primary-foreground: #111215;
@@ -1486,14 +1486,14 @@ html[data-glass-solid] {
     --secondary-foreground: var(--foreground);
     --muted: --alpha(var(--color-white) / 5%);
     --muted-foreground: #9ea3b0;
-    --placeholder: #84848c;
-    --secondary-label: #84848c;
+    --placeholder: #8e919c;
+    --secondary-label: #8e919c;
     --icon-muted: #9ea3b0;
     --accent: rgb(255 255 255 / 4.5%);
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: #181c21;
+    --accent-opaque: #21252c;
     --accent-foreground: var(--foreground);
-    --message-surface: #161b22;
+    --message-surface: #1f252f;
     --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
     --error-foreground: var(--color-red-400);
     --tool-error-icon: #fca5a5;
@@ -1511,14 +1511,14 @@ html[data-glass-solid] {
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: #090d13;
-    --sidebar-control-surface: #161b22;
+    --sidebar: #11151c;
+    --sidebar-control-surface: #1f252f;
     --sidebar-row-hover: rgb(255 255 255 / 4.5%);
     --sidebar-row-active: rgb(255 255 255 / 6.8%);
     --sidebar-row-selected: rgb(255 255 255 / 6.8%);
     --chrome-divider: var(--sidebar-border);
-    /* Unified slate code well (#161b22). */
-    --code-background: #161b22;
+    /* Unified slate code well (#1f252f). */
+    --code-background: #1f252f;
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
@@ -1550,15 +1550,15 @@ html[data-glass-solid] {
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* Slate dark sidebar (#090d13) paired with the #0d1117 well. */
-    --background: #090d13;
+    /* Slate dark sidebar (#11151c) paired with the #171b22 well. */
+    --background: #11151c;
     --foreground: #f1f2f4;
-    --card: #090d13;
+    --card: #11151c;
     --card-foreground: var(--foreground);
-    --accent: #1c2128;
+    --accent: #272d38;
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #161b22;
+    --muted: #1f252f;
     --muted-foreground: #9ea3b0;
     --border: rgb(255 255 255 / 7.2%);
     --input: rgb(255 255 255 / 12%);
