@@ -107,6 +107,12 @@ const imageExtensions: Record<string, string> = {
  */
 const preparable = (file: File, mimeType: string) => imageTypes.has(mimeType) || isHeicImageFile(file);
 
+// Kept outside the React hook so the compiler does not bail out on the lazy import expression.
+async function loadImagePreparation() {
+  const module = await import("./lib/imageCompression.ts");
+  return module.prepareImageForAttachment;
+}
+
 /**
  * The thread an upload is minted for. A thread on another machine (machine set) is not on this host, so its files are
  * minted as drafts here (as a new thread's are); when the message is sent, this host carries their bytes to the
@@ -357,7 +363,7 @@ export function useComposerAttachmentUploads({
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
     // Image decode/resize is needed only after the person stages an image; keep its worker orchestration and canvas
     // machinery out of the composer's first frame.
-    const { prepareImageForAttachment } = await import("./lib/imageCompression.ts");
+    const prepareImageForAttachment = await loadImagePreparation();
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
       if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;
