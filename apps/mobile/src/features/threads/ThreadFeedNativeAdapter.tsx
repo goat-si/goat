@@ -40,7 +40,7 @@ import { deriveCenteredContentHorizontalPadding } from "../../lib/layout";
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { themeColorToNativeColor } from "../../lib/mobileTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { messageFoldRunId, threadFeedRunIsUnsettled } from "../../lib/threadActivity";
+import { messageFoldRunId, threadFeedRunIsUnsettled, type ThreadFeedActivity } from "../../lib/threadActivity";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { part12Flags } from "../../perf/part12Flags";
@@ -60,6 +60,7 @@ import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentati
 import { useThreadFeedRowLookups } from "./thread-feed/useThreadFeedRowLookups";
 import { useThreadGuestShare } from "./ThreadGuestShareBar";
 import {
+  activityExpandsNatively,
   createNativeFeedSender,
   FOOTER_ACTIONS,
   mapThreadFeedRows,
@@ -389,6 +390,13 @@ export function ThreadFeedNativeAdapter({
   );
   const rows = useMemo(() => overlayLiveTexts(baseRows, liveTexts), [baseRows, liveTexts]);
   const toggles = useMemo(() => toggleTargets(presented), [presented]);
+  const activitiesById = useMemo(() => {
+    const map = new Map<string, ThreadFeedActivity>();
+    for (const entry of presented) {
+      if (entry.type === "activity-group") for (const activity of entry.activities) map.set(activity.id, activity);
+    }
+    return map;
+  }, [presented]);
   const entriesById = useMemo(() => new Map(presented.map((entry) => [entry.id, entry])), [presented]);
   const showNative = blocker === null && props.contentPresentation.kind === "ready" && rows.length > 0;
 
@@ -461,6 +469,13 @@ export function ThreadFeedNativeAdapter({
     const target = toggles.get(nativeEvent.rowId);
     if (target === undefined) return;
     const expanded = !nativeEvent.collapsed;
+    if (target.type === "row" && expanded) {
+      const activity = activitiesById.get(target.rowId);
+      if (activity !== undefined && !activityExpandsNatively(activity)) {
+        onFallback("tool-detail");
+        return;
+      }
+    }
     setInteraction((current) => {
       if (target.type === "row") {
         return { ...current, expandedWorkRows: { ...current.expandedWorkRows, [target.rowId]: expanded } };

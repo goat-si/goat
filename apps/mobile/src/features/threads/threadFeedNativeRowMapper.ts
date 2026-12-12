@@ -121,6 +121,26 @@ const lane = (value: string): TextLane => ({ base: 0, value });
 /** Activity groups the RN feed draws as their own cards (context handoff, secret request, compaction). */
 const SPECIAL_ACTIVITY_ITEMS = new Set(["compaction", "handoff", "secret_request", "human_handoff"]);
 
+/** Items whose expanded RN row draws more than text: the call, an inline diff, search terms, streamed output. */
+const RICH_DETAIL_ITEMS = new Set([
+  "command_execution",
+  "file_change",
+  "dynamic_tool",
+  "file_search",
+  "web_search",
+  "reasoning",
+]);
+
+/**
+ * Whether a work row's expanded detail is plain text the native tool cell draws as the RN row does. Other rows
+ * (fetched output, calls, diffs, searches, reasoning) switch the thread to the RN list when opened.
+ */
+export function activityExpandsNatively(
+  activity: Pick<ThreadFeedActivity, "fetchesDetail" | "projectedItem">,
+): boolean {
+  return !activity.fetchesDetail && !RICH_DETAIL_ITEMS.has(activity.projectedItem.item.type);
+}
+
 /**
  * Why this window must stay on the RN feed, or null when every row has a native equivalent with the same actions.
  * The adapter falls back for the rest of its mount once this returns a reason.
@@ -141,6 +161,10 @@ export function nativeThreadFeedBlocker(
         const only = entry.activities.length === 1 ? entry.activities[0] : undefined;
         const itemType = only?.projectedItem?.item?.type;
         if (itemType !== undefined && SPECIAL_ACTIVITY_ITEMS.has(itemType)) return "activity:" + itemType;
+        // A failed error row draws its usage-limit reset or failure text.
+        if (entry.activities.some((activity) => activity.projectedItem?.item?.type === "error" && activity.projectedItem.item.status === "failed")) {
+          return "activity:error";
+        }
         break;
       }
       case "message": {
