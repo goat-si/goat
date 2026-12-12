@@ -102,60 +102,43 @@ export abstract class HostClientThreads extends HostClientCommands {
       };
     },
   ): Promise<FrameOf<HostFrame, "thread_find_matches">> {
-    if (this.snapshot.connection !== "open") {
-      return Promise.reject(Object.assign(new Error("Host connection is not open"), { code: "disconnected" }));
-    }
-    if (this.hostFlags.threadFindSupported === false) {
-      return Promise.reject(Object.assign(new Error("This host does not support server-side thread find"), { code: "unsupported" }));
-    }
+    const fail = (code: string) => Object.assign(new Error(code), { code });
+    if (this.snapshot.connection !== "open") return Promise.reject(fail("disconnected"));
+    if (this.hostFlags.threadFindSupported === false) return Promise.reject(fail("unsupported"));
+    const sig = options?.signal;
+    if (sig?.aborted) return Promise.reject(fail("aborted"));
     const target = this.resolveThreadTarget(threadKey, this.snapshot.state.cards[threadKey]?.machine);
     const reqId = newId();
     return new Promise((resolve, reject) => {
-      const cleanupAbort = () => {
-        if (options?.signal) options.signal.removeEventListener("abort", onAbort);
-      };
+      const done = () => { sig?.removeEventListener("abort", onAbort); };
       const onAbort = () => {
         const entry = this.threadFinds.get(reqId);
         if (!entry) return;
         this.threadFinds.delete(reqId);
         this.timers.clearTimeout(entry.timer);
-        reject(Object.assign(new Error("Thread find aborted"), { code: "aborted" }));
+        reject(fail("aborted"));
       };
-      if (options?.signal?.aborted) {
-        reject(Object.assign(new Error("Thread find aborted"), { code: "aborted" }));
-        return;
-      }
       const timer = this.timers.setTimeout(() => {
         if (!this.threadFinds.delete(reqId)) return;
-        cleanupAbort();
-        reject(Object.assign(new Error("Thread find timed out"), { code: "timeout" }));
+        done();
+        reject(fail("timeout"));
       }, this.commandTimeoutMs);
       this.threadFinds.set(reqId, {
-        resolve: (frame) => { cleanupAbort(); resolve(frame); },
-        reject: (err) => { cleanupAbort(); reject(err); },
+        resolve: (f) => { done(); resolve(f); },
+        reject: (e) => { done(); reject(e); },
         timer,
       });
-      if (options?.signal) options.signal.addEventListener("abort", onAbort, { once: true });
+      sig?.addEventListener("abort", onAbort, { once: true });
       try {
-        this.send({
-          type: "find_in_thread",
-          reqId,
-          threadId: target.threadId,
-          ...(target.machine ? { machine: target.machine } : {}),
-          query,
-          ...(options?.includeInherited ? { includeInherited: true } : {}),
-        });
-      } catch (err) {
+        this.send({ type: "find_in_thread", reqId, threadId: target.threadId, ...(target.machine ? { machine: target.machine } : {}), query, ...(options?.includeInherited ? { includeInherited: true } : {}) });
+      } catch (e) {
         this.threadFinds.delete(reqId);
         this.timers.clearTimeout(timer);
-        cleanupAbort();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        done();
+        reject(e instanceof Error ? e : new Error(String(e)));
       }
     });
   }
-
-  /** Whether this host advertises host-side `find_in_thread` (`null` until host_status arrives). */
-  threadFindSupported(): boolean | null { return this.hostFlags.threadFindSupported; }
 
   /** Scroll-back: one page of older lines. */
   readOlder(threadId: string, limit = 50) {

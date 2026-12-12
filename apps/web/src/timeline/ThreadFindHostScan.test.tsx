@@ -99,8 +99,7 @@ describe("ThreadFind host-side scan, on-demand paging, fallback, and counter lay
       });
 
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
 
       // Zero blind auto-load calls on Cmd+F open!
@@ -172,8 +171,7 @@ describe("ThreadFind host-side scan, on-demand paging, fallback, and counter lay
       });
 
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
 
       // Still zero auto-loads, shows loaded match 1/1, and exposes explicit Load older button.
@@ -262,8 +260,7 @@ describe("ThreadFind host-side scan, on-demand paging, fallback, and counter lay
 
       // Advance past debounce: starts ONE in-flight scan (must NOT abort when loading state commits).
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
       expect(findInThread).toHaveBeenCalledTimes(1);
       expect(abortedCount).toBe(0);
@@ -326,8 +323,7 @@ describe("ThreadFind host-side scan, on-demand paging, fallback, and counter lay
         renderBar();
       });
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
       expect(findInThread).toHaveBeenCalledTimes(1);
 
@@ -342,8 +338,7 @@ describe("ThreadFind host-side scan, on-demand paging, fallback, and counter lay
         renderBar();
       });
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
       expect(findInThread).toHaveBeenCalledTimes(2);
 

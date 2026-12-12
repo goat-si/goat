@@ -53,8 +53,7 @@ describe("ThreadFind host failure and retry", () => {
         render();
       });
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
       });
 
       expect(loadOlder).toHaveBeenCalledTimes(0);
@@ -68,8 +67,8 @@ describe("ThreadFind host failure and retry", () => {
       expect(retryBtn).toBeDefined();
       act(() => retryBtn!.click());
       await act(async () => {
-        vi.advanceTimersByTime(150);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(150);
+        await import("./threadFindHostMerge.ts");
       });
 
       expect(findInThread).toHaveBeenCalledTimes(2);
