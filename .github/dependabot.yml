@@ -1,0 +1,146 @@
+# Dependabot version updates for goat-si/goat, landing on goat2 (docs/operations/dependabot.md).
+#
+# Budget: one weekly run (Monday 09:00 KST), grouped PRs only, at most 2 open PRs per ecosystem (3 for npm), and a
+# 7-day cooldown so a freshly published (possibly compromised) release is never proposed on day one. Cooldown does
+# not delay Dependabot security updates. Dependabot PRs get the fast CI subset only; full CI stays manual.
+#
+# Pause (instant, no commit): gh variable set DEPENDABOT_PAUSED -b true -R goat-si/goat
+#   .github/workflows/dependabot-policy.yml then closes each new or rebased Dependabot PR with a comment, and ci.yml,
+#   pr-evidence.yml, client-packages.yml and workflow-lint.yml skip their jobs for it.
+# Resume:                           gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat
+# Hard stop (commit):               set open-pull-requests-limit: 0 on the blocks below.
+#
+# Labels are left unset on purpose: Dependabot's defaults ("dependencies" plus the ecosystem label) are created
+# automatically when missing; a custom label list would be dropped silently for labels the repo does not have.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # uniffi's proc-macro, runtime and bindgen crates must move together (vendor/cua-driver-contract pins =0.31.0).
+      uniffi:
+        patterns: ["uniffi", "uniffi_*", "uniffi-*"]
+      cargo-minor-patch:
+        update-types: [minor, patch]
+    ignore:
+      # Major bumps are deliberate, owner-led migrations.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: npm
+    directory: "/"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # First match wins, so the ABI-coupled mobile set is listed before the dependency-type groups.
+      expo-and-react-native:
+        patterns: ["expo", "expo-*", "@expo/*", "babel-preset-expo", "react-native", "react-native-*", "@react-native/*", "@react-native-*", "react", "react-dom"]
+      dev-tooling:
+        dependency-type: development
+        update-types: [minor, patch]
+      runtime-minor-patch:
+        dependency-type: production
+        update-types: [minor, patch]
+    ignore:
+      # Major bumps are deliberate, owner-led migrations.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Expo SDK 58 / React Native 0.88 / React 19.3 move only as one manual SDK bump: pnpm-workspace.yaml pins about 80
+      # of these in overrides and patches several (patchedDependencies keys are exact versions).
+      - dependency-name: "expo"
+      - dependency-name: "expo-*"
+      - dependency-name: "@expo/*"
+      - dependency-name: "babel-preset-expo"
+      - dependency-name: "react"
+      - dependency-name: "react-dom"
+      - dependency-name: "react-native"
+      - dependency-name: "@react-native/*"
+      - dependency-name: "react-native-*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Local tarballs (apps/mobile/deps/*.tgz, file: specifiers).
+      - dependency-name: "react-native-screens"
+      - dependency-name: "react-native-enriched-markdown"
+      # Packages pnpm-workspace.yaml forces (overrides) or patches (patchedDependencies) at an exact version: a bump
+      # would be overridden or would orphan the patch. Update them by hand together with their patch.
+      - dependency-name: "react-native-gesture-handler"
+      - dependency-name: "react-native-reanimated"
+      - dependency-name: "react-native-keyboard-controller"
+      - dependency-name: "react-native-pdf-jsi"
+      - dependency-name: "react-native-webview"
+      - dependency-name: "react-native-svg"
+      - dependency-name: "react-native-image-viewing"
+      - dependency-name: "@react-native-ai/apple"
+      - dependency-name: "@react-native-menu/menu"
+      - dependency-name: "@react-navigation/core"
+      - dependency-name: "@react-navigation/native-stack"
+      - dependency-name: "@react-navigation/routers"
+      - dependency-name: "@effect/platform-node-shared"
+      - dependency-name: "@effect/vitest"
+      - dependency-name: "@legendapp/list"
+      - dependency-name: "@pierre/diffs"
+      - dependency-name: "mdast-util-from-markdown"
+      - dependency-name: "mdast-util-math"
+      - dependency-name: "mdast-util-to-hast"
+      - dependency-name: "micromark"
+      - dependency-name: "micromark-extension-gfm-table"
+      - dependency-name: "micromark-extension-llm-math"
+
+  - package-ecosystem: gomod
+    directories:
+      - "/pen"
+      - "/apps/mobile/modules/goat-pen/go"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      go-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    target-branch: "goat2"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Seoul
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      # Every uses: stays a 40-char SHA with a "# vX.Y.Z" comment (scripts/check-workflow-pins.py); Dependabot
+      # updates both.
+      github-actions-weekly:
+        patterns: ["*"]

@@ -16,7 +16,8 @@ concurrency:
 jobs:
   ui-screenshot:
     name: UI screenshot
-    if: github.event.pull_request.base.ref == 'goat2'
+    # A Dependabot PR skips while DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it).
+    if: ${{ github.event.pull_request.base.ref == 'goat2' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}
     # Same switch as ci.yml's fast subset: lidge only while FAST_CI_LIDGE is on, never for a fork.
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     steps:

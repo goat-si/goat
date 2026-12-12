@@ -665,8 +665,9 @@ jobs:
 
   hygiene:
     name: Repo Hygiene
-    # PR merge pushes skip (see the push note at the top); every other event runs it.
-    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
+    # PR merge pushes skip (see the push note at the top); every other event runs it. A Dependabot PR skips every job
+    # while the repository variable DEPENDABOT_PAUSED is 'true' (dependabot-policy.yml closes it; docs/operations/dependabot.md).
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
     # Pure git/python/node hygiene checks (0 Rust/pnpm install): ubuntu-latest starts in ~2s instead of waiting for a lidge JIT slot and frees a lidge slot for heavy builds
     # (FAST_CI_LIDGE moves it to lidge while the hosted queue is backed up; see above jobs).
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
@@ -864,8 +865,9 @@ jobs:
   # ambiguity so checks are never silently skipped.
   changes:
     name: Detect changed areas
-    # PR merge pushes skip this, so every fast job (they need its outputs) skips too.
-    if: "${{ github.event_name != 'workflow_dispatch' && (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) }}"
+    # PR merge pushes skip this, so every fast job (they need its outputs) skips too; so does a Dependabot PR while
+    # DEPENDABOT_PAUSED is 'true'.
+    if: "${{ github.event_name != 'workflow_dispatch' && (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
@@ -1557,7 +1559,7 @@ jobs:
   ci-pr-gate:
     name: PR Fast Gate
     needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-web, pr-mobile, pr-pen]
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && vars.FAST_CI_LIDGE == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
