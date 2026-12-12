@@ -494,3 +494,25 @@ fn a_failed_write_leaves_no_token_copy_behind() {
         .collect();
     assert!(left.is_empty(), "token copies left behind: {left:?}");
 }
+#[cfg(unix)]
+#[test]
+fn a_replaced_xai_file_does_not_inherit_the_recorded_sign_in() {
+    use super::super::grok_slots::{GrokAuthSlot, GrokSlotStore};
+    let dir = tempfile::tempdir().unwrap();
+    let store = GrokSlotStore::new(dir.path().join("auth"));
+    let tokens = |sub: &str| XaiTokens {
+        access_token: jwt(serde_json::json!({"sub": sub})),
+        refresh_token: None,
+        id_token: None,
+        expires_in: Some(3600),
+    };
+    let (written, _) = legacy_slot_auth_file(&tokens("user-1"), crate::items::now_ms());
+    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &written).unwrap();
+    store
+        .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, None)
+        .unwrap();
+    // Another program replaces the credentials with its own in-date xAI entry; the record stays.
+    let (replaced, _) = legacy_slot_auth_file(&tokens("someone-else"), crate::items::now_ms());
+    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &replaced).unwrap();
+    assert!(!store.slot_status(GrokAuthSlot::LegacySub, "grok").xai_signed_in);
+}
