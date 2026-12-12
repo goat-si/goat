@@ -200,61 +200,79 @@ fn every_chain_model_is_a_light_chat_model_led_by_its_driver_s_light_text_model(
 }
 
 const MODEL_TS: &str = include_str!("../../../packages/contracts/src/model.ts");
+const CLIENT_SETTINGS_TS: &str = include_str!("../../../packages/goat2-client/src/settings.ts");
 
-/// A string literal or `ProviderDriverKind.make("x")`, else a constant declared in model.ts.
-fn ts_value(expr: &str, constants: &BTreeMap<String, String>) -> Option<String> {
-    let expr = expr.trim();
-    let literal = expr
-        .strip_prefix("ProviderDriverKind.make(")
-        .and_then(|e| e.strip_suffix(')'))
-        .unwrap_or(expr);
-    match literal.strip_prefix('"').and_then(|e| e.strip_suffix('"')) {
-        Some(text) => Some(text.to_owned()),
-        None => constants.get(expr).cloned(),
-    }
+/// Drops a `//` comment that runs to the end of the line.
+fn without_comment(line: &str) -> &str {
+    line.split_once("//").map_or(line, |(code, _)| code)
 }
 
-/// model.ts's one-line `const NAME = <literal>;` declarations.
-fn ts_constants() -> BTreeMap<String, String> {
+/// A quoted literal (either quote, optional `as const`) or `ProviderDriverKind.make(<literal>)`, else a constant
+/// model.ts declares.
+fn ts_value(expr: &str, constants: &BTreeMap<String, String>) -> Option<String> {
+    let expr = expr.trim();
+    let expr = expr.strip_suffix("as const").map_or(expr, str::trim);
+    let inner = expr
+        .strip_prefix("ProviderDriverKind.make(")
+        .and_then(|e| e.strip_suffix(')'))
+        .map_or(expr, str::trim);
+    ['"', '\'']
+        .iter()
+        .find_map(|q| inner.strip_prefix(*q).and_then(|e| e.strip_suffix(*q)))
+        .map(str::to_owned)
+        .or_else(|| constants.get(expr).cloned())
+}
+
+/// The one-line `const NAME[: Type] = <literal>;` declarations of a TS source.
+fn ts_constants(src: &str) -> BTreeMap<String, String> {
     let mut constants = BTreeMap::new();
-    for line in MODEL_TS.lines().map(str::trim) {
+    for line in src.lines().map(|l| without_comment(l).trim()) {
         let Some(rest) = line
             .strip_prefix("export const ")
             .or_else(|| line.strip_prefix("const "))
         else {
             continue;
         };
-        if let Some((name, value)) = rest.split_once(" = ")
-            && let Some(value) = ts_value(value.trim_end_matches(';'), &BTreeMap::new())
+        if let Some((name, value)) = rest.split_once('=')
+            && let Some(value) = ts_value(value.trim().trim_end_matches(';'), &BTreeMap::new())
         {
+            let name = name.split_once(':').map_or(name, |(n, _)| n).trim();
             constants.insert(name.to_owned(), value);
         }
     }
     constants
 }
 
-/// The `[driver]: model` entries of the record model.ts exports as `name` (a later duplicate key
-/// must agree with the earlier one).
-fn ts_record(name: &str, constants: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let start = MODEL_TS
-        .find(&format!("export const {name}:"))
-        .unwrap_or_else(|| panic!("model.ts exports {name}"));
-    let body = &MODEL_TS[start..];
-    let open = body.find("= {").expect("a record literal") + 3;
-    let len = body[open..].find("};").expect("the record's end");
+/// The `[driver]: model` entries of the record a TS source exports as `name`, however its lines wrap (a later
+/// duplicate key must agree with the earlier one).
+fn ts_record(
+    src: &str,
+    name: &str,
+    constants: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let start = src
+        .find(&format!("export const {name}"))
+        .unwrap_or_else(|| panic!("the source exports {name}"));
+    let after = &src[start..];
+    let open = after.find('=').expect("an initializer") + 1;
+    let open = open + after[open..].find('{').expect("a record literal") + 1;
+    let len = after[open..].find('}').expect("the record's end");
+    let body: String = after[open..open + len]
+        .lines()
+        .map(without_comment)
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut record = BTreeMap::new();
-    for line in body[open..open + len].lines().map(str::trim) {
-        if line.is_empty() || line.starts_with("//") {
-            continue;
-        }
-        let (key, value) = line
-            .trim_end_matches(',')
-            .split_once("]: ")
-            .unwrap_or_else(|| panic!("a one-line [driver]: model entry in {name}: {line}"));
-        let key = ts_value(key.trim_start_matches('['), constants)
-            .unwrap_or_else(|| panic!("a known driver key in {name}: {line}"));
+    for entry in body.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let (key, value) = entry
+            .strip_prefix('[')
+            .and_then(|e| e.split_once(']'))
+            .and_then(|(k, v)| Some((k, v.trim().strip_prefix(':')?)))
+            .unwrap_or_else(|| panic!("a [driver]: model entry in {name}: {entry}"));
+        let key = ts_value(key, constants)
+            .unwrap_or_else(|| panic!("a known driver key in {name}: {entry}"));
         let value = ts_value(value, constants)
-            .unwrap_or_else(|| panic!("a known model value in {name}: {line}"));
+            .unwrap_or_else(|| panic!("a known model value in {name}: {entry}"));
         if let Some(earlier) = record.insert(key.clone(), value.clone()) {
             assert_eq!(
                 earlier, value,
@@ -278,7 +296,7 @@ fn rust_record(table: &[(&str, &str)]) -> BTreeMap<String, String> {
 /// model change is one edit in each (this test names the side that is behind).
 #[test]
 fn the_tables_match_packages_contracts_model_ts() {
-    let constants = ts_constants();
+    let constants = ts_constants(MODEL_TS);
     assert_eq!(
         constants
             .get("DEFAULT_TEXT_GENERATION_MODEL")
@@ -286,13 +304,117 @@ fn the_tables_match_packages_contracts_model_ts() {
         Some(DEFAULT_TEXT_GENERATION_MODEL)
     );
     assert_eq!(
-        ts_record("DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER", &constants),
+        ts_record(
+            MODEL_TS,
+            "DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER",
+            &constants
+        ),
         rust_record(TEXT_GENERATION_MODEL_BY_DRIVER),
         "TEXT_GENERATION_MODEL_BY_DRIVER drifted from model.ts"
     );
     assert_eq!(
-        ts_record("DEFAULT_MODEL_BY_PROVIDER", &constants),
+        ts_record(MODEL_TS, "DEFAULT_MODEL_BY_PROVIDER", &constants),
         rust_record(DEFAULT_MODEL_BY_DRIVER),
         "DEFAULT_MODEL_BY_DRIVER drifted from model.ts"
     );
+}
+
+/// The value text generation reads as Auto is the same everywhere: the Rust contract default (an unset field), the
+/// Settings reset literal in packages/goat2-client and model.ts's default model and effort.
+#[test]
+fn the_auto_sentinel_matches_the_contract_the_client_reset_and_model_ts() {
+    let constants = ts_constants(MODEL_TS);
+    let effort = constants
+        .get("DEFAULT_TEXT_GENERATION_REASONING_EFFORT")
+        .expect("model.ts declares the default effort");
+    let sentinel = goat2_contracts::ModelSelection {
+        instance_id: AUTO_CHAIN[0].driver.into(),
+        model: DEFAULT_TEXT_GENERATION_MODEL.into(),
+        options: Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text(effort.clone()),
+        }]),
+    };
+    assert_eq!(
+        goat2_contracts::default_text_generation_model_selection(),
+        sentinel
+    );
+
+    let start = CLIENT_SETTINGS_TS
+        .find("export const DEFAULT_TEXT_GENERATION_MODEL_SELECTION")
+        .expect("goat2-client exports the reset value");
+    let block = &CLIENT_SETTINGS_TS[start..];
+    let block = &block[..block.find("};").expect("the literal's end")];
+    let field = |text: &str, name: &str| -> Option<String> {
+        let rest = text.split_once(&format!("{name}:"))?.1.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        rest[1..].split(quote).next().map(str::to_owned)
+    };
+    let options = block.split_once("options:").expect("reset options").1;
+    assert_eq!(
+        [
+            field(block, "instanceId"),
+            field(block, "model"),
+            field(options, "id"),
+            field(options, "value"),
+        ],
+        [
+            Some(AUTO_CHAIN[0].driver.to_owned()),
+            Some(DEFAULT_TEXT_GENERATION_MODEL.to_owned()),
+            Some("reasoningEffort".to_owned()),
+            Some(effort.clone()),
+        ],
+        "packages/goat2-client DEFAULT_TEXT_GENERATION_MODEL_SELECTION drifted from the contract default"
+    );
+}
+
+/// The parser reads model.ts's record through harmless reformatting (quotes, `as const`, wrapped lines,
+/// comments) and still sees a changed model.
+#[test]
+fn the_drift_parser_survives_reformatting() {
+    let src = "const CODEX = ProviderDriverKind.make('codex');\n\
+               export const LIGHT: string = 'gpt-6-luna' as const; // light\n\
+               export const BY_DRIVER: Partial<Record<ProviderDriverKind, string>> =\n\
+               {\n\
+                 [CODEX]:\n    LIGHT, // the default\n\
+                 [ProviderDriverKind.make(\"claudeAgent\")]: \"claude-haiku-5-5\" as const,\n\
+                 // a comment line\n\
+                 [ProviderDriverKind.make('omo')]: 'default', [ProviderDriverKind.make('omo')]: 'default'\n\
+               };\n";
+    let constants = ts_constants(src);
+    assert_eq!(
+        ts_record(src, "BY_DRIVER", &constants),
+        rust_record(&[
+            ("codex", "gpt-6-luna"),
+            ("claudeAgent", "claude-haiku-5-5"),
+            ("omo", "default"),
+        ])
+    );
+    let changed = src.replace("claude-haiku-5-5", "claude-haiku-6-0");
+    assert_ne!(
+        ts_record(&changed, "BY_DRIVER", &constants),
+        rust_record(&[
+            ("codex", "gpt-6-luna"),
+            ("claudeAgent", "claude-haiku-5-5"),
+            ("omo", "default"),
+        ])
+    );
+}
+
+#[test]
+fn drivers_that_keep_their_configured_model() {
+    for driver in ["omo", "pi", "muse", "fx", "acpRegistry"] {
+        assert!(keeps_configured_model(driver), "{driver}");
+    }
+    for driver in [
+        "codex",
+        "claudeAgent",
+        "antigravity",
+        "cursor",
+        "opencode",
+        "grok",
+        "custom",
+    ] {
+        assert!(!keeps_configured_model(driver), "{driver}");
+    }
 }

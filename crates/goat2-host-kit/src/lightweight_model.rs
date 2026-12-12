@@ -16,6 +16,10 @@ pub const DEFAULT_TEXT_GENERATION_MODEL: &str = "gpt-6-luna";
 /// Claude's light model (model.ts `DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER.claudeAgent`).
 const CLAUDE_TEXT_GENERATION_MODEL: &str = "claude-haiku-5-5";
 
+/// model.ts's `"default"` model: the driver keeps the model configured in that tool or account (OmO, Muse, Pi, fx,
+/// ACP Registry). Never a catalog model id.
+pub const CONFIGURED_MODEL: &str = "default";
+
 /// model.ts `DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER`: the model each driver's background text
 /// runs on.
 pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
@@ -25,7 +29,7 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("claudeAgent", CLAUDE_TEXT_GENERATION_MODEL),
     ("cursor", "composer-2"),
     // OmO's text generation keeps the model OmO is configured with.
-    ("omo", "default"),
+    ("omo", CONFIGURED_MODEL),
     ("opencode", "opencode/big-pickle"),
 ];
 
@@ -35,10 +39,10 @@ pub const DEFAULT_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("claudeAgent", "claude-opus-5-5"),
     ("cursor", "auto"),
     ("grok", "grok-build"),
-    ("fx", "default"),
-    ("muse", "default"),
-    ("acpRegistry", "default"),
-    ("pi", "default"),
+    ("fx", CONFIGURED_MODEL),
+    ("muse", CONFIGURED_MODEL),
+    ("acpRegistry", CONFIGURED_MODEL),
+    ("pi", CONFIGURED_MODEL),
     ("opencode", "openai/gpt-5"),
     ("antigravity", "antigravity-default"),
 ];
@@ -55,6 +59,12 @@ pub fn text_generation_model(driver: &str) -> Option<&'static str> {
 /// The model a new session of the driver starts on ([DEFAULT_MODEL_BY_DRIVER]).
 pub fn default_model(driver: &str) -> Option<&'static str> {
     lookup(DEFAULT_MODEL_BY_DRIVER, driver)
+}
+
+/// Whether background text on the driver keeps the model configured in that tool: its text model, else its
+/// default model, is [CONFIGURED_MODEL]. Auto never picks a catalog model for such a driver.
+pub fn keeps_configured_model(driver: &str) -> bool {
+    text_generation_model(driver).or_else(|| default_model(driver)) == Some(CONFIGURED_MODEL)
 }
 
 /// One step of the Auto chain: a driver (or the default instance named after it) and the model ids
@@ -214,6 +224,8 @@ pub struct AutoCandidate<'a> {
     /// The caller's own light mark, on top of the id keywords.
     pub lightweight: bool,
     pub input_cost_micros_per_mtok: Option<u64>,
+    /// The caller's own rank (lower first) after a known price and the light mark: Dreaming's catalog cost rank,
+    /// or text generation's preference order.
     pub cost_rank: Option<u32>,
 }
 

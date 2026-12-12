@@ -115,9 +115,11 @@ pub fn resolve_text_generation_route(
 
 /// Auto: the shared lightweight ranker (goat2-host-kit `lightweight_model::pick_auto`) over what every ready
 /// fallback provider can run now: the text models its catalog lists (not legacy, custom or non-chat), or its text
-/// model while discovery has not filled the catalog yet (as [selection_ready] allows). Only a chain step or a light
-/// model counts; with neither, None leaves the choice to v1's order. A pick equal to the saved default keeps its
-/// options; another carries none, like v1's fallback.
+/// model while discovery has not filled the catalog yet (as [selection_ready] allows). Drivers that keep the model
+/// configured in that tool stay out. No prices reach this route, so among light models v1's provider order and the
+/// catalog order decide. Only a chain step or a light model counts; with neither, None leaves the choice to v1's
+/// order. The saved default's options (its low effort) go with any spelling of its chain model on its instance;
+/// another pick carries none, like v1's fallback.
 fn auto_route(
     saved: &ModelSelection,
     providers: &[ServerProviderEntry],
@@ -125,7 +127,11 @@ fn auto_route(
 ) -> Option<ModelSelection> {
     let pool: Vec<(&ServerProviderEntry, &str, &[String])> = candidates(providers)
         .into_iter()
-        .filter(|entry| startable(entry.instance_id.as_str()) && provider_ready(entry))
+        .filter(|entry| {
+            startable(entry.instance_id.as_str())
+                && provider_ready(entry)
+                && !light::keeps_configured_model(&entry.driver)
+        })
         .flat_map(|entry| {
             let models = &entry.probe.models;
             let listed = models.iter().filter(|m| auto_text_model(m)).map(move |m| {
@@ -140,30 +146,37 @@ fn auto_route(
         .collect();
     let ranked: Vec<AutoCandidate<'_>> = pool
         .iter()
-        .map(|&(entry, model_id, aliases)| AutoCandidate {
+        .enumerate()
+        .map(|(position, &(entry, model_id, aliases))| AutoCandidate {
             driver: &entry.driver,
             instance_id: entry.instance_id.as_str(),
             model_id,
             aliases,
+            cost_rank: u32::try_from(position).ok(),
             ..AutoCandidate::default()
         })
         .collect();
     let (at, choice) = light::pick_auto(&ranked)?;
-    if choice == AutoChoice::LowestTier && !ranked.get(at)?.is_lightweight() {
+    let (candidate, &(entry, model, _)) = (ranked.get(at)?, pool.get(at)?);
+    if choice == AutoChoice::LowestTier && !candidate.is_lightweight() {
         return None;
     }
-    let &(entry, model, _) = pool.get(at)?;
-    Some(
-        if entry.instance_id == saved.instance_id && model == saved.model {
-            saved.clone()
+    let saved_step = |index| {
+        light::chain_step(candidate.driver, candidate.instance_id, &saved.model, &[])
+            .is_some_and(|(step, _)| step == index)
+    };
+    let keeps_options = entry.instance_id == saved.instance_id
+        && (model == saved.model
+            || matches!(choice, AutoChoice::Chain { index, .. } if saved_step(index)));
+    Some(ModelSelection {
+        instance_id: entry.instance_id.clone(),
+        model: model.to_owned(),
+        options: if keeps_options {
+            saved.options.clone()
         } else {
-            ModelSelection {
-                instance_id: entry.instance_id.clone(),
-                model: model.to_owned(),
-                options: None,
-            }
+            None
         },
-    )
+    })
 }
 
 /// A listed model Auto may run for text: built in, current, able to generate text and a chat model.
@@ -416,8 +429,8 @@ mod tests {
         );
     }
 
-    /// After the chain, Auto takes the lowest-tier light model the catalogs list (ties by id), never a
-    /// legacy, custom, non-text or non-chat one.
+    /// After the chain, Auto takes the first light model in v1's provider order and catalog order, never a
+    /// legacy, custom, non-text or non-chat one (no prices reach this route, so ids never decide).
     #[test]
     fn auto_takes_the_lowest_tier_light_model_after_the_chain() {
         let pool = [
@@ -442,12 +455,90 @@ mod tests {
                 true,
                 serde_json::json!([model("grok-build")]),
             ),
+            entry(
+                "opencode",
+                "opencode",
+                true,
+                serde_json::json!([model("anthropic/claude-haiku-4-5")]),
+            ),
         ];
         // v1's order alone would run Cursor's composer-2.
         assert_eq!(
             route_of(&saved(), &pool, &[]),
-            Some(("cursor".into(), "gemini-3-flash".into()))
+            Some(("cursor".into(), "gpt-5.4-mini".into()))
         );
+        // A later provider's light model comes next, whatever its id.
+        assert_eq!(
+            route_of(&saved(), &pool, &["cursor"]),
+            Some(("opencode".into(), "anthropic/claude-haiku-4-5".into()))
+        );
+    }
+
+    /// Drivers whose text model keeps the model configured in that tool (OmO, Pi, Muse) stay out of Auto; v1's
+    /// order runs them with that model.
+    #[test]
+    fn auto_leaves_drivers_that_keep_their_configured_model_to_v1_order() {
+        let pool = [
+            entry(
+                "cursor",
+                "cursor",
+                true,
+                serde_json::json!([model("auto"), model("composer-2")]),
+            ),
+            entry(
+                "pi",
+                "pi",
+                true,
+                serde_json::json!([model("gemini-3-flash")]),
+            ),
+            entry(
+                "omo",
+                "omo",
+                true,
+                serde_json::json!([model("gpt-5.4-mini")]),
+            ),
+        ];
+        assert_eq!(
+            route_of(&saved(), &pool, &[]),
+            Some(("cursor".into(), "composer-2".into()))
+        );
+        assert_eq!(
+            route_of(&saved(), &pool[1..], &[]),
+            Some(("pi".into(), "gemini-3-flash".into()))
+        );
+    }
+
+    /// Codex listing Luna under another spelling (a dated slug with the alias, a vendor prefix) still runs it with
+    /// the default's low effort.
+    #[test]
+    fn auto_keeps_the_default_effort_for_another_spelling_of_luna() {
+        for listed in [
+            serde_json::json!({"slug": "gpt-6-luna-2026-12", "name": "l", "isCustom": false, "aliases": ["gpt-6-luna"]}),
+            model("openai.gpt-6-luna"),
+        ] {
+            let slug = listed["slug"].as_str().unwrap().to_owned();
+            let pool = [
+                entry(
+                    "codex",
+                    "codex",
+                    true,
+                    serde_json::json!([model("gpt-6.1-terra"), listed]),
+                ),
+                entry(
+                    "claudeAgent",
+                    "claudeAgent",
+                    true,
+                    serde_json::json!([model("claude-haiku-5-5")]),
+                ),
+            ];
+            assert_eq!(
+                resolve_text_generation_route(&saved(), &pool, |_| true),
+                Some(ModelSelection {
+                    model: slug,
+                    ..saved()
+                })
+            );
+        }
     }
 
     /// With no chain or light model anywhere, Auto keeps v1's order and its per-driver text model.
