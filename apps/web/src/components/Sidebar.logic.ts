@@ -40,7 +40,7 @@ import * as React from "react";
 import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit/sortable";
 import {
   threadSearchMatchKey,
@@ -68,7 +68,7 @@ import type { SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
 import { observeIntersection } from "../lib/observeIntersection";
-import { deadlineStore } from "~/runtime-overrides/client-runtime/clock.ts";
+import { deadlineStore } from "~/lib/clock.ts";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 
 export function sidebarFolderName(path: string | null | undefined): string | null {

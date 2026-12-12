@@ -74,6 +74,7 @@
   "settings.skillsMcp.oauth.connected": "Вход выполнен через {issuer}. Все агенты работают с этим сервером через GOAT.",
   "settings.skillsMcp.oauth.error.generic": "Не удалось войти. Попробуйте ещё раз.",
   "settings.skillsMcp.oauth.error.pkce": "Вход этого сервера не поддерживает PKCE, поэтому GOAT его не использует.",
+  "settings.skillsMcp.oauth.error.tooMany": "Слишком много входов ждут браузера. Завершите один или подождите несколько минут, затем попробуйте ещё раз.",
   "settings.skillsMcp.oauth.error.unsafe": "Вход этого сервера ведёт на адрес, к которому GOAT не обращается.",
   "settings.skillsMcp.oauth.error.unsupported": "Этот сервер не поддерживает вход.",
   "settings.skillsMcp.oauth.needsSignIn": "Срок входа истёк, и обновить его не удалось. Войдите снова.",

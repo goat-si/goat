@@ -164,7 +164,7 @@
       },
       {
         "entry": "asset-url-resolution",
-        "file": "apps/web/src/runtime-overrides/client-runtime/state/assets.ts",
+        "file": "apps/web/src/lib/assetUrl.ts",
         "symbol": "resolveAssetUrl",
         "note": "web seam: no environment route prefix (the GOAT 2 host serves assets at its own origin)"
       },
@@ -724,7 +724,7 @@
         {
           "surface": "web",
           "paths": [
-            "apps/web/src/runtime-overrides/client-runtime/state/assets.ts"
+            "apps/web/src/lib/assetUrl.ts"
           ],
           "scopes": [
             "resolveAssetUrl"

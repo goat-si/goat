@@ -49,7 +49,7 @@ import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { resolveModelShortName } from "./modelShortName";
-import type { ProviderSkillSourceKind } from "../runtime-overrides/client-runtime/providerSkills.ts";
+import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,

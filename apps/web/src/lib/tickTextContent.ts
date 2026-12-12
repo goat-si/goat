@@ -1,4 +1,4 @@
-import { secondTick } from "~/runtime-overrides/client-runtime/clock.ts";
+import { secondTick } from "~/lib/clock.ts";
 
 // Update only the label on the shared clock; ref cleanup releases its subscription.
 export function tickTextContent(format: (nowMs: number) => string, live: boolean) {

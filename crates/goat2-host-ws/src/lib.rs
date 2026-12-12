@@ -13,6 +13,7 @@ pub mod channel_oauth_http;
 pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
+pub(crate) mod mcp_oauth_loopback;
 pub mod mcp_oauth_relay;
 pub mod media_gen_http;
 pub(crate) mod peer_http_proxy;

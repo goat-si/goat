@@ -91,6 +91,10 @@
       "types": "./src/goatBot/home.ts",
       "default": "./src/goatBot/home.ts"
     },
+    "./goatBot/face": {
+      "types": "./src/goatBot/face.ts",
+      "default": "./src/goatBot/face.ts"
+    },
     "./goatBot": {
       "types": "./src/goatBot/index.ts",
       "default": "./src/goatBot/index.ts"

@@ -48,7 +48,7 @@ import { useFilesystemReadAccess } from "~/state/filesystem";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import { mediaFileReference } from "@goat2/client-runtime/media-reference";
 import {
   FolderTreeIcon as FolderTree,

@@ -14,6 +14,7 @@ import {
   FuseV1Options,
   FuseVersion,
   getCurrentFuseWire,
+  pathToFuseFile,
   type FuseV1Config,
 } from "@electron/fuses";
 
@@ -164,4 +165,9 @@ export async function readElectronFuseWire(
 ): Promise<Readonly<Record<number, number>>> {
   const wire = await getCurrentFuseWire(appPath);
   return wire as unknown as Readonly<Record<number, number>>;
+}
+
+/** The file whose bytes carry the fuse wire: a macOS .app's Electron Framework binary, otherwise the binary itself. */
+export function electronFuseFile(appPath: string): string {
+  return pathToFuseFile(appPath);
 }

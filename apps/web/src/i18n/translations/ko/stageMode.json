@@ -1,0 +1,15 @@
+{
+  "stageMode.actions": "작업",
+  "stageMode.appLock": "AppLock",
+  "stageMode.appLockOffHint": "보기 전용: 클릭하거나 키를 눌러도 에이전트가 계속 작업합니다",
+  "stageMode.appLockOnHint": "여기서 클릭하거나 키를 누르면 에이전트가 일시 중지됩니다",
+  "stageMode.bootedByYou": "직접 부팅함 — GOAT가 종료하지 않음",
+  "stageMode.empty": "지금 라이브 화면이 없습니다",
+  "stageMode.noActions": "아직 작업이 없습니다",
+  "stageMode.plan": "계획",
+  "stageMode.railLabel": "계획과 작업",
+  "stageMode.region": "스테이지",
+  "stageMode.surfaces": "라이브 화면",
+  "stageMode.yielding": "에이전트 일시 중지 중…",
+  "stageMode.yourDevice": "내 기기 — GOAT가 끄지 않음"
+}

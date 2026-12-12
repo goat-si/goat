@@ -1,0 +1,5 @@
+{
+  "stage.enter": "舞台模式",
+  "stage.exit": "退出舞台模式",
+  "stage.paletteEnter": "进入舞台模式"
+}
