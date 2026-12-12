@@ -1,6 +1,6 @@
 # Next-prompt suggestions (2026-12-12)
 
-Status: built; post-build review pending. Base `origin/goat2` 79a6a9a942a.
+Status: built, reviewed (two rounds), ready. Base `origin/goat2` 79a6a9a942a.
 
 ## Goal
 
@@ -113,12 +113,36 @@ Independent audit of the plan: 1 P0, 4 P1, 3 P2. Decisions:
 Scope: the thread composers (web `ComposerPromptEditor` in the thread column, mobile `ThreadComposer`). The GOAT
 Bot chat composers are separate components and show no suggestion yet.
 
-## Verification
+## Post-build review (C) and verification
 
-Rust: silence filter table; clear-on-events; Track B pressure/setting/abort guards and the settle replacement;
-Claude fake-CLI passthrough; contracts round-trip + regenerated bindings. TS: hostStore frame; web editor
-Tab/ArrowRight/Esc/typing/no-send; mobile chip fill/dismiss; SETTINGS_ACCESS parity; `pnpm check:i18n`;
-reactCompilerCoverage, colorClassCoverage. Gates: cargo fmt, targeted cargo test, clippy -D warnings, web and
-mobile typecheck and tests, check:ratchets, check-discipline.
+The C-gate ran on Codex `gpt-6.1-terra` at xhigh: the requested reviewer (Grok 4.7) answered HTTP 402, its usage
+balance exhausted. Round 1 found 0 P0, 2 P1, 2 P2; round 2 found 1 P1. All were fixed with tests:
 
-NOT RUN yet: everything above (plan stage).
+- P1, a late Claude suggestion (the line names no turn) could land on a newer turn:
+  `crates/goat2-engine-claude/src/engine/prompt_suggestion.rs` counts every older suggestion still owed when a
+  turn starts and drops those first, and any that arrives while a turn runs. When an older one never comes, a newer
+  turn's suggestion is dropped instead and the host's fallback runs for that run.
+- P1, a store and a clear could reach clients out of order: the book calls its publish and clear callbacks under
+  its own lock (`crates/goat2-host-kit/src/background_text.rs`) and reads the setting there too. Lock order is
+  book, then the thread's live channel.
+- P2, the fallback read only the last 200 lines: `read_run_context` reads back up to 16 pages of 512 until the
+  run's start and its inputs are in reach.
+- P2, a fallback answer could replace a native suggestion that came during the call: the book refuses it.
+
+Ratchets: the feature keeps `host-core-src-lines` (119,808 of 119,810) and `host-core-inner-fields` (60 of 61)
+by moving the suggestion book and the title message reader (pure) into goat2-host-kit and grouping the title slot,
+title job set and suggestion book as one `Inner.text_jobs`.
+
+Verified on the branch head (commands in the pull request): `cargo fmt --all --check`, `cargo check --workspace
+--all-targets`, clippy `-D warnings` on the 11 changed crates, the changed crates' tests (goat2-contracts with
+regenerated bindings, host-kit, host-ports, host-mcp-dispatch, host-ws, engine-claude, engine-api, engine-sdk,
+engine-codex, host-core) and the goat2-host settings, title and worktree tests; `pnpm -r typecheck`, web unit
+suites, mobile suites (including React Compiler, colour class, legend list and startup graph coverage),
+client-runtime and goat2-client suites, `pnpm check:i18n`, `pnpm check:ratchets`, `node scripts/check-discipline.ts`.
+
+Failing before and after this change (same failures on `origin/goat2` da5f0d84b23): engine-claude
+`skill_discovery` (2) and engine-codex `engine` session-allowance tests (3).
+
+NOT RUN: a live Claude CLI (its sign-in on this machine has expired; the fake CLI wire test covers the passthrough);
+web light/dark screenshots (the browser test project has no Tailwind, so a capture there does not show the real
+styling); the mobile Hermes simulator screenshot (taken on the local Mac for the PR head).
