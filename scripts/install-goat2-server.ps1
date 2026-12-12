@@ -546,11 +546,15 @@ try {
       # the error records (stderr) are read back as their lines, as pen_join_command does
       # (crates/goat2-host-service/src/ssh/host_prepare_windows.rs). Under Stop the first stderr line would throw.
       $oldErrorPreference = $ErrorActionPreference
+      $oldNativePreference = $PSNativeCommandUseErrorActionPreference
       try {
         $ErrorActionPreference = 'Continue'
+        # PowerShell 7.3+: with a caller's $PSNativeCommandUseErrorActionPreference on, the probe's exit 2 adds an error
+        # record of its own, and the genuine usage line would no longer match.
+        $PSNativeCommandUseErrorActionPreference = $false
         $probeOutput = @(& $penPath identity --json goat2-installer-probe 2>&1)
         $probeCode = $LASTEXITCODE
-      } finally { $ErrorActionPreference = $oldErrorPreference }
+      } finally { $ErrorActionPreference = $oldErrorPreference; $PSNativeCommandUseErrorActionPreference = $oldNativePreference }
       $probe = (($probeOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n").Trim()
       $verified = $probeCode -eq 2 -and $probe -ceq 'usage: goat2-pen identity [--json]'
     }

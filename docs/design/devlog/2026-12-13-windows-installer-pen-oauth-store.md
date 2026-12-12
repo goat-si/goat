@@ -48,6 +48,10 @@ fallback (`update/publish.rs` `windows_launcher_target`) is not reached by updat
   capture: under `Stop` 5.1 throws `NativeCommandError` on the first stderr line (observed; 7.7.1 does not). Under the
   SSH shape (pipe stdio, no in-script redirection) 5.1 passes the join's own stderr through raw and the installer's
   `$joinCode` check applies (observed).
+- #5567 under PowerShell 7.3+: a caller's `$PSNativeCommandUseErrorActionPreference = $true` adds an error record for
+  the probe's exit 2, so the genuine Pen failed verification (observed with 7.7.1 and the real Nightly Pen). The
+  installer turns the preference off around the probe and restores it; `pen_join_command` always runs in-box
+  `powershell.exe` 5.1, which has no such preference.
 - #5546: write `goat2.cmd` only for a version that has `goat2.exe`; with none, remove the `goat2.cmd` this installer
   wrote (marker checked, under `Invoke-LockRetry`) and say so. A foreign `goat2.cmd` still stops the install unchanged
   (both slots are checked before either changes, as before). `-SelfCheckShim` checks the host-only layout.
@@ -61,7 +65,8 @@ fallback (`update/publish.rs` `windows_launcher_target`) is not reached by updat
   `bot/waits.rs` and `phones.rs` do. The test releases the held reader only after the write made its temporary.
 - Tests: `#[cfg(windows)]` Rust tests (they run under `cargo test` on Windows) drive the real scripts under
   `powershell.exe` 5.1 with an Add-Type fixture program and HKCU redirected to a scratch key, so no case touches the
-  machine's own Path, and check that no user variable besides Path is left.
+  machine's own Path, and check that no user variable besides Path is left. The scratch keys are volatile, so a killed
+  run leaves nothing after the next sign-out.
 
 ## Active Branches/SHAs
 
@@ -84,6 +89,8 @@ On the branch tip, native Windows:
 - `cargo fmt --check` and `cargo clippy -p goat2-host-channels -p goat2-host-service --all-targets --locked -- -D warnings`
   on Windows -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
 - A-Gate (gpt-6.1-terra xhigh): PASS, no P0/P1; its P2s on the broadcast and the stdout merge are fixed here.
+- C-Gate (xai/grok-4.7 xhigh, anthropic/claude-opus-5-5 xhigh): both PASS, no P0/P1. Their P3s on the volatile test
+  keys and the PowerShell 7 native-command preference are fixed here; the rest are listed under Open Gaps.
 
 NOT RUN: the automated tests under PowerShell 7 (the fixture compiler, Add-Type -OutputType ConsoleApplication, is 5.1
 only; 7.7.1 was run by hand as above); a live SSH Add Machine with a real invite; the `pen/scripts/installcheck.ps1`
@@ -98,3 +105,12 @@ relay check (needs Go, not installed here).
    broken CLI on POSIX; the POSIX updater requires that alias, so changing it is a separate contract change.
 3. P3: `unified_manager_tests.rs:2047` expects `open()` to fail for a path under a regular file, which only holds on
    Unix; `goat2-host-channels` is not in the Windows CI crate list.
+4. P3 (C-Gate): `PendingChannelOAuthStore` holds its `std::sync::Mutex` across the Windows retry (up to about 2 s,
+   only while another program holds the file), as `bot/waits.rs` does; move the write to `spawn_blocking` if it ever
+   shows up.
+5. P3 (C-Gate): the POSIX Pen probes (`scripts/install-goat2-server.sh`, `ssh/host_prepare/remote.rs`) still merge
+   stdout into the check (`2>&1`); `2>&1 >/dev/null` would match the Windows paths.
+6. P3 (C-Gate): both Windows installers compare raw Path entries, so a Path holding the install folder written as
+   `%LOCALAPPDATA%\...` gets it once more in expanded form; compare the expanded entries too.
+7. P3 (C-Gate): `update/publish.rs` `windows_launcher_target` still points `goat2` at `goat2-host.exe` when a switch
+   target has no `goat2.exe`; no update target lacks it today (`required_entries`), so skip `goat2` there when one can.

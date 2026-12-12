@@ -62,9 +62,12 @@ function New-Tool([string]$to) {
 # "<label> PATH_RAW=", and every user variable it left as "<label> ENV_NAMES=".
 function Invoke-ScratchUser([string]$label, $seed, [string]$kind, [scriptblock]$body) {
   $scratchName = 'Software\goat2-installer-test-' + [Guid]::NewGuid().ToString('N')
-  $scratch = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($scratchName)
+  # Volatile keys: a run that is killed before its finally leaves nothing after the next sign-out.
+  $volatile = [Microsoft.Win32.RegistryOptions]::Volatile
+  $check = [Microsoft.Win32.RegistryKeyPermissionCheck]::Default
+  $scratch = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($scratchName, $check, $volatile)
   try {
-    $envKey = $scratch.CreateSubKey('Environment')
+    $envKey = $scratch.CreateSubKey('Environment', $check, $volatile)
     if ($null -ne $seed) { $envKey.SetValue('Path', $seed, [Microsoft.Win32.RegistryValueKind]$kind) }
     $envKey.Close()
     if ([Goat2Test.Registry]::RegOverridePredefKey($hkcu, $scratch.Handle.DangerousGetHandle()) -ne 0) { throw 'RegOverridePredefKey failed' }
