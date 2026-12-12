@@ -298,15 +298,26 @@ impl Inner {
             mcp_url: Some(&self.mcp_url),
             subagents,
         };
+        // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
+        // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops. With a process
+        // registry the launch is recorded before the CLI starts (#5694: the host's reaper or the next host
+        // sweeps it after a crash), and its tool commands run through the record's shell prefix (#5684).
+        let marker = util::uuid();
+        let record = match &self.launch.processes {
+            Some(registry) => Some(RecordGuard::new(registry, &marker)?),
+            None => None,
+        };
         let (mut launch, folds, effective_mode) =
             if let Some(allowed_tools) = &self.strict_mcp_only_tools {
                 crate::launch::build_strict_mcp_launch(&self.launch, &req, allowed_tools)?
             } else {
                 build_launch(&self.launch, &req)?
             };
-        // `#49350` parity: tag each spawned Claude CLI with a unique marker so detached
-        // background jobs (`nohup`/`setsid`) are still swept if the CLI exits or stops.
-        launch.detached_marker = Some(util::uuid());
+        if let Some(record) = &record {
+            crate::launch::route_tool_commands(&mut launch, &record.prefix, &self.launch);
+        }
+        launch.detached_marker = Some(marker);
+        launch.registry = self.launch.processes.clone();
         // PERF-P1-07: the session's CLI gets its own memory-limited scope.
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
         // P0-01.8: the session's instructions go out in `initialize` below, under the session's
@@ -326,6 +337,10 @@ impl Inner {
         let mut child = spawned.map_err(|error| {
             format!("could not start {}: {error}", self.launch.binary.display())
         })?;
+        // From here the child's own sweeps remove the record.
+        if let Some(record) = record {
+            record.keep();
+        }
         let stdin = child.take_stdin().ok_or("claude stdin unavailable")?;
         let stdout = child.take_stdout().ok_or("claude stdout unavailable")?;
         let generation = self.bump_generation();
@@ -827,6 +842,43 @@ impl Inner {
             && let Some(mut process) = process.take()
         {
             process.child.terminate_group().await;
+        }
+    }
+}
+
+/// A launch record made before its CLI starts; removed again unless [Self::keep] hands it to the started child.
+struct RecordGuard {
+    registry: crate::process::orphans::ProcessRegistry,
+    marker: String,
+    prefix: PathBuf,
+    kept: bool,
+}
+
+impl RecordGuard {
+    fn new(
+        registry: &crate::process::orphans::ProcessRegistry,
+        marker: &str,
+    ) -> Result<Self, String> {
+        let prefix = registry
+            .register(marker)
+            .map_err(|error| format!("could not record the Claude process in {}: {error}", registry.root().display()))?;
+        Ok(Self {
+            registry: registry.clone(),
+            marker: marker.to_owned(),
+            prefix,
+            kept: false,
+        })
+    }
+
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for RecordGuard {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.registry.forget(&self.marker);
         }
     }
 }

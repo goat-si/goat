@@ -44,6 +44,21 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
         "CLAUDE_CONFIG_DIR".to_owned(),
         home.to_string_lossy().into_owned(),
     ));
+    // #5684 / #5694: each Claude launch is recorded under <dataDir>/claude-processes before it starts and its tool
+    // commands run through the record's shell prefix (drops Claude's own credentials, names the launch). A host
+    // holds this data dir's store lock by now, so records of other host processes are crash leftovers: swept here.
+    // Windows keeps its Job Object, which ends a Claude tree with the host.
+    #[cfg(unix)]
+    match goat2_engine_claude::process::orphans::ProcessRegistry::install(processes_dir(data_dir)) {
+        Ok(registry) => {
+            registry.sweep_others_in_background();
+            options.launch.processes = Some(registry);
+        }
+        Err(error) => tracing::warn!(
+            %error,
+            "Claude launch records unavailable: tool commands keep Claude's credentials and a crash leaves them running"
+        ),
+    }
     // Claude reads attachments itself: the driver only needs the saved file's path.
     let blobs_root = threads.clone();
     options.attachments = Some(Arc::new(move |thread_id, attachment| {
@@ -55,6 +70,11 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
         attachments_dir(&blobs_root, thread_id)
     }));
     ClaudeEngineFactory::new(options)
+}
+
+/// Where Claude launches are recorded: `<dataDir>/claude-processes`.
+pub fn processes_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("claude-processes")
 }
 
 /// `<threads>/<id>/blobs` when the id is one path component and both folders are plain folders.
