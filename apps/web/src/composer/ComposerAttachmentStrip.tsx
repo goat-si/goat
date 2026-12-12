@@ -13,7 +13,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { PierreEntryIcon } from "../components/chat/PierreEntryIcon";
 import { formatAttachmentUploadProgress } from "../lib/attachmentUploadState";
 import { prepareVideoFirstFrame } from "../lib/videoFirstFrame";
-import { ExpandedImageDialog } from "../components/chat/deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview.tsx";
 import { useTheme } from "../hooks/useTheme";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
