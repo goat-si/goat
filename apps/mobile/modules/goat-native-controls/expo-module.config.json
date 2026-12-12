@@ -5,7 +5,8 @@
       "GoatNativeControlsModule",
       "GoatKeyboardCommandsModule",
       "GoatBackgroundQuiesceModule",
-      "GoatWidgetPresenceModule"
+      "GoatWidgetPresenceModule",
+      "GoatCameraCaptureModule"
     ],
     "appDelegateSubscribers": [
       "GoatWorkspaceOrientationSubscriber",

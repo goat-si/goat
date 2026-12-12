@@ -106,15 +106,24 @@ export function useComposerAttachmentActions(props: {
     if (!key || props.locked) return;
     const insertion = captureComposerDraftInsertion(key);
     await withDraftOperation(key, async (signal) => {
-      const result = await captureComposerPhoto({
-        existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
-        target: { draftKey: key, appendReference: true },
-      });
-      const rejected = await append(key, signal, result.attachments, insertion);
-      // A draft discarded while the camera was open takes nothing and hears nothing.
-      if (signal.aborted) return;
-      if (result.refusal !== null) showComposerCameraRefusal(gt, result.refusal);
-      report(gt("Could not take photo"), result.error, rejected);
+      try {
+        const result = await captureComposerPhoto({
+          existingCount: countComposerDraftAttachmentsAfterSelection(key, insertion),
+          target: { draftKey: key, appendReference: true },
+        });
+        const rejected = await append(key, signal, result.attachments, insertion);
+        // A draft discarded while the camera was open takes nothing and hears nothing.
+        if (signal.aborted) return;
+        if (result.refusal !== null) showComposerCameraRefusal(gt, result.refusal);
+        report(gt("Could not take photo"), result.error, rejected);
+      } catch (error) {
+        // Take Photo runs from the + menu's native callback: a failure here is shown, never thrown.
+        if (signal.aborted) return;
+        Dialog.alert(
+          gt("Could not take photo"),
+          error instanceof Error && error.message ? error.message : "Try again.",
+        );
+      }
     });
   };
   const onNativePasteImages = async (uris: ReadonlyArray<string>) => {
