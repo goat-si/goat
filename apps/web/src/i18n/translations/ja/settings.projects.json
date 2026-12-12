@@ -171,6 +171,8 @@
   "settings.projects.openEditorFailed": "エディターを開けませんでした",
   "settings.projects.openFolderFailed": "フォルダーを開けませんでした",
   "settings.projects.openInEditor": "エディターで開く",
+  "settings.projects.openInFileExplorer": "エクスプローラーで開く",
+  "settings.projects.openInFileManager": "ファイルマネージャーで開く",
   "settings.projects.openInFinder": "Finder で開く",
   "settings.projects.optionArchived": "{title}（アーカイブ済み）",
   "settings.projects.optionPinned": "{title}（ピン留め）",
