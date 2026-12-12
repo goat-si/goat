@@ -211,30 +211,8 @@ impl Default for Git {
     }
 }
 
-/// A fixed profile for a runner that must not run anything a repository configures: `-c`
-/// settings put before every command's own arguments, variables removed from git's environment,
-/// and variables set after the caller's own (`GitOptions::env`), so a call site cannot undo them.
-#[derive(Default)]
-pub struct GitHardening {
-    pub config_args: Vec<String>,
-    pub env_remove: Vec<&'static str>,
-    pub env: Vec<(String, String)>,
-    /// Kept for as long as a runner with this profile exists (an empty hooks folder on Windows).
-    pub keep: Option<Box<dyn std::any::Any + Send + Sync>>,
-}
-
-impl std::fmt::Debug for GitHardening {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GitHardening")
-            .field("config_args", &self.config_args)
-            .field("env_remove", &self.env_remove)
-            .field(
-                "env_keys",
-                &self.env.iter().map(|(k, _)| k).collect::<Vec<_>>(),
-            )
-            .finish_non_exhaustive()
-    }
-}
+mod hardening;
+pub use hardening::GitHardening;
 
 /// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
 /// behind.
@@ -966,47 +944,7 @@ pub fn stderr_summary(stderr: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Git, GitOptions, complete};
-    use std::path::Path;
-
-    #[tokio::test]
-    async fn stdout_bytes_preserve_invalid_utf8() {
-        let cwd = Path::new(".");
-        let out = Git::new("printf")
-            .run(
-                "test",
-                cwd,
-                &["valid\\377end"],
-                GitOptions {
-                    raw_stdout: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-        complete("test", cwd, &out).unwrap();
-        assert_eq!(out.stdout_bytes, b"valid\xffend");
-        assert!(out.stdout.is_empty());
-        let decoded = Git::new("printf")
-            .run("test", cwd, &["valid\\377end"], GitOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(decoded.stdout, "valid\u{fffd}end");
-        assert!(decoded.stdout_bytes.is_empty());
-    }
-
-    #[tokio::test]
-    async fn normal_git_output_does_not_keep_a_second_byte_copy() {
-        let cwd = Path::new(".");
-        let out = Git::new("printf")
-            .run("test", cwd, &["hello"], GitOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(out.stdout, "hello");
-        assert!(out.stdout_bytes.is_empty());
-    }
-}
+mod tests;
 
 /// Tests (`test-support`): every git this module starts, by working folder and subcommand, so a
 /// test can count the git processes a step spends under its own fixture folder (lane WC A2).
