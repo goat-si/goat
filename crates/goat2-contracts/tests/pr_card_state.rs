@@ -381,6 +381,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         account_join_approvals: Vec::new(),
         tailnet_peers: false,
         machine_identity: false,
+        thread_find: false,
         decision_free_text: false,
         fleet_usage: false,
         keybindings: false,

@@ -797,3 +797,248 @@ async fn remote_update_complete_and_uninstall_run_on_the_owner() {
 
     mesh.close().await;
 }
+
+fn free_loopback_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn browser_loopback_start(
+    instance: &str,
+    port: u16,
+    state: &str,
+) -> goat2_contracts::ProviderAuthState {
+    let auth_url = format!(
+        "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state={state}"
+    );
+    serde_json::from_value(json!({
+        "instanceId": instance, "phase": "waiting", "flowId": "flow-relay-1",
+        "authorizationUrl": auth_url,
+        "expiresAt": null, "message": null,
+        "interaction": {
+            "type": "browser", "id": "flow-relay-1",
+            "url": auth_url, "requiresConsent": false, "acceptsCallback": true
+        }
+    }))
+    .unwrap()
+}
+
+async fn raw_http_request(port: u16, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect to home loopback relay");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf)).await;
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Home-host automatic remote loopback relay E2E over Pen 2 (P1-2, P1-3):
+/// 1. Local UI connection A starts a NEW remote browser flow -> `authFlowCreated: true` and
+///    `loopbackRelay: "active"`.
+/// 2. Bad Host header, wrong state, non-GET, and `/favicon.ico` are rejected NON-CONSUMINGLY.
+/// 3. Valid callback GET on `127.0.0.1:<port>` is forwarded once over Pen 2 as
+///    `ProviderAuthComplete` to Mac B, and the listener port closes immediately.
+/// 4. Passive subscriber and second connection (`authFlowCreated: false`) NEVER arm a listener.
+/// 5. Closing the owner UI WebSocket immediately tears down any armed loopback listener.
+#[tokio::test]
+async fn remote_automatic_loopback_relay_e2e_enforces_ownership_ssrf_and_teardown() {
+    let mesh = Mesh::new().await;
+    let port = free_loopback_port();
+    mesh.b.fake.set_provider_setup(
+        Some((
+            sign_in_methods(),
+            browser_loopback_start("codex", port, "nonce-e2e-1"),
+        )),
+        None,
+    );
+    mesh.b.fake.set_probe(Ok(probe(true)));
+    refresh_local(&mesh.b.host, "b-refresh-relay").await;
+
+    // Passive connection subscribes BEFORE any sign-in starts: must NOT arm any listener.
+    let mut passive_ws = mesh.connect().await;
+    subscribe_remote_providers(&mut passive_ws, "prov-passive").await;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err(),
+        "passive observer must never arm a loopback relay listener"
+    );
+
+    // Owner connection starts the flow explicitly with methodId "chatgpt".
+    let mut owner_ws = mesh.connect().await;
+    subscribe_remote_providers(&mut owner_ws, "prov-owner").await;
+    send_json(
+        &mut owner_ws,
+        json!({
+            "type": "provider_auth_start", "reqId": "relay-start-1", "clientRequestId": "k-relay-start-1",
+            "instanceId": "codex", "methodId": "chatgpt", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let started = read_until(&mut owner_ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "relay-start-1"
+    })
+    .await;
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["value"]["authFlowCreated"], true, "{started}");
+    assert_eq!(
+        started["value"]["authState"]["loopbackRelay"], "active",
+        "{started}"
+    );
+
+    // Second connection calling provider_auth_start gets authFlowCreated: false (cannot hijack).
+    send_json(
+        &mut passive_ws,
+        json!({
+            "type": "provider_auth_start", "reqId": "relay-start-2", "clientRequestId": "k-relay-start-2",
+            "instanceId": "codex", "methodId": "chatgpt", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let joined = read_until(&mut passive_ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "relay-start-2"
+    })
+    .await;
+    assert_eq!(joined["ok"], true, "{joined}");
+    assert_eq!(joined["value"]["authFlowCreated"], false, "{joined}");
+
+    // Bad Host header, wrong state, POST, and favicon must be rejected WITHOUT consuming the slot.
+    let bad_host = raw_http_request(
+        port,
+        "GET /auth/callback?code=c1&state=nonce-e2e-1 HTTP/1.1\r\nHost: evil.example:1455\r\n\r\n",
+    )
+    .await;
+    assert!(bad_host.starts_with("HTTP/1.1 400 "), "{bad_host}");
+
+    let wrong_state = raw_http_request(
+        port,
+        &format!(
+            "GET /auth/callback?code=c1&state=wrong HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(wrong_state.starts_with("HTTP/1.1 400 "), "{wrong_state}");
+
+    let bad_method = raw_http_request(
+        port,
+        &format!("POST /auth/callback?code=c1&state=nonce-e2e-1 HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+    )
+    .await;
+    assert!(bad_method.starts_with("HTTP/1.1 405 "), "{bad_method}");
+
+    let favicon = raw_http_request(
+        port,
+        &format!("GET /favicon.ico HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"),
+    )
+    .await;
+    assert!(favicon.starts_with("HTTP/1.1 404 "), "{favicon}");
+    assert!(mesh.b.fake.auth_completions().is_empty());
+
+    // Valid callback lands, forwards once to Mac B, and responds with CSP-locked HTML.
+    let ok_resp = raw_http_request(
+        port,
+        &format!(
+            "GET /auth/callback?code=secret-e2e&state=nonce-e2e-1 HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(ok_resp.starts_with("HTTP/1.1 200 OK"), "{ok_resp}");
+    assert!(
+        ok_resp.contains("Content-Security-Policy: default-src 'none'"),
+        "{ok_resp}"
+    );
+    assert_eq!(mesh.b.fake.auth_completions(), vec!["flow-relay-1"]);
+    assert!(mesh.a.fake.auth_completions().is_empty());
+    // Listener port is released immediately after single use.
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+    );
+
+    // Now test WS-drop teardown: cancel flow, start a new flow on port2, drop owner WS, verify port2 closes.
+    send_json(
+        &mut owner_ws,
+        json!({
+            "type": "provider_auth_cancel", "reqId": "c-1", "clientRequestId": "k-c-1",
+            "instanceId": "codex", "flowId": "flow-relay-1", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let _ = read_until(&mut owner_ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "c-1"
+    })
+    .await;
+
+    let port2 = free_loopback_port();
+    let mut start2 = browser_loopback_start("codex", port2, "nonce-e2e-2");
+    start2.flow_id = Some("flow-relay-2".into());
+    mesh.b
+        .fake
+        .set_provider_setup(Some((sign_in_methods(), start2)), None);
+    send_json(
+        &mut owner_ws,
+        json!({
+            "type": "provider_auth_start", "reqId": "relay-start-3", "clientRequestId": "k-relay-start-3",
+            "instanceId": "codex", "methodId": "chatgpt", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let started2 = read_until(&mut owner_ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == "relay-start-3"
+    })
+    .await;
+    assert_eq!(started2["value"]["authState"]["loopbackRelay"], "active");
+    // Drop the owner WebSocket -> UiConnGuard::drop tears down the relay listener.
+    drop(owner_ws);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if std::net::TcpListener::bind(("127.0.0.1", port2)).is_ok() {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep poll interval inside a bounded wait for loopback relay port release
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("dropping owner WebSocket must release the loopback relay port");
+
+    // Busy-port test: occupy port3 before starting -> loopbackRelay must report "portBusy".
+    let busy_guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port3 = busy_guard.local_addr().unwrap().port();
+    let mut start3 = browser_loopback_start("codex", port3, "nonce-e2e-3");
+    start3.flow_id = Some("flow-relay-3".into());
+    mesh.b
+        .fake
+        .set_provider_setup(Some((sign_in_methods(), start3)), None);
+    let mut owner_ws3 = mesh.connect().await;
+    send_json(
+        &mut owner_ws3,
+        json!({
+            "type": "provider_auth_cancel", "reqId": "c-2", "clientRequestId": "k-c-2",
+            "instanceId": "codex", "flowId": "flow-relay-2", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let _ = read_until(&mut owner_ws3, |v| {
+        v["type"] == "command_result" && v["reqId"] == "c-2"
+    })
+    .await;
+    send_json(
+        &mut owner_ws3,
+        json!({
+            "type": "provider_auth_start", "reqId": "relay-start-4", "clientRequestId": "k-relay-start-4",
+            "instanceId": "codex", "methodId": "chatgpt", "machine": remote_machine()
+        }),
+    )
+    .await;
+    let started3 = read_until(&mut owner_ws3, |v| {
+        v["type"] == "command_result" && v["reqId"] == "relay-start-4"
+    })
+    .await;
+    assert_eq!(started3["value"]["authState"]["loopbackRelay"], "portBusy");
+    drop(busy_guard);
+    mesh.close().await;
+}

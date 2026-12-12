@@ -359,18 +359,68 @@ struct AccountHttpState {
     pending_handoffs: oauth_handoff::PendingHandoffStore,
     http_client: reqwest::Client,
     mutation_lock: Arc<tokio::sync::Mutex<()>>,
+    login_starts: Arc<LoginStartLimiter>,
     /// Keeps this data dir's shared caches registered while a router uses them.
     _shared_caches: Arc<SharedAccountCaches>,
 }
 
+/// Most sign-in starts one data dir forwards to Pen within [LOGIN_START_WINDOW] (#5588). Each start asks the login
+/// service for a new device code; a person retrying, cancelling or asking for a new code stays well under it.
+pub(super) const LOGIN_START_LIMIT: usize = 5;
+pub(super) const LOGIN_START_WINDOW: Duration = Duration::from_secs(60);
+
+/// The rolling window behind [LOGIN_START_LIMIT], shared by every account router of one data dir. The login service
+/// keeps its own limit; this one bounds what one host sends it.
+#[derive(Default)]
+pub(super) struct LoginStartLimiter {
+    starts: Mutex<std::collections::VecDeque<std::time::Instant>>,
+}
+
+impl LoginStartLimiter {
+    /// Reserves a start at the given instant, or answers how long until the oldest start in the window leaves it.
+    /// Check and reservation happen under one lock, so concurrent requests cannot all pass.
+    pub(super) fn try_reserve(&self, now: std::time::Instant) -> Result<(), Duration> {
+        let mut starts = self
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while starts
+            .front()
+            .is_some_and(|oldest| now.saturating_duration_since(*oldest) >= LOGIN_START_WINDOW)
+        {
+            starts.pop_front();
+        }
+        if let Some(oldest) = starts.front()
+            && starts.len() >= LOGIN_START_LIMIT
+        {
+            return Err(LOGIN_START_WINDOW.saturating_sub(now.saturating_duration_since(*oldest)));
+        }
+        starts.push_back(now);
+        Ok(())
+    }
+
+    /// Gives back the start reserved at the given instant: one that never reached the login service (Pen was not
+    /// up yet) must not count, or retries while Pen starts would read as too many sign-in attempts.
+    pub(super) fn release(&self, reserved_at: std::time::Instant) {
+        let mut starts = self
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = starts.iter().position(|at| *at == reserved_at) {
+            starts.remove(index);
+        }
+    }
+}
+
 /// The account caches every router of one data dir shares (the desktop router and the phone
 /// router), so a sign-out, unbind or deletion through either clears the pending sign-ins and the
-/// account state the other would use.
+/// account state the other would use, and both count against one sign-in start limit.
 struct SharedAccountCaches {
     redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload, std::time::Instant)>>>,
     last_seen_account_id: Arc<Mutex<Option<String>>>,
     login_prior_accounts: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
     pending_handoffs: oauth_handoff::PendingHandoffStore,
+    login_starts: Arc<LoginStartLimiter>,
 }
 
 impl SharedAccountCaches {
@@ -380,6 +430,7 @@ impl SharedAccountCaches {
             last_seen_account_id: Arc::new(Mutex::new(None)),
             login_prior_accounts: Arc::new(Mutex::new(std::collections::HashMap::new())),
             pending_handoffs: oauth_handoff::PendingHandoffStore::default(),
+            login_starts: Arc::new(LoginStartLimiter::default()),
         })
     }
 
@@ -432,6 +483,7 @@ impl AccountHttpState {
             pending_handoffs: shared.pending_handoffs.clone(),
             http_client: oauth_handoff::build_auth_http_client(),
             mutation_lock,
+            login_starts: shared.login_starts.clone(),
             _shared_caches: shared,
         }
     }
@@ -491,6 +543,7 @@ pub fn router_with_client_and_host(
         pending_handoffs: shared.pending_handoffs.clone(),
         http_client: oauth_handoff::build_auth_http_client(),
         mutation_lock,
+        login_starts: shared.login_starts.clone(),
         _shared_caches: shared,
     };
     Router::new()

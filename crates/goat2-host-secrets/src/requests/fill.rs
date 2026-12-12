@@ -90,6 +90,51 @@ impl SecretRequests {
         Ok(validated)
     }
 
+    /// Consume a thread-scoped secret ref for provider authentication (`provider.auth_respond`).
+    ///
+    /// Always refuses website-bound, login, and card refs. When `require_code_kind` is `true`
+    /// (remote OAuth callback/code relay over Pen 2), also refuses generic `Secret` refs so an
+    /// API key cannot be relabeled as an OAuth callback. `validate` runs under the lock before
+    /// removal; if validation fails, the ref stays untouched.
+    pub async fn consume_provider_auth_secret_if<T, E>(
+        &self,
+        secret_ref: &SecretRef,
+        thread_id: &ThreadId,
+        require_code_kind: bool,
+        validate: impl FnOnce(&str) -> Result<T, E>,
+    ) -> Result<T, UseError<E>> {
+        let scope = self
+            .ledger
+            .scope(thread_id)
+            .await
+            .map_err(|_| SecretRequestError::new(Reason::LoadFailed))?;
+        let _span = tracing::info_span!(
+            target: "goat2_host_secrets::requests",
+            "SecretRequests.consumeProviderAuthSecretIf"
+        )
+        .entered();
+        let _guard = self.lock();
+        let stored = self.read_ref(secret_ref, &scope, false)?;
+        if stored.card_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::CardRef).into());
+        }
+        if stored.login_thread_id.is_some() {
+            return Err(SecretRequestError::new(Reason::LoginRef).into());
+        }
+        if stored.origin.is_some() {
+            return Err(SecretRequestError::new(Reason::OriginBound).into());
+        }
+        if require_code_kind && stored.is_code != Some(true) {
+            return Err(SecretRequestError::new(Reason::AnswerMismatch).into());
+        }
+        let validated = validate(&stored.value).map_err(UseError::Fill)?;
+        let name = secret_ref
+            .store_name()
+            .ok_or_else(|| SecretRequestError::new(Reason::InvalidRef))?;
+        self.remove_used(&name)?;
+        Ok(validated)
+    }
+
     /// v1 `readRef` (:357-385): a live ref's envelope, left in the store. Call under the lock.
     fn read_ref(
         &self,

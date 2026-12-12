@@ -22,7 +22,12 @@ import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
 import { inspectElfArch, inspectPeMachine } from "./verify-binary-format.ts";
-import { buildWindowsNsisScript, collectWindowsUninstallInventory } from "./windows-nsis-script.ts";
+import {
+  buildWindowsNsisScript,
+  buildWindowsUninstallCloseScript,
+  collectWindowsUninstallInventory,
+  WINDOWS_UNINSTALL_CLOSE_SCRIPT,
+} from "./windows-nsis-script.ts";
 
 export interface PackagePlatformReleaseOptions {
   readonly platform: CrossPlatform;
@@ -826,6 +831,11 @@ export async function packagePlatformRelease(
       await fuseDesktopExecutable(platform, appDir, join(appDir, winExe));
       await assertDesktopFuses(platform, appDir, join(appDir, winExe), desktopFileName);
       await prepareCompileCache(winExe);
+      await writeFile(
+        join(appDir, ...WINDOWS_UNINSTALL_CLOSE_SCRIPT.split("\\")),
+        buildWindowsUninstallCloseScript(winExe),
+        "utf8",
+      );
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
       const nsiPath = join(keptStageRoot ?? workDir, "installer.nsi");
       await writeFile(

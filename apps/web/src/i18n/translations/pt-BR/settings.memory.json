@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "Esta pasta se sobrepõe à pasta de dados da memória.",
   "settings.memory.v3.errorSymlink": "Escolha uma pasta que não seja um link simbólico.",
   "settings.memory.v3.errorUnknown": "Esta fonte não existe mais.",
+  "settings.memory.v3.errorUnreadable": "O GOAT não consegue ler esta pasta. Os arquivos indexados são mantidos; verifique as permissões da pasta e atualize.",
   "settings.memory.v3.external": "Fontes externas",
   "settings.memory.v3.fileCount": "Arquivos {count}",
   "settings.memory.v3.journal": "Notas diárias",

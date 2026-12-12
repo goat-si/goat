@@ -1286,6 +1286,14 @@ fn install_no_start_registers_without_starting() {
     .unwrap();
     assert_eq!(report["installed"], true);
     assert_eq!(report["running"], false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
     let calls = r.calls.lock().unwrap();
     assert!(calls.iter().any(|c| c.contains("--user enable")));
     assert!(

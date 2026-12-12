@@ -20,6 +20,8 @@ export interface MemoryFileTreeProps {
   readonly files: readonly MemoryFileEntry[];
   readonly selectedPath: string | null;
   readonly loading: boolean;
+  /** The file list could not be loaded (its error shows above the tree): no "No memory files yet" then (#5736). */
+  readonly failed?: boolean | undefined;
   readonly truncated?: boolean | undefined;
   readonly scopeFilter?: MemoryOverviewScopeFilter | undefined;
   readonly creatingPage?: boolean | undefined;
@@ -88,6 +90,7 @@ export function MemoryFileTree({
   files,
   selectedPath,
   loading,
+  failed,
   truncated,
   scopeFilter,
   creatingPage,
@@ -273,7 +276,7 @@ export function MemoryFileTree({
             <div className="memory-skeleton" style={{ height: 26, width: "84%" }} />
             <span style={text(12, MUTED)}>{webT("settings.memory.tree.loading")}</span>
           </div>
-        ) : (
+        ) : failed ? null : (
           <div
             data-memory-tree-empty=""
             style={{

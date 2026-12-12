@@ -108,7 +108,6 @@ const reactTests = [
   "src/features/cloud/CloudAuthProvider.test.ts",
   "src/features/cloud/cloudAccountService.test.tsx",
   "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
-  "src/features/connection/ConnectionsNewRouteScreen.links.test.tsx",
   "src/features/decisions/DecisionDurableCard.test.tsx",
   "src/features/decisions/useDecisionInbox.test.tsx",
   "src/features/decisions/useDecisionInboxAway.test.tsx",

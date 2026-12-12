@@ -310,7 +310,9 @@ impl EngineFactory for CodexEngineFactory {
         flow_id: &str,
         callback_url: &str,
     ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
-        self.auth.complete(target, flow_id, callback_url).await
+        self.auth
+            .complete(&self.options, target, flow_id, callback_url)
+            .await
     }
 }
 

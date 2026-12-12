@@ -91,6 +91,8 @@ export function subscribePenNetworkPath(
 export type MobilePenMachines = Pick<
   Awaited<ReturnType<typeof createMobilePenPairing>>,
   | "completeMachineIdentity"
+  | "discardPending"
+  | "listPendingNodeIds"
   | "noteMachineSession"
   | "recoverMachineIdentities"
   | "revalidateMachineIdentity"
@@ -111,6 +113,8 @@ export function getMobilePenMachines(): Promise<MobilePenMachines> {
     void pairing.recoverMachineIdentities().catch(() => undefined);
     return {
       completeMachineIdentity: pairing.completeMachineIdentity,
+      discardPending: pairing.discardPending,
+      listPendingNodeIds: pairing.listPendingNodeIds,
       noteMachineSession: pairing.noteMachineSession,
       recoverMachineIdentities: pairing.recoverMachineIdentities,
       revalidateMachineIdentity: pairing.revalidateMachineIdentity,

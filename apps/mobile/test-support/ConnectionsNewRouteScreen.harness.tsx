@@ -374,6 +374,7 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.revalidateMachineIdentity.mockReset().mockResolvedValue("pending");
   harness.getMobilePenMachines.mockReset().mockResolvedValue({
     list: harness.penMachinesList,
+    listPendingNodeIds: async () => [],
     load: vi.fn(),
     completeMachineIdentity: vi.fn(),
     noteMachineSession: vi.fn(),

@@ -174,7 +174,9 @@ function statusPillMeta(session: EffectiveAccountState, deletionPending: boolean
     case "signed_in":
       return { tone: "ready", dot: true, labelKey: "settings.account.signedInBadge" };
     case "signing_in":
-      return { tone: "info", dot: true, labelKey: "settings.account.signingInBadge" };
+      return session.flow.expired === true
+        ? { tone: "warn", dot: true, labelKey: "authGate.codeExpired" }
+        : { tone: "info", dot: true, labelKey: "settings.account.signingInBadge" };
     case "loading":
       return { tone: "info", dot: true, labelKey: "settings.account.loadingBadge" };
     case "disconnected":
@@ -284,6 +286,8 @@ export interface AccountProfileCardProps {
   readonly hasLocalOnlyControl: boolean;
   readonly canCancelSignIn: boolean;
   readonly onStartSignIn?: (() => void) | undefined;
+  /** "Generate new code" once the device code expired (#5612). */
+  readonly onRestartSignIn?: (() => void) | undefined;
   readonly onCancelSignIn?: (() => void) | undefined;
   readonly onSignOut?: ((displayName: string) => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
@@ -308,6 +312,7 @@ export function AccountProfileCard({
   hasLocalOnlyControl,
   canCancelSignIn,
   onStartSignIn,
+  onRestartSignIn,
   onCancelSignIn,
   onSignOut,
   onRetry,
@@ -461,6 +466,7 @@ export function AccountProfileCard({
           error={actionError}
           onCancel={canCancelSignIn ? onCancelSignIn : undefined}
           onOpenExternalUrl={onOpenExternalUrl}
+          onRestart={onRestartSignIn}
           onOpenSignInPage={onOpenSignInPage}
         />
       )}

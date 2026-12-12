@@ -783,11 +783,12 @@ fn default_antigravity_storage_choice_persists_across_system_token_sync_and_rest
         r#"{"access_token":"sys-tok"}"#,
     )
     .unwrap();
-    assert!(
+    assert_eq!(
         goat2_engine_acp::agents::antigravity_auth::sync_system_login_file_into_profile(
             &profile_acp,
             &user_home,
-        )
+        ),
+        Ok(true)
     );
     assert!(profile_acp.join("antigravity-oauth-token").is_file());
     // Repeated resolution & simulated restart still choose SystemCli.

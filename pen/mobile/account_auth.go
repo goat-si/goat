@@ -181,6 +181,30 @@ func PollMobileDeviceToken(
 	if tok == nil {
 		return &MobileDeviceTokenResult{Pending: true, SlowDown: slowDown}, nil
 	}
+	return mobileSignInResult(id, client, tok)
+}
+
+// SignInWithApple exchanges a native Apple credential using a proof bound to the phone identity.
+func SignInWithApple(id *Identity, loginURL, deviceName, identityToken, authorizationCode, nonce string, timeoutMs int) (*MobileDeviceTokenResult, error) {
+	if id == nil || id.id == nil || strings.TrimSpace(nonce) == "" {
+		return nil, errors.New("mobile: Apple sign-in requires the phone identity and nonce")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+
+	client := login.New(strings.TrimSpace(loginURL))
+	tok, err := client.SignInApple(ctx, id.id, slugDeviceNameForLogin(deviceName), identityToken, authorizationCode, nonce)
+	if err != nil || tok.Account.Provider != login.ProviderApple {
+		// Provider responses can contain credentials. Keep the raw error inside the login client.
+		return nil, errors.New("mobile: Apple sign-in could not be verified")
+	}
+	return mobileSignInResult(id, client, tok)
+}
+
+func mobileSignInResult(id *Identity, client *login.Client, tok *login.Token) (*MobileDeviceTokenResult, error) {
 	if tok.Assertion == nil {
 		return nil, errors.New("mobile: token missing assertion")
 	}
@@ -228,7 +252,7 @@ func PollMobileDeviceToken(
 		acctID = tok.Account.Sub
 	}
 	prov := strings.ToLower(strings.TrimSpace(tok.Account.Provider))
-	if prov != login.ProviderGitHub {
+	if prov != login.ProviderGitHub && prov != login.ProviderApple {
 		prov = login.ProviderGoogle
 	}
 	return &MobileDeviceTokenResult{

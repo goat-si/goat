@@ -430,6 +430,21 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         Err(SlackBotBindingError::DuplicateChannel { ref channel_id }) if channel_id == "C1"
     ));
 
+    let case_variant_dup_bindings = vec![
+        SlackBotBinding {
+            channel_id: "C1".into(),
+            bot_id: BotId::from("bot-a"),
+        },
+        SlackBotBinding {
+            channel_id: " c1 ".into(),
+            bot_id: BotId::from("bot-b"),
+        },
+    ];
+    assert!(matches!(
+        validate_bot_bindings(&case_variant_dup_bindings),
+        Err(SlackBotBindingError::DuplicateChannel { ref channel_id }) if channel_id == "C1"
+    ));
+
     let valid_bindings = vec![SlackBotBinding {
         channel_id: "C1".into(),
         bot_id: BotId::from("bot-a"),
@@ -438,6 +453,32 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
     assert_eq!(
         resolve_bot_binding(&valid_bindings, "C1"),
         Some(BotId::from("bot-a"))
+    );
+    assert_eq!(
+        resolve_bot_binding(&valid_bindings, "c1"),
+        Some(BotId::from("bot-a"))
+    );
+    let lowercase_binding = vec![SlackBotBinding {
+        channel_id: " c1 ".into(),
+        bot_id: BotId::from("bot-a"),
+    }];
+    assert_eq!(
+        resolve_bot_binding(&lowercase_binding, "C1"),
+        Some(BotId::from("bot-a"))
+    );
+    let legacy_then_canonical_bindings = vec![
+        SlackBotBinding {
+            channel_id: "c1".into(),
+            bot_id: BotId::from("bot-legacy"),
+        },
+        SlackBotBinding {
+            channel_id: "C1".into(),
+            bot_id: BotId::from("bot-canonical"),
+        },
+    ];
+    assert_eq!(
+        resolve_bot_binding(&legacy_then_canonical_bindings, "C1"),
+        Some(BotId::from("bot-canonical"))
     );
     assert_eq!(resolve_bot_binding(&valid_bindings, "C2"), None);
 
@@ -923,6 +964,25 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
         }
     );
 
+    // A lowercase persisted allowlist entry still matches Slack's canonical uppercase event ID.
+    let mut lowercase_allowed_cfg = cfg.clone();
+    lowercase_allowed_cfg.allowed_channel_ids = vec![" c111 ".into()];
+    assert!(matches!(
+        guard
+            .authorize(
+                &lowercase_allowed_cfg,
+                &SlackAuthRequest {
+                    team_id: "T123",
+                    channel_id: "C111",
+                    slack_user_id: "U_JUN",
+                    is_direct_message: false,
+                    requested_runtime_mode: None,
+                },
+            )
+            .unwrap(),
+        SlackAuthDecision::Allowed { linked: true, .. }
+    ));
+
     // Do NOT infer DM from leading `D` prefix alone when `is_direct_message: false`.
     assert_eq!(
         guard
@@ -946,6 +1006,101 @@ fn listed_channel_scope_admits_explicit_dm_and_denies_unlisted_channels() {
 }
 
 // --- P1-2a: Restart fence continuity across reopen ---
+
+#[test]
+fn update_routing_canonicalizes_slack_channel_ids_and_persists_across_reopen() {
+    let dir = TempDir::new().unwrap();
+    let state_dir = dir.path().join("channels/slack");
+    let secrets_dir = dir.path().join("secrets");
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr1 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend.clone()).unwrap();
+    configure_ready_connection(&mgr1, "slack-routing-case", None);
+
+    let updated = mgr1
+        .update_routing(
+            "slack-routing-case",
+            None,
+            None,
+            None,
+            Some(SlackChannelScope::Listed),
+            Some(vec![" c2222222222 ".into(), "C2222222222".into()]),
+            Some(vec![SlackBotBinding {
+                channel_id: " c2222222222 ".into(),
+                bot_id: BotId::from("bot-a"),
+            }]),
+            T0,
+        )
+        .unwrap();
+    assert_eq!(updated.allowed_channel_ids, vec!["C2222222222"]);
+    assert_eq!(updated.bot_bindings[0].channel_id, "C2222222222");
+    drop(mgr1);
+
+    let mgr2 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+    let reopened = mgr2
+        .get_connection("slack-routing-case", T0 + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reopened.allowed_channel_ids, vec!["C2222222222"]);
+    assert_eq!(reopened.bot_bindings[0].channel_id, "C2222222222");
+}
+
+#[test]
+fn load_canonicalizes_legacy_slack_routing_rows_and_surfaces_conflicts() {
+    let dir = TempDir::new().unwrap();
+    let state_dir = dir.path().join("channels/slack");
+    let secrets_dir = dir.path().join("secrets");
+    let backend = Arc::new(InMemoryControlLeaseBackend::new());
+    let mgr1 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend.clone()).unwrap();
+    configure_ready_connection(&mgr1, "slack-legacy-routing", None);
+    drop(mgr1);
+
+    let conn = rusqlite::Connection::open(state_dir.join("state.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE slack_connections
+         SET allowed_channel_ids_json = ?2, bot_bindings_json = ?3
+         WHERE connection_id = ?1",
+        rusqlite::params![
+            "slack-legacy-routing",
+            serde_json::to_string(&vec![" c2222222222 ", "C2222222222", "c3333333333"]).unwrap(),
+            serde_json::to_string(&vec![
+                serde_json::json!({"channelId":" c2222222222 ","botId":"bot-a"}),
+                serde_json::json!({"channelId":"C2222222222","botId":"bot-a"}),
+                serde_json::json!({"channelId":"c2222222222","botId":"bot-b"}),
+            ])
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mgr2 = SlackChannelManager::open_at(&state_dir, &secrets_dir, backend).unwrap();
+    let reopened = mgr2
+        .get_connection("slack-legacy-routing", T0 + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reopened.allowed_channel_ids,
+        vec!["C2222222222", "C3333333333"]
+    );
+    assert_eq!(reopened.bot_bindings.len(), 2);
+    assert!(
+        reopened
+            .bot_bindings
+            .iter()
+            .all(|binding| binding.channel_id == "C2222222222")
+    );
+    assert_eq!(
+        reopened
+            .bot_bindings
+            .iter()
+            .map(|binding| binding.bot_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["bot-a", "bot-b"]
+    );
+    let last_error = reopened.last_error.unwrap_or_default();
+    assert!(last_error.contains("Conflicting Slack bot routing"));
+    assert!(last_error.contains("C2222222222"));
+}
 
 #[test]
 fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {

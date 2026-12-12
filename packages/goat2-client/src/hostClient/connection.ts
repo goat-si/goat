@@ -123,6 +123,7 @@ export abstract class HostClientConnection extends HostClientForge {
     this.fleetUpdateReqIds.clear();
     settlePendingWaiters(this.vcsPending, this.timers.clearTimeout, (waiter) => waiter.reject(lost()));
     settlePendingWaiters(this.agentPages, this.timers.clearTimeout, (waiter) => waiter.reject?.(lost()));
+    settlePendingWaiters(this.threadFinds, this.timers.clearTimeout, (waiter) => waiter.reject(lost()));
     this.clearAllAgentCursorsInternal();
     this.clearBrowserOwners(null);
   }

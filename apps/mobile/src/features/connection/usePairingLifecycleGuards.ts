@@ -20,6 +20,7 @@ export function usePairedPenMachines(input: {
   const penMachinesLoadRef = useRef(0);
   const checkedRefusals = useRef(new WeakSet<PenPathState>());
   const [penMachines, setPenMachines] = useState<ReadonlyArray<PenMachine>>([]);
+  const [pendingPenNodeIds, setPendingPenNodeIds] = useState<readonly string[]>([]);
   const [penMachinesLoading, setPenMachinesLoading] = useState(false);
   const [penMachinesError, setPenMachinesError] = useState<string | null>(null);
   const [penRetryingIdentity, setPenRetryingIdentity] = useState(false);
@@ -31,10 +32,11 @@ export function usePairedPenMachines(input: {
       async () => {
         try {
           const handle = await getMobilePenMachines();
-          const list = await handle.list();
+          const [list, pending] = await Promise.all([handle.list(), handle.listPendingNodeIds()]);
           if (!input.mountedRef.current) return;
           if (penMachinesLoadRef.current !== loadId) return;
           setPenMachines((prev) => (prev.length === 0 && list.length === 0 ? prev : list));
+          setPendingPenNodeIds(pending);
           setPenMachinesError((prev) => (prev === null ? prev : null));
         } catch (error) {
           if (!input.mountedRef.current) return;
@@ -111,6 +113,7 @@ export function usePairedPenMachines(input: {
 
   return {
     penMachines,
+    pendingPenNodeIds,
     penMachinesLoading,
     penMachinesError,
     penRetryingIdentity,

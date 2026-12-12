@@ -1,0 +1,470 @@
+[
+  {
+    "path": "provider.add",
+    "name": "goat_provider_add",
+    "summary": "Add an isolated provider instance locally or on a remote host",
+    "description": "Create a new provider instance (such as a second isolated account profile) on this machine or an authorized remote Pen 2 host. Never accepts raw secrets.",
+    "guide": "Creates a new provider instance without overwriting an existing instanceId. Multi-account instances (for example antigravity-2 or codex-2) automatically receive isolated homes. Secrets and API keys are never accepted in tool arguments; use provider.login and SecretInput instead.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "driver", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "New provider instance id (must not already exist)."
+        },
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Provider driver kind (e.g. codex, claudeAgent, antigravity, opencode, cursor, grok, pi, muse, fx, acpRegistry)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional display label for this instance."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether to enable the instance immediately (default true)."
+        },
+        "acpAgentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Required when driver is acpRegistry."
+        },
+        "codeMode": {
+          "type": "string",
+          "enum": ["auto", "off"],
+          "description": "Optional Code Mode setting."
+        },
+        "useSystemLogin": {
+          "type": "boolean",
+          "description": "Antigravity only: whether to share system CLI login (false forces isolated profile)."
+        },
+        "homePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Optional shared home path (codex or claudeAgent only)."
+        },
+        "shadowHomePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Optional Codex auth-overlay shadow home path."
+        },
+        "serverUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Optional OpenCode external server URL."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Add provider instance",
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "Add a second isolated Antigravity account",
+        "args": {
+          "instanceId": "antigravity-2",
+          "driver": "antigravity",
+          "displayName": "Antigravity Secondary",
+          "clientRequestId": "add-agy-2"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.remove",
+    "name": "goat_provider_remove",
+    "summary": "Remove a non-default provider instance",
+    "description": "Delete a non-default provider instance and its managed isolated profile on this machine or an authorized remote Pen 2 host.",
+    "guide": "Deletes an added provider instance via DeleteProviderInstance. Built-in default instances cannot be deleted. Requires explicit approval outside full-access (never covered by session-wide Always allow).",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Non-default provider instance id to remove."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Remove provider instance",
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "Remove a secondary Antigravity instance",
+        "args": {
+          "instanceId": "antigravity-2",
+          "clientRequestId": "rm-agy-2"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.install",
+    "name": "goat_provider_install",
+    "summary": "Install, update, check, cancel, or remove a provider CLI",
+    "description": "Run or inspect 3-OS official provider CLI installation, update, cancellation, or managed removal on this machine or an authorized remote Pen 2 host.",
+    "guide": "Supports start, status, cancel, update, and remove across macOS, Linux, and Windows (and PrepareAcpRegistryAgent / UninstallAcpRegistryManagedBinary for acpRegistry instances). Use waitMs (up to 15000) to wait briefly for fast installs; check action:'status' for long installs.",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.diagnose",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Target provider instance id."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["start", "status", "cancel", "update", "remove"],
+          "description": "Lifecycle action (default 'start')."
+        },
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Required when action is 'cancel'."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15000,
+          "description": "Optional bounded wait in milliseconds before returning status."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Install or manage provider CLI",
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Install Codex CLI on a remote host",
+        "args": {
+          "instanceId": "codex",
+          "action": "start",
+          "clientRequestId": "install-codex-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.login",
+    "name": "goat_provider_login",
+    "summary": "Start, inspect, or cancel provider sign-in",
+    "description": "Start, inspect, or cancel a secret-safe local or remote provider sign-in flow using browser/SecretInput handoff or opt-in Home-Mac Aside human handoff.",
+    "guide": "Local (no host) opens the validated sign-in URL in the local browser or guides SecretInput. Remote (with host) starts headless auth on the remote host and returns only safe metadata and authorizationOrigin (never raw tokens or full OAuth URLs). handoff:'aside' opens the validated URL in Aside Browser via argv-free stdin after explicit single-call approval.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.diagnose",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Target provider instance id."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["start", "status", "cancel"],
+          "description": "Auth flow action (default 'start')."
+        },
+        "methodId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Optional auth method id (e.g. oauth-personal, chatgpt-device-code, api-key)."
+        },
+        "flowId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Required when action is 'cancel'; optional for 'status'."
+        },
+        "handoff": {
+          "type": "string",
+          "enum": ["auto", "browser", "secret_input", "aside"],
+          "description": "Handoff mode (default 'auto'; 'aside' requires explicit approval and Home-Mac Aside CLI)."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Start or inspect provider sign-in",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Start Antigravity sign-in",
+        "args": {
+          "instanceId": "antigravity",
+          "action": "start",
+          "handoff": "auto",
+          "clientRequestId": "login-agy-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.auth_respond",
+    "name": "goat_provider_auth_respond",
+    "summary": "Deliver a SecretInput ref or browser consent to an active sign-in flow",
+    "description": "Submit a one-shot SecretInput secretRef (never a raw secret) or browser consent to an active local or remote provider sign-in flow.",
+    "guide": "Never accepts raw API keys, tokens, or OAuth codes in tool arguments. Collect the user's input via handoff.create (kind:'code' for remote OAuth callbacks/codes, kind:'secret' for local API keys), then pass the opaque secretRef here. Remote hosts reject static API keys (remote_api_key_local_only) and accept only flow-bound OAuth callbacks/codes or browser_consent.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.diagnose",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "flowId", "responseKind", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Target provider instance id."
+        },
+        "flowId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Active sign-in flow id returned by provider.login."
+        },
+        "interactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Interaction id when answering a credentials, terminal, or browser interaction."
+        },
+        "responseKind": {
+          "type": "string",
+          "enum": ["secret_ref", "callback_secret_ref", "browser_consent", "terminal_secret_ref"],
+          "description": "Response kind; remote hosts accept only callback_secret_ref or browser_consent."
+        },
+        "secretRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Opaque secret-ref:... handle from handoff.create (hashed before dedupe)."
+        },
+        "secretRefs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Map of credential field names to opaque secret-ref:... handles (local only)."
+        },
+        "fieldName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Target credential field name when passing a single secretRef (default 'code')."
+        },
+        "browserAction": {
+          "type": "string",
+          "enum": ["accept", "decline"],
+          "description": "Required when responseKind is 'browser_consent'."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Respond to provider sign-in flow",
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Submit browser consent for an active flow",
+        "args": {
+          "instanceId": "antigravity",
+          "flowId": "flow-1",
+          "interactionId": "int-1",
+          "responseKind": "browser_consent",
+          "browserAction": "accept",
+          "clientRequestId": "resp-agy-1"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.logout",
+    "name": "goat_provider_logout",
+    "summary": "Sign out a provider instance",
+    "description": "Stop active sessions for a provider instance and clear its stored credentials on this machine or an authorized remote Pen 2 host.",
+    "guide": "Runs ProviderAuthLogout on the target machine, stopping live sessions and clearing stored credentials so you can switch accounts or rotate quota cleanly. Requires explicit approval outside full-access (never covered by session-wide Always allow).",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.diagnose",
+    "hostRoutable": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "clientRequestId"],
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
+          "description": "Target provider instance id to sign out."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Idempotency key for this request."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional authorized remote Pen 2 machine id or unique name (or 'local')."
+        }
+      }
+    },
+    "annotations": {
+      "title": "Sign out provider instance",
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Sign out a provider instance",
+        "args": {
+          "instanceId": "antigravity",
+          "clientRequestId": "logout-agy-1"
+        }
+      }
+    ]
+  }
+]

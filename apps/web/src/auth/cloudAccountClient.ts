@@ -592,7 +592,8 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
   if (!config) throw new CloudSignInUnavailableError();
   const epoch = accountEpoch;
   const fromAccountId = state.data?.authenticated ? (state.data.account?.accountId ?? null) : null;
-  emit({ ...state, busyAction: provider, loginError: null, loginExpired: false });
+  // An expired code stays expired until a new one arrives: a start that fails leaves the expired state and its error.
+  emit({ ...state, busyAction: provider, loginError: null });
   try {
     const login = await startCloudAccountLogin(config, provider, state.data?.loginUrl, activeFetch());
     // Cancelled or signed out while the host was starting it: the user no longer wants this sign-in.

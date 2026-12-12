@@ -183,6 +183,7 @@ impl SecretRequests {
             };
             let is_login = matches!(item.kind, SecretRequestKind::Login);
             let is_card = matches!(item.kind, SecretRequestKind::Card);
+            let is_code = matches!(item.kind, SecretRequestKind::Code);
             let scope = self
                 .ledger
                 .scope(&thread_id)
@@ -197,6 +198,7 @@ impl SecretRequests {
                 card_thread_id: is_card.then(|| thread_id.as_str().to_owned()),
                 login_in_flight: None,
                 login_consumed: None,
+                is_code: is_code.then_some(true),
                 code_setup,
                 code_fills: None,
                 code_expires_at: None,

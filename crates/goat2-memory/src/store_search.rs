@@ -224,9 +224,13 @@ impl MemoryStore {
         conflicts_by_slug: &BTreeMap<String, Vec<String>>,
     ) -> Result<Option<MemoryFileEntry>, MemoryError> {
         let (info, abs) = resolve_logical_path(&self.root, logical_path)?;
-        let Some(content) = safe_read_to_string(&self.root, Path::new(&info.path))? else {
+        let Some(bytes) = safe_read_bytes(&self.root, Path::new(&info.path))? else {
             return Ok(None);
         };
+        // A file that is not valid UTF-8 is still listed, with the size and revision of its real
+        // bytes and labels from a lossy decode, so it never hides the other files; reading it
+        // still reports the decode error (#5736).
+        let content = String::from_utf8_lossy(&bytes);
         let fm = parse_frontmatter(&content);
         let slug = path_to_slug(&info.path);
         let has_conflict = conflicts_by_slug.get(&slug).is_some_and(|v| !v.is_empty());
@@ -235,8 +239,8 @@ impl MemoryStore {
         Ok(Some(MemoryFileEntry {
             path: info.path,
             kind: info.kind,
-            bytes: content.len() as u64,
-            revision: revision_for(content.as_bytes()),
+            bytes: bytes.len() as u64,
+            revision: revision_for(&bytes),
             updated_at: file_mtime_rfc3339(&abs),
             synced: info.synced,
             virtual_merged: false,

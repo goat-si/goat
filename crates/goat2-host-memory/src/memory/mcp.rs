@@ -214,10 +214,11 @@ pub async fn handle_search_with_scope(
     let effective_thread = Some(caller.thread_id.as_str().to_owned());
     let query_for_receipt = args.query.clone();
     let scope_for_receipt = args.scope.map(scope_label);
-    let external_applies = !bot_scope.exclude_shared_memory
-        && matches!(args.scope, None | Some(MemoryScope::User))
-        && args.project_key.is_none()
-        && args.thread_id.is_none();
+    let external_applies = super::service::external_search_applies(
+        args.scope,
+        args.project_key.is_some() || args.thread_id.is_some(),
+        bot_scope.exclude_shared_memory,
+    );
     let req = HybridSearchV2Request {
         query: args.query,
         scope: args.scope,
@@ -250,20 +251,10 @@ pub async fn handle_search_with_scope(
                     .limit
                     .map_or(goat2_contracts::limits::MEMORY_SEARCH_DEFAULT_LIMIT, |l| {
                         l as usize
-                    })
-                    .max(1);
-                match service.external_search(&query_for_receipt, limit).await {
-                    Ok(ext) if !ext.is_empty() => {
-                        let reserved = ext.len().min((limit / 3).max(2)).min(limit);
-                        res.hits.truncate(limit.saturating_sub(reserved));
-                        res.hits.extend(ext.into_iter().take(reserved));
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        tracing::warn!(code = e.code, "external memory search failed");
-                        res.incomplete = true;
-                    }
-                }
+                    });
+                service
+                    .merge_external_hits(&mut res, &query_for_receipt, limit)
+                    .await;
             }
             service
                 .receipts()

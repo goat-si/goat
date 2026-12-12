@@ -256,6 +256,19 @@ impl ThreadStore for LaneAStore {
         Ok((lines, page.has_more, page.first_seq))
     }
 
+    fn find_in_thread(
+        &self,
+        id: &ThreadId,
+        query: &str,
+        upto_seq: Option<u64>,
+        source_thread_id: Option<&ThreadId>,
+        max_bytes: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> StoreResult<goat2_thread_store::ThreadFindScan> {
+        self.store
+            .find_in_thread(id, query, upto_seq, source_thread_id, max_bytes, cancelled)
+    }
+
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.store.read_blob(id, blob)
     }

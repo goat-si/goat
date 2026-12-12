@@ -3,7 +3,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 // Handles single-local, single-remote (online/offline/removed), and "All environments" fan-out writes with
 // GOAT 1's partial-failure toast copy (useScopedSettings.ts:147-156 @916b5ccc1b2).
 import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
-import type { HostSettings, MachineRef } from "@goat2/contracts-rs";
+import type { HostSettings, HostSettingsReadIssue, MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { CommandBody } from "../host/wire.ts";
@@ -198,6 +198,8 @@ export interface ScopedHostSettingsFeedState {
   readonly status: ScopedSettingsFeedStatus;
   readonly unavailableReason: string | null;
   readonly externalMcpInjectionEnabled: boolean;
+  /** What of the target host's settings file was not read (#5720), or null when it read whole or the host does not say. */
+  readonly settingsReadIssue: HostSettingsReadIssue | null;
   readonly isRemoteScope: boolean;
   readonly isAllEnvironments: boolean;
   readonly targetLabel: string;
@@ -227,6 +229,7 @@ export function useScopedHostSettingsFeed(
   const [status, setStatus] = useState<ScopedSettingsFeedStatus>(() => initialStatusForClient(client));
   const [unavailableReason, setUnavailableReason] = useState<string | null>(null);
   const [externalMcpInjectionEnabled, setExternalMcpInjectionEnabled] = useState(false);
+  const [settingsReadIssue, setSettingsReadIssue] = useState<HostSettingsReadIssue | null>(null);
 
   const callbacksRef = useLatestRef(options);
 
@@ -294,26 +297,30 @@ export function useScopedHostSettingsFeed(
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to local or remote HostClient settings feed for the active machine scope
   useEffect(() => {
+    const clearFrameFlags = () => {
+      setExternalMcpInjectionEnabled(false);
+      setSettingsReadIssue(null);
+    };
     callbacksRef.current?.onReset?.(client);
     setUnavailableReason(null);
 
     if (!client) {
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus("unavailable");
       return;
     }
 
     if (isLoadingScope) {
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus("loading");
       return;
     }
 
     if (isUnavailableScope) {
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus("unavailable");
       setUnavailableReason(unavailableScopeMessage ?? "This environment is no longer available.");
       return;
@@ -321,7 +328,7 @@ export function useScopedHostSettingsFeed(
 
     if (allHasNoOnlineTargets) {
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus("unavailable");
       setUnavailableReason("Connect an environment to change its settings.");
       return;
@@ -329,7 +336,7 @@ export function useScopedHostSettingsFeed(
 
     if (isRemoteScope && !remoteOnline) {
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus("unavailable");
       setUnavailableReason(`Reconnect ${targetLabel} to change its settings.`);
       return;
@@ -340,7 +347,7 @@ export function useScopedHostSettingsFeed(
     if (isRemoteScope && remoteMachineRef.current) {
       const target = remoteMachineRef.current;
       setLiveSettings(null);
-      setExternalMcpInjectionEnabled(false);
+      clearFrameFlags();
       setStatus(initialStatusForClient(client));
 
       const stopRemote = client.watchMachineSettings(target, (remoteState) => {
@@ -348,18 +355,19 @@ export function useScopedHostSettingsFeed(
         if (remoteState.status === "live" && remoteState.settings !== null) {
           setLiveSettings(remoteState.settings);
           setExternalMcpInjectionEnabled(remoteState.externalMcpInjectionEnabled);
+          setSettingsReadIssue(remoteState.settingsReadIssue ?? null);
           setUnavailableReason(null);
           setStatus("live");
           callbacksRef.current?.onLiveFrame?.(remoteState.settings, client);
         } else if (remoteState.status === "refused") {
           setLiveSettings(null);
-          setExternalMcpInjectionEnabled(false);
+          clearFrameFlags();
           setUnavailableReason(remoteState.refusal);
           setStatus("unavailable");
           callbacksRef.current?.onRefused?.();
         } else if (remoteState.status === "disconnected") {
           setLiveSettings(null);
-          setExternalMcpInjectionEnabled(false);
+          clearFrameFlags();
           setUnavailableReason(null);
           setStatus("unavailable");
         } else {
@@ -412,13 +420,14 @@ export function useScopedHostSettingsFeed(
               ? client.externalMcpInjectionEnabled()
               : false,
           );
+          setSettingsReadIssue(typeof client.settingsReadIssue === "function" ? client.settingsReadIssue() : null);
           callbacksRef.current?.onLiveFrame?.(next, client);
         }
       } else if (!inWatchInit) {
         refused = true;
         latest = null;
         setLiveSettings(null);
-        setExternalMcpInjectionEnabled(false);
+        clearFrameFlags();
         callbacksRef.current?.onRefused?.();
       }
       syncStatus();
@@ -461,6 +470,7 @@ export function useScopedHostSettingsFeed(
     status,
     unavailableReason,
     externalMcpInjectionEnabled,
+    settingsReadIssue,
     isRemoteScope,
     isAllEnvironments,
     targetLabel,

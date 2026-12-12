@@ -487,6 +487,13 @@ export function AccountSettingsMain({
   const handleStartSignIn = () => {
     if (effectiveOnStartSignIn) runSignIn(effectiveOnStartSignIn);
   };
+  // "Generate new code" asks the provider the expired code was for, as the sign-in gate does (#5612).
+  const expiredFlowProvider = effectiveSession.status === "signing_in" ? effectiveSession.flow.provider : undefined;
+  const effectiveOnRestartSignIn =
+    onStartSignIn ?? (useLiveCloudAccount ? () => startLiveSignIn(expiredFlowProvider ?? "google") : effectiveOnStartSignIn);
+  const handleRestartSignIn = () => {
+    if (effectiveOnRestartSignIn) runSignIn(effectiveOnRestartSignIn);
+  };
   const handleCancelSignIn = () => {
     void runAction("cancel_sign_in", async () => {
       await effectiveOnCancelSignIn?.();
@@ -757,12 +764,15 @@ export function AccountSettingsMain({
             signingOut={busyAction === "sign_out"}
             actionError={
               actionError ??
-              (signInTabBlocked && effectiveSession.status === "signing_in" ? webT("authGate.popupBlocked") : null)
+              (signInTabBlocked && effectiveSession.status === "signing_in" ? webT("authGate.popupBlocked") : null) ??
+              // A new code that failed to start leaves the expired sheet up; it says why, as the sign-in gate does.
+              (useLiveCloudAccount && effectiveSession.status === "signing_in" ? cloudAccount.loginError : null)
             }
             onDismissActionError={() => setScopedActionError(null)}
             hasLocalOnlyControl={hasLocalOnlyControl}
             canCancelSignIn={effectiveOnCancelSignIn !== undefined || inlineFlow !== null}
             onStartSignIn={effectiveOnStartSignIn ? handleStartSignIn : undefined}
+            onRestartSignIn={effectiveOnRestartSignIn ? handleRestartSignIn : undefined}
             onCancelSignIn={handleCancelSignIn}
             onSignOut={effectiveOnSignOut ? handleSignOut : undefined}
             onRetry={effectiveOnRetry ? handleRetry : undefined}

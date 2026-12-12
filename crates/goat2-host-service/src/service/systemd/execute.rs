@@ -80,7 +80,7 @@ pub(super) fn execute(
             ctx.no_dropins()?;
             ctx.prerequisites()?;
             std::fs::create_dir_all(unit_dir).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            goat2_host_kit::data_dir::prepare_data_dir(dir).map_err(|e| e.to_string())?;
             if let Some(original) = &original {
                 ctx.unchanged(&original.body)?;
             }

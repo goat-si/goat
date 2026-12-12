@@ -299,50 +299,23 @@ impl GatePolicy {
                     handoff_title: "Deleting GOAT storage always requires a person's explicit approval of these exact items. GOAT asked them on the needs-you card; call again with the same arguments once they answer.".to_owned(),
                 })
             }
-            "machine.hide" | "machine.unhide" => Ok(Self {
-                scope: SETTINGS_WRITE_SCOPE.to_owned(),
-                full_access_bypass: true,
-                allow_session: true,
-                summary: "Allow this agent to hide or show a machine?".to_owned(),
-                detail: format!(
-                    "The agent wants to run {path} to change whether a bound machine shows in this host's fleet views."
-                ),
-                handoff_title: format!(
-                    "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
-                ),
-            }),
             _ => {
-                if let Some((node_id, label)) = target
-                    .and_then(|t| t.strip_prefix("host:"))
-                    .and_then(|rest| rest.split_once(':'))
-                    .filter(|(id, lbl)| !id.is_empty() && !lbl.is_empty())
-                {
-                    Ok(Self {
-                        scope: format!("{SETTINGS_WRITE_SCOPE}:host:{node_id}"),
-                        full_access_bypass: true,
-                        allow_session: true,
-                        summary: format!("Allow this agent to change GOAT settings on {label}?"),
-                        detail: format!(
-                            "The agent wants to run {path} on remote machine '{label}' ({node_id}) to change host settings or providers."
-                        ),
-                        handoff_title: format!(
-                            "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path} on {label}. GOAT asked them on the needs-you card; call again once they answer."
-                        ),
-                    })
-                } else {
-                    Ok(Self {
-                        scope: SETTINGS_WRITE_SCOPE.to_owned(),
-                        full_access_bypass: true,
-                        allow_session: true,
-                        summary: "Allow this agent to change GOAT settings?".to_owned(),
-                        detail: format!(
-                            "The agent wants to run {path} to change host settings, providers, or machines."
-                        ),
-                        handoff_title: format!(
-                            "This needs a person's {SETTINGS_WRITE_SCOPE} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
-                        ),
-                    })
-                }
+                let spec = goat2_host_ports::mcp::provider_lifecycle::gate_policy_spec(
+                    path,
+                    target,
+                    SETTINGS_WRITE_SCOPE,
+                )
+                .map_err(|msg| {
+                    SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_request", msg, false)
+                })?;
+                Ok(Self {
+                    scope: spec.scope,
+                    full_access_bypass: spec.full_access_bypass,
+                    allow_session: spec.allow_session,
+                    summary: spec.summary,
+                    detail: spec.detail,
+                    handoff_title: spec.handoff_title,
+                })
             }
         }
     }
@@ -784,19 +757,23 @@ impl Host {
         path: &str,
         target: Option<&str>,
     ) -> Result<(), SurfaceResult> {
-        let resolved_remote = match target.and_then(|t| t.strip_prefix("mcp_host:")) {
-            Some(raw_host) => {
-                crate::control::remote_settings::resolve_target(self, Some(raw_host))?
-                    .map(|m| crate::control::remote_settings::gate_target(&m))
+        use crate::control::remote_settings as rs;
+        use goat2_host_ports::mcp::provider_lifecycle::{ParsedGateTarget as P, parse_gate_target};
+        let resolved = match parse_gate_target(target) {
+            P::Plain(t) => t.map(str::to_owned),
+            P::McpHost(h) => rs::resolve_target(self, Some(h))?.map(|m| rs::gate_target(&m)),
+            P::RemoveMcpHost(h) => Some(rs::resolve_target(self, Some(h))?.map_or_else(
+                || "remove:local".to_owned(),
+                |m| format!("remove:{}", rs::gate_target(&m)),
+            )),
+            P::AsideMcpHost { instance, host } => {
+                Some(rs::resolve_target(self, Some(host))?.map_or_else(
+                    || format!("aside:local:{instance}"),
+                    |m| format!("aside:{}:{instance}", m.node_id),
+                ))
             }
-            None => None,
         };
-        let effective_target = if target.is_some_and(|t| t.starts_with("mcp_host:")) {
-            resolved_remote.as_deref()
-        } else {
-            target
-        };
-        fence_and_authorize_write(self, caller, path, effective_target)
+        fence_and_authorize_write(self, caller, path, resolved.as_deref())
             .await
             .map(|_fenced| ())
     }

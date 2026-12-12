@@ -3,7 +3,6 @@ import {
   setCatalogHub,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
-  removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
   setRoutesInCatalog,
   putConnectionCredentialInCatalog,
@@ -92,7 +91,7 @@ export const makeLayer = (options?: CatalogStore.MakeCatalogStoreOptions) =>
           .pipe(Effect.mapError((error) => targetPersistenceError("set-connection-routes", error))),
       remove: (environmentId) =>
         catalog
-          .update((document) => removeConnectionFromCatalog(document, environmentId))
+          .removeConnection(environmentId)
           .pipe(Effect.mapError((error) => targetPersistenceError("remove-connection", error))),
       setEnabled: (environmentId, enabled) =>
         catalog

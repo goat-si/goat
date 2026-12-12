@@ -134,6 +134,7 @@ export async function handoffPreparedUpdate(
         execPath: request.execPath,
         ...(request.expectedBundleId !== undefined ? { bundleId: request.expectedBundleId } : {}),
         env: helperEnvironment(request.env),
+        ...(request.relaunchDataDir !== undefined ? { relaunchDataDir: request.relaunchDataDir } : {}),
         ...(request.waitSeconds !== undefined ? { waitSeconds: request.waitSeconds } : {}),
         ...(request.helperReadyTimeoutMs !== undefined ? { readyTimeoutMs: request.helperReadyTimeoutMs } : {}),
         ...(request.relaunchInBackground === true ? { relaunchInBackground: true } : {}),

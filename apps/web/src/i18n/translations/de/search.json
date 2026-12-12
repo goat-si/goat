@@ -72,6 +72,7 @@
   "search.resultsCapped": "Die obersten {count} Ergebnisse werden angezeigt. Gib mehr ein, um sie einzugrenzen.",
   "search.retry": "Erneut versuchen",
   "search.retrying": "Erneuter Versuch…",
+  "search.threadFind.loadOlder": "Ältere Nachrichten durchsuchen",
   "search.unreachableDetailsLabel": "Nicht erreichbare Maschinen",
   "search.wholeWord": "Ganzes Wort suchen",
   "search.workspaceContents": "Arbeitsbereich durchsuchen",

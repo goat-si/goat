@@ -806,8 +806,9 @@ function subscribeWindowReturns(listener: () => void): () => void {
 const noConnection = () => () => {};
 /**
  * A checkpoint list read the host refused as busy (its own 4 reads, or the owning machine's 4 peer reads for a remote
- * thread, are taken) is asked again after these waits, past the queue's three quick attempts, before the timeline says
- * "Checkpoints didn't load". About 15 s in all; the controls read as checking meanwhile.
+ * thread, are taken) is asked again after these waits, past the host client's own quick retries (about 2 s per read,
+ * packages/goat2-client/src/vcsReadGate.ts), before the timeline says "Checkpoints didn't load". About 26 s in all; the
+ * controls read as checking meanwhile.
  */
 export const CHECKPOINT_BUSY_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export function useThreadCheckpoints(input: {

@@ -282,6 +282,9 @@
       "client:get_thread_workspace_status": {
         "mobile": "tracked:baseline"
       },
+      "client:find_in_thread": {
+        "mobile": "na: in-thread Cmd+F find bar is a desktop/web surface; mobile uses cross-thread history search"
+      },
       "client:identity_read": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
       },

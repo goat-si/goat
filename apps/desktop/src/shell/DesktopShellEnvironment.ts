@@ -18,6 +18,14 @@ import { dropSshSessionEnvironment } from "./sshSessionEnvironment.ts";
 // Kept here for existing importers; main.ts imports the small module directly so it stays out of the boot chunk.
 export { dropSshSessionEnvironment, SSH_SESSION_ENV_NAMES } from "./sshSessionEnvironment.ts";
 
+/**
+ * Claude Code's environment credentials (the probe in crates/goat2-engine-claude/src/probe/auth_status.rs reads the
+ * first three) and the endpoint a key belongs to: a gateway key must not reach the default endpoint without its
+ * ANTHROPIC_BASE_URL. A Finder launch lost them all (#5591).
+ */
+const CLAUDE_CREDENTIAL_ENV_NAMES = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"] as const;
+/** The proxy family in both spellings tools read (curl reads only the lowercase http_proxy) (#5613). */
+const PROXY_ENV_NAMES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"] as const;
 export const LOGIN_SHELL_ENV_NAMES = [
   "PATH",
   "ANDROID_HOME",
@@ -41,10 +49,14 @@ export const LOGIN_SHELL_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
+  "CODEX_CA_CERTIFICATE",
+  "REQUESTS_CA_BUNDLE",
   "OTEL_SDK_DISABLED",
   "__MISE_DIFF",
   "JAVA_HOME",
   "PNPM_HOME",
+  ...CLAUDE_CREDENTIAL_ENV_NAMES,
+  ...PROXY_ENV_NAMES,
 ] as const;
 const SHELL_PREFERRED_ENV_NAMES = [
   "DBUS_SESSION_BUS_ADDRESS",
@@ -67,10 +79,28 @@ const FILL_IF_MISSING_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
+  // Codex reads its own CA variable; Python tools read REQUESTS_CA_BUNDLE (#5613).
+  "CODEX_CA_CERTIFICATE",
+  "REQUESTS_CA_BUNDLE",
   "JAVA_HOME",
   "PNPM_HOME",
   "OTEL_SDK_DISABLED",
 ] as const;
+/**
+ * Each group comes from one place: the shell's values apply whole, and only when the launch environment (launchctl
+ * setenv, a Terminal launch) sets none of the group, so a value set there on purpose is never mixed with or replaced
+ * by the shell's.
+ */
+const SHELL_GROUP_ENV_NAMES: ReadonlyArray<ReadonlyArray<string>> = [CLAUDE_CREDENTIAL_ENV_NAMES, PROXY_ENV_NAMES];
+/** Never written to the cache: credentials, and proxy URLs that can carry a user and password. It keeps their names only. */
+const LIVE_ONLY_ENV_NAMES: ReadonlyArray<string> = [...CLAUDE_CREDENTIAL_ENV_NAMES, ...PROXY_ENV_NAMES];
+/**
+ * How long a host start waits for the login shell when a cached answer is in place: a short grace, so an export added
+ * since the cache was written still reaches this launch's host when the shell is quick, and up to the probe deadline
+ * when the cache says the shell exports names whose values are never cached. Both are overall bounds.
+ */
+export const CACHED_LAUNCH_SHELL_GRACE_MS = 2_000;
+export const LIVE_ANSWER_WAIT_MS = POSIX_LOGIN_SHELL_PROBE_TIMEOUT_MS;
 const ANDROID_SDK_ENV_NAMES = ["ANDROID_HOME", "ANDROID_SDK_ROOT"] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 const FALLBACK_LC_CTYPE = "en_US.UTF-8";
@@ -307,6 +337,13 @@ export async function installPosixEnvironment(env: Env, options: ShellEnvironmen
     const value = shellEnvironment[name];
     if (!get(name) && value) set(name, value);
   }
+  for (const group of SHELL_GROUP_ENV_NAMES) {
+    if (group.some((name) => trimmed(get(name)) !== undefined)) continue;
+    for (const name of group) {
+      const value = shellEnvironment[name];
+      if (value !== undefined && trimmed(value) !== undefined) set(name, value);
+    }
+  }
   if (ANDROID_SDK_ENV_NAMES.every((name) => trimmed(get(name)) === undefined)) {
     for (const name of ANDROID_SDK_ENV_NAMES) {
       const value = trimmed(shellEnvironment[name]);
@@ -336,7 +373,7 @@ function stripEphemeralCachedPathEntries(pathValue: string, platform: NodeJS.Pla
 }
 
 /** v1 CACHED_ENV_NAMES: only these survive to the next launch; session values (SSH_AUTH_SOCK, locale,
- * display/XDG sockets) are never cached, they belong to the session that is running. */
+ * display/XDG sockets) are never cached, they belong to the session that is running. Neither are LIVE_ONLY_ENV_NAMES. */
 const CACHED_ENV_NAMES = [
   "PATH",
   "__MISE_DIFF",
@@ -348,11 +385,18 @@ const CACHED_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
+  "CODEX_CA_CERTIFICATE",
+  "REQUESTS_CA_BUNDLE",
 ] as const;
 const MAX_CACHE_BYTES = 1024 * 1024;
 
-/** v1 ShellEnvironmentCache decode: version 1, string key, an object of string values; anything else is a miss. */
-function decodeCache(text: string): { key: string; environment: Record<string, string> } | undefined {
+/**
+ * v1 ShellEnvironmentCache decode: version 1, string key, an object of string values; anything else is a miss.
+ * shellOnly (GOAT 2) names the LIVE_ONLY_ENV_NAMES the shell exported; a cache written before it has none (undefined).
+ */
+function decodeCache(
+  text: string,
+): { key: string; environment: Record<string, string>; shellOnly: ReadonlyArray<string> | undefined } | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -360,12 +404,13 @@ function decodeCache(text: string): { key: string; environment: Record<string, s
     return undefined;
   }
   if (typeof value !== "object" || value === null) return undefined;
-  const { version, key, environment } = value as Record<string, unknown>;
+  const { version, key, environment, shellOnly } = value as Record<string, unknown>;
   if (version !== 1 || typeof key !== "string") return undefined;
   if (typeof environment !== "object" || environment === null || Array.isArray(environment)) return undefined;
   const entries = Object.entries(environment as Record<string, unknown>);
   if (!entries.every(([, entry]) => typeof entry === "string")) return undefined;
-  return { key, environment: Object.fromEntries(entries) as Record<string, string> };
+  if (shellOnly !== undefined && (!Array.isArray(shellOnly) || !shellOnly.every((name) => typeof name === "string"))) return undefined;
+  return { key, environment: Object.fromEntries(entries) as Record<string, string>, shellOnly: shellOnly as ReadonlyArray<string> | undefined };
 }
 
 /**
@@ -411,6 +456,8 @@ export class DesktopShellEnvironment {
   readonly #key: string;
   /** v1 `latest`: a snapshot (cached or answered) is in target; a failed refresh must not replace it. */
   #hasSnapshot = false;
+  /** Set by installCached: the cached answer lacks values the login shell exports that are never cached. */
+  #needsLiveAnswer = false;
 
   readonly #probes = new LiveShellProbes();
 
@@ -439,6 +486,15 @@ export class DesktopShellEnvironment {
     if (trimmed(cache.environment.PATH) === undefined) return false;
     const cached: Record<string, string> = {};
     const { platform } = this.#options;
+    // A cache from before shellOnly cannot say, so that launch waits for the shell once.
+    const { shellOnly } = cache;
+    this.#needsLiveAnswer =
+      shellOnly === undefined ||
+      SHELL_GROUP_ENV_NAMES.some(
+        (group) =>
+          group.some((name) => shellOnly.includes(name)) &&
+          group.every((name) => trimmed(getEnv(this.#inherited, name, platform)) === undefined),
+      );
     for (const name of CACHED_ENV_NAMES) {
       const value = cache.environment[name];
       // mise's metadata must describe the cached PATH entries restored alongside it.
@@ -454,6 +510,25 @@ export class DesktopShellEnvironment {
     this.#publish(target, baseline);
     this.#hasSnapshot = true;
     return true;
+  }
+
+  /** True after installCached when the login shell exported credentials or proxies last time and this launch lacks them. */
+  get needsLiveAnswer(): boolean {
+    return this.#needsLiveAnswer;
+  }
+
+  /**
+   * What a host start waits for. Without a cached answer: the first login-shell answer (the host would not find the
+   * person's CLIs otherwise). With one: that answer for at most CACHED_LAUNCH_SHELL_GRACE_MS, or LIVE_ANSWER_WAIT_MS
+   * when needsLiveAnswer. A slower shell leaves the host on the cached answer; its late answer reaches the next start.
+   */
+  hostStartReady(
+    first: Promise<boolean>,
+    cached: boolean,
+    sleep: (ms: number) => Promise<void> = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.()),
+  ): Promise<unknown> {
+    if (!cached) return first;
+    return Promise.race([first, sleep(this.#needsLiveAnswer ? LIVE_ANSWER_WAIT_MS : CACHED_LAUNCH_SHELL_GRACE_MS)]);
   }
 
   /**
@@ -512,17 +587,22 @@ export class DesktopShellEnvironment {
       this.#options.log?.("shell environment: login shell did not answer; keeping the cached answer");
     }
     if (prepared) {
+      const { platform } = this.#options;
       const environment: Record<string, string> = {};
       for (const name of CACHED_ENV_NAMES) {
-        const value = getEnv(fresh, name, this.#options.platform);
+        const value = getEnv(fresh, name, platform);
         if (value !== undefined) {
-          environment[name] = name === "PATH" ? stripEphemeralCachedPathEntries(value, this.#options.platform) : value;
+          environment[name] = name === "PATH" ? stripEphemeralCachedPathEntries(value, platform) : value;
         }
       }
+      // Names only: the next launch learns it must wait for the shell, and never reads a credential or proxy from disk.
+      const shellOnly = LIVE_ONLY_ENV_NAMES.filter(
+        (name) => getEnv(fresh, name, platform) !== undefined && getEnv(this.#inherited, name, platform) === undefined,
+      );
       try {
         mkdirSync(dirname(this.#options.cacheFile), { recursive: true });
         const temporary = `${this.#options.cacheFile}.tmp`;
-        writeFileSync(temporary, JSON.stringify({ version: 1, key: this.#key, environment }), { mode: 0o600 });
+        writeFileSync(temporary, JSON.stringify({ version: 1, key: this.#key, environment, shellOnly }), { mode: 0o600 });
         renameSync(temporary, this.#options.cacheFile);
       } catch (error) {
         this.#options.log?.(`shell environment: could not cache: ${String(error)}`);
