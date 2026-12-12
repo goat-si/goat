@@ -276,7 +276,7 @@ pub(super) enum Candidate {
 }
 
 pub(super) enum CandidateEvent {
-    Opened(Option<CapableStream>),
+    Opened(Option<Box<CapableStream>>),
     Message(Option<Result<Message, tungstenite::Error>>),
     TimedOut,
 }
@@ -294,7 +294,7 @@ impl Candidate {
     pub(super) async fn next_event(&mut self) -> CandidateEvent {
         match self {
             Self::Idle => std::future::pending().await,
-            Self::Opening(open) => CandidateEvent::Opened(open.as_mut().await),
+            Self::Opening(open) => CandidateEvent::Opened(open.as_mut().await.map(Box::new)),
             Self::CatchingUp(c) => tokio::select! {
                 () = tokio::time::sleep_until(c.until) => CandidateEvent::TimedOut,
                 message = c.stream.socket.next() => CandidateEvent::Message(message),

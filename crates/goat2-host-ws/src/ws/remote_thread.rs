@@ -540,7 +540,7 @@ async fn relay(
                         };
                         if sent {
                             candidate = Candidate::CatchingUp(Box::new(CatchingUp {
-                                stream,
+                                stream: *stream,
                                 compressed: zstd,
                                 buffered: Vec::new(),
                                 bytes: 0,

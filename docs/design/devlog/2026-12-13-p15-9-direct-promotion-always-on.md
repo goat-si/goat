@@ -158,6 +158,21 @@ Class C4 overall (mesh session transport, public contract field); unit 1 and uni
 - P3 fixed: backoff resets on adoption; only resyncs sent after a candidate opens are repeated; the badge looks its
   value up in a `Map`; a new direct connection starts a new hint epoch. Left: compacted `host.status` tiers omit
   `capacity.availability` (agents see it in the full tier).
+- R2 on `7c0c78ba210`: claude-opus-5-5 xhigh PASS, grok-4.7 xhigh PASS (round 1 P1 resolved, no new P0/P1). Their
+  P2/P3 notes, fixed in `265fb8519af`:
+  - The relay-outage test pins the overlap instead of leaving it to scheduling: B's direct link holds what B sends
+    from the candidate's subscription on, and the overlap line is written after the candidate's replay read the
+    store, so the candidate gets it live after its catch-up while the relay delivered it first. RED with the floor
+    disabled (below).
+  - Backoff is settled when the view is back on a relay: a promoted stream that held 60 s starts the next move at
+    once, one that ended sooner counts as a failed move, so a direct stream that keeps dying backs off instead of
+    cycling (`Backoff`, injected clock, unit test). This replaces "backoff resets on adoption".
+  - The swap sends the replaced stream's last 32 resyncs again, also those sent before the candidate opened (an answer
+    still unread on the old socket is asked for again). This replaces "only resyncs sent after a candidate opens".
+  - `fleet/` is made with `create_dir`, which fails when the data dir is gone, so a heartbeat racing a removal cannot
+    recreate it.
+  - Kept as known: a path reader other than the relay-lost retire can see `direct: false` for one step between the
+    clear and the record of a reconnect (the retire shares `reconcile_lock` and cannot).
 
 ## Verification Proofs
 RED before the fix, on this branch:
@@ -168,11 +183,13 @@ RED before the fix, on this branch:
   mesh changes present): `a_relayed_view_moves_to_the_direct_path_and_survives_a_relay_outage` FAILED "after the relay
   went silent: nothing more reached the viewer within 15s"; `an_unbound_candidate_is_refused_and_a_later_bound_one_is_adopted`
   FAILED "Unreachable: no candidate was opened" (0 passed, 2 failed).
+- Same test, pinned overlap, with `seen_floor` disabled for one run: FAILED "line 7 reached the viewer twice"
+  (the "During the move" line, once over the relay and once live on the promoted stream).
 
 GREEN and gates: see the final receipts below (filled in at the PR head).
 
 ## Open Gaps
-- Units 1-2 to build.
+- Compacted `host.status` tiers (Summary, Minimal) omit `capacity.availability`; the full tier and Settings carry it.
 - Unit 3 (follow-up PR): `goat2 connect status` reads `meshJoin`; while `pending_approval` with a live
   challenge, the human output prints the approval QR (byte-mode encoder ported from the vendored MIT
   encoder, cross-checked against `packages/shared/src/qrCode.ts` matrices and a decode round trip), the
