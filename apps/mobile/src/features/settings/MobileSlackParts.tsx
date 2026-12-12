@@ -75,7 +75,7 @@ export function MobileSlackScopeNotice({ report }: { readonly report?: SlackConn
   };
   return <View className="gap-2">
     {report.missingRequired.length ? <Text testID="slack-scope-required" accessibilityRole="alert" className="text-warning-foreground">{gt("Required permissions missing: {scopes}. The bot cannot answer.", { scopes: report.missingRequired.join(", ") })}</Text> : null}
-    {report.missingFeature.length ? <View testID="slack-scope-feature"><Text className="text-foreground-muted">{gt("Missing permissions for agent tools:")}</Text>{report.missingFeature.map((scope) => <Text key={scope} className="text-foreground-muted">{scope}{descriptions[scope] ? " — " + descriptions[scope] : ""}</Text>)}</View> : null}
+    {report.missingFeature.length ? <View testID="slack-scope-feature"><Text className="text-foreground-muted">{gt("Missing permissions for agent tools:")}</Text>{report.missingFeature.map((scope) => <Text key={scope} className="text-foreground-muted">{scope}{descriptions[scope] ? " · " + descriptions[scope] : ""}</Text>)}</View> : null}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)}><Text className="text-foreground">{gt("How to fix")}</Text></Pressable>
     {open ? <Text className="text-foreground-muted">{gt("Add the scopes under OAuth & Permissions > Bot Token Scopes, or update the app from the manifest shown here. Then reinstall the app to the workspace; Slack asks for approval again.")}</Text> : null}
   </View>;
