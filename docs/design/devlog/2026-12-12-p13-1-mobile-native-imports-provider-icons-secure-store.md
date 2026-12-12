@@ -141,13 +141,13 @@ record stays on `secureStore`. `persistence/secureStoreImporters.test.ts` fails 
   migrating one are one import apart and the importer test has one name to allow.
 
 
-## Code review round 1 (on b2270f0bec; Codex xai/grok-4.7 xhigh: PASS; Opus via aside exec: FAIL, one P1)
+## Code review round 1 (on `23803795a2` as rebased; Codex xai/grok-4.7 xhigh: PASS; Opus via aside exec: FAIL, one P1)
 
 - P1 (Opus): this devlog had no verification record. Answered below.
 - P2 (both): a bridge could `export * from "react-native"` (Metro compiles `export *` into a read of every export,
   getters included: the Release crash `hermesRuntimeSafety.test.ts` guards), a bridge could re-export a second
   package, and a static import, re-export or `require()` of `native/lazy/` was not counted (grok). Fixed in
-  `7f69291bd9`: a bridge is exactly one `export * from` an `expo`, `expo-*`, `@expo/*` or `@goat/mobile*` package;
+  `b72f86e93e`: a bridge is exactly one `export * from` an `expo`, `expo-*`, `@expo/*` or `@goat/mobile*` package;
   any value import, re-export, `require()` or `import()` from another file that lands in `native/lazy/` counts, and so
   does a computed specifier whose fixed head could still land there; the loader's comment now says a bridge reads its
   package's exports. Fixture cases for each in `scripts/lib/ratchet-perf-safety.test.ts`; the new test failed on the
@@ -160,9 +160,21 @@ record stays on `secureStore`. `persistence/secureStoreImporters.test.ts` fails 
   `import()` is still not counted. Counting such modules today also flags `lib/reactNativeRuntime.ts` and
   `components/ui/NativeSwitch.tsx`, and the gap predates this slice.
 
+## Code review round 2 (Opus via aside exec, on the delta after round 1: PASS)
+
+Round-1 P1 and P2 resolved; the reviewer re-ran the scanner fixtures (and the new case against the round-1 scanner: it
+fails), `check:ratchets` and the three touched test files, and probed the scanner with 19 edge cases (no crash, no new
+finding on existing code). Fix-forward P3s, not taken here: `import x = require(...)`, `import(<literal> as string)` and
+a specifier held in a variable are not counted; the bridge-folder text prefilter reads mobile files only; a computed
+`import()` in a folder above `native/lazy/` is counted (safe side; none exists); "ESM with plain exports" is checked by
+hand for today's 16 bridged packages, not enforced for a future one.
+
 ## Verification Proofs
 
-Code head `7f69291bd9` (later commits on the branch change this devlog only). All observed on mac-studio.
+Code head `b72f86e93e` on `origin/goat2` `d85132c38a` (the commits after it change this devlog only). All observed on
+mac-studio. Rebasing from `86f767ced8` to `d85132c38a` left every file of this slice byte-identical; `pnpm install
+--frozen-lockfile`, `pnpm check:ratchets`, `pnpm -r typecheck` and the full mobile suite were run again on the rebased
+head `33963ce1e4` with the results below.
 
 - `pnpm install --frozen-lockfile` -> exit 0 (the lockfile changes only by the two importer entries).
 - `pnpm check:ratchets` -> exit 0; `mobile-unsafe-dynamic-imports 1 / 1` (the one finding is
