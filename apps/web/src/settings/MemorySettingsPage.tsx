@@ -200,7 +200,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   // oxlint-disable-next-line goat/react-effect-budget -- Read selected memory file contents and optional history from host when selection changes; paused while editing so reconnects cannot move the pinned edit base revision.
   useEffect(() => {
-    if (!statusReady || selectedPath === null || editing) {
+    if (!statusReady || statusUpdatedAt === null || selectedPath === null || editing) {
       if (selectedPath === null) {
         setActiveFile(null);
         setFileError(null);
@@ -222,7 +222,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
         setActiveFile(outcome.value);
       },
     );
-  }, [client, memoryTransport, statusReady, selectedPath, showHistory, fileReloadNonce, editing]);
+  }, [client, memoryTransport, statusReady, statusUpdatedAt, selectedPath, showHistory, fileReloadNonce, editing]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load day-grouped history runs when the History tab is active or refreshed.
   useEffect(() => {

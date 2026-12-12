@@ -216,6 +216,29 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.textContent).toContain("External Added");
   });
 
+  it("reloads the selected file when a refreshed memory status arrives", async () => {
+    let now = "2026-12-12T20:10:00Z";
+    const { container, fake, memory } = await renderMemoryPage("memory", { now: () => now });
+    expect(memory).not.toBeNull();
+    expect(container.textContent).not.toContain("External update visible probe");
+    const readCallsBefore = fake.received.filter((frame) => frame.type === "memory_read_file").length;
+
+    now = "2026-12-12T20:10:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-memory-update",
+        clientRequestId: "external-memory-update",
+        path: "USER.md",
+        content: "# User Preferences\n\nExternal update visible probe.\n",
+      });
+    });
+    await flush(45);
+
+    expect(fake.received.filter((frame) => frame.type === "memory_read_file").length).toBeGreaterThan(readCallsBefore);
+    expect(container.textContent).toContain("External update visible probe");
+  });
+
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     (window as { goat2Desktop?: { revealInFinder: (path: string) => Promise<void> } }).goat2Desktop = {
