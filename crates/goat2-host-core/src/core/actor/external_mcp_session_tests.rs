@@ -151,6 +151,195 @@ async fn sota7a_r2_revocation_stops_bot_and_child_sessions() {
 }
 
 #[tokio::test]
+async fn mcp_server_write_restarts_idle_session_before_next_turn() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let thread = bot.session_thread_id.clone();
+    send_test_input(&host, &thread, "mcp-write-input-1").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's active turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        fake.start_external_mcp_servers()
+            .first()
+            .is_some_and(|servers| servers.iter().any(|s| s.name == "private-server"))
+    );
+    let active_turn = fake.active_turn(&thread).unwrap();
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .remove(&host.inner.settings, "private-server")
+        .unwrap();
+    // discipline-allow: test-fixed-sleep brief settle window to prove no asynchronous restart interrupts the active turn
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        fake.active_turn(&thread).as_deref(),
+        Some(active_turn.as_str()),
+        "the mutation must not interrupt the actively executing turn"
+    );
+    assert!(fake.finish_turn(&thread, "done"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .runtime_of(&thread)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's finished turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    send_test_input(&host, &thread, "mcp-write-input-2").await;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.start_external_mcp_servers().len() < 2 {
+            // discipline-allow: test-fixed-sleep bounded poll for the restarted fake engine session
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next turn must start a fresh engine session");
+    assert!(
+        fake.calls().iter().any(|call| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Shutdown { thread_id } if thread_id == &thread
+            )
+        }),
+        "the stale session is shut down before its replacement starts"
+    );
+    assert!(
+        fake.start_external_mcp_servers()[1].is_empty(),
+        "the removed server must not reach the replacement session"
+    );
+
+    assert!(fake.finish_turn(&thread, "done again"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host
+            .runtime_of(&thread)
+            .is_some_and(|rt| rt.active_run.is_some())
+        {
+            // discipline-allow: test-fixed-sleep bounded poll for the fake engine's finished turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .upsert(
+            &host.inner.settings,
+            "private-server",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "private-server".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "API_KEY".into(),
+                    McpSecretInput::Value {
+                        value: "VAULT_REVOCATION_SENTINEL".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+    send_test_input(&host, &thread, "mcp-write-input-3").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.start_external_mcp_servers().len() < 3 {
+            // discipline-allow: test-fixed-sleep bounded poll for the restarted fake engine session
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the next turn after adding a server must start a fresh engine session");
+    assert!(
+        fake.start_external_mcp_servers()[2]
+            .iter()
+            .any(|server| server.name == "private-server"),
+        "the added server must reach the replacement session"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_server_write_racing_start_never_admits_stale_session() {
+    let (_dir, host, fake, bot) = revocation_host().await;
+    let thread = bot.session_thread_id.clone();
+    fake.hold_starts(true);
+    send_test_input(&host, &thread, "mcp-race-input").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.starts_in_flight() == 0 {
+            // discipline-allow: test-fixed-sleep bounded poll for the held fake engine start
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    host.inner
+        .mcp
+        .mcp_servers()
+        .as_ref()
+        .unwrap()
+        .remove(&host.inner.settings, "private-server")
+        .unwrap();
+    fake.hold_starts(false);
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&thread).is_none() {
+            // discipline-allow: test-fixed-sleep bounded poll for the replacement fake engine turn
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the input must reach a replacement session");
+    let starts = fake.start_external_mcp_servers();
+    assert!(starts.len() >= 2, "the stale start must be replaced");
+    assert!(
+        starts[0].iter().any(|server| server.name == "private-server"),
+        "the first held start was built from the pre-removal snapshot"
+    );
+    assert!(
+        starts[1].is_empty(),
+        "the admitted replacement must resolve the post-removal snapshot"
+    );
+    let calls = fake.calls();
+    let start_positions: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            matches!(
+                call,
+                crate::engine::fake::FakeCall::Start { thread_id, .. } if thread_id == &thread
+            )
+            .then_some(index)
+        })
+        .collect();
+    let first_turn = calls.iter().position(|call| {
+        matches!(
+            call,
+            crate::engine::fake::FakeCall::Turn { thread_id, .. } if thread_id == &thread
+        )
+    });
+    assert!(
+        start_positions.len() >= 2
+            && first_turn.is_some_and(|turn| turn > start_positions[1]),
+        "no turn may start on the stale pre-removal process"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn sota7a_r2_revocation_during_gated_start_never_delivers_server() {
     let (_dir, host, fake, bot) = revocation_host().await;
     fake.hold_starts(true);

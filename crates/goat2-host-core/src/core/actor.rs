@@ -407,6 +407,8 @@ pub struct StartedSessionCapabilities {
     /// Owning bot id + durable `bot_reset_fence::current_epoch` captured under the memory read
     /// fence before building session instructions, checked again on admission in `started.rs`.
     bot_reset_epoch: Option<(String, u64)>,
+    /// Host-local MCP server mutation epoch captured before resolving this session's servers.
+    mcp_servers_epoch: Option<u64>,
 }
 
 /// Reduces a session's MCP servers to a telemetry config (names and keyed digests only).
@@ -454,6 +456,8 @@ struct Session {
     screen_capable: bool,
     /// Provider instance id this session was launched with.
     provider_instance_id: String,
+    /// Host-local MCP server mutation epoch this session's external server snapshot was built under.
+    mcp_servers_epoch: Option<u64>,
     /// Capability mask already announced to this live engine session (at start or via turn delta).
     injected_caps: crate::skills::builtin::SessionCapabilityMask,
     /// Approval-redaction guards for resolved external MCP server secrets injected into this

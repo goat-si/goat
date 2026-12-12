@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -373,6 +374,7 @@ fn rollback_secrets(secrets: &Arc<dyn SecretStore>, rollback: Vec<(String, Optio
 /// [FileSecretStore], and persists redacted metadata in [SettingsStore].
 pub struct McpServerStore {
     secrets: Arc<dyn SecretStore>,
+    mutation_epoch: AtomicU64,
 }
 
 impl std::fmt::Debug for McpServerStore {
@@ -388,11 +390,25 @@ impl McpServerStore {
         let store = FileSecretStore::open(data_dir.join("secrets"))?;
         Ok(Self {
             secrets: Arc::new(store),
+            mutation_epoch: AtomicU64::new(0),
         })
     }
 
     pub fn with_secret_store(secrets: Arc<dyn SecretStore>) -> Self {
-        Self { secrets }
+        Self {
+            secrets,
+            mutation_epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Host-local epoch of successful MCP server configuration writes. Engine sessions capture it
+    /// when their server snapshot is resolved; a later write makes that snapshot unsafe to reuse.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(Ordering::SeqCst)
+    }
+
+    fn note_mutation(&self) {
+        self.mutation_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
@@ -807,6 +823,10 @@ impl McpServerStore {
                 self.secrets.set(&store_key, &encoded)?;
                 rollback.push((store_key, previous));
             }
+            // Move the epoch before the settings commit becomes visible. A turn that starts after
+            // a successful mutation therefore always sees the new epoch; a rolled-back write only
+            // causes a conservative extra restart.
+            self.note_mutation();
             settings
                 .update(|s| {
                     s.mcp_servers.insert(name.to_owned(), next_config.clone());
@@ -842,6 +862,9 @@ impl McpServerStore {
             .cloned()
             .ok_or_else(|| McpServerError::NotFound(name.to_owned()))?;
 
+        // Move the epoch before the removal commit becomes visible, so a successful remove can
+        // never race a reuse check and still leave the old process eligible for the next turn.
+        self.note_mutation();
         settings
             .update(|s| {
                 s.mcp_servers.remove(name);
