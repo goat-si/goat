@@ -41,7 +41,7 @@ const EMPTY: ReadonlyArray<ComposerAttachmentDraftEntry> = Object.freeze([]);
 const draftsByClient = new Map<HostClient, { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void }>();
 const listeners = new Set<() => void>();
 let hydrationStarted = new WeakMap<HostClient, Set<string>>();
-let writesSinceHydration = new WeakMap<HostClient, Set<string>>();
+let writesSinceHydration = new WeakMap<HostClient, Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>>();
 
 /** One draft per composer draft key and thread (with the machine a remote thread runs on): a bot's draft (`bot:<id>`)
  * keeps its uploads apart per thread, as the uploads are minted for that thread. */
@@ -282,6 +282,15 @@ function restartRecoveredUploads(key: string, entries: ReadonlyArray<ComposerAtt
   }
 }
 
+function mergeRestoredEntries(
+  restored: ReadonlyArray<ComposerAttachmentDraftEntry>,
+  current: ReadonlyArray<ComposerAttachmentDraftEntry>,
+): ReadonlyArray<ComposerAttachmentDraftEntry> {
+  if (current.length === 0) return restored;
+  const currentIds = new Set(current.map((entry) => entry.attachment.id));
+  return [...restored.filter((entry) => !currentIds.has(entry.attachment.id)), ...current];
+}
+
 // Upload completion can happen while the composer is unmounted. Keep the upload id with the draft entries as soon as
 // it is ready, rather than waiting for a mounted React effect that a quit may beat.
 subscribeAttachmentUploadReady((imageId, upload) => {
@@ -321,14 +330,22 @@ function hydrate(client: HostClient, key: string): void {
   started.add(key);
   void readPersistedDraft(key).then((record) => {
     if (record == null) return;
-    // A write since the read began is newer than storage (an empty one included: it deletes the record),
-    // so the slower read must never resurrect it.
-    if (writesSinceHydration.get(client)?.has(key) === true) return;
-    const entries = reviveEntries(record);
+    const restored = reviveEntries(record);
+    if (restored.length === 0) return;
+    // An attachment added before the restart read returned could not have been a deliberate removal of the restored
+    // files: merge it with them. An empty write is a clear/send and still wins outright.
+    const written = writesSinceHydration.get(client)?.get(key);
+    if (written !== undefined && written.length === 0) return;
+    const entries = written === undefined ? restored : mergeRestoredEntries(restored, draftsByClient.get(client)?.drafts.get(key) ?? written);
     if (entries.length === 0) return;
-    ensureHeld(client).drafts.set(key, entries);
-    restartRecoveredUploads(key, entries);
-    notify();
+    if (written === undefined) {
+      ensureHeld(client).drafts.set(key, entries);
+      restartRecoveredUploads(key, entries);
+      notify();
+    } else {
+      writeComposerAttachmentDraft(client, key, entries);
+      restartRecoveredUploads(key, entries);
+    }
   });
 }
 
@@ -346,10 +363,10 @@ export function writeComposerAttachmentDraft(
   hydrationStarted.get(client)?.add(key);
   let written = writesSinceHydration.get(client);
   if (!written) {
-    written = new Set();
+    written = new Map();
     writesSinceHydration.set(client, written);
   }
-  written.add(key);
+  written.set(key, entries);
   persistDraft(key, entries);
   if (entries.length === 0) {
     const held = draftsByClient.get(client);

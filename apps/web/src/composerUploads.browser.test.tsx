@@ -8,8 +8,7 @@ import { demoWorld } from "./host/demoWorld.ts";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { memoryStorage } from "./host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
-import { __releaseComposerAttachmentDraftsForTests } from "./composerAttachmentDrafts.ts";
-import { composerAttachmentDraftKey, readComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
+import { __releaseComposerAttachmentDraftsForTests, composerAttachmentDraftKey, readComposerAttachmentDraft, writeComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
 import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
@@ -121,6 +120,50 @@ it("restores a ready file attachment with its draft after a renderer restart, an
   page = open();
   cleanup.push(() => page.close());
   await expect.poll(() => page.get().items.length).toBe(0);
+});
+
+it("merges an attachment added while restart restoration is still reading", async () => {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const world = demoWorld();
+  const open = () => {
+    const host = new FakeHost(world, { now: () => new Date().toISOString() });
+    host.enableComposerAttachments();
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    let current: ComposerUploads | undefined;
+    function Harness() { current = useComposerAttachmentUploads({ threadId: "t-copy" }); return <span />; }
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness /></HostProvider>);
+    return {
+      client,
+      get: () => current!,
+      close: () => { root.unmount(); div.remove(); client.close(); },
+    };
+  };
+
+  let page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  page.get().add([new File(["restored through restart"], "restored.txt", { type: "text/plain" })]);
+  await expect.poll(() => page.get().attachments.length).toBe(1);
+
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+
+  page = open();
+  cleanup.push(() => page.close());
+  const key = composerAttachmentDraftKey(null, "t-copy");
+  readComposerAttachmentDraft(page.client, key);
+  const earlyFile = new File(["added during restore"], "early.txt", { type: "text/plain" });
+  writeComposerAttachmentDraft(page.client, key, [{
+    attachment: { type: "file", id: "early-attachment", name: "early.txt", mimeType: "text/plain", sizeBytes: earlyFile.size, file: earlyFile },
+  }]);
+
+  await expect.poll(() => page.get().items.map((item) => item.name).sort()).toEqual(["early.txt", "restored.txt"]);
+  await expect.poll(() => page.get().items.map((item) => item.status)).toEqual(["ready", "ready"]);
 });
 
 it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {
