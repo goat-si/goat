@@ -5,7 +5,10 @@
 //     (apps/web/entryIsolation.ts) names; a leak prints the static import chain that brought it in;
 //   - the entry closure stays within ENTRY_BUDGET;
 //   - the first-frame JS of each start state (the entry closure plus the route chunks main.tsx awaits before its first
-//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET.
+//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET;
+//   - the entry closure names no key of a lazy English catalog group (apps/web/src/i18n/groups) as a string literal or
+//     template head (P14-4b): the entry runs before any group registers, so such a key, also one a workspace package
+//     defines, would show untranslated.
 // The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
 //
 //   node apps/web/scripts/check-entry-bundle.mjs                 build, check, print sizes and the largest parts
@@ -14,7 +17,7 @@
 //
 // Fast CI runs this script (.github/workflows/ci.yml "Fast TypeScript checks", step "Check the web entry bundle").
 import { gzipSync } from "node:zlib";
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -135,6 +138,47 @@ export function measureInitial(bundle) {
   return measureChunks(bundle, initialChunkNames(bundle));
 }
 
+/**
+ * The English keys the lazy catalog groups register and the dotted prefixes only those keys have. `groupSources` are the
+ * group modules' texts (each imports its ../translations/en/<domain>.json files); `domains` maps every English domain to
+ * its keys.
+ */
+export function lazyEnglishNames(groupSources, domains) {
+  const lazyDomains = new Set(groupSources.flatMap((text) => [...text.matchAll(/translations\/en\/([^"']+)\.json/g)].map((m) => m[1])));
+  const keys = new Set();
+  const prefixes = new Set();
+  const corePrefixes = new Set();
+  for (const [domain, domainKeys] of Object.entries(domains)) {
+    const lazy = lazyDomains.has(domain);
+    for (const key of domainKeys) {
+      if (lazy) keys.add(key);
+      const parts = key.split(".");
+      for (let end = 1; end < parts.length; end++) (lazy ? prefixes : corePrefixes).add(parts.slice(0, end).join(".") + ".");
+    }
+  }
+  for (const prefix of corePrefixes) prefixes.delete(prefix);
+  return { keys, prefixes };
+}
+
+/** The lazy keys and lazy-only prefixes `code` names as a string literal or a template head, each once. */
+export function lazyKeyLiterals(code, names) {
+  const found = new Set();
+  for (const match of code.matchAll(/["'\x60]([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)*\.?)(?=["'\x60]|\$\{)/g)) {
+    if (names.keys.has(match[1]) || names.prefixes.has(match[1])) found.add(match[1]);
+  }
+  return [...found];
+}
+
+function readLazyEnglishNames() {
+  const groups = path.join(webRoot, "src/i18n/groups");
+  const english = path.join(webRoot, "src/i18n/translations/en");
+  const groupSources = readdirSync(groups).filter((name) => /\.ts$/.test(name) && !name.includes(".test.")).map((name) => readFileSync(path.join(groups, name), "utf8"));
+  const domains = Object.fromEntries(
+    readdirSync(english).filter((name) => name.endsWith(".json")).map((name) => [name.slice(0, -5), Object.keys(JSON.parse(readFileSync(path.join(english, name), "utf8")))]),
+  );
+  return lazyEnglishNames(groupSources, domains);
+}
+
 /** Budget problems as sentences; empty when within budget. */
 export function budgetProblems(what, size, budget) {
   const problems = [];
@@ -250,6 +294,12 @@ async function buildAndCheck(argv) {
   console.log("entry JS: " + line(size) + (written ? "" : " (pre-final code: the build stopped before writing)"));
   console.log("  baseline " + ENTRY_BASELINE.commit + ": " + line(ENTRY_BASELINE) + "; series target " + line(SERIES_TARGET));
   problems.push(...budgetProblems("entry JS", size, ENTRY_BUDGET));
+  const lazyInEntry = lazyKeyLiterals(initial.map((fileName) => bundle[fileName].code ?? "").join("\n"), readLazyEnglishNames());
+  console.log("lazy English keys the entry names: " + lazyInEntry.length);
+  for (const literal of lazyInEntry.slice(0, 20)) {
+    problems.push("the entry names lazy English " + literal + ": move its domain into the core catalog (src/i18n/coreCatalog.ts) or its code out of the entry");
+  }
+  if (lazyInEntry.length > 20) problems.push("... and " + (lazyInEntry.length - 20) + " more lazy English keys in the entry");
   const firstFrame = {};
   for (const [mode, routes] of Object.entries(START_MODE_ROUTES)) {
     const names = firstFrameChunkNames(bundle, routes);

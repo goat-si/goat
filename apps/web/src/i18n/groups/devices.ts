@@ -3,8 +3,7 @@
 // these keys loads only after it.
 import { registerWebStrings } from "../index.ts";
 import ns_settings_deviceSettings from "../translations/en/settings.deviceSettings.json";
-import ns_settings_devices from "../translations/en/settings.devices.json";
 import ns_deviceAuth from "../translations/en/deviceAuth.json";
 import ns_deviceUi from "../translations/en/deviceUi.json";
 
-registerWebStrings({ ...ns_settings_deviceSettings, ...ns_settings_devices, ...ns_deviceAuth, ...ns_deviceUi });
+registerWebStrings({ ...ns_settings_deviceSettings, ...ns_deviceAuth, ...ns_deviceUi });

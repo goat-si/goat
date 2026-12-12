@@ -9,6 +9,8 @@ import {
   importChain,
   initialChunkNames,
   initialComposition,
+  lazyEnglishNames,
+  lazyKeyLiterals,
   measureChunks,
   measureInitial,
   missingStartRoutes,
@@ -102,5 +104,17 @@ test("names the shortest static import chain to a module", () => {
   const graph = { "index.html": ["main.tsx"], "main.tsx": ["surfaces.ts", "App.tsx"], "App.tsx": ["BotChat.tsx"], "surfaces.ts": ["App.tsx"] };
   assert.deepEqual(importChain(graph, "index.html", (id) => id === "BotChat.tsx"), ["index.html", "main.tsx", "App.tsx", "BotChat.tsx"]);
   assert.equal(importChain(graph, "index.html", (id) => id === "missing.tsx"), null);
+});
+
+test("finds the lazy English keys and the prefixes only they have, as literals and template heads", () => {
+  const names = lazyEnglishNames(['import ns from "../translations/en/settings.search.json";'], {
+    "settings.search": ["settings.search.title", "settings.search.row.name"],
+    settings: ["settings.title"],
+  });
+  assert.deepEqual([...names.keys].sort(), ["settings.search.row.name", "settings.search.title"]);
+  assert.equal(names.prefixes.has("settings.search.row."), true);
+  assert.equal(names.prefixes.has("settings."), false);
+  const code = 't("settings.search.title");t("settings.title");a="settings."+b;c=`settings.search.row.${d}`;e="settings.search.title.png"';
+  assert.deepEqual(lazyKeyLiterals(code, names), ["settings.search.title", "settings.search.row."]);
 });
 
