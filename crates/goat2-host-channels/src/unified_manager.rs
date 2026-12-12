@@ -346,7 +346,11 @@ impl UnifiedBotChannelsManager {
         &self,
         cb: &LoopbackOAuthCallback<'_>,
     ) -> Result<PendingChannelOAuth, UnifiedChannelError> {
-        let hint = match cb.platform.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        let hint = match cb
+            .platform
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
             Some("slack") => Some(ChannelPlatform::Slack),
             Some("discord") => Some(ChannelPlatform::Discord),
             Some("telegram") => Some(ChannelPlatform::Telegram),
@@ -364,7 +368,9 @@ impl UnifiedBotChannelsManager {
                 Some(ChannelPlatform::Telegram) => store.peek_by_state_or_nonce(s, plat),
                 _ => store.peek(s, plat),
             })?,
-            (None, Some(r)) => self.peek_pending(hint, |plat| store.peek_by_bridge_state_ref(r, plat))?,
+            (None, Some(r)) => {
+                self.peek_pending(hint, |plat| store.peek_by_bridge_state_ref(r, plat))?
+            }
             (None, None) => {
                 return Err(UnifiedChannelError::InvalidRequest(
                     "Missing OAuth state".into(),

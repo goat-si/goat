@@ -1053,29 +1053,47 @@ mod tests {
         let path = dir.path().join("pending_oauth.json");
         let st = PendingChannelOAuthStore::open(path.clone()).unwrap();
         let p = st.issue(S, "s1", None, "cb", true).unwrap();
-        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", S), Err(OAuthStateNotFound)));
+        assert!(matches!(
+            st.peek_by_bridge_state_ref("jti-a", S),
+            Err(OAuthStateNotFound)
+        ));
         st.attach_bridge_state_ref(&p.state, "jti-a").unwrap();
         drop(st);
         // A restarted host finds the transaction by the bridge's reference and keeps the raw host state.
         let st = PendingChannelOAuthStore::open(path.clone()).unwrap();
         let found = st.peek_by_bridge_state_ref("jti-a", S).unwrap();
         assert_eq!(found.state, p.state);
-        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", D), Err(OAuthPlatformMismatch)));
-        assert!(matches!(st.peek_by_bridge_state_ref(&p.state, S), Err(OAuthStateNotFound)));
+        assert!(matches!(
+            st.peek_by_bridge_state_ref("jti-a", D),
+            Err(OAuthPlatformMismatch)
+        ));
+        assert!(matches!(
+            st.peek_by_bridge_state_ref(&p.state, S),
+            Err(OAuthStateNotFound)
+        ));
 
         // A file written before hosts stored the reference still loads; its entries match only by state.
         let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        legacy[0].as_object_mut().unwrap().remove("bridge_state_ref");
+        legacy[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("bridge_state_ref");
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let st = PendingChannelOAuthStore::open(path).unwrap();
         assert_eq!(st.peek(&p.state, S).unwrap().bridge_state_ref, None);
-        assert!(matches!(st.peek_by_bridge_state_ref("jti-a", S), Err(OAuthStateNotFound)));
+        assert!(matches!(
+            st.peek_by_bridge_state_ref("jti-a", S),
+            Err(OAuthStateNotFound)
+        ));
 
         // An expired entry found by reference is dropped and reported as expired.
         let short = PendingChannelOAuthStore::new(16, 0);
         let e = short.issue(S, "s1", None, "cb", true).unwrap();
         short.attach_bridge_state_ref(&e.state, "jti-b").unwrap();
-        assert!(matches!(short.peek_by_bridge_state_ref("jti-b", S), Err(OAuthStateExpired)));
+        assert!(matches!(
+            short.peek_by_bridge_state_ref("jti-b", S),
+            Err(OAuthStateExpired)
+        ));
         assert_eq!(short.len(), 0);
     }
 
@@ -1176,7 +1194,9 @@ mod tests {
             .send_managed_outbound("j", "n1", D, json!({"c":"hi"}))
             .await
             .unwrap();
-        assert!(r0.start.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY"));
+        assert!(
+            r0.start.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY")
+        );
         assert!(matches!(sg, RedeemedOAuthGrant::Slack { ref team_id, .. } if team_id == "T1"));
         assert!(matches!(dg, RedeemedOAuthGrant::Discord { ref guild_id, .. } if guild_id == "G7"));
         assert!(

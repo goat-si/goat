@@ -283,13 +283,13 @@ impl goat2_host_ports::api::ChannelOAuthCallbackApi for Host {
             error: q.error.as_deref(),
         };
         mgr.complete_loopback_callback(cb, self.bot_channel_ctx())
-        .await
-        .map_err(|e| match e {
-            E::InvalidState => Out::InvalidState,
-            E::OAuthDenied => Out::Denied,
-            E::InvalidRequest(m) => Out::InvalidRequest(m),
-            o => Out::Upstream(o.to_string()),
-        })
+            .await
+            .map_err(|e| match e {
+                E::InvalidState => Out::InvalidState,
+                E::OAuthDenied => Out::Denied,
+                E::InvalidRequest(m) => Out::InvalidRequest(m),
+                o => Out::Upstream(o.to_string()),
+            })
     }
 }
 

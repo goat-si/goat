@@ -397,6 +397,10 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         let body = resp.text().await.unwrap();
         assert!(body.contains("Connection canceled") && body.contains("oauth_denied"));
-        assert_eq!(api.calls.lock().unwrap().len(), 4, "every callback asks the host");
+        assert_eq!(
+            api.calls.lock().unwrap().len(),
+            4,
+            "every callback asks the host"
+        );
     }
 }
