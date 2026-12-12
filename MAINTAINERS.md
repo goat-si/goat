@@ -35,7 +35,7 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
 
   All PR opt-in jobs use distinct names (`PR ... (opt-in)`) so they never satisfy release `REQUIRED_CI_JOBS` and are skipped on `lane=full`.
 
-  Apply only the labels of the areas the diff touches (`AGENTS.md` "Landing and review"): extra jobs hold shared lidge slots. Lanes open their PRs with `merge=false`; before a squash-merge the maintainer (the coordinator for lane PRs) checks that PR Fast Gate and every affected opt-in job are green on the exact 40-character head SHA, then merges one PR at a time with `--match-head-commit <head>` (in GOAT, `pull_request.action` with that SHA). Details: `docs/operations/landing-speed.md` section 0.
+  Apply only the labels of the areas the diff touches: extra jobs hold shared lidge slots. Before a squash-merge the maintainer checks that PR Fast Gate and every affected opt-in job are green on the exact 40-character head SHA, then merges with `--match-head-commit <head>`. Details: `docs/operations/landing-speed.md` section 0.
 - **Manual targeted & full-suite dispatches (`workflow_dispatch`):**
   - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|web|mobile|pen]` (required for releases; ignores `crates`).
   - Tiny targeted Rust crate slice on any branch/PR ref:

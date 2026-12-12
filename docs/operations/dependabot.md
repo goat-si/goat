@@ -47,6 +47,3 @@ comment `@dependabot ignore <package>` on it (closing the PR alone only brings i
 
 A Dependabot PR that changes `apps/mobile/package.json` still needs the Release Hermes simulator boot proof the PR
 Evidence check asks for (AGENTS.md section 8) on its final head before it lands.
-
-Land grouped `Cargo.lock` PRs together in a quiet window, with no lane sprint running: a new lockfile changes every
-`rust-cache` key, so lidge's Rust jobs fall back to older caches and rebuild the changed dependencies.

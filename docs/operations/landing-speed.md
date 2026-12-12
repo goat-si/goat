@@ -27,8 +27,7 @@ Clippy error, a catalog schema test, an engine race and a mobile test: the fast 
    continuously between releases.
 2. **Before a manual squash-merge.** The maintainer checks that the jobs from step 1 are green on the exact head SHA,
    not only PR Fast Gate, and merges with `--match-head-commit <head>`. A missing, skipped, cancelled or older-head
-   run is not green. Lanes open with `merge=false`; the coordinator merges one PR at a time (`pull_request.action`
-   with the checked head SHA).
+   run is not green.
 
 ## 1. What slowed us down (measured 2026-12-03)
 
