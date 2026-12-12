@@ -32,6 +32,13 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+function setInputValue(input: HTMLInputElement, value: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  descriptor?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
 function config(overrides: Partial<SlackConnectionConfig> = {}): SlackConnectionConfig {
   return {
     connectionId: "slack-default",
@@ -303,6 +310,78 @@ describe("ChannelsSettingsMain", () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(host.querySelector('[data-channel-connection="slack-ws-1"]')).toBeNull();
     expect(host.querySelector<HTMLElement>('[data-settings-page="slack"]')?.textContent).not.toContain("T7777777777");
+  });
+
+  it("rejects malformed Slack allowlist IDs in unified routing before saving", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "listed" })],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "unavailable" }),
+      botChannelPort,
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    const panel = host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-ws-1"]');
+    const input = panel?.querySelector<HTMLInputElement>("input");
+    expect(input).not.toBeNull();
+    await act(async () => setInputValue(input!, "bad"));
+    await act(async () => [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Add")?.click());
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-channel-save-routing]')?.click());
+
+    expect(botChannelPort.updateRouting).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Use Slack channel IDs starting with C or G (invalid: bad).");
+  });
+
+  it("rejects malformed Slack binding channel IDs in unified routing before saving", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "listed" })],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "unavailable" }),
+      botChannelPort,
+      availableBots: [{ id: "goat", name: "GOAT" }],
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    const panel = host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-ws-1"]');
+    const input = panel?.querySelector<HTMLInputElement>('[data-binding-scope-input]');
+    expect(input).not.toBeNull();
+    await act(async () => setInputValue(input!, "not-a-channel"));
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-binding-add]')?.click());
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-channel-save-routing]')?.click());
+
+    expect(botChannelPort.updateRouting).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Enter a valid Slack channel ID such as C0123456789.");
+  });
+
+  it("still saves a canonicalizable valid Slack channel ID in unified routing", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "listed" })],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "unavailable" }),
+      botChannelPort,
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    const panel = host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-ws-1"]');
+    const input = panel?.querySelector<HTMLInputElement>("input");
+    await act(async () => setInputValue(input!, "c0123456789"));
+    await act(async () => [...panel!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Add")?.click());
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-channel-save-routing]')?.click());
+
+    expect(botChannelPort.updateRouting).toHaveBeenCalledTimes(1);
+    expect(botChannelPort.updateRouting).toHaveBeenCalledWith(expect.objectContaining({ allowedScopeIds: ["c0123456789"] }));
   });
 
   it("renders Korean localized copy for unified channels and Connect CTA", async () => {

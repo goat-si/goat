@@ -15,7 +15,7 @@ import { openExternalUrl } from "../surfaces.ts";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
 import { copySlackText } from "./slackManifest.ts";
-import type { SlackBotOption } from "./slackSettingsModel.ts";
+import { isValidSlackChannelId, normalizeSlackChannelId, type SlackBotOption } from "./slackSettingsModel.ts";
 import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
@@ -501,6 +501,17 @@ export function ChannelConnectionCard({
   };
 
   const saveRouting = async () => {
+    if (connection.platform === "slack") {
+      const invalidAllowed = allowedIds.filter((id) => !isValidSlackChannelId(normalizeSlackChannelId(id)));
+      if (invalidAllowed.length > 0) {
+        setFeedback({ tone: "error", text: t("settings.slack.allowlist.invalidIds", { ids: invalidAllowed.join(", ") }) });
+        return;
+      }
+      if (bindings.some((binding) => !isValidSlackChannelId(normalizeSlackChannelId(binding.scopeId)))) {
+        setFeedback({ tone: "error", text: t("settings.slack.bindings.invalidChannel") });
+        return;
+      }
+    }
     setBusyAction("save");
     setFeedback(null);
     try {
