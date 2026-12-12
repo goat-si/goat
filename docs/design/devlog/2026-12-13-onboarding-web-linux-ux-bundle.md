@@ -75,11 +75,30 @@ Loop-spec: archetype satisfy-spec (verifier-defined). Trigger: coordinator dispa
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/420fe182` | bundle lane | #5563 #5564 #5566 | base `a99696f0cce6` (2026-12-13) |
+| `goat/420fe182` | bundle lane | #5563 #5564 #5566 | base `a99696f0cce6`, head `ecc9ac35a6` (2026-12-13) |
 
 ## Verification Proofs
 
-(filled in during B and C)
+Local, on `ecc9ac35a6` (macOS arm64 build Mac), 2026-12-13:
+
+- `cargo fmt --all --check` -> exit 0.
+- `cargo clippy -p goat2-host-device -p goat2-host-core --all-targets -- -D warnings` -> exit 0.
+- `cargo test -p goat2-host-device` -> 331 passed, 0 failed, 1 ignored (baseline `physical_ios` filter: 141 passed; now 144 with the 3 new tests).
+- `cargo test -p goat2-host --test remote_devices` -> 16 passed, 0 failed (incl. `physical_ios_list_recovery_crosses_pen2`).
+- `vitest run --project unit` over `apps/web/src/{device,onboarding,fleet,settings,state,app,ui-state}` -> 203 files, 1451 tests passed.
+- `pnpm exec playwright test e2e/favicon.spec.ts e2e/device-settings-physical-recovery.spec.ts` (Chromium, Vite dev) -> 3 passed; Light and Dark captures of the usbmuxd step.
+- `pnpm check:i18n` -> 9 languages, 10262 keys, 0 missing, 0 problems. `pnpm check:ratchets` -> exit 0. `pnpm check:frontend --changed origin/goat2` -> 0 new. `pnpm check:parity` -> 0 findings. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+- `apps/web` `pnpm run typecheck` and workspace `pnpm -r typecheck` -> exit 0.
+- `cargo test -p goat2-host-core` -> 812 passed, 0 failed, 2 ignored.
+
+RED proofs (each new test against the old behavior, then restored):
+
+- Web: baseline production files from `a99696f0cce6` with the new tests -> 17 failed / 126 (every new favicon, recovery and IME test; two PR-059 failures were a cascade from the new modal test not unmounting, fixed with try/finally).
+- e2e: favicon spec `Expected: 200, Received: 404` (the issue's symptom); recovery spec fails in both themes (no step rendered).
+- Rust: with the 503 `recovery` lines, the remote `details` mapping and the Linux branch removed -> `physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known` and `unreachable_usbmuxd_names_the_linux_step_and_keeps_the_503_contract` fail; `physical_ios_list_recovery_crosses_pen2` fails with `left: Null, right: "usbmuxd_unreachable"`.
+- Stale-response guard: removing the request sequence check in the discovery effect makes the stale test fail (`expected <p> to be null`).
+
+NOT RUN: real CJK IME on hardware, a real Linux host without usbmuxd (covered by the injected probe and the CI Linux runners), Windows.
 
 ## Open Gaps
 
