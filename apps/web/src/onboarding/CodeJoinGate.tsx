@@ -19,6 +19,7 @@ import { readWelcomeOpen, subscribeEditor } from "./identityEditorStore.ts";
 import { OnboardingJoinPeer, type DiscoveredPeer, type UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
 import { cardSurfaceStyle, eyebrowStyle, headingStyle, headerStackStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
 
@@ -214,7 +215,8 @@ export function CodeJoinGate() {
       data-code-join-overlay=""
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented && phase.kind === "list" && connecting === null) {
+        // An Escape that ends an IME composition (CJK) belongs to the composition, never to the dialog (issue 5566).
+        if (event.key === "Escape" && !isImeComposingEvent(event) && !event.defaultPrevented && phase.kind === "list" && connecting === null) {
           event.preventDefault();
           dismiss();
         }

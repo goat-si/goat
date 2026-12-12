@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::api::{Reason, command_error};
 use crate::core::Host;
 use crate::device::toolchain::DeviceToolKind;
-use crate::device::{DeviceConfigureInput, DeviceError};
+use crate::device::{DeviceConfigureInput, DeviceError, PhysicalIosListError};
 
 /// A phone relay refusal keeps the device service's reason (`device_locked`,
 /// `secure_screen_active`, `input_unavailable`, `invalid_input`, ...) so the asking window can
@@ -32,6 +32,16 @@ pub(crate) fn live_access_error(
 ) -> CommandError {
     let mut error = command_error(Reason::NotAllowed, denied.message());
     error.reason = denied.reason().to_owned();
+    error
+}
+
+/// A failed `physicalIosList`: the public message, plus `details.recovery` when the person has a
+/// next step on that machine (Linux usbmuxd), so the asking window can name it for that machine.
+fn physical_ios_list_error(err: PhysicalIosListError) -> CommandError {
+    let mut error = command_error(Reason::NotAvailable, err.message);
+    if let Some(recovery) = err.recovery {
+        error.details = Some(serde_json::json!({ "recovery": recovery }));
+    }
     error
 }
 
@@ -86,7 +96,7 @@ pub(crate) async fn run(
         DeviceSettingsRequest::PhysicalIosList => devices
             .settings_physical_ios_devices()
             .await
-            .map_err(unavailable),
+            .map_err(physical_ios_list_error),
         DeviceSettingsRequest::PhysicalIosControlMode {
             udid,
             allow_control,

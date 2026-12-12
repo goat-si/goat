@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { XIcon } from "../solarEntry.ts";
 import { useWebT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import "./onboarding.css";
 
 export function WelcomeShell({ children, stage, machineName, onClose }: { readonly children: ReactNode; readonly stage: number; readonly machineName?: string | null | undefined; readonly onClose?: () => void }) {
@@ -23,7 +24,7 @@ export function WelcomeShell({ children, stage, machineName, onClose }: { readon
   return <div className="welcome-backdrop">
     <div className="welcome-shell" role="dialog" aria-modal="true" aria-label={t("welcome.flow.dialog")} tabIndex={-1} ref={dialog}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onClose?.(); return; }
+        if (event.key === "Escape" && !isImeComposingEvent(event) && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onClose?.(); return; }
         if (event.key !== "Tab" || event.defaultPrevented || (event.target as HTMLElement).closest('[role="dialog"]') !== event.currentTarget) return;
         const focusable = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')];
         const first = focusable[0]; const last = focusable[focusable.length - 1];

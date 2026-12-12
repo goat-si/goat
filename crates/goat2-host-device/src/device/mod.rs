@@ -50,6 +50,7 @@ mod service_state;
 
 pub use agent::physical_ios_recovery_hint;
 pub use phone_relay::{AndroidAdbProbe, AndroidRead};
+pub use settings_remote::PhysicalIosListError;
 pub use types::*;
 
 pub const PHYSICAL_IOS_DEVICE_HOST_ID: &str = "physical-ios";
@@ -273,7 +274,8 @@ pub type HumanInputSink = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
 
 /// Central Stage 1 local iOS Simulator device service.
 pub struct DeviceService {
-    physical_ios_factory: PhysicalIosFactory,
+    /// Builds the physical iOS service on first use; tests swap it ([DeviceService::set_physical_ios_factory_for_test]).
+    physical_ios_factory: StdRwLock<PhysicalIosFactory>,
     physical_ios_injected: bool,
     #[cfg(feature = "native-rust-ios")]
     shared_phone_daemon: Option<Arc<crate::physical_ios::NativeDaemon>>,

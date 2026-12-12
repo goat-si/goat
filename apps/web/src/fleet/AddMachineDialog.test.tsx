@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { AddMachineDialog, LAN_LEASE_RENEW_MS, type AddMachinePort } from "./AddMachineDialog.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 
 const FP = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -784,5 +785,21 @@ describe("Add a machine › Pen 2 desktop-to-desktop & Windows flows", () => {
     await act(async () => dispatchBtn.click());
     expect(onDispatchMachine).toHaveBeenCalledWith({ nodeId: "devbox-node", name: "devbox" });
     act(() => root.unmount());
+  });
+});
+
+describe("Add a machine and IME composition (issue 5566)", () => {
+  it("stays open for an IME composition's Escape and closes on a plain Escape", () => {
+    const port: AddMachinePort = { listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }), connect: vi.fn() };
+    const { onClose, unmount } = mount(port);
+    for (const shape of IME_ESCAPE_SHAPES) {
+      const event = imeEscape(shape);
+      act(() => window.dispatchEvent(event));
+      expect(event.defaultPrevented, shape).toBe(false);
+    }
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(plainEscape()));
+    expect(onClose).toHaveBeenCalledOnce();
+    unmount();
   });
 });

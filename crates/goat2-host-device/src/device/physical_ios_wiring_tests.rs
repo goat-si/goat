@@ -1701,6 +1701,61 @@ async fn physical_ios_agent_revocation_fences_second_device_while_first_revoke_b
     f.finish().await;
 }
 
+/// #5564: a Linux host that cannot reach usbmuxd answers discovery with the unchanged 503 and code
+/// plus the fixed usbmuxd step (local route and the remote settings step); any other sidecar failure
+/// keeps the generic answer, and neither publishes the internal detail.
+#[tokio::test]
+async fn physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known() {
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    let devices = format!("{}/api/device/physical-ios/devices", f.base);
+
+    f.backend.state.lock().unwrap().list_devices_error = Some(PhysicalIosError::NeedsSetup(
+        PhysicalIosRecovery::UsbmuxdUnreachable,
+    ));
+    let response = f.client.get(&devices).bearer_auth(UI).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        response.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "sidecar_unavailable");
+    assert_eq!(body["message"], "Device service unavailable");
+    assert_eq!(body["recovery"], "usbmuxd_unreachable");
+    assert_eq!(body["hint"], PhysicalIosRecovery::UsbmuxdUnreachable.hint());
+    assert!(!body.to_string().contains("/var/run"), "{body}");
+    assert_eq!(
+        f.service.settings_physical_ios_devices().await.unwrap_err(),
+        super::PhysicalIosListError {
+            message: "Device service unavailable".into(),
+            recovery: Some("usbmuxd_unreachable"),
+        }
+    );
+
+    f.backend.state.lock().unwrap().list_devices_error =
+        Some(PhysicalIosError::SidecarUnavailable(
+            "usbmuxd socket /var/run/usbmuxd is unavailable".into(),
+        ));
+    let response = f.client.get(&devices).bearer_auth(UI).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], "sidecar_unavailable");
+    assert!(body.get("recovery").is_none(), "{body}");
+    assert!(body.get("hint").is_none(), "{body}");
+    assert!(!body.to_string().contains("/var/run"), "{body}");
+    assert_eq!(
+        f.service.settings_physical_ios_devices().await.unwrap_err(),
+        super::PhysicalIosListError {
+            message: "Device service unavailable".into(),
+            recovery: None,
+        }
+    );
+    f.finish().await;
+}
+
 #[tokio::test]
 async fn physical_ios_list_devices_error_is_surfaced_in_host_statuses_and_cleared_on_recovery() {
     let f = Fixture::new(UI).await;

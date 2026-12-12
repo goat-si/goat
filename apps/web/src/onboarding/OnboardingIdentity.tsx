@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { MachineIdentity } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { TriangleAlertIcon } from "../solarEntry.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   SANS_FONT,
   cardSurfaceStyle,
@@ -123,7 +124,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
   return (
     <section
       onKeyDown={(event) => {
-        if (!embedded && onCancel && event.key === "Escape" && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onCancel(); }
+        if (!embedded && onCancel && event.key === "Escape" && !isImeComposingEvent(event) && !event.defaultPrevented && (event.target as HTMLElement).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); onCancel(); }
       }}
       role={embedded ? undefined : "dialog"}
       aria-modal={embedded ? undefined : "true"}

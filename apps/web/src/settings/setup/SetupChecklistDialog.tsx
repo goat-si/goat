@@ -8,6 +8,7 @@ import { Button, FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { AlertTriangleIcon, CheckIcon } from "../memory/memoryIcons.tsx";
 import { attachModalFocusTrap } from "../memory/memoryPageHelpers.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import "./setupChecklist.css";
 
 export interface SetupChecklistRowView {
@@ -83,7 +84,7 @@ export function SetupChecklistDialog(props: SetupChecklistDialogProps) {
     if (!open) return;
     const detachFocus = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isImeComposingEvent(event)) {
         event.preventDefault();
         onCloseRef.current();
       }

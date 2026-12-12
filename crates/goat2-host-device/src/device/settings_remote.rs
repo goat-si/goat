@@ -7,15 +7,38 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::DeviceService;
+use crate::physical_ios::PhysicalIosError;
+
+/// A failed `physicalIosList` for another machine: the public message, and the recovery id a person
+/// acts on there (sent as `CommandError.details.recovery`). Never the probe's own error text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhysicalIosListError {
+    pub message: String,
+    pub recovery: Option<&'static str>,
+}
+
+impl From<PhysicalIosError> for PhysicalIosListError {
+    fn from(err: PhysicalIosError) -> Self {
+        Self {
+            recovery: err.recovery().map(|recovery| recovery.id()),
+            message: err.to_string(),
+        }
+    }
+}
 
 impl DeviceService {
     /// The physical iPhones and iPads connected here (`GET /api/device/physical-ios/devices`).
-    pub async fn settings_physical_ios_devices(self: &Arc<Self>) -> Result<Value, String> {
+    pub async fn settings_physical_ios_devices(
+        self: &Arc<Self>,
+    ) -> Result<Value, PhysicalIosListError> {
         if !self.is_enabled_and_active() {
-            return Err("device support unavailable".into());
+            return Err(PhysicalIosListError {
+                message: "device support unavailable".into(),
+                recovery: None,
+            });
         }
-        let phys = self.resolve_physical_ios().map_err(|e| e.to_string())?;
-        let devices = phys.list_devices().await.map_err(|e| e.to_string())?;
+        let phys = self.resolve_physical_ios()?;
+        let devices = phys.list_devices().await?;
         self.record_physical_ios_devices(&phys, &devices);
         Ok(json!({ "ok": true, "devices": devices }))
     }

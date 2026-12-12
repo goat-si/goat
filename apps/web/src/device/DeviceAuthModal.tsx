@@ -8,6 +8,7 @@ import { Input } from "../components/ui/input";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogPanel, DialogFooter } from "../components/ui/dialog";
 import { Switch } from "../components/ui/switch";
 import { formatEnvironmentQueryError } from "../state/query";
+import { physicalIosRecoveryOf } from "../state/deviceRequestError";
 import { useAtomCommand } from "../state/use-atom-command";
 import { deviceEnvironment, readDevicePhysicalMeta, readProjectAgentAccess, type PhysicalIosDeviceInfo } from "../state/device";
 import { runThenCleanup } from "../lib/runThenCleanup.ts";
@@ -29,6 +30,11 @@ function extractSafeError(cause: Cause.Cause<unknown>, fallback: string, secret?
     return sanitized;
   }
   return raw;
+}
+
+/** A failed physical scan: the usbmuxd step when this machine's host names it (issue 5564), else the safe message. */
+function physicalScanError(cause: Cause.Cause<unknown>, usbmuxdStep: string, fallback: string): string {
+  return physicalIosRecoveryOf(cause) === "usbmuxd_unreachable" ? usbmuxdStep : extractSafeError(cause, fallback);
 }
 
 const readDocumentLanguage = () => (typeof document === "undefined" ? "" : document.documentElement.lang);
@@ -107,7 +113,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
         const result = await physicalList({ environmentId, input: {} });
         if (!active) return;
         if (result._tag === "Success") setPhysicalDevices(result.value);
-        else setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+        else setError(physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable")));
       }, () => { inFlight = false; });
       if (rescan && active) {
         rescan = false;
@@ -135,7 +141,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       if (result._tag === "Success") {
         setPhysicalDevices(result.value);
       } else {
-        setError(extractSafeError(result.cause, t("settings.deviceSettings.physicalScanUnavailable")));
+        setError(physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable")));
       }
     }, () => setPending(null));
   };

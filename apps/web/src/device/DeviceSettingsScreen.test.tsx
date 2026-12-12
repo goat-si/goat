@@ -551,3 +551,87 @@ describe("DeviceSettingsScreen ($dev-design 3-card layout)", () => {
     expect(isSwitchDisabled(disabledSwitch)).toBe(true);
   });
 });
+describe("physical iPhone discovery recovery (issue 5564)", () => {
+  const USBMUXD_STEP =
+    "This machine can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd, check that it’s running and that GOAT can use it, then select Refresh.";
+  const RETRY_STEP = "Select Refresh to try again. If it keeps failing, open Advanced diagnostics below for details.";
+  const usbmuxd503 = () =>
+    Response.json(
+      { ok: false, code: "sidecar_unavailable", message: "Device service unavailable", recovery: "usbmuxd_unreachable", hint: "usbmuxd is not reachable on this Linux machine" },
+      { status: 503 },
+    );
+
+  function serve(physical: () => Response | Promise<Response>) {
+    const served = makeState({ devices: [] });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/device-hub/ticket")) return Response.json({ ticket: "t", expiresAtMs: 0, expiresInSecs: 60 });
+      if (url.endsWith("/api/device/physical-ios/devices")) return physical();
+      return Response.json(served);
+    }) as typeof fetch;
+  }
+
+  it("names the usbmuxd step beside Refresh, and clears it once Refresh reads the list", async () => {
+    let answer: () => Response = usbmuxd503;
+    serve(() => answer());
+    const container = mountScreen();
+    const block = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>("[data-physical-devices-error]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(block.querySelector('[data-physical-recovery="usbmuxd_unreachable"]')?.textContent).toBe(USBMUXD_STEP);
+    const refresh = [...block.querySelectorAll("button")].find((button) => button.textContent === "Refresh");
+    expect(refresh).toBeDefined();
+    answer = () => Response.json({ devices: [] });
+    await act(async () => refresh!.click());
+    await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull());
+    expect(container.querySelector("[data-physical-recovery]")).toBeNull();
+  });
+
+  it("keeps the generic next step for an older host's 503 and for a recovery id it does not know", async () => {
+    serve(() => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable" }, { status: 503 }));
+    const container = mountScreen();
+    const step = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>("[data-physical-recovery]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(step.dataset.physicalRecovery).toBe("retry");
+    expect(step.textContent).toBe(RETRY_STEP);
+    expect(container.textContent).not.toContain("usbmuxd");
+
+    cleanup?.();
+    cleanup = null;
+    resetDeviceStateStoreForTests();
+    serve(() => Response.json({ ok: false, code: "sidecar_unavailable", message: "Device service unavailable", recovery: "run_this_command" }, { status: 503 }));
+    const unknown = mountScreen();
+    await vi.waitFor(() => expect(unknown.querySelector('[data-physical-recovery="retry"]')).not.toBeNull());
+    expect(unknown.textContent).not.toContain("usbmuxd");
+  });
+
+  it("never lets an older failed discovery bring the step back after a newer one succeeded", async () => {
+    let releaseFirst: ((response: Response) => void) | null = null;
+    let calls = 0;
+    serve(() => {
+      calls += 1;
+      return calls === 1 ? new Promise<Response>((resolve) => { releaseFirst = resolve; }) : Response.json({ devices: [] });
+    });
+    const container = mountScreen();
+    await vi.waitFor(() => expect(releaseFirst).not.toBeNull());
+    const refreshAll = await vi.waitFor(() => {
+      const found = [...container.querySelectorAll("button")].find((button) => button.textContent === "Refresh" && !button.disabled);
+      expect(found).toBeDefined();
+      return found!;
+    });
+    await act(async () => refreshAll.click());
+    await vi.waitFor(() => expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull());
+    expect(calls).toBe(2);
+    await act(async () => {
+      releaseFirst!(usbmuxd503());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(container.querySelector("[data-physical-recovery]")).toBeNull();
+    expect(container.querySelector("[data-physical-devices-empty]")).not.toBeNull();
+  });
+});

@@ -24,6 +24,7 @@ import { AddMachineSshTab } from "./addMachine/AddMachineSshTab.tsx";
 import { AddMachineTailscaleTab } from "./addMachine/AddMachineTailscaleTab.tsx";
 import "./addMachine/addMachine.css";
 import { CloseIcon } from "./addMachine/icons.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   canUseCodeJoin,
   classifyJoinInput,
@@ -214,7 +215,7 @@ export function AddMachineDialog({
   useEffect(() => {
     const detach = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !isImeComposingEvent(event) && !busy) {
         event.preventDefault();
         onClose();
       }
