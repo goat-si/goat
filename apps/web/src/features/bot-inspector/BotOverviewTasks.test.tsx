@@ -463,7 +463,7 @@ describe("BotOverviewTasks running spinner (visible-animate-spin)", () => {
     // [data-v1] boundary, so the spinner needs a GOAT 2 stylesheet. A real-browser check showed animation-name "none"
     // with the v1 class alone.
     const component = readFileSync(path.resolve(import.meta.dirname, "VisibleSpin.tsx"), "utf8");
-    expect(component).toContain('import "../../bot-home/visibleSpin.css";');
+    expect(component).toContain('import "./visibleSpin.css";');
     const css = readFileSync(path.resolve(import.meta.dirname, "visibleSpin.css"), "utf8");
     const rule = /\.goat2-visible-animate-spin\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toMatch(/animation:\s*goat2-visible-spin\s[^;]*infinite/);

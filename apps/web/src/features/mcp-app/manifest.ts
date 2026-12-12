@@ -10,5 +10,5 @@ export const manifest = {
   surfaces: { desktop: true, web: true },
   slots: [{ slot: "timeline.itemRenderer", when: "item=mcp-app" }],
   load: () => import("./feature.tsx"),
-  budget: { entryBytes: 0, chunkGzipMax: 12_000, idleTimers: 0 },
+  budget: { entryBytes: 0, chunkGzipMax: 8_500, idleTimers: 0 },
 } satisfies WebFeatureManifest;

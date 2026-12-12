@@ -25,7 +25,7 @@ export const FEATURE_MANIFESTS: readonly WebFeatureManifest[] = [
     surfaces: { desktop: true, web: true },
     slots: [{ slot: "timeline.itemRenderer", when: "item=mcp-app" }],
     load: () => import("../features/mcp-app/feature.tsx"),
-    budget: { entryBytes: 0, chunkGzipMax: 12000, idleTimers: 0 },
+    budget: { entryBytes: 0, chunkGzipMax: 8500, idleTimers: 0 },
   },
   {
     id: "goat.media-studio",

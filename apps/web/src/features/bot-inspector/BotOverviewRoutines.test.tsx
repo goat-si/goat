@@ -319,6 +319,8 @@ describe("BotOverviewRoutines across stores and over time", () => {
 
       visibility = "hidden";
       await act(async () => {
+        // A browser fires visibilitychange whenever visibilityState changes; the poll's timer stops on it (idleTimers 0).
+        document.dispatchEvent(new Event("visibilitychange"));
         vi.advanceTimersByTime(BOT_ROUTINES_REFRESH_MS * 2);
         await Promise.resolve();
       });

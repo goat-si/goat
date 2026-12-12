@@ -4,6 +4,7 @@ import { gzipSync } from "node:zlib";
 import test from "node:test";
 import {
   budgetProblems,
+  featureChunkReport,
   findInitialLeaks,
   firstFrameChunkNames,
   importChain,
@@ -96,3 +97,23 @@ test("names the shortest static import chain to a module", () => {
   assert.equal(importChain(graph, "index.html", (id) => id === "missing.tsx"), null);
 });
 
+
+test("a feature is its own chunk outside the entry, within its manifest's chunkGzipMax", () => {
+  const bundle = {
+    ...BUNDLE,
+    "assets/feature-a.js": chunk("assets/feature-a.js", { facadeModuleId: ROOT + "apps/web/src/features/a/feature.tsx", code: "export default 1;" }),
+  };
+  const gzip = gzipSync(Buffer.from("export default 1;")).byteLength;
+  const ok = featureChunkReport(bundle, [{ id: "goat.a", entryPath: "apps/web/src/features/a/feature.tsx", chunkGzipMax: gzip }]);
+  assert.deepEqual(ok, { rows: [{ id: "goat.a", fileName: "assets/feature-a.js", gzip, budget: gzip }], problems: [] });
+  assert.deepEqual(featureChunkReport(bundle, [{ id: "goat.a", entryPath: "apps/web/src/features/a/feature.tsx", chunkGzipMax: gzip - 1 }]).problems, [
+    "goat.a chunk is " + gzip + " B gzip, over its manifest's chunkGzipMax " + (gzip - 1) + " B",
+  ]);
+  assert.deepEqual(featureChunkReport(bundle, [{ id: "goat.b", entryPath: "apps/web/src/features/b/feature.tsx", chunkGzipMax: 10 }]).problems, [
+    "goat.b: apps/web/src/features/b/feature.tsx has no chunk of its own",
+  ]);
+  const inEntry = { ...bundle, "assets/index.js": { ...bundle["assets/index.js"], imports: ["assets/runtime.js", "assets/feature-a.js"] } };
+  assert.deepEqual(featureChunkReport(inEntry, [{ id: "goat.a", entryPath: "apps/web/src/features/a/feature.tsx", chunkGzipMax: 100 }]).problems, [
+    "goat.a: apps/web/src/features/a/feature.tsx is in the entry closure",
+  ]);
+});

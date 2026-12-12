@@ -16,22 +16,41 @@ export function hostHelloOf(status: HostStatus | null): HostHello | null {
   return { capabilities, contractsVersion: status.contractsVersion ?? 0 };
 }
 
+// One hello per status frame and one subscribe function per client: the feed replays its latest status on every
+// subscribe, so a fresh object or a fresh subscribe each render would make React subscribe and render again forever.
+const hellos = new WeakMap<HostStatus, HostHello>();
 const latest = new WeakMap<StatusSource, HostHello | null>();
+const subscribers = new WeakMap<StatusSource, (onChange: () => void) => () => void>();
 const NO_SUBSCRIBE = () => () => {};
 const UNKNOWN = () => null;
+
+function helloFor(status: HostStatus | null): HostHello | null {
+  if (status === null) return null;
+  const known = hellos.get(status);
+  if (known) return known;
+  const hello = hostHelloOf(status);
+  if (hello) hellos.set(status, hello);
+  return hello;
+}
+
+function subscribeTo(source: StatusSource): (onChange: () => void) => () => void {
+  const known = subscribers.get(source);
+  if (known) return known;
+  const subscribe = (onChange: () => void) =>
+    source.watchHostStatus((status) => {
+      latest.set(source, helloFor(status));
+      onChange();
+    });
+  subscribers.set(source, subscribe);
+  return subscribe;
+}
 
 /** The host's hello while `enabled` (a feature that requires nothing does not subscribe), else null. */
 export function useHostHello(enabled: boolean): HostHello | null {
   const client = useOptionalHostClient();
   const source: StatusSource | null = enabled && client !== null && typeof client.watchHostStatus === "function" ? client : null;
   return useSyncExternalStore(
-    source
-      ? (onChange) =>
-          source.watchHostStatus((status) => {
-            latest.set(source, hostHelloOf(status));
-            onChange();
-          })
-      : NO_SUBSCRIBE,
+    source ? subscribeTo(source) : NO_SUBSCRIBE,
     source ? () => latest.get(source) ?? null : UNKNOWN,
     UNKNOWN,
   );

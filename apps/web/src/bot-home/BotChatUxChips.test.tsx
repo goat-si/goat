@@ -69,7 +69,7 @@ import {
 const THREAD = "t-bot-ux-1";
 describe("bot home typography", () => {
   it("uses the shared sans font and gives pinned names room for CJK text", () => {
-    for (const file of ["botHome.css", "botChatPolish.css", "BotOverviewRoutines.tsx", "BotOverviewTasks.tsx", "BotChatPolish.tsx"]) {
+    for (const file of ["botHome.css", "botChatPolish.css", "../features/bot-inspector/BotOverviewRoutines.tsx", "../features/bot-inspector/BotOverviewTasks.tsx", "BotChatPolish.tsx"]) {
       const source = fs.readFileSync(path.join(__dirname, file), "utf8");
       expect(source).toContain("var(--font-sans)");
       if (file.endsWith(".css")) {
