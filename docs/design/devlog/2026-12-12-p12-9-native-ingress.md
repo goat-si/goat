@@ -129,6 +129,11 @@ machine (its default model is not available for the account), so the A gate had 
   fixture after #5495's Rust port of the feed reducer (`tests/support/feed_reducer.rs`); the port now checks them.
 - `apps/mobile/src/features/threads/thread-settings-sheet-state.test.ts` (react project) fails to load with
   `SyntaxError: Unexpected token 'typeof'`, also with the base version of every file this branch touches; not changed here.
+- After merging `origin/goat2` @ `16b6fb7d646` into the branch (one conflict, `freezeGuard.test.ts`: #5507 had listed P12-8's
+  `stats` entries too; kept its wording for `stats`, added this slice's entries), `pnpm check:ratchets` fails
+  `loop-string-concat` 221 / 217. All four extra findings are in `packages/goat2-client/src/clientWsZstd.ts` (#5500, merged
+  after #5502 set the ceiling); no file of this branch has one. Not changed here: the ceiling is not raised and P14-3's file
+  belongs to its lane.
 
 ## Verification (juniui-Macmini, macOS, Rust 1.95, Swift 6.2, Node 26.12.1)
 
@@ -142,7 +147,9 @@ RED -> GREEN (each new test seen failing without its change):
 | No drainer, nothing taken (A gate P1-1) | ffi `nothing_is_taken_without_the_change_drainer` | failed |
 | Per-item ownership (A gate P1-2) | ffi `an_item_that_started_before_the_route_stays_with_javascript` | failed |
 
-Gates on the final code head `a8df3381904` (C-gate fixes in; later commits are docs only):
+Gates on the final code head `a8df3381904` (C-gate fixes in; later commits are docs and the merge of `origin/goat2`, after
+which fmt, the Rust tests (119 passed), clippy, check-layers (61 crates), both typechecks and the mobile and client-runtime
+suites below ran again with the same results; check:ratchets then failed only on the base finding above):
 
 - `cargo fmt --all --check`: clean. `cargo test --locked -p goat2-client-ffi -p goat2-client-core`: 119 passed, 0 failed (22
   binaries; ffi: 19 raw ingress, 4 card indexes, 10 contract, 5 snapshot, 1 bindgen). `cargo clippy --locked -p goat2-client-ffi
