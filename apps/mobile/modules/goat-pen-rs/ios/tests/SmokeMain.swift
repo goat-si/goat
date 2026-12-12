@@ -184,9 +184,9 @@ struct SmokeMain {
       let decision = ingress.route(socketId: "A", text: append("sub-a", i, "x"))
       expect(decision == NativeFrameDecision(deliverToJS: false, reply: nil), "A's delta \(i) is consumed: \(decision)")
     }
-    expect(beats.wait { $0.contains { $0.0 == "A" } }, "A's heartbeat arrived")
+    expect(beats.wait { all, _ in all.contains { $0.0 == "A" } }, "A's heartbeat arrived")
     expect(!beats.all.contains { $0.0 != "A" }, "only socket A beat: \(beats.all.map { $0.0 })")
-    expect(drainedA.wait { _ in drainedA.batches > 0 }, "A's drainer got the deltas")
+    expect(drainedA.wait { _, batches in batches > 0 }, "A's drainer got the deltas")
 
     // C has no drainer: nothing would draw what Rust kept, so its frames all go to JS.
     expect(ingress.route(socketId: "C", text: append("sub-c", 0, "x")) == .passthrough, "no drainer: passthrough")
@@ -216,27 +216,34 @@ struct SmokeMain {
   }
 }
 
-/// Heartbeats by socket id, from any queue.
+/// Heartbeats by socket id and drained batches, from any queue.
 final class Beats: @unchecked Sendable {
-  private let lock = NSLock()
+  private let condition = NSCondition()
   private var beats: [(String, TransportActivity)] = []
   private var failures = 0
   private var drained = 0
 
-  func add(_ socketId: String, _ activity: TransportActivity) { lock.lock(); beats.append((socketId, activity)); lock.unlock() }
-  func fail(_ socketId: String, _ error: Error) { lock.lock(); failures += 1; lock.unlock() }
-  func batch() { lock.lock(); drained += 1; lock.unlock() }
-  var all: [(String, TransportActivity)] { lock.lock(); defer { lock.unlock() }; return beats }
-  var errors: Int { lock.lock(); defer { lock.unlock() }; return failures }
-  var batches: Int { lock.lock(); defer { lock.unlock() }; return drained }
+  private func change(_ body: () -> Void) {
+    condition.lock()
+    body()
+    condition.broadcast()
+    condition.unlock()
+  }
 
-  /// Polls for at most 10 s; no fixed sleep stands in for the event.
-  func wait(_ condition: ([(String, TransportActivity)]) -> Bool) -> Bool {
+  func add(_ socketId: String, _ activity: TransportActivity) { change { beats.append((socketId, activity)) } }
+  func fail(_ socketId: String, _ error: Error) { change { failures += 1 } }
+  func batch() { change { drained += 1 } }
+  var all: [(String, TransportActivity)] { condition.lock(); defer { condition.unlock() }; return beats }
+  var errors: Int { condition.lock(); defer { condition.unlock() }; return failures }
+
+  /// Waits at most 10 s for `ready` (heartbeats, drained batches) to hold; every add wakes it.
+  func wait(_ ready: ([(String, TransportActivity)], Int) -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(10)
-    while Date() < deadline {
-      if condition(all) { return true }
-      Thread.sleep(forTimeInterval: 0.01)
+    condition.lock()
+    defer { condition.unlock() }
+    while !ready(beats, drained) {
+      if !condition.wait(until: deadline) { return ready(beats, drained) }
     }
-    return condition(all)
+    return true
   }
 }
