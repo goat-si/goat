@@ -53,12 +53,18 @@ from 31 to 0 with `scripts/lib/ratchet-perf-safety.ts` unchanged.
   (`RICH_TEXT_KEY_EVENTS`) in place of two duplicated branches. Both are behavior-preserving; the B6 test now pins the
   full CDP params and request ids of the four key events and passed before and after the refactor.
 - The scanner (`scripts/lib/ratchet-perf-safety.ts`) is unchanged: no new guard names, no exemptions.
+- GOAT 1 parity (read from the v1 checkout at `916b5ccc1b2`): v1 guards other Enter handlers the same way inline
+  (`apps/web/src/components/CommandPalette.tsx:2546`, `apps/web/src/components/BranchPicker.tsx:180`); the v1 sources of the
+  lifted files changed here, `commentSubmitShortcut.ts` and `panelTabKeyAction` (`RightPanelTab.tsx:277`) had no IME guard.
+  `docs/PROVENANCE.md` records the adapted lifted files in a P13 Wave A section, following W7-3b.
+- PR Evidence: no pixel changes, so the PR carries a Chromium capture of the bot chat tab rename under the same composing
+  Enter keydowns on `origin/goat2` and on this branch, then a plain Enter (a throwaway browser test, not committed).
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `p13a-ime-enter-guard-burn-down` | P13 Wave A IME lane | 31 sites, ratchet 31 -> 0, tests | pending push (2026-12-12) |
+| `p13a-ime-enter-guard-burn-down` ([#5525](https://github.com/goat-si/goat/pull/5525)) | P13 Wave A IME lane | 31 sites, ratchet 31 -> 0, tests | code reviewed at `7d7923ead0`; docs follow-ups after it; PR open, not merged (2026-12-12) |
 
 ## Verification Proofs
 
@@ -73,8 +79,26 @@ from 31 to 0 with `scripts/lib/ratchet-perf-safety.ts` unchanged.
 - `pnpm --filter @goat2/web typecheck` -> exit 0; `apps/desktop` `tsc -p tsconfig.json` -> exit 0.
 - `pnpm check:frontend --changed origin/goat2` -> ok, 0 new, 0 with more sites.
 - `node scripts/check-discipline.ts` (range `origin/goat2...HEAD`) -> 0 findings.
+- `vitest run --project unit --project unit-compiled --changed origin/goat2` -> 547 files: 536 passed; 11 files hit the 5 s
+  timeout at load 13 and passed on an idle rerun (11 files, 103 tests). Browser `FleetMachinesTable` and
+  `V1ThreadRightPanel` -> 18 passed.
+
+## Review (on `7d7923ead0`)
+
+- Codex `xai/grok-4.7` xhigh (local, read-only): PASS, no findings that block. Guards sit before the action on the same
+  event; the rename input's `stopPropagation` and `WorkLogButton`'s delegated `onKeyDown` stay first; the desktop changes
+  are behavior-preserving agent-input refactors; callers match the new types.
+- Opus 5.5 through `aside exec` on mbp-hub (`gpt-6-luna` wrapper, read-only on the pushed branch): PASS, no P0/P1. One P2
+  (check whether Base UI comboboxes suppress an IME Enter themselves) and P3 notes on scanner shape, test gaps and a stale
+  comment. Only the wrapper's summary reached this thread (it cannot read the remote thread, and `continueFrom` cannot target
+  a remote host), so the P3 text is not recorded here. The stale `RightPanelTab.tsx` seam header and its PROVENANCE row
+  were fixed after the review.
 
 ## Open Gaps
 
+- P2 (Opus, fix forward): check whether Base UI combobox and menu inputs act on an IME Enter inside the library, outside
+  the handlers this ratchet reads.
+- Rendered tests cover 5 of the 31 handlers plus the two pure helpers; the others share the same guard and are held at 0
+  by the ratchet.
 - NOT RUN: a rendered test for the toast description trigger (its viewport needs the thread route); the guard is the
   inline form of the same check, and the scanner sees it.
