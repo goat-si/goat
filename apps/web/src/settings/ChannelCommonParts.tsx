@@ -508,6 +508,10 @@ export function ChannelConnectionCard({
   };
 
   const saveRouting = async () => {
+    if (connection.platform === "slack" && scope === "listed" && allowedIds.length === 0) {
+      setFeedback({ tone: "error", text: t("settings.slack.validation.channelRequired") });
+      return;
+    }
     setBusyAction("save");
     setFeedback(null);
     try {

@@ -336,6 +336,27 @@ describe("ChannelsSettingsMain", () => {
     expect(host.textContent).toContain("Use Slack channel IDs starting with C or G (invalid: BAD).");
   });
 
+  it("rejects saving listed-only Slack routing with an empty allowlist", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "all" })],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "unavailable" }),
+      botChannelPort,
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    const panel = host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-ws-1"]');
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-scope-option="listed"]')?.click());
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-channel-save-routing]')?.click());
+
+    expect(botChannelPort.updateRouting).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Add at least one allowed channel ID, or switch to all channels.");
+  });
+
   it("rejects malformed Slack binding channel IDs in unified routing before adding", async () => {
     setWebLocaleForTest("en");
     const botChannelPort = botChannelPortMock({
@@ -365,7 +386,7 @@ describe("ChannelsSettingsMain", () => {
     setWebLocaleForTest("en");
     const botChannelPort = botChannelPortMock({
       kind: "ready",
-      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "listed" })],
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "all" })],
     });
     const host = await mount(createElement(ChannelsSettingsMain, {
       slackPort: slackPortMock({ kind: "unavailable" }),
