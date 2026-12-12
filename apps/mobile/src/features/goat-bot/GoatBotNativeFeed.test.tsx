@@ -168,6 +168,7 @@ afterEach(async () => {
   feed.throwsLeft = 0;
   feed.throwAfterApplyLeft = 0;
   live.text.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -268,11 +269,12 @@ it("takes one decision per proposal, however fast the taps", async () => {
 });
 
 it("takes no decision on a card that expired after it was drawn", async () => {
-  const soon = { ...proposalEvent, botProposal: { ...(proposalEvent as { botProposal: object }).botProposal, expiresAt: new Date(Date.now() + 50).toISOString() } } as unknown as GoatBotRow;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-12T03:00:00.000Z"));
+  const soon = { ...proposalEvent, botProposal: { ...(proposalEvent as { botProposal: object }).botProposal, expiresAt: "2026-12-12T03:00:01.000Z" } } as unknown as GoatBotRow;
   await show(props([soon]));
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 80));
-  });
+  expect(rows().find((row) => row.id === "e1")).not.toHaveProperty("resolved");
+  vi.setSystemTime(new Date("2026-12-12T03:00:02.000Z"));
   await nativeEvent("onApprovalDecision", { rowId: "e1", requestId: "x", decision: "accept" });
   expect(resolve).not.toHaveBeenCalled();
 });
@@ -302,11 +304,12 @@ it("shows the committed reply once its stream ends, never the old live text", as
 });
 
 it("settles a view that applied a batch but lost its answer", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await show(props([user("u1", "hi")]));
   feed.throwAfterApplyLeft = 1;
   await show(props([user("u1", "hi"), bot("b1", "there")]));
   await act(async () => {
-    await new Promise((done) => setTimeout(done, 100));
+    await vi.advanceTimersByTimeAsync(100);
   });
   await show(props([user("u1", "hi"), bot("b1", "there"), bot("b2", "again")]));
   expect(rows().map((row) => row.id)).toEqual(["u1", "b1", "b2"]);
@@ -336,6 +339,7 @@ it("goes back to the RN feed when the native view keeps refusing whole windows",
 });
 
 it("shows the RN empty state while a native chat is empty, and its rows again after", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await show(props([user("u1", "hi")]));
   expect(byTestId("native-feed")).not.toBeNull();
   await show(props([]));
@@ -343,7 +347,7 @@ it("shows the RN empty state while a native chat is empty, and its rows again af
   expect(shown).toHaveBeenLastCalledWith(false);
   await show(props([user("u2", "fresh start")]));
   await act(async () => {
-    await new Promise((done) => setTimeout(done, 50));
+    await vi.advanceTimersByTimeAsync(50);
   });
   expect(byTestId("native-feed")).not.toBeNull();
   expect(rows().map((row) => row.id)).toEqual(["u2"]);
@@ -357,11 +361,12 @@ it("waits for the first rows before choosing, showing the RN empty state meanwhi
 });
 
 it("resends to a view that was not attached yet, though the chat sends nothing new", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   feed.throwsLeft = 2;
   await show(props([user("u1", "hi"), bot("b1", "there")]));
   expect(rows()).toEqual([]);
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await vi.advanceTimersByTimeAsync(100);
   });
   expect(rows().map((row) => row.id)).toEqual(["u1", "b1"]);
   expect(feed.batches).toHaveLength(1);
