@@ -390,7 +390,9 @@ impl GrokSlotStore {
             None
         };
         let has_auth_file = auth_file_info.is_some();
-        let xai_signed_in = auth_file_info.as_ref().is_some_and(|i| i.xai_signed_in);
+        // Only a sign-in GOAT 2's own xAI flow recorded, with an access token still in date.
+        let xai_signed_in =
+            record.is_some() && auth_file_info.as_ref().is_some_and(|i| i.xai_signed_in);
         let signed_in =
             record.as_ref().is_some_and(|rec| rec.signed_in) || auth_file_info.is_some();
         let account_email = record
@@ -482,6 +484,11 @@ fn read_isolated_auth_file_summary(path: &Path) -> Option<IsolatedAuthSummary> {
                     .get("key")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|key| !key.trim().is_empty())
+                && entry
+                    .get("expires_at")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(goat2_engine_api::time::parse_rfc3339_ms)
+                    .is_some_and(|expires| expires > crate::items::now_ms())
         });
     Some(IsolatedAuthSummary {
         email,
@@ -675,7 +682,11 @@ fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         return Err(err);
     }
     drop(file);
-    std::fs::rename(&tmp, path)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        // The temporary copy holds the same credentials: it never outlives a failed write.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
     }

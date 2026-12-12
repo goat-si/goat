@@ -399,6 +399,9 @@ fn the_slot_file_is_private_read_as_an_xai_sign_in_and_leaves_the_unified_slot_a
     store
         .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &bytes)
         .unwrap();
+    store
+        .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, email.clone())
+        .unwrap();
     let path = store.slot_auth_path(GrokAuthSlot::LegacySub, "grok");
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -436,17 +439,35 @@ fn an_expired_or_foreign_xai_file_is_not_an_xai_sign_in() {
     };
     // Written by something other than GOAT's sign-in (no slot record): never an xAI sign-in here.
     let (fresh, _) = legacy_slot_auth_file(&tokens, crate::items::now_ms());
-    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &fresh).unwrap();
-    assert!(!store.slot_status(GrokAuthSlot::LegacySub, "grok").xai_signed_in);
+    store
+        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &fresh)
+        .unwrap();
+    assert!(
+        !store
+            .slot_status(GrokAuthSlot::LegacySub, "grok")
+            .xai_signed_in
+    );
     // GOAT's sign-in, but the access token expired an hour ago.
     let (expired, _) = legacy_slot_auth_file(&tokens, crate::items::now_ms() - 2 * 3_600_000);
-    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &expired).unwrap();
+    store
+        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &expired)
+        .unwrap();
     store
         .save_slot_record(GrokAuthSlot::LegacySub, "grok", None, None)
         .unwrap();
-    assert!(!store.slot_status(GrokAuthSlot::LegacySub, "grok").xai_signed_in);
-    store.save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &fresh).unwrap();
-    assert!(store.slot_status(GrokAuthSlot::LegacySub, "grok").xai_signed_in);
+    assert!(
+        !store
+            .slot_status(GrokAuthSlot::LegacySub, "grok")
+            .xai_signed_in
+    );
+    store
+        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", &fresh)
+        .unwrap();
+    assert!(
+        store
+            .slot_status(GrokAuthSlot::LegacySub, "grok")
+            .xai_signed_in
+    );
 }
 
 #[cfg(unix)]
@@ -455,12 +476,16 @@ fn a_failed_write_leaves_no_token_copy_behind() {
     use super::super::grok_slots::{GrokAuthSlot, GrokSlotStore};
     let dir = tempfile::tempdir().unwrap();
     let store = GrokSlotStore::new(dir.path().join("auth"));
-    let home = store.ensure_slot_home(GrokAuthSlot::LegacySub, "grok").unwrap();
+    let home = store
+        .ensure_slot_home(GrokAuthSlot::LegacySub, "grok")
+        .unwrap();
     // A directory where auth.json goes: the final rename fails after the temp file was written.
     std::fs::create_dir(store.slot_auth_path(GrokAuthSlot::LegacySub, "grok")).unwrap();
-    assert!(store
-        .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", b"{\"secret\":1}")
-        .is_err());
+    assert!(
+        store
+            .save_slot_auth_file(GrokAuthSlot::LegacySub, "grok", b"{\"secret\":1}")
+            .is_err()
+    );
     let left: Vec<String> = std::fs::read_dir(&home)
         .unwrap()
         .filter_map(|e| e.ok())
