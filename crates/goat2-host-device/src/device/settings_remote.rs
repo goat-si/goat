@@ -26,6 +26,14 @@ impl From<PhysicalIosError> for PhysicalIosListError {
     }
 }
 
+impl PhysicalIosListError {
+    /// `CommandError.details` for the asking window: the recovery id, when there is one.
+    pub fn details(&self) -> Option<Value> {
+        self.recovery
+            .map(|recovery| json!({ "recovery": recovery }))
+    }
+}
+
 impl DeviceService {
     /// The physical iPhones and iPads connected here (`GET /api/device/physical-ios/devices`).
     pub async fn settings_physical_ios_devices(

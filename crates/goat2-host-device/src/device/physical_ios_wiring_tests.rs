@@ -1734,6 +1734,14 @@ async fn physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known() {
             recovery: Some("usbmuxd_unreachable"),
         }
     );
+    assert_eq!(
+        f.service
+            .settings_physical_ios_devices()
+            .await
+            .unwrap_err()
+            .details(),
+        Some(json!({ "recovery": "usbmuxd_unreachable" }))
+    );
 
     f.backend.state.lock().unwrap().list_devices_error =
         Some(PhysicalIosError::SidecarUnavailable(
@@ -1752,6 +1760,14 @@ async fn physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known() {
             message: "Device service unavailable".into(),
             recovery: None,
         }
+    );
+    assert_eq!(
+        f.service
+            .settings_physical_ios_devices()
+            .await
+            .unwrap_err()
+            .details(),
+        None
     );
     f.finish().await;
 }
