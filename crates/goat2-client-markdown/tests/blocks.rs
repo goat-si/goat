@@ -115,6 +115,11 @@ fn tables() {
         "table [None] [a] [x]\np after",
     );
     check("| a |\n|---|\n> q\n", "table [None] [a]\nquote\n  p q");
+    // GFM: a line without a pipe is still a row; only a blank line or another block ends the table.
+    check(
+        "| abc | def |\n| --- | --- |\n| bar | baz |\nbar\n\nbar\n",
+        "table [None, None] [abc | def] [bar | baz] [bar]\np bar",
+    );
 }
 
 #[test]

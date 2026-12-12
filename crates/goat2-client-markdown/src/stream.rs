@@ -163,14 +163,16 @@ impl MarkdownStream {
 
     /// End of the message: the last line is complete and every block closes.
     pub fn finish(&mut self) -> PatchBatch {
+        // Text pushed after an earlier finish: the feed must first replace its list, then see the closes.
+        let mut patches = Vec::new();
         if self.reset_pending {
             let text = std::mem::take(&mut self.source);
-            let _ = self.reset(&text);
+            patches = self.reset(&text).patches;
         }
         if self.finished {
             return PatchBatch {
                 revision: self.revision,
-                patches: Vec::new(),
+                patches,
             };
         }
         self.feed_lines(true);
@@ -178,7 +180,10 @@ impl MarkdownStream {
         self.collect_closed();
         self.finished = true;
         self.dirty = true;
-        self.drain()
+        let mut batch = self.drain();
+        patches.append(&mut batch.patches);
+        batch.patches = patches;
+        batch
     }
 
     /// Replaces the whole text (a resync): one `ResetBlocks` with fresh ids.

@@ -383,6 +383,30 @@ fn revisions_count_non_empty_batches() {
     assert_eq!((r1, r2, r3), (1, 1, 2));
 }
 
+#[test]
+fn finish_after_text_pushed_onto_a_finished_message_resets_first() {
+    for (first, more) in [("hello\n", " world"), ("# a\n\n", "- b")] {
+        let mut stream = MarkdownStream::new();
+        let mut ledger = Ledger::default();
+        let b = stream.append(first);
+        ledger.apply(&stream, &b);
+        let b = stream.finish();
+        ledger.apply(&stream, &b);
+        stream.push(more);
+        let b = stream.finish();
+        assert!(
+            matches!(b.patches.first(), Some(BlockPatch::ResetBlocks { .. })),
+            "{b:?}"
+        );
+        ledger.apply(&stream, &b);
+        assert!(stream.blocks().iter().all(|b| b.closed));
+        assert_eq!(
+            contents(&stream.blocks()),
+            contents(&parse(&format!("{first}{more}")))
+        );
+    }
+}
+
 const FUZZ_PIECES: [&str; 34] = [
     "\n",
     "\n",

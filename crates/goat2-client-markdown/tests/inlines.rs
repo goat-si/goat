@@ -84,6 +84,8 @@ fn links_and_images() {
     // Links cannot contain links: the inner one wins, the outer brackets stay text.
     check("[a [b](c)](d)", "[a [b](c)](d)");
     check("![a *b*](i.png)", "![a b](i.png)");
+    // CommonMark: an image description may hold a link; the alt text is its plain text.
+    check("![foo [bar](/url)](/url2)", "![foo bar](/url2)");
     check("[**bold** link](u)", "[**bold** link](u)");
     check("*[a*](b)", "*[a*](b)");
     let t = para("[](u)");
