@@ -750,6 +750,7 @@ mod tests {
             crate::peer::MESH_CAP_REMOTE_WORKSPACES,
             crate::peer::MESH_CAP_REMOTE_PULL_REQUESTS,
             crate::peer::MESH_CAP_REMOTE_SCHEDULES,
+            crate::peer::MESH_CAP_REMOTE_REPO_MAP,
         ] {
             assert!(crate::peer::MESH_CAPABILITIES.contains(&cap), "{cap}");
         }
