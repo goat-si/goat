@@ -292,6 +292,12 @@ fn is_password_bullet(ch: char) -> bool {
 /// are left intact so ordinary webpage separators are never corrupted; 1-char protected AX password
 /// fields are masked separately by the `is_protected && !text.is_empty()` branch.
 pub(crate) fn mask_password_bullets(raw: &str) -> String {
+    mask_bullet_runs(raw, 2)
+}
+
+/// [mask_password_bullets] with the shortest run that is masked: 2 in page text, 1 on a protected
+/// (password) node, where a single glyph is a one-character password.
+fn mask_bullet_runs(raw: &str, min_run: usize) -> String {
     if !raw.chars().any(is_password_bullet) {
         return raw.to_owned();
     }
@@ -304,7 +310,7 @@ pub(crate) fn mask_password_bullets(raw: &str) -> String {
                 let _ = chars.next();
                 run_len += 1;
             }
-            if run_len >= 2 {
+            if run_len >= min_run {
                 out.push_str(FIXED_PASSWORD_MASK);
             } else {
                 out.push(ch);
@@ -353,6 +359,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                 })
             });
 
+        let min_run = if is_protected { 1 } else { 2 };
         for field in ["value", "name", "description"] {
             if let Some(s) = node.pointer_mut(&format!("/{field}/value"))
                 && let Some(text) = s.as_str()
@@ -360,7 +367,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                 if is_protected && !text.is_empty() && field == "value" {
                     *s = Value::String(FIXED_PASSWORD_MASK.to_owned());
                 } else if text.chars().any(is_password_bullet) {
-                    *s = Value::String(mask_password_bullets(text));
+                    *s = Value::String(mask_bullet_runs(text, min_run));
                 }
             }
         }
@@ -370,7 +377,7 @@ pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
                     && let Some(text) = s.as_str()
                     && text.chars().any(is_password_bullet)
                 {
-                    *s = Value::String(mask_password_bullets(text));
+                    *s = Value::String(mask_bullet_runs(text, min_run));
                 }
             }
         }

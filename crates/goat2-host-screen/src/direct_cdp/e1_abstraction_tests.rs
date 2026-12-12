@@ -142,6 +142,33 @@ fn every_mask_glyph_and_the_root_node_shape_are_masked() {
     redact_ax_tree_passwords(&mut root);
     assert_eq!(root["node"]["value"]["value"], FIXED_PASSWORD_MASK);
     assert_eq!(root["node"]["name"]["value"], FIXED_PASSWORD_MASK);
+    // A protected field holding a one-character password: every glyph run on it becomes the mask.
+    let mut one = json!({
+        "nodes": [
+            {
+                "nodeId": "7",
+                "name": { "type": "computedString", "value": "\u{2022}" },
+                "description": { "type": "computedString", "value": "Password \u{25CF}" },
+                "value": { "type": "string", "value": "\u{2022}" },
+                "properties": [
+                    { "name": "protected", "value": { "type": "boolean", "value": true } },
+                    { "name": "valuetext", "value": { "type": "string", "value": "\u{2022}" } }
+                ]
+            },
+            { "nodeId": "8", "name": { "type": "computedString", "value": "Home \u{2022} Docs" }, "properties": [] }
+        ]
+    });
+    redact_ax_tree_passwords(&mut one);
+    assert_eq!(one["nodes"][0]["name"]["value"], FIXED_PASSWORD_MASK);
+    assert_eq!(
+        one["nodes"][0]["description"]["value"],
+        format!("Password {FIXED_PASSWORD_MASK}")
+    );
+    assert_eq!(
+        one["nodes"][0]["properties"][1]["value"]["value"],
+        FIXED_PASSWORD_MASK
+    );
+    assert_eq!(one["nodes"][1]["name"]["value"], "Home \u{2022} Docs");
 }
 
 #[test]

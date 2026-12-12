@@ -127,6 +127,27 @@ describe("@goat2/browser-core", () => {
     redactAxTreePasswords(root);
     expect(root.node.value.value).toBe(FIXED_PASSWORD_MASK);
     expect(root.node.name.value).toBe(FIXED_PASSWORD_MASK);
+    // A protected field holding a one-character password: every glyph run on it becomes the mask.
+    const one = {
+      nodes: [
+        {
+          nodeId: "7",
+          name: { type: "computedString", value: "\u2022" },
+          description: { type: "computedString", value: "Password \u25CF" },
+          value: { type: "string", value: "\u2022" },
+          properties: [
+            { name: "protected", value: { value: true } },
+            { name: "valuetext", value: { value: "\u2022" } },
+          ],
+        },
+        { nodeId: "8", name: { type: "computedString", value: "Home \u2022 Docs" }, properties: [] },
+      ],
+    };
+    redactAxTreePasswords(one);
+    expect(one.nodes[0]?.name?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(one.nodes[0]?.description?.value).toBe(`Password ${FIXED_PASSWORD_MASK}`);
+    expect(one.nodes[0]?.properties?.[1]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(one.nodes[1]?.name?.value).toBe("Home \u2022 Docs");
   });
 
   it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
