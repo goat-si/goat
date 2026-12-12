@@ -58,6 +58,7 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       backHandlers: new Set<() => boolean>(),
       beforeRemoveListeners: new Set<(event: { preventDefault: () => void; data: { action: unknown } }) => void>(),
       openSettings: vi.fn(),
+      clearConsumedPairingLink: vi.fn(async (_pasted: string) => true),
     },
   };
 });
@@ -65,6 +66,9 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
 vi.mock("expo-clipboard", () => ({
   getStringAsync: vi.fn(() => harness.clipboardRead?.() ?? Promise.resolve(harness.clipboardText)),
   hasStringAsync: vi.fn(async () => harness.clipboardHasText ?? harness.clipboardText.length > 0),
+}));
+vi.mock("./consumedPairingClipboard", () => ({
+  clearConsumedPairingLink: (pasted: string) => harness.clearConsumedPairingLink(pasted),
 }));
 vi.mock("expo-constants", () => ({
   default: {
@@ -1335,6 +1339,59 @@ it("says no link was pasted, not that the clipboard is empty, when iOS returns n
     await Promise.resolve();
   });
   expect(screen.container.textContent).toContain("Clipboard is empty");
+});
+
+it("clears a pasted pairing link from the clipboard once it paired, and only then (#5667)", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  const pasted = '  “goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-”  ';
+  harness.clipboardText = pasted;
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => ({ tag: "refused" as const, reason: "declined" })),
+    identified: vi.fn(async () => undefined),
+  });
+  await act(async () => {
+    pasteButtonIn(screen.container).click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Pairing refused");
+  expect(harness.clearConsumedPairingLink).not.toHaveBeenCalled();
+
+  act(() => {
+    Array.from(screen.container.querySelectorAll("button"))
+      .find((el) => el.textContent === "Scan again")
+      ?.click();
+  });
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" })),
+    identified: vi.fn(async () => "completed" as const),
+  });
+  await act(async () => {
+    pasteButtonIn(screen.container).click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Machine paired");
+  // The text exactly as read, so the native side can tell it is still what the clipboard holds.
+  expect(harness.clearConsumedPairingLink).toHaveBeenCalledExactlyOnceWith(pasted);
+});
+
+it("leaves the clipboard alone when a scanned QR pairs (#5667)", async () => {
+  using screen = setup({ intent: "hub" }, false);
+  harness.cameraPermission = { granted: true, status: "granted", canAskAgain: true };
+  harness.clipboardText = "goat2://pair?pen=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+  harness.createMobilePenPairing.mockResolvedValueOnce({
+    pair: vi.fn(async () => ({ tag: "paired" as const, deviceId: "phone-1" })),
+    identified: vi.fn(async () => "completed" as const),
+  });
+  screen.rerender({ intent: "hub" });
+  await act(async () => {
+    harness.onBarcodeScanned?.({ data: harness.clipboardText });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Machine paired");
+  expect(harness.clearConsumedPairingLink).not.toHaveBeenCalled();
 });
 
 it("rejects wrong-channel goat2-dev:// links on a production build and non-GOAT QRs before dialing", async () => {

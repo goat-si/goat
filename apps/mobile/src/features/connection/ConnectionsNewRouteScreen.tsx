@@ -52,6 +52,7 @@ import {
 import { splitEnvironmentSections } from "./environmentSections";
 import { buildPairingUrl, looksLikeGoat2Pairing, parsePairingUrl } from "./pairing";
 import { classifyPairingInput, penChannelForVariant } from "./pairingClipboard";
+import { clearConsumedPairingLink } from "./consumedPairingClipboard";
 import { PairingDiagnostics } from "./PairingDiagnostics";
 import { MobileAccountSignInCard } from "./MobileAccountSignInCard";
 import {
@@ -340,7 +341,8 @@ export function ConnectionsNewRouteScreen({
     scrollViewRef.current?.scrollToEnd?.({ animated: true });
   };
 
-  const startPenPairing = async (payload: string) => {
+  /** `pastedText`: the clipboard text exactly as Paste pairing link read it, cleared once that invite paired. */
+  const startPenPairing = async (payload: string, pastedText?: string) => {
     const trimmed = payload.trim();
     if (!trimmed) return;
     const classified = classifyPairingInput(trimmed, { currentChannel: currentPenChannel });
@@ -413,6 +415,8 @@ export function ConnectionsNewRouteScreen({
       if (finalView.tag === "paired") {
         setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        // The invite is used up: a second paste of it could only be refused (#5667).
+        if (pastedText !== undefined) void clearConsumedPairingLink(pastedText);
         setPenIdentityState("identifying");
         await refreshPenMachines();
         if (!isCurrent()) return;
@@ -521,7 +525,7 @@ export function ConnectionsNewRouteScreen({
         return true;
       }
       setPenLinkInput(classified.payload);
-      void startPenPairing(classified.payload);
+      void startPenPairing(classified.payload, source === "paste" ? raw : undefined);
       return true;
     }
     if (classified.kind === "hub-link") {
