@@ -275,4 +275,37 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-channel-open="telegram"]')?.textContent).toBe("연결");
     expect(host.querySelector('[data-channel-card="slack"]')?.textContent).toContain("연결 안 됨");
   });
+
+  it("omits Slack callbackOrigin on Desktop and Hosted Web origins and keeps loopback origins", async () => {
+    setWebLocaleForTest("en");
+    const origLocation = window.location;
+    try {
+      for (const [origin, expected] of [
+        ["null", undefined],
+        ["app://-", undefined],
+        ["https://nightly.app.trygoat.ai", undefined],
+        ["http://127.0.0.1:3875", "http://127.0.0.1:3875"],
+      ] as const) {
+        Object.defineProperty(window, "location", { configurable: true, value: { origin } });
+        const botChannelPort = botChannelPortMock({ kind: "ready", connections: [] });
+        const host = await mount(
+          createElement(ChannelsSettingsMain, {
+            slackPort: slackPortMock({ kind: "ready", config: null, linkedUsers: [] }),
+            botChannelPort,
+          }),
+        );
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-slack-connect-oauth]')?.click());
+        expect(botChannelPort.startOAuth).toHaveBeenCalledWith({
+          platform: "slack",
+          ...(expected ? { callbackOrigin: expected } : {}),
+          clientSurface: "web",
+        });
+        cleanup?.();
+        cleanup = null;
+      }
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: origLocation });
+    }
+  });
 });

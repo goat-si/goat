@@ -47,6 +47,7 @@ vi.mock("./useMobileSlackChannel", () => ({
   useMobileSlackChannel: mocks.legacySlack,
 }));
 
+import { parseBotChannelOAuthCallback } from "./mobileBotChannels";
 import { useMobileBotChannels, type MobileBotChannels, type MobileBotChannelsDeps } from "./useMobileBotChannels";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
@@ -180,6 +181,18 @@ describe("useMobileBotChannels", () => {
       input: {
         method: GOAT2_BOT_CHANNEL_METHODS.op,
         payload: {
+          op: "start_oauth",
+          platform: "discord",
+          callbackOrigin: "goat2://oauth/callback",
+          clientSurface: "mobile",
+        },
+      },
+    });
+    expect(mocks.call).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      input: {
+        method: GOAT2_BOT_CHANNEL_METHODS.op,
+        payload: {
           op: "complete_oauth",
           platform: "discord",
           state: "host_state_1234567890abcdef",
@@ -196,6 +209,17 @@ describe("useMobileBotChannels", () => {
     await act(async () => {
       tgOutcome = await probe.get().connectPlatform("telegram");
     });
+    expect(mocks.call).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      input: {
+        method: GOAT2_BOT_CHANNEL_METHODS.op,
+        payload: {
+          op: "start_oauth",
+          platform: "telegram",
+          clientSurface: "mobile",
+        },
+      },
+    });
     expect(openUrl).toHaveBeenCalledWith("https://t.me/trygoat_ai_bot?start=nonce_xyz");
     expect(tgOutcome).toEqual({
       ok: true,
@@ -203,5 +227,21 @@ describe("useMobileBotChannels", () => {
       botHandle: "trygoat_ai_bot",
       authorizeUrl: "https://t.me/trygoat_ai_bot?start=nonce_xyz",
     });
+  });
+
+  it("parses mobile OAuth callbacks for goat2://, goat2-dev://, and goat2-preview:// schemes", () => {
+    for (const scheme of ["goat2", "goat2-dev", "goat2-preview"]) {
+      const redirect = `${scheme}://oauth/callback`;
+      const parsed = parseBotChannelOAuthCallback(
+        `${redirect}?handoff=hf_mobile_1&platform=slack&state_ref=jti_1`,
+        redirect,
+        "host_state_1234567890abcdef",
+      );
+      expect(parsed).toEqual({
+        ok: true,
+        state: "host_state_1234567890abcdef",
+        handoffCode: "hf_mobile_1",
+      });
+    }
   });
 });

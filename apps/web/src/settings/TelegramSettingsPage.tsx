@@ -77,11 +77,9 @@ export function TelegramSettingsPage({
     setLinkError(null);
     setPageStatus(null);
     try {
-      const origin = typeof window !== "undefined" ? window.location.origin : undefined;
       const result = await port.startOAuth({
         platform: "telegram",
         ...(connectionId ? { connectionId } : {}),
-        ...(origin ? { callbackOrigin: origin } : {}),
         clientSurface: "web",
       });
       setPendingLink(result);

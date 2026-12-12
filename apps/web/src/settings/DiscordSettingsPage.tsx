@@ -6,7 +6,7 @@ import { DiscordLogo } from "../bot-home/BotChromeChips.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { Button, ErrorLine, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
-import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
+import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import {
   CHANNEL_PAGE_SCOPED_STYLES,
   ChannelCapabilityNote,
@@ -89,11 +89,11 @@ export function DiscordSettingsPage({
     setOauthError(null);
     setPageStatus(null);
     try {
-      const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+      const callbackOrigin = resolveWebOAuthCallbackOrigin();
       const result = await port.startOAuth({
         platform: "discord",
         ...(connectionId ? { connectionId } : {}),
-        ...(origin ? { callbackOrigin: origin } : {}),
+        ...(callbackOrigin ? { callbackOrigin } : {}),
         clientSurface: "web",
       });
       setPendingOAuth(result);

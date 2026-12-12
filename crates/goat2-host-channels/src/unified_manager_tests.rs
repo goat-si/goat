@@ -2468,3 +2468,164 @@ async fn pending_oauth_store_fails_closed_on_storage_corrupt_and_recovers_ws_and
         0
     );
 }
+
+#[tokio::test]
+async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_telegram() {
+    let seen_targets: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let tg_hits = Arc::new(AtomicUsize::new(0));
+    let seen_slack = seen_targets.clone();
+    let seen_discord = seen_targets.clone();
+    let tg_hits_route = tg_hits.clone();
+
+    let bridge_url = spawn_router(
+        Router::new()
+            .route(
+                "/v1/channels/slack/oauth/init",
+                post(move |Json(body): Json<Value>| {
+                    let seen = seen_slack.clone();
+                    async move {
+                        seen.lock().unwrap().push((
+                            "slack".into(),
+                            body["callbackTarget"].as_str().unwrap_or("").to_owned(),
+                        ));
+                        Json(json!({
+                            "authorizeUrl": "https://slack.com/oauth/v2/authorize?state=s",
+                            "stateJti": "jti_slack",
+                            "expiresAt": 4102444800_i64
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/channels/discord/oauth/init",
+                post(move |Json(body): Json<Value>| {
+                    let seen = seen_discord.clone();
+                    async move {
+                        seen.lock().unwrap().push((
+                            "discord".into(),
+                            body["callbackTarget"].as_str().unwrap_or("").to_owned(),
+                        ));
+                        Json(json!({
+                            "authorizeUrl": "https://discord.com/oauth2/authorize?state=d",
+                            "stateJti": "jti_discord",
+                            "expiresAt": 4102444800_i64
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/channels/telegram/deeplink/start",
+                post(move || {
+                    let hits = tg_hits_route.clone();
+                    async move {
+                        let n = hits.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({
+                            "deepLinkUrl": format!("https://t.me/trygoat_ai_bot?start=n_{n}"),
+                            "nonce": format!("nonce_{n}"),
+                            "botUsername": "trygoat_ai_bot",
+                            "expiresAt": 4102444800_i64
+                        }))
+                    }
+                }),
+            ),
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url);
+    let ctx = test_ctx(); // local_host_base_url = Some("http://127.0.0.1:4242")
+
+    // Telegram ignores browser/Electron/hosted origins completely and never rejects callback_origin.
+    for origin in [
+        None,
+        Some("null"),
+        Some("app://-"),
+        Some("file://"),
+        Some("https://nightly.app.trygoat.ai"),
+        Some("http://127.0.0.1:3875"),
+    ] {
+        let state = start_oauth(&mgr, ChannelPlatform::Telegram, None, None, origin, &ctx).await;
+        assert!(!state.is_empty());
+    }
+    assert_eq!(tg_hits.load(Ordering::SeqCst), 6);
+
+    // Slack & Discord: Desktop / Hosted Web / untrusted origins fall back cleanly to host loopback base.
+    let cases: &[(&str, &str)] = &[
+        ("null", "http://127.0.0.1:4242/api/channels/oauth/callback"),
+        (
+            "app://-",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "file://",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2://app",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "https://nightly.app.trygoat.ai",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "https://evil.example/steal",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2://oauth/callback?evil=1",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "http://127.0.0.1:3875",
+            "http://127.0.0.1:3875/api/channels/oauth/callback",
+        ),
+        (
+            "http://localhost:3875",
+            "http://127.0.0.1:3875/api/channels/oauth/callback",
+        ),
+        (
+            "http://[::1]:3875",
+            "http://[::1]:3875/api/channels/oauth/callback",
+        ),
+        ("goat2://oauth/callback", "goat2://oauth/callback"),
+        ("goat2-dev://oauth/callback", "goat2-dev://oauth/callback"),
+        (
+            "goat2-preview://oauth/callback",
+            "goat2-preview://oauth/callback",
+        ),
+        ("goat://oauth/callback", "goat://oauth/callback"),
+        ("goat2://", "goat2://oauth/callback"),
+        ("manual", "manual"),
+    ];
+
+    for (idx, (input, expected)) in cases.iter().enumerate() {
+        let plat = if idx % 2 == 0 {
+            ChannelPlatform::Discord
+        } else {
+            ChannelPlatform::Slack
+        };
+        let state = start_oauth(&mgr, plat, None, None, Some(input), &ctx).await;
+        assert!(!state.is_empty());
+        let recorded = seen_targets.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            recorded.1, *expected,
+            "platform={plat:?} input={input:?} produced wrong callbackTarget"
+        );
+    }
+
+    // Without a loopback local_host_base_url, non-loopback origins fall back to "manual".
+    let mut no_base_ctx = test_ctx();
+    no_base_ctx.local_host_base_url = None;
+    let _ = start_oauth(
+        &mgr,
+        ChannelPlatform::Discord,
+        None,
+        None,
+        Some("https://nightly.app.trygoat.ai"),
+        &no_base_ctx,
+    )
+    .await;
+    assert_eq!(seen_targets.lock().unwrap().last().unwrap().1, "manual");
+}
