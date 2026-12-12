@@ -111,3 +111,48 @@ All six findings were checked against source and accepted. Changes to the plan a
 6. `keyboardDismissMode` defaults to `none`; `keyboardLiftMode` is `persistent` or `whenAtEnd` like the current
    feed. The runnable Swift harness is a Mac Catalyst binary (as in `goat-review-diff`); the same sources are also
    compiled for the iOS 26 simulator SDK. Android UI classes: NOT RUN without an Android SDK.
+
+## Build (B): what landed
+
+- `src/contract.ts` (types, 15 kinds, ops, 13 events), `src/reducer.ts` (reference reducer and row schema),
+  `src/policies.ts` (navigation, `WebViewLru`, `PinnedTailAnchor`), `src/theme.ts` (named variables, pre-scaled
+  typography, sRGB-only colors), `src/GoatThreadFeedView.tsx` (lazy `requireNativeView`, JSON batches through
+  `applyRowBatch`).
+- iOS: `FeedModel` / `FeedPolicies` / `FeedMarkdown` (pure), `FeedTheme`, `FeedMarkdownView`, `FeedCells`
+  (13 kinds; subagent and bot activity share one card class with kind-specific parts), `FeedWebViewPool`,
+  `GoatThreadFeedView`, `GoatThreadFeedModule`.
+- Android: the same pure core in Kotlin (`FeedJson` replaces `org.json` so the core runs on a plain JVM),
+  `FeedTheme`, `FeedHolders`, `FeedWebViewPool`, `GoatThreadFeedView` (`RecyclerView` + stable ids,
+  `stackFromEnd`), `GoatThreadFeedModule`.
+- Localized strings stay in TS: approvals carry `labels`, subagents `steerLabel`, artifacts `templateLabel`, WebView
+  rows `restoreLabel`; the native side shows no English of its own.
+
+### Measured decisions
+
+- Streaming cost (iOS harness, one append on a 22,100-unit assistant message, model + list + layout on main):
+  first build 22.8 ms p50 (Auto Layout over every block, Character-indexed markdown slicing). Fixed by manual layout
+  with per-block height cache, a UTF-8 `memcmp` stable-prefix cache that reports an unchanged-block prefix, lanes
+  that keep their UTF-16 count, and label-backed text blocks (`UITextView` rebuilt its text system on every
+  token: 0.38 ms per assignment vs 0.003 ms for a label). Now 1.0 ms p50 / 1.3 ms p95 (reported by the harness,
+  not asserted). Trade-off: no native text selection inside prose (links still tap through TextKit hit-testing).
+- A pinned feed follows content size changes from self-sizing too (`FeedCollectionView.contentSize`), found by the
+  keyboard-inset test failing before the fix.
+
+## Verification (head before review)
+
+- `pnpm --filter @goat/mobile exec vp test run --project unit modules/goat-thread-feed`: 1 file, 20 passed.
+- `apps/mobile/modules/goat-thread-feed/tests/run-ios.sh`: iOS 26 simulator SDK compile ok; Mac Catalyst harness
+  260/260 checks (fixtures, markdown cache property, real `GoatThreadFeedView`: all 13 native kinds dequeue their
+  own cells, tail appends keep the same cell instance with no reconfigure, an append restyles one block, rejection
+  leaves list and revision unchanged, `updateItem` reconfigures the same cell, pinned tail across streaming,
+  programmatic offset and keyboard inset, WebView cap 2 with one restore control and 0 in background, approval and
+  Steer events reach their dispatchers).
+- `KOTLINC=<kotlinc 2.5.0> tests/run-kotlin.sh`: Kotlin core 255/255 checks (same fixtures).
+- `tests/compile-android.sh`: Android sources compile against `android.jar` (API 35), `recyclerview` 1.3.2,
+  `webkit` 1.11.0, `core` 1.13.1 with Expo view stubs (11 files).
+- `pnpm --filter @goat/mobile typecheck`: exit 0. `pnpm check:ratchets`: exit 0.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: `GoatThreadFeedModule.swift` / `.kt` (Expo module DSL) compile, which needs the full `expo-modules-core`
+build; Android runtime behavior (no Android SDK or emulator on this Mac; Gradle/Robolectric not run); the module
+inside the app (not linked until P12-12/13); a real device frame-time trace.
