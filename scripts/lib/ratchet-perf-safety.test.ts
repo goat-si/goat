@@ -51,10 +51,9 @@ test("hot-map-subscriptions: whole-store, identity, new-collection and hot-map s
 });
 
 test("hot-map-subscriptions: a reviewed context reader is exempt only for its hook, its count and while it reads context", () => {
-  const react = 'import { createContext, use, useContext } from "react";';
+  const react = 'import { createContext, use, useContext } from "react";\nconst Context = createContext<Store | null>(null);';
   const guarded = [
     react,
-    "const Context = createContext<Store | null>(null);",
     "function useRouteStore(): Store {",
     "  const value = use(Context);",
     "  if (!value) {",
@@ -78,23 +77,25 @@ test("hot-map-subscriptions: a reviewed context reader is exempt only for its ho
   // A direct return of useContext(...) is a context read too.
   const direct = [react, "function useRouteStore() {", "  return useContext(Context);", "}", "export function useA() { return useRouteStore().present; }"];
   assert.deepEqual(at(direct, entry(1)), []);
-  // Only React's own use/useContext read context: a same-named helper from elsewhere does not.
+  // Only React's own use/useContext of a context this file creates: a same-named helper, or use() of anything else, is not.
   const lookalike = ['import { use } from "./myHooks";', "function useRouteStore() {", "  return use(Context);", "}", "export function useA() { return useRouteStore().present; }"];
   assert.deepEqual(at(lookalike, entry(1)), [5]);
+  const notAContext = ['import { use } from "react";', "const store = createStore();", "function useRouteStore() {", "  return use(store);", "}", "export function useA() { return useRouteStore().present; }"];
+  assert.deepEqual(at(notAContext, entry(1)), [6]);
   // Anything else in the declaration makes its calls findings again.
   const subscribes = [react, "function useRouteStore() {", "  const value = use(Context);", "  useSyncExternalStore(value.subscribe, value.get);", "  return value;", "}", "export function useA() { return useRouteStore().present; }"];
-  assert.deepEqual(at(subscribes, entry(1)), [7]);
+  assert.deepEqual(at(subscribes, entry(1)), [8]);
   const transformed = [react, "function useRouteStore() {", "  const value = use(Context);", "  if (!value) throw new Error(\"x\");", "  return { ...value };", "}", "export function useA() { return useRouteStore().present; }"];
-  assert.deepEqual(at(transformed, entry(1)), [7]);
+  assert.deepEqual(at(transformed, entry(1)), [8]);
   const elseBranch = [react, "function useRouteStore() {", "  const value = use(Context);", "  if (!value) { throw new Error(\"x\"); } else { log(); }", "  return value;", "}", "export function useA() { return useRouteStore().present; }"];
-  assert.deepEqual(at(elseBranch, entry(1)), [7]);
+  assert.deepEqual(at(elseBranch, entry(1)), [8]);
   const notContext = [react, "function useRouteStore() {", "  return useStore(api);", "}", "export function useA() { return useRouteStore().present; }"];
-  assert.deepEqual(at(notContext, entry(1)), [5]);
+  assert.deepEqual(at(notContext, entry(1)), [6]);
 });
 
 test("hot-map-subscriptions: a context reader entry whose file, context read or calls are gone is stale", () => {
   const file = "apps/mobile/src/a/route.tsx";
-  const reader = ['import { use } from "react";', "function useRouteStore() {", "  return use(Context);", "}", "export function useA() { return useRouteStore().present; }"].join("\n");
+  const reader = ['import { createContext, use } from "react";', "const Context = createContext(null);", "function useRouteStore() {", "  return use(Context);", "}", "export function useA() { return useRouteStore().present; }"].join("\n");
   const stale = (readers: Parameters<typeof hotMapContextReaderStaleFindings>[0], text: string | undefined) =>
     hotMapContextReaderStaleFindings(readers, () => text).map((f) => f.detail);
   const one = (count: number) => ({ [file]: [{ hook: "useRouteStore", count, reason: "r" }] });
