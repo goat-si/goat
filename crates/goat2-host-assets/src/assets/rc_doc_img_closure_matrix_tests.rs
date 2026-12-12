@@ -31,13 +31,15 @@ use crate::files::policy::ThreadInternalScope;
 use crate::store::{LaneAStore, ThreadStore};
 use goat2_contracts::{
     EngineConfig, EngineDriver, EngineRef, FollowUpMode, ThreadCreated, ThreadKind,
-    WorkspaceFileRange, WorkspaceLineEnding,
 };
+#[cfg(unix)]
+use goat2_contracts::{WorkspaceFileRange, WorkspaceLineEnding};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const BUDGET: usize = 8 * 1024 * 1024;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
+#[cfg(unix)]
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"></svg>";
 const UUID: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
@@ -45,8 +47,11 @@ struct Fixture {
     _dir: tempfile::TempDir,
     home: PathBuf,
     repo: PathBuf,
+    // Read only by the Unix-only cases (RC-DOC-3/4, RC-IMG-2/3/6/7).
+    #[cfg_attr(not(unix), allow(dead_code))]
     outside: PathBuf,
     data: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
     brain: PathBuf,
     tid: ThreadId,
     scope: ThreadInternalScope,
@@ -179,6 +184,7 @@ impl Fixture {
     }
 }
 
+#[cfg(unix)]
 fn token(url: &goat2_contracts::mcp_app::AssetUrl) -> String {
     url.relative_url.split('/').nth(3).unwrap().to_owned()
 }
@@ -193,6 +199,7 @@ impl Check {
             self.0.push(what.into());
         }
     }
+    #[cfg(unix)]
     fn refused<T: std::fmt::Debug>(
         &mut self,
         got: Result<T, FileFailure>,
@@ -208,6 +215,7 @@ impl Check {
     }
 }
 
+#[cfg(unix)]
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
 }
@@ -1018,4 +1026,21 @@ fn windows_junctions_and_verbatim_spellings_close_like_links() {
             "{raw}"
         );
     }
+}
+
+/// The cases of the matrix that hold on every host (RC-IMG-4 Windows path spellings, RC-IMG-8 UNC
+/// and device paths) on a host without the Unix-only cases above.
+#[cfg(not(unix))]
+#[test]
+fn rc_doc_img_closure_matrix_portable_cases() {
+    let f = Fixture::new();
+    let failures: Vec<String> = [("RC-IMG-4", rc_img_4(&f)), ("RC-IMG-8", rc_img_8(&f))]
+        .into_iter()
+        .flat_map(|(id, failures)| failures.into_iter().map(move |f| format!("{id}: {f}")))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "closure matrix failures:\n{}",
+        failures.join("\n")
+    );
 }
