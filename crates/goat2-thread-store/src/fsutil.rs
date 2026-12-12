@@ -9,6 +9,16 @@ pub fn now_rfc3339() -> Result<String> {
     format_rfc3339(time::OffsetDateTime::now_utc())
 }
 
+/// A caller's line time as the store writes line times (RFC 3339 in UTC), with its instant for
+/// comparisons. Anything that is not RFC 3339 is refused.
+pub fn line_time(at: &str) -> Result<(String, time::OffsetDateTime)> {
+    use time::format_description::well_known::Rfc3339;
+    let parsed = time::OffsetDateTime::parse(at, &Rfc3339)
+        .map_err(|e| StoreError::InvalidEvent(format!("line time {at:?} is not RFC 3339: {e}")))?
+        .to_offset(time::UtcOffset::UTC);
+    Ok((format_rfc3339(parsed)?, parsed))
+}
+
 fn format_rfc3339(at: time::OffsetDateTime) -> Result<String> {
     use time::format_description::well_known::Rfc3339;
     at.format(&Rfc3339)

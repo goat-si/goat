@@ -377,6 +377,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<DevImportStatus>(&mut files, "DevImportStatus");
     schema_file::<DevImportSectionStatus>(&mut files, "DevImportSectionStatus");
     schema_file::<DevImportReport>(&mut files, "DevImportReport");
+    schema_file::<Goat1ImportProblem>(&mut files, "Goat1ImportProblem");
+    schema_file::<Goat1ImportReport>(&mut files, "Goat1ImportReport");
     schema_file::<GitPullRequest>(&mut files, "GitPullRequest");
     schema_file::<GitPullResult>(&mut files, "GitPullResult");
     schema_file::<ThreadCardPullRequest>(&mut files, "ThreadCardPullRequest");

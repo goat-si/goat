@@ -32,6 +32,43 @@ impl Store {
         Ok(out)
     }
 
+    /// [Store::append] for history recorded elsewhere (the GOAT 1 importer, #5518): every line of
+    /// the batch carries `at` (RFC 3339, written in UTC) instead of the current time, so the card
+    /// keeps when the work happened there. `at` may not be before the thread's last line; the
+    /// events are validated and folded exactly as [Store::append] does.
+    pub fn append_at(&self, id: &ThreadId, mut events: Vec<LogEvent>, at: &str) -> Result<Appended> {
+        let (at, instant) = line_time(at)?;
+        let entry = self
+            .slot(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        blob::seal_tool_outputs(&mut events);
+        let mut slot = lock(&entry);
+        self.ensure_ready(&mut slot)?;
+        for event in &events {
+            if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
+                return Err(StoreError::InvalidEvent(format!(
+                    "{} lines are written by the store",
+                    event.type_tag()
+                )));
+            }
+        }
+        if let Ok((_, last)) = line_time(&slot.card.updated_at)
+            && instant < last
+        {
+            return Err(StoreError::InvalidEvent(format!(
+                "line time {at} is before the thread's last line ({})",
+                slot.card.updated_at
+            )));
+        }
+        let out = self.append_locked_at(&mut slot, events, Some(at))?;
+        let plan = self.compaction_plan(&mut slot);
+        drop(slot);
+        if let Some(plan) = plan {
+            self.compact(&entry, plan);
+        }
+        Ok(out)
+    }
+
     /// Verify a bounded `(lower, upper]` history window as a single snapshot, spanning sealed
     /// `.jsonl.zst` segments and the active `goat.jsonl` up to the verification bounds. Refuses
     /// windows exceeding the bounds or logs currently compacting: callers must treat an error as

@@ -370,6 +370,8 @@ export type * from "./GlobalSkillsInventory.ts";
 export type * from "./GoalControlAction.ts";
 export type * from "./GoalControlResult.ts";
 export type * from "./GoalUpdated.ts";
+export type * from "./Goat1ImportProblem.ts";
+export type * from "./Goat1ImportReport.ts";
 export type * from "./GoatBotAlerts.ts";
 export type * from "./GoatBotAlertsKnown.ts";
 export type * from "./GoatProjectFile.ts";

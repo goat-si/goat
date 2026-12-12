@@ -773,6 +773,9 @@ impl ClientFrame {
             }
             | Self::DismissDevImportOffer {
                 client_request_id, ..
+            }
+            | Self::ImportGoat1Threads {
+                client_request_id, ..
             } => Some(client_request_id),
             _ => None,
         }

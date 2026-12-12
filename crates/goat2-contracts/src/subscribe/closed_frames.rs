@@ -589,6 +589,17 @@ closed_frame!(
     },
     |r: Raw| (r.req_id, r.client_request_id)
 );
+closed_frame!(
+    closed_import_goat1_threads,
+    (String, String, Option<String>, bool),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] from: Option<String>,
+        #[serde(default)] dry_run: bool,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.from, r.dry_run)
+);
 
 // discipline-allow: suppression-reason serde's serialize_with passes the variant's fields one by one.
 #[allow(clippy::too_many_arguments)]
