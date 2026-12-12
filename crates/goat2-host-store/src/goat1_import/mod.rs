@@ -38,7 +38,9 @@ pub struct Goat1ImportOptions {
     pub dry_run: bool,
     /// Provider instances of this GOAT 2. A thread on another instance gets `fallback_model`.
     pub known_instances: Vec<ProviderInstanceId>,
-    pub fallback_model: ModelSelection,
+    /// The model this host gives new threads; absent when no provider is set up (a thread then
+    /// keeps its GOAT 1 model).
+    pub fallback_model: Option<ModelSelection>,
     /// Working folder for a thread whose GOAT 1 folders are unknown.
     pub default_cwd: String,
 }
@@ -65,9 +67,14 @@ pub trait Goat1Projects {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Goat1ImportError {
-    /// The source folder has no `statev2.sqlite`.
-    #[error("no GOAT 1 database (statev2.sqlite) in the GOAT 1 folder")]
+    /// No `statev2.sqlite` in the named folder, or in any default GOAT 1 folder.
+    #[error(
+        "no GOAT 1 database (statev2.sqlite) found; name the GOAT 1 userdata folder with --from"
+    )]
     NotFound,
+    /// The request names the GOAT 1 folder with a relative path.
+    #[error("{0}")]
+    Invalid(String),
     /// The source could not be read, is not a GOAT 1 database, or changed while it was read.
     #[error("{0}")]
     Source(String),
@@ -78,6 +85,81 @@ pub enum Goat1ImportError {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// What a host knows when it is asked to import (`import_goat1_threads`).
+#[derive(Debug, Clone)]
+pub struct HostImport {
+    /// The GOAT 1 `userdata` folder as the caller named it (absolute), or `None` for the first
+    /// of [default_source_dirs] that holds a database.
+    pub from: Option<String>,
+    pub dry_run: bool,
+    /// The person's home folder: where the default GOAT 1 folders are, and the working folder of
+    /// threads whose GOAT 1 folders are unknown.
+    pub home: Option<PathBuf>,
+    /// This host's data folder.
+    pub data_dir: PathBuf,
+    /// This host's provider instance ids.
+    pub known_instances: Vec<String>,
+    pub fallback_model: Option<ModelSelection>,
+}
+
+/// No project list (`None`): imported threads come without a project.
+impl<T: Goat1Projects> Goat1Projects for Option<T> {
+    fn project_for(&mut self, title: &str, root: &str, dry_run: bool) -> ProjectChoice {
+        match self {
+            Some(projects) => projects.project_for(title, root, dry_run),
+            None => ProjectChoice::Missing,
+        }
+    }
+}
+
+/// [import] for a host: find the GOAT 1 folder, then import into `store` with the host's
+/// `projects`. Blocking. The host runs one import at a time (it holds its import lock, shared
+/// with the Dev import, around this call).
+pub fn import_for_host(
+    request: HostImport,
+    store: &dyn ThreadStore,
+    projects: &mut dyn Goat1Projects,
+) -> Result<Goat1ImportReport, Goat1ImportError> {
+    let source_dir = match request.from.as_deref().map(str::trim) {
+        Some(from) => {
+            let path = PathBuf::from(from);
+            if !path.is_absolute() {
+                return Err(Goat1ImportError::Invalid(
+                    "the GOAT 1 folder must be an absolute path".into(),
+                ));
+            }
+            path
+        }
+        None => request
+            .home
+            .as_deref()
+            .map(default_source_dirs)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|dir| dir.join(DATABASE_FILE).is_file())
+            .ok_or(Goat1ImportError::NotFound)?,
+    };
+    let default_cwd = request
+        .home
+        .as_deref()
+        .unwrap_or(&request.data_dir)
+        .to_string_lossy()
+        .into_owned();
+    let options = Goat1ImportOptions {
+        source_dir,
+        data_dir: request.data_dir,
+        dry_run: request.dry_run,
+        known_instances: request
+            .known_instances
+            .into_iter()
+            .map(ProviderInstanceId::new)
+            .collect(),
+        fallback_model: request.fallback_model,
+        default_cwd,
+    };
+    import(&options, store, projects)
 }
 
 impl convert::Messages for source::Source {
@@ -158,7 +240,7 @@ pub fn import(
     let ctx = convert::Context {
         ids: &ids,
         known_instances: &options.known_instances,
-        fallback_model: &options.fallback_model,
+        fallback_model: options.fallback_model.as_ref(),
         default_cwd: &options.default_cwd,
     };
     let staging = if options.dry_run {

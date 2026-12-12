@@ -429,11 +429,11 @@ fn options(v1: &V1, data: &Path, dry_run: bool) -> Goat1ImportOptions {
         data_dir: data.to_path_buf(),
         dry_run,
         known_instances: vec![ProviderInstanceId::new("codex")],
-        fallback_model: ModelSelection {
+        fallback_model: Some(ModelSelection {
             instance_id: ProviderInstanceId::new("claude"),
             model: "default-model".into(),
             options: None,
-        },
+        }),
         default_cwd: data.to_string_lossy().into_owned(),
     }
 }
@@ -900,7 +900,7 @@ fn item_kinds_map_onto_goat2_items_or_are_left_out() {
     let ctx = convert::Context {
         ids: &ids,
         known_instances: &[],
-        fallback_model: &fallback,
+        fallback_model: Some(&fallback),
         default_cwd: "/",
     };
     let thread = ThreadId::new("t");

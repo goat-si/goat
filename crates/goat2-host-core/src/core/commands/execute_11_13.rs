@@ -649,18 +649,33 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             }
         },
         Command::ImportGoat1Threads { from, dry_run, .. } => {
-            use crate::core::goat1_import::Goat1ImportFailure;
-            match host.import_goat1_threads(from, dry_run).await {
+            use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as model;
+            use goat2_host_store::goat1_import::{self as goat1, Goat1ImportError as E};
+            use std::sync::PoisonError;
+            let request = goat1::HostImport {
+                from,
+                dry_run,
+                home: crate::dev_import::user_home_dir(),
+                data_dir: host.inner.opts.data_dir.clone(),
+                known_instances: host.inner.providers.instance_ids(),
+                fallback_model: model(host, None),
+            };
+            let host = host.clone();
+            let imported = tokio::task::spawn_blocking(move || {
+                let one_import = &host.inner.dev_import_lock;
+                let _g = one_import.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut projects = host.inner.forge.projects().as_ref().ok().map(|p| &**p);
+                goat1::import_for_host(request, host.inner.store.as_ref(), &mut projects)
+            })
+            .await
+            .map_err(|e| command_error(Reason::Internal, format!("goat1 import: {e}")))?;
+            match imported {
                 Ok(report) => Ok(CommandValue {
                     goat1_import: Some(Box::new(report)),
                     ..CommandValue::default()
                 }),
-                Err(Goat1ImportFailure::Invalid(msg)) => {
-                    Err(Refused::passing(Reason::InvalidRequest, msg))
-                }
-                Err(Goat1ImportFailure::NotFound(msg) | Goat1ImportFailure::Unavailable(msg)) => {
-                    Err(Refused::passing(Reason::NotAvailable, msg))
-                }
+                Err(E::Invalid(m)) => Err(Refused::passing(Reason::InvalidRequest, m)),
+                Err(e) => Err(Refused::passing(Reason::NotAvailable, e.to_string())),
             }
         }
         Command::DismissDevImportOffer { .. } => {

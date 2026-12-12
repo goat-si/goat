@@ -24,6 +24,8 @@ goat2-engine-api.workspace = true
 goat2-host-assets.workspace = true
 # config::home_dir for the sandbox's macOS toolchain read paths (sandbox.rs).
 goat2-host-service.workspace = true
+# The GOAT 1 importer's project mapping (projects/goat1.rs).
+goat2-host-store.workspace = true
 goat2-host-worktree.workspace = true
 goat2-sandbox.workspace = true
 goat2-secret-redaction.workspace = true

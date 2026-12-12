@@ -23,7 +23,6 @@ use goat2_host_ports::core::disk_schedule;
 mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
-pub mod goat1_import;
 pub(crate) mod handoff;
 mod host_adapters;
 mod host_background;

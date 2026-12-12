@@ -101,7 +101,8 @@ pub(super) struct Context<'a> {
     pub ids: &'a HashMap<String, ThreadId>,
     /// Provider instances this GOAT 2 has; a thread on another one moves to `fallback_model`.
     pub known_instances: &'a [ProviderInstanceId],
-    pub fallback_model: &'a ModelSelection,
+    /// This host's model for new threads; absent: a thread keeps its GOAT 1 model.
+    pub fallback_model: Option<&'a ModelSelection>,
     /// Working folder of a thread whose GOAT 1 folders are unknown.
     pub default_cwd: &'a str,
 }
@@ -363,18 +364,25 @@ fn engine(payload: &Value, project_root: Option<&str>, ctx: &Context<'_>) -> Eng
         .or_else(|| selection.and_then(|s| str_of(s, "provider")));
     let model = selection.and_then(|s| str_of(s, "model"));
     // Model options are left behind: their shape is the provider's and may not match GOAT 2's.
-    let model_selection = match (instance, model) {
-        (Some(instance), Some(model))
-            if !model.trim().is_empty()
-                && ctx.known_instances.iter().any(|k| k.as_str() == instance) =>
-        {
-            ModelSelection {
-                instance_id: ProviderInstanceId::new(instance),
-                model: model.to_owned(),
+    let own = instance
+        .zip(model)
+        .filter(|(_, model)| !model.trim().is_empty())
+        .map(|(instance, model)| ModelSelection {
+            instance_id: ProviderInstanceId::new(instance),
+            model: model.to_owned(),
+            options: None,
+        });
+    let model_selection = match own {
+        Some(own) if ctx.known_instances.contains(&own.instance_id) => own,
+        own => ctx
+            .fallback_model
+            .cloned()
+            .or(own)
+            .unwrap_or_else(|| ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "default".into(),
                 options: None,
-            }
-        }
-        _ => ctx.fallback_model.clone(),
+            }),
     };
     let runtime_mode = match str_of(payload, "runtimeMode") {
         Some("approval-required") => RuntimeMode::ApprovalRequired,

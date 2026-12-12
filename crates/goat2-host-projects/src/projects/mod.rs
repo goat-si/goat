@@ -24,6 +24,7 @@ pub mod clone_tracker;
 pub mod clone_unix_fd;
 pub mod commands;
 pub use goat2_host_worktree::projects::goat_file;
+mod goat1;
 pub mod named;
 pub mod paths;
 pub mod repository_identity;
