@@ -248,10 +248,10 @@ async fn harness_with_store(
                 }),
                 LogEvent::RunAccepted(RunAccepted {
                     run_id: RunId::new("run"),
-                    engine_turn_ref: EngineTurnRef {
+                    engine_turn_ref: Some(EngineTurnRef {
                         driver: EngineDriver::Codex,
                         id: "turn".into(),
-                    },
+                    }),
                     actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
@@ -2367,10 +2367,10 @@ async fn fork_historical_native_uses_old_ref_and_turn_without_head_hold() {
                 }),
                 LogEvent::RunAccepted(RunAccepted {
                     run_id: RunId::new("newer"),
-                    engine_turn_ref: EngineTurnRef {
+                    engine_turn_ref: Some(EngineTurnRef {
                         driver: EngineDriver::Codex,
                         id: "newer-turn".into(),
-                    },
+                    }),
                     actual_execution: None,
                 }),
                 LogEvent::RunFinished(RunFinished {
@@ -2573,10 +2573,10 @@ async fn fork_from_earlier_turn_slices_history_without_leaking_later_turns() {
                 }),
                 LogEvent::RunAccepted(RunAccepted {
                     run_id: RunId::new("run-2"),
-                    engine_turn_ref: EngineTurnRef {
+                    engine_turn_ref: Some(EngineTurnRef {
                         driver: EngineDriver::Codex,
                         id: "turn-2".into(),
-                    },
+                    }),
                     actual_execution: None,
                 }),
                 LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {

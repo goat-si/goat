@@ -19368,6 +19368,45 @@
     },
     {
       "additionalProperties": false,
+      "description": "Local UI only (the source folder is on this computer; refused on phone sockets, and\nMCP agents cannot send it): import GOAT 1 thread history from a GOAT 1 data folder\n(#5518). The source is read, never written or locked; threads already in GOAT 2 are\nleft alone, so a second run imports only what is new. Answers `goat1Import`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dryRun": {
+          "description": "Report what an import would do and write nothing.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Absolute path of the GOAT 1 `userdata` folder holding `statev2.sqlite`; absent:\nthe first of `~/.goat/desktop/userdata` and `~/.goat/desktop-nightly/userdata`\nthat exists.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "import_goat1_threads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

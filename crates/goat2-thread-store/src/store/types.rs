@@ -81,6 +81,9 @@ pub struct StartupReport {
     pub unsupported: Vec<Problem>,
     /// Folders an index rebuild could not index (the index stays incomplete).
     pub unindexed: Vec<Problem>,
+    /// Thread folders a loaded index had no row for and this start indexed: something other than
+    /// the store put them in `threads/` (an importer, a restore from a backup) (#5518).
+    pub discovered: Vec<String>,
     /// Set when the data folder is on a volume whose file ids the store cannot trust (Windows: not a
     /// local NTFS or ReFS drive): the store opened read-only, repaired and settled nothing, and
     /// refuses every thread write with this message.
@@ -106,6 +109,7 @@ impl StartupReport {
             corrupt: Vec::new(),
             unsupported: Vec::new(),
             unindexed: Vec::new(),
+            discovered: Vec::new(),
             read_only: None,
             untouched: Vec::new(),
             timings: StartupTimings::default(),
@@ -157,6 +161,8 @@ pub struct StartupTimings {
     pub index_open_ms: f64,
     pub load_ms: f64,
     pub rebuild_ms: f64,
+    /// Listing `threads/` for folders a loaded index has no row for, and indexing them.
+    pub rescan_ms: f64,
     pub recover_ms: f64,
     pub settle_ms: f64,
     pub total_ms: f64,

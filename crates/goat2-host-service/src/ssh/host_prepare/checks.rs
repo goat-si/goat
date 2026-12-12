@@ -227,8 +227,8 @@ pub(super) async fn validate_request(
     let data_dir = validate_data_dir(request.data_dir.as_deref().unwrap_or(DEFAULT_DATA_DIR))
         .map_err(|e| (SshHostPrepareStage::Validate, e))?;
 
-    let port = request.port.unwrap_or(DEFAULT_PORT);
-    if port == 0 {
+    let port = request.port;
+    if port == Some(0) {
         return Err((
             SshHostPrepareStage::Validate,
             "invalid port: must be between 1 and 65535".into(),

@@ -35,6 +35,7 @@
   "botHome.liveThinking": "考え中",
   "botHome.liveWorking": "作業中",
   "botHome.liveWrappingUp": "まとめ中",
+  "botHome.mainBotPurpose": "あなたのメインボット",
   "botHome.modelDock.action.botSettings": "ボット設定",
   "botHome.modelDock.action.checkAgain": "もう一度確認",
   "botHome.modelDock.action.chooseChatModel": "チャットモデルを選ぶ",

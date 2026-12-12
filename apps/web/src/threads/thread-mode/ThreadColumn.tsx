@@ -143,6 +143,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     return out;
   })();
   const uploads = useComposerAttachmentUploads({ threadId: draftThreadId, machine: card?.machine ?? openingThread?.machine ?? null });
+  const busy = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const sideDraftAdapter = keepsSideDraft ? { draft: sideDraft, setDraft: setSideDraft } : null;
   const composer = useV1ThreadComposerState({
     threadId: draftThreadId,
@@ -161,6 +163,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           },
           onReleasePasteUpload: uploads.removeByPasteChipId,
           pasteUploadsAvailable: uploads.available,
+          // #5628: the chips with an upload staged here, and no upload let go while a send that may name it is in flight.
+          pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
+          pasteUploadsHeld: uploads.sendInFlight === true,
         }
       : {}),
   });
@@ -261,8 +266,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     locale,
   });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
-  const busy = useRef(false);
-  const [submitting, setSubmitting] = useState(false);
   const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
@@ -402,8 +405,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     if (!expanded && (editing !== null || (reviewComments.length === 0 && browserAnnotations.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
+    // #5628: one send from this draft at a time, also across a remount (another thread opened and this one again): its
+    // message names the staged uploads, held until it has gone out or been refused. Editing a queued message sends none.
+    const endSend = editing !== null ? undefined : uploads.beginSend?.();
+    if (endSend === null) return;
     busy.current = true; setSubmitting(true);
-    await submitText(expanded, snapshot, sentAttachments, options).finally(() => { busy.current = false; if (mounted.current) setSubmitting(false); });
+    await submitText(expanded, snapshot, sentAttachments, options).finally(() => { endSend?.(); busy.current = false; if (mounted.current) setSubmitting(false); });
   };
   const submitText = async (
     text: string,
@@ -538,7 +545,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         }}
       />
     ) : null;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed) && !submitting && openingThread === null && (card !== null || !startPending);
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight) && !submitting && openingThread === null && (card !== null || !startPending);
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
@@ -627,6 +634,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     card,
     followUpBehavior,
     macPlatform,
+    locale,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
   // The host's next-prompt suggestion, offered by the empty composer of a thread whose last run finished.

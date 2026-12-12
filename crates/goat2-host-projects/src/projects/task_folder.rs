@@ -7,7 +7,8 @@
 //! manager options win.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use goat2_contracts::{
     MAX_TASK_FOLDER_MEMBERS, Project, ProjectId, ProjectScript, ProjectSecrets, ProjectText,
@@ -286,18 +287,157 @@ pub fn effective_config(project: &Project, member: Option<&TaskFolderMember>) ->
     }
 }
 
+/// A folder whose member cannot be told: resolving its path failed for a reason other than a part that does not
+/// exist yet (a folder this user cannot read, a symlink loop, a dangling symlink). Its process gets nothing
+/// member-specific, the primary's included: the folder may lie in another member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedMemberFolder {
+    pub path: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for UnresolvedMemberFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Cannot tell which task folder member {} is in ({}).",
+            self.path, self.reason
+        )
+    }
+}
+
+impl std::error::Error for UnresolvedMemberFolder {}
+
+/// The real path of `path`: resolved as far as it exists, then the parts that do not exist yet as written. Only a
+/// part that is not there at all is stepped over; any other failure, or a dangling symlink, is the answer.
+fn resolve_folder(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut missing: Vec<OsString> = Vec::new();
+    let mut cursor = absolute.as_path();
+    loop {
+        match std::fs::canonicalize(cursor) {
+            Ok(real) => {
+                let mut resolved = goat2_engine_api::verbatim::plain_path(&real).into_owned();
+                for part in missing.iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // A symlink whose target is missing still names a place: where it would lead is unknown.
+                if std::fs::symlink_metadata(cursor).is_ok() {
+                    return Err(std::io::Error::other("a symlink on the path leads nowhere"));
+                }
+                let (Some(parent), Some(name)) = (cursor.parent(), cursor.file_name()) else {
+                    return Err(err);
+                };
+                missing.push(name.to_owned());
+                cursor = parent;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Whether the stored member folder `member` holds the real path `folder`: `Some(true)` when the ancestor of `folder`
+/// at the member's depth names the same folder (on a case-insensitive volume, also in other letter case),
+/// `Some(false)` when it is another folder, and `None` when that cannot be told: the two differ only in letter case
+/// and one of them is not on disk to compare, where a case-insensitive volume would make them one folder.
+fn member_holds(member: &str, folder: &Path) -> Option<bool> {
+    let plain = goat2_engine_api::verbatim::plain_path(Path::new(member));
+    let depth = plain.components().count();
+    let Some(ancestor) = (folder.ancestors()).find(|a| a.components().count() == depth) else {
+        return Some(false);
+    };
+    let spelled = ancestor.to_string_lossy();
+    if paths::same_folder(&spelled, member) {
+        return Some(true);
+    }
+    let case_only = spelled.to_lowercase() == plain.to_string_lossy().to_lowercase();
+    (!case_only || (ancestor.exists() && plain.exists())).then_some(false)
+}
+
+fn member_depth(member: &TaskFolderMember) -> usize {
+    goat2_engine_api::verbatim::plain_path(Path::new(&member.path))
+        .components()
+        .count()
+}
+
 /// The member a folder belongs to: the deepest member whose folder holds `path`, else the primary
 /// member (a worktree lives outside every member and is the primary's). `None` for a single-folder
-/// project.
-pub fn member_for_path<'a>(project: &'a Project, path: &Path) -> Option<&'a TaskFolderMember> {
-    // Member paths are real paths; so is the folder compared with them (a symlinked cwd).
-    let real = std::fs::canonicalize(path).ok();
-    let path = real.as_deref().unwrap_or(path);
-    (project.member_roots.iter())
-        .filter(|m| path.starts_with(&m.path))
-        .max_by_key(|m| Path::new(&m.path).components().count())
-        .or_else(|| project.member_roots.iter().find(|m| m.primary))
+/// project. A folder that cannot be resolved has no member at all (#5662): its secrets and scripts would be a guess.
+pub fn member_for_path<'a>(
+    project: &'a Project,
+    path: &Path,
+) -> Result<Option<&'a TaskFolderMember>, UnresolvedMemberFolder> {
+    if project.member_roots.is_empty() {
+        return Ok(None);
+    }
+    // Member paths are real paths; so is the folder compared with them (a symlinked cwd, a folder not created yet).
+    let unresolved = |reason: String| UnresolvedMemberFolder {
+        path: path.display().to_string(),
+        reason,
+    };
+    let folder = resolve_folder(path).map_err(|err| unresolved(err.to_string()))?;
+    let mut holding: Option<&TaskFolderMember> = None;
+    let mut unknown: Option<&TaskFolderMember> = None;
+    for member in &project.member_roots {
+        let slot = match member_holds(&member.path, &folder) {
+            Some(true) => &mut holding,
+            Some(false) => continue,
+            None => &mut unknown,
+        };
+        if slot.is_none_or(|kept| member_depth(member) > member_depth(kept)) {
+            *slot = Some(member);
+        }
+    }
+    // The deepest member decides: one that might hold the folder but cannot be checked decides nothing (#5662).
+    if let Some(member) = unknown
+        && holding.is_none_or(|kept| member_depth(member) > member_depth(kept))
+    {
+        return Err(unresolved(format!(
+            "it may be in member {} in other letter case, and one of the two is not on disk to compare",
+            member.id
+        )));
+    }
+    Ok(holding.or_else(|| project.member_roots.iter().find(|m| m.primary)))
 }
+
+/// The scripts and secrets of the member `path` belongs to, with what it inherits; an error when that member cannot be
+/// told (#5662), so nothing member-specific, the primary's included, runs there.
+pub fn member_config(
+    project: &Project,
+    path: &Path,
+) -> Result<MemberConfig, UnresolvedMemberFolder> {
+    Ok(effective_config(project, member_for_path(project, path)?))
+}
+
+/// [member_config] for work that is skipped when the member cannot be told: None, with a warning naming the folder.
+pub fn member_config_or_warn(project: &Project, path: &Path) -> Option<MemberConfig> {
+    member_config(project, path)
+        .inspect_err(|err| tracing::warn!(reason = %err, "task folder work skipped"))
+        .ok()
+}
+
+/// Why a process starting in a folder gets no project secrets.
+#[derive(Debug)]
+pub enum ProcessSecretsError {
+    /// Its member cannot be told, so no member's secrets go to it.
+    UnresolvedFolder(UnresolvedMemberFolder),
+    /// A secret it needs could not be read on this machine.
+    NotReady(ProjectSecretsNotReady),
+}
+
+impl std::fmt::Display for ProcessSecretsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnresolvedFolder(err) => err.fmt(f),
+            Self::NotReady(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ProcessSecretsError {}
 
 /// Why `project`'s secrets (and every member's, with what it inherits) cannot be stored.
 pub fn validate_secrets(project: &Project) -> Result<(), String> {
@@ -321,9 +461,12 @@ pub async fn secret_env_for(
     project: &Project,
     cwd: &Path,
     reader: &dyn ReferenceReader,
-) -> Result<ProjectSecretEnv, ProjectSecretsNotReady> {
-    match effective_config(project, member_for_path(project, cwd)).secrets {
-        Some(secrets) => resolve_project_env(reader, &secrets).await,
+) -> Result<ProjectSecretEnv, ProcessSecretsError> {
+    let member = member_for_path(project, cwd).map_err(ProcessSecretsError::UnresolvedFolder)?;
+    match effective_config(project, member).secrets {
+        Some(secrets) => resolve_project_env(reader, &secrets)
+            .await
+            .map_err(ProcessSecretsError::NotReady),
         None => Ok(ProjectSecretEnv::default()),
     }
 }

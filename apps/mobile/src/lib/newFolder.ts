@@ -44,7 +44,8 @@ export function newFolderErrorMessage(error: unknown, gt: SafeGTFn): string {
 
 /**
  * A name the host refuses anyway: an absolute, home or drive path, or `..`. `nested` (Files viewer) takes `a/b`;
- * Add project takes one plain name, so any separator there is invalid. Null leaves the decision to the host.
+ * Add project takes one plain name, so any separator there is invalid. The host drops empty and `.` segments, so a
+ * nested name made only of them (`.`, `./`) names no folder (#5648). Null leaves the decision to the host.
  */
 export function newFolderNameProblem(name: string, nested: boolean, gt: SafeGTFn): string | null {
   const trimmed = name.trim();
@@ -54,7 +55,28 @@ export function newFolderNameProblem(name: string, nested: boolean, gt: SafeGTFn
   if (/^[\\/~]/u.test(trimmed) || /^[A-Za-z]:/u.test(trimmed)) {
     return gt("The folder has to stay inside this workspace.");
   }
-  return trimmed.split(/[\\/]/u).some((segment) => segment === "..") ? invalid : null;
+  const segments = folderSegments(trimmed);
+  return segments.length === 0 || segments.some((segment) => segment === "..") ? invalid : null;
+}
+
+/** The folders a nested name names, as the host reads it: empty and `.` segments dropped. */
+function folderSegments(name: string): ReadonlyArray<string> {
+  return name
+    .trim()
+    .split(/[\\/]/u)
+    .filter((segment) => segment !== "" && segment !== ".");
+}
+
+/**
+ * Whether Create can send the name. In the Files viewer the field starts at an existing folder (`src/`), and that
+ * name on its own is the folder that already exists, so Create waits for a folder name after it (#5648).
+ */
+export function newFolderNameReady(name: string, nested: boolean, startPath: string): boolean {
+  if (!name.trim()) return false;
+  if (!nested) return true;
+  const start = folderSegments(startPath);
+  if (start.length === 0) return true;
+  return folderSegments(name).join("/") !== start.join("/");
 }
 
 /** The folders above a new workspace folder, outermost first (`src/a/b` -> `src`, `src/a`). */

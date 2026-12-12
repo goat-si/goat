@@ -1,6 +1,7 @@
 import { useRef, type Ref } from "react";
 
 import { PlusIcon } from "~/components/solar";
+import { useWebT } from "../../i18n/index.ts";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -31,6 +32,8 @@ export function ComposerAttachInput({
 }
 
 export function ComposerAttachButton({ onOpenPicker }: { readonly onOpenPicker: () => void }) {
+  const t = useWebT();
+  const label = t("composer.attachFiles");
   return (
     <Tooltip>
       <TooltipTrigger
@@ -41,13 +44,13 @@ export function ComposerAttachButton({ onOpenPicker }: { readonly onOpenPicker: 
             size="icon-sm"
             onPointerDown={(event) => event.preventDefault()}
             onClick={onOpenPicker}
-            aria-label="Attach files"
+            aria-label={label}
           />
         }
       >
         <PlusIcon />
       </TooltipTrigger>
-      <TooltipPopup>Attach files</TooltipPopup>
+      <TooltipPopup>{label}</TooltipPopup>
     </Tooltip>
   );
 }
