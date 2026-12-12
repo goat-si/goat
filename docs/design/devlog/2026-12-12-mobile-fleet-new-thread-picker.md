@@ -36,7 +36,9 @@ Baseline: `origin/goat2` `41e5670357fa` (2026-12-12).
   (one machine at a time), so draft stamps, the project picker and repository matching work unchanged.
 - Picking a fleet machine holds focus interest with `open` on the relaying host (wakes an idle link) while New Thread
   shows it, then calls `goat2.machineNewThreadOptions` (new session method, `packages/client-runtime/src/goat2/fleetFeed.ts`).
-  Same repository there: selected. None: its first project is selected and the project picker opens.
+  Its one copy of the draft's project (desktop `matchCarriedProject` rule: unique repository, else unique folder,
+  never title) takes the draft there. Without one, the draft stays where it is and the project picker opens with that
+  machine's projects (route param `machine`); only a pick moves the draft (C-Gate round 1, Grok P1/P2).
 - The start goes straight through the relaying host (no outbox: the host answers only once that machine has the
   thread): `launchThread` with a `goat2-remote:<node>:<id>` thread id sends `start_thread` with `machine` and returns
   the created thread in remote form; the screen opens it. Attachments are refused with a reason before sending;
@@ -76,3 +78,53 @@ live run against a real fleet.
 1. Add Project on a fleet machine from the phone: host phone policy keeps it desktop-only; needs an owner decision
    and a host change (`phone_policy.rs` BrowseDirectory/CreateProject/CreateDirectory/OpenProjectFolder with machine).
 2. "No project" on a fleet machine and attachments in a fleet start: the relayed start carries neither yet.
+
+## PABCD receipts
+
+- **P (plan), recorded at C per the owner directive of 2026-12-12; the plan held from the start of B.** Class C3:
+  client-runtime plus mobile, with shared client types and a mesh-adjacent client path. There is no wire contract,
+  host or policy change. Scope: the New Thread machine picker, fleet machine options, branches and start, and Add
+  Project behavior on a fleet machine. Acceptance:
+  1. The picker lists the paired machine and every fleet machine with its status.
+  2. Picking one loads its projects through the paired host, keeps the repository or lets the person choose, and
+     starts there with `start_thread` and `machine`.
+  3. `fleet-perf.test.tsx` stays green, with no idle fleet traffic.
+
+  Invariants: zero new allowlist edges, ratchets at or below ceiling, no React Compiler bailouts, 9-locale parity,
+  and paired-machine behavior unchanged. Verification commands are the ones listed under Verification Proofs.
+- **A (pre-build audit), quick A-check against the plan, run at C because A was not a separate gate:** host
+  assumptions re-read on `origin/goat2`.
+  - `phone_policy.rs:197` (GetMachineNewThreadOptions, read), `:208` (ListRefs, read) and `:254` (StartThread,
+    operate) allow these frames.
+  - `:437` and `:444` keep BrowseDirectory and CreateProject with a machine LocalUiOnly.
+  - `execute_0_1.rs:157` refuses attachments on a relayed start.
+
+  The branch diff touches nothing under `packages/contracts`, `packages/contracts-rs` or `crates/`, and does not
+  change the outbox schema (`thread-outbox-model.ts`). The security boundary stays with the host's policy.
+- **B (build):**
+  - `1b197b6858`: picker, options, remote start and tests.
+  - `0dd5f4495e`: hook and lib split, plus the options read folded into `fleetFeed.ts` (ratchets).
+  - `2ceefba8b6`: compiler-cache pin and the project picker test mock.
+
+  Red before, green after, checked by running the new tests against base copies of the provider, picker and
+  `commandMethod.ts`: the list was only `[home]`, and `start_thread` went out without `machine`.
+- **C (check plus independent C-Gate):** fresh gates on `2ceefba8b6` are listed under Verification Proofs. The
+  C-Gate dual review uses `task.create` with codex `xai/grok-4.7` at xhigh and codex `anthropic/claude-opus-5-5`
+  at xhigh. The remote Opus run through aside on mbp-hub did not complete, so the local Opus review is the brief's
+  fallback. Results are recorded below.
+- **D (done):** a Ready PR against `goat2` (not merged), linked with `pull_request.link`, and Fast CI on the exact head.
+
+### C-Gate round 1 (head 2ceefba8b6)
+
+- Grok 4.7 at xhigh returned REQUEST_CHANGES.
+  - **P1:** with no matching repository, the fleet switch moved the draft to that machine's first project.
+    Keyboard cycling, or Back from the project picker, then left it there with Send enabled. Fixed: the draft
+    stays, `chooseProject` opens the picker for that machine's projects, and `switchEnvironment` reports false.
+  - **P2:** the repository match was the first of several and could match on title. Fixed with
+    `matchCarriedFleetProject`, which applies the desktop rule.
+  - **P3:** the fleet start builder could build a start that drops attachments. Fixed: it returns null when any
+    attachment is present.
+  - **P3, deferred:** the options cache outlives the flow, so a stale project list is possible. If that machine no
+    longer has the project, the host refuses the start with its own message.
+- Opus 5.5: the remote run through aside on mbp-hub did not complete. The local fallback review at xhigh is running.
+

@@ -3716,5 +3716,6 @@
   "1dfe25ce8c484297": "此手机只能在已配对的机器上添加项目。请在电脑上的 GOAT 中为 {machine} 添加，或将此手机与 {machine} 配对。",
   "61e9c3c9568ba06e": "无法打开 {machine}",
   "50bf2b8a3a608cd7": "{machine} 还没有项目",
-  "37972349be2f79da": "请在电脑上的 GOAT 中为 {machine} 添加项目，或将此手机与 {machine} 配对，然后在这里启动线程。"
+  "37972349be2f79da": "请在电脑上的 GOAT 中为 {machine} 添加项目，或将此手机与 {machine} 配对，然后在这里启动线程。",
+  "50c7bd6ca13e822c": "{machine} 上的项目"
 }

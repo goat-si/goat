@@ -379,7 +379,6 @@ it("opens a fleet machine through the home host, keeps the repository, and start
     transportEnvironmentId: HOME,
     machineLabel: "mac-studio",
     threadId: "goat2-remote:mac-studio:thread-1",
-    attachmentCount: 0,
     input: {
       threadId: "goat2-remote:mac-studio:thread-1",
       message: { text: "Fix the fleet picker" },
@@ -387,22 +386,68 @@ it("opens a fleet machine through the home host, keeps the repository, and start
       bootstrap: { createThread: { projectId: "studio-goat", branch: null } },
     },
   });
+  // A fleet start never carries attachments (the relayed start drops them): no start is built while any are attached.
+  act(() =>
+    mocks.writeSettings(draftKey, {
+      attachments: [{ type: "image", id: "att-1", name: "shot.png" }] as never,
+    }),
+  );
+  expect(screen.current.buildFleetThreadStart(metadata)).toBeNull();
 });
 
-it("selects the first project of a fleet machine without the repository and asks for a choice", async () => {
+it("keeps the draft where it is when a fleet machine has no copy of its project, and asks for a choice", async () => {
   using screen = setup();
   await screen.render();
+  const draftKey = screen.current.draftKey!;
+  act(() => screen.current.setPrompt("Fix the fleet picker"));
   let outcome: string | undefined;
   await act(async () => {
     outcome = await screen.current.switchToFleetMachine(LIDGE);
   });
   expect(outcome).toBe("chooseProject");
-  expect(screen.current.selectedEnvironmentId).toBe(LIDGE);
-  expect(screen.current.selectedProject).toMatchObject({ environmentId: LIDGE, id: "lidge-dotfiles" });
-  // The project picker lists lidge's projects beside the paired machine's.
+  // Nothing moved: a send now still starts on the paired machine's project, never on one nobody chose.
+  expect(screen.current.selectedEnvironmentId).toBe(HOME);
+  expect(screen.current.selectedProject).toMatchObject({ environmentId: HOME, id: "home-goat" });
+  expect(screen.snapshot(draftKey).project).toEqual({ environmentId: HOME, projectId: "home-goat" });
+  expect(screen.current.prompt).toBe("Fix the fleet picker");
+  // Keyboard cycling reports the same: no switch happened.
+  let switched: boolean | undefined;
+  await act(async () => {
+    switched = await screen.current.switchEnvironment(LIDGE);
+  });
+  expect(switched).toBe(false);
+  expect(screen.current.selectedEnvironmentId).toBe(HOME);
+  // The project picker can list lidge's projects; picking one moves the draft there.
   expect(
     screen.current.projectScopes.flatMap((scope) => scope.projectRefs.map((ref) => ref.environmentId)),
   ).toContain(LIDGE);
+  const dotfiles = screen.current.projectScopes
+    .flatMap((scope) => scope.projects)
+    .find((project) => project.environmentId === LIDGE)!;
+  await act(async () => screen.current.setProject(dotfiles));
+  expect(screen.current.selectedEnvironmentId).toBe(LIDGE);
+  expect(screen.current.selectedProject).toMatchObject({ environmentId: LIDGE, id: "lidge-dotfiles" });
+  expect(screen.current.prompt).toBe("Fix the fleet picker");
+});
+
+it.each([
+  [
+    "two checkouts of the repository's folder",
+    [project("x", "studio-goat-a", "/Users/jun/Developer/goat"), project("x", "studio-goat-b", "/Volumes/src/goat")],
+  ],
+  ["only a project with the same title", [{ ...project("x", "studio-other", "/Users/jun/elsewhere"), title: "goat" }]],
+])("asks for a choice when the fleet machine has %s", async (_case, projects) => {
+  using screen = setup();
+  mocks.readFleetOptions.mockResolvedValueOnce(
+    AsyncResult.success({ projects, providers: remoteProviders, addProject: false }),
+  );
+  await screen.render();
+  let outcome: string | undefined;
+  await act(async () => {
+    outcome = await screen.current.switchToFleetMachine(MAC_STUDIO);
+  });
+  expect(outcome).toBe("chooseProject");
+  expect(screen.current.selectedEnvironmentId).toBe(HOME);
 });
 
 it("refuses an offline fleet machine without asking the host", async () => {

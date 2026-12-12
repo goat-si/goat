@@ -54,6 +54,8 @@ type NewTaskRouteParams = {
   readonly pr?: string | string[];
   readonly provider?: string | string[];
   readonly model?: string | string[];
+  /** A fleet machine picked for the new task without a copy of its project: list that machine's projects. */
+  readonly machine?: string | string[];
 };
 
 function deriveProjectEmptyState(
@@ -227,14 +229,32 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               count: incomingShare.attachments.length,
             })
     : null;
+  const routeMachineId = Array.isArray(route.params?.machine)
+    ? route.params.machine[0]
+    : route.params?.machine;
+  // A fleet machine picked without its copy of the draft's project: only its projects, starting there.
+  const choosingOn =
+    environments.find(
+      (environment) =>
+        environment.fleet !== undefined && String(environment.environmentId) === routeMachineId,
+    ) ??
+    null;
   const screenTitle = incomingShare ? gt("Start a task") : gt("Choose project");
+  const screenSubtitle =
+    incomingShareSubtitle ??
+    (choosingOn === null
+      ? null
+      : gt("Projects on {machine}", { machine: choosingOn.environmentLabel }));
+  const preferredEnvironmentId = choosingOn?.environmentId ?? selectedEnvironmentId;
   const projectEmptyState = deriveProjectEmptyState(catalogState, gt);
   const serverConfigs = useServerConfigs();
   const listScopes = pickableProjectGroups(projectScopes).filter(
     (scope) =>
       !scope.projects.every((project) =>
         isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
-      ),
+      ) &&
+      (choosingOn === null ||
+        scope.projects.some((project) => project.environmentId === choosingOn.environmentId)),
   );
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const connectedEnvironmentIds = new Set(
@@ -244,6 +264,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   );
   // New Thread's fleet machine counts as reachable here, so its copy of a project is the one picked while it runs it.
   if (fleetTarget !== null) connectedEnvironmentIds.add(fleetTarget.environmentId);
+  if (choosingOn !== null) connectedEnvironmentIds.add(choosingOn.environmentId);
   const projectRows = buildProjectPickerRows({
     scopes: listScopes,
     threads,
@@ -256,7 +277,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         .map((environment) => [environment.environmentId, environment.environmentLabel] as const),
     ]),
     startsOn: (scope) =>
-      getProjectScopeSelectionTarget(scope, selectedEnvironmentId, connectedEnvironmentIds)
+      getProjectScopeSelectionTarget(scope, preferredEnvironmentId, connectedEnvironmentIds)
         .environmentId,
   });
   const visibleRows = filterProjectPickerRows(projectRows, searchText);
@@ -402,7 +423,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     <View collapsable={false} className="flex-1 bg-sheet">
       <NewTaskHeader
         title={screenTitle}
-        subtitle={incomingShareSubtitle}
+        subtitle={screenSubtitle}
         canAddProject={catalogState.hasReadyEnvironment}
         onAddProject={addProject}
         searchText={searchText}
@@ -578,7 +599,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 const scope = row.scope;
                 const selectionTarget = getProjectScopeSelectionTarget(
                   scope,
-                  selectedEnvironmentId,
+                  preferredEnvironmentId,
                   connectedEnvironmentIds,
                 );
                 if (Platform.OS === "android") {

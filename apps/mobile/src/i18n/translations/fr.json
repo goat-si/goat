@@ -3716,5 +3716,6 @@
   "1dfe25ce8c484297": "Ce téléphone n'ajoute des projets que sur les machines auxquelles il est associé. Ajoutez-le sur {machine} depuis GOAT sur un ordinateur, ou associez ce téléphone à {machine}.",
   "61e9c3c9568ba06e": "Impossible d'ouvrir {machine}",
   "50bf2b8a3a608cd7": "{machine} n'a pas encore de projet",
-  "37972349be2f79da": "Ajoutez un projet sur {machine} depuis GOAT sur un ordinateur, ou associez ce téléphone à {machine}, puis démarrez le fil ici."
+  "37972349be2f79da": "Ajoutez un projet sur {machine} depuis GOAT sur un ordinateur, ou associez ce téléphone à {machine}, puis démarrez le fil ici.",
+  "50c7bd6ca13e822c": "Projets sur {machine}"
 }

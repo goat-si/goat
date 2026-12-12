@@ -44,14 +44,6 @@ export function resolveEnvironmentProjectMatch(
   projectsOnTarget: ReadonlyArray<EnvironmentProject>,
   selectedProject: EnvironmentProject | null,
 ): EnvironmentProject | null {
-  return findEnvironmentProjectMatch(projectsOnTarget, selectedProject) ?? projectsOnTarget[0] ?? null;
-}
-
-/** The target's copy of the selected project (same repository, else folder name, else title), or null. */
-export function findEnvironmentProjectMatch(
-  projectsOnTarget: ReadonlyArray<EnvironmentProject>,
-  selectedProject: EnvironmentProject | null,
-): EnvironmentProject | null {
   const repositoryKey = selectedProject?.repositoryIdentity
     ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)
     : null;
@@ -86,8 +78,40 @@ export function findEnvironmentProjectMatch(
           (project) => !isKnownMismatch(project) && project.title === selectedProject.title,
         )
       : undefined) ??
+    projectsOnTarget[0] ??
     null
   );
+}
+
+/**
+ * The one project of another machine that carries the draft's project there, or null for a person's choice. It reads
+ * as the desktop's Run on picker does (apps/web/src/newThreadDraft.ts matchCarriedProject): the same repository when
+ * exactly one project there has it (several: the one in a folder of the same name), else a unique folder-name match
+ * among projects that name no other repository. Never by title, and never the first of several.
+ */
+export function matchCarriedFleetProject(
+  projectsOnTarget: ReadonlyArray<EnvironmentProject>,
+  selectedProject: EnvironmentProject | null,
+): EnvironmentProject | null {
+  if (selectedProject === null) return null;
+  const repositoryKeyOf = (project: EnvironmentProject) =>
+    project.repositoryIdentity ? repositoryGroupingKeyOf(project.repositoryIdentity) : null;
+  const carriedKey = repositoryKeyOf(selectedProject);
+  const folder = workspaceFolderName(selectedProject.workspaceRoot);
+  const sameFolder = (project: EnvironmentProject) =>
+    folder !== null && workspaceFolderName(project.workspaceRoot) === folder;
+  if (carriedKey !== null) {
+    const byKey = projectsOnTarget.filter((project) => repositoryKeyOf(project) === carriedKey);
+    if (byKey.length === 1) return byKey[0] ?? null;
+    if (byKey.length > 1) {
+      const byFolder = byKey.filter(sameFolder);
+      return byFolder.length === 1 ? (byFolder[0] ?? null) : null;
+    }
+  }
+  const byFolder = projectsOnTarget.filter(
+    (project) => sameFolder(project) && (carriedKey === null || repositoryKeyOf(project) === null),
+  );
+  return byFolder.length === 1 ? (byFolder[0] ?? null) : null;
 }
 
 /** Both projects have a known repository identity, and it is the same one. */

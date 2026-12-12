@@ -38,7 +38,9 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ goBack: mocks.goBack, dispatch: mocks.dispatch, isFocused: () => true }),
-  StackActions: { replace: (name: string) => ({ type: "REPLACE", payload: { name } }) },
+  StackActions: {
+    replace: (name: string, params?: unknown) => ({ type: "REPLACE", payload: { name, params } }),
+  },
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
 vi.mock("@legendapp/list/react-native", () => ({ LegendList: () => null }));
@@ -163,12 +165,15 @@ it("opens a picked fleet machine and returns to the draft", async () => {
   act(() => root.unmount());
 });
 
-it("asks for a project when the picked machine has none of the draft's repository", async () => {
+it("asks for one of the picked machine's projects when it has no copy of the draft's project", async () => {
   const { container, root } = render("chooseProject");
   await act(async () =>
     container.querySelector<HTMLButtonElement>('[data-testid="new-task-fleet-machine-mac-studio"]')!.click(),
   );
   expect(mocks.goBack).not.toHaveBeenCalled();
-  expect(mocks.dispatch).toHaveBeenCalledWith({ type: "REPLACE", payload: { name: "NewTaskProject" } });
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "REPLACE",
+    payload: { name: "NewTaskProject", params: { machine: remoteMachineKey(HOME, "mac-studio") } },
+  });
   act(() => root.unmount());
 });

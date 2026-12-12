@@ -325,9 +325,13 @@ export function NewTaskEnvironmentPickerRouteScreen() {
                     void Haptics.selectionAsync();
                     void flow.switchToFleetMachine(environment.environmentId).then((outcome) => {
                       if (outcome === "switched") navigation.goBack();
-                      // No project of the draft's repository there: its first one is selected; let the person choose.
+                      // No single copy of the draft's project there: the draft stays; pick one of its projects.
                       else if (outcome === "chooseProject")
-                        navigation.dispatch(StackActions.replace("NewTaskProject"));
+                        navigation.dispatch(
+                          StackActions.replace("NewTaskProject", {
+                            machine: String(environment.environmentId),
+                          }),
+                        );
                     });
                   }}
                   selected={flow.selectedEnvironmentId === environment.environmentId}

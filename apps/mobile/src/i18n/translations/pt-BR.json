@@ -3716,5 +3716,6 @@
   "1dfe25ce8c484297": "Este celular só adiciona projetos nas máquinas com que está pareado. Adicione no {machine} pelo GOAT em um computador ou pareie este celular com o {machine}.",
   "61e9c3c9568ba06e": "Não foi possível abrir o {machine}",
   "50bf2b8a3a608cd7": "{machine} ainda não tem projetos",
-  "37972349be2f79da": "Adicione um projeto no {machine} pelo GOAT em um computador ou pareie este celular com o {machine} e depois inicie a conversa aqui."
+  "37972349be2f79da": "Adicione um projeto no {machine} pelo GOAT em um computador ou pareie este celular com o {machine} e depois inicie a conversa aqui.",
+  "50c7bd6ca13e822c": "Projetos no {machine}"
 }

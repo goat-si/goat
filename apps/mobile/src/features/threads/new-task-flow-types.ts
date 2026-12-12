@@ -32,7 +32,7 @@ export interface NewTaskEnvironmentOption {
   readonly fleet?: NewTaskFleetMachine;
 }
 
-/** chooseProject: the machine has no project of the draft's repository; its first one is selected meanwhile. */
+/** chooseProject: no single project there carries the draft's; the draft stays until one of its projects is picked. */
 export type NewTaskFleetSwitchOutcome = "switched" | "chooseProject" | "failed";
 
 /** A new thread on a fleet machine, started at once through the paired host that relays the machine. */
@@ -40,8 +40,6 @@ export interface NewTaskFleetThreadStart {
   readonly transportEnvironmentId: EnvironmentId;
   readonly machineLabel: string;
   readonly threadId: ThreadId;
-  /** Draft attachments the relayed start cannot carry (the host refuses them); the screen asks to remove them. */
-  readonly attachmentCount: number;
   readonly input: ReturnType<typeof buildProjectThreadStartTurnInput>;
 }
 

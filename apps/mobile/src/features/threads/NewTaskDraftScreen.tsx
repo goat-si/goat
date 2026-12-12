@@ -336,7 +336,13 @@ export function NewTaskDraftScreen(props: {
       cyclableEnvironments,
       switchingToEnvironmentId ?? selectedEnvironmentId,
     );
-    if (next !== null) void switchEnvironment(next);
+    if (next === null) return true;
+    if (environments.some((environment) => environment.environmentId === next && environment.fleet)) {
+      // Without its copy of the draft's project the draft stays; the person picks one of that machine's projects.
+      void flow.switchToFleetMachine(next).then((outcome) => {
+        if (outcome === "chooseProject") navigation.navigate("NewTaskProject", { machine: String(next) });
+      });
+    } else void switchEnvironment(next);
     return true;
   };
   const cycleEnvironmentCommands =

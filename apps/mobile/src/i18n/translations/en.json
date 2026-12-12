@@ -3716,5 +3716,6 @@
   "1dfe25ce8c484297": "This phone adds projects only on machines it is paired with. Add it on {machine} from GOAT on a computer, or pair this phone with {machine}.",
   "61e9c3c9568ba06e": "Could not open {machine}",
   "50bf2b8a3a608cd7": "{machine} has no projects yet",
-  "37972349be2f79da": "Add a project on {machine} from GOAT on a computer, or pair this phone with {machine}, then start the thread here."
+  "37972349be2f79da": "Add a project on {machine} from GOAT on a computer, or pair this phone with {machine}, then start the thread here.",
+  "50c7bd6ca13e822c": "Projects on {machine}"
 }

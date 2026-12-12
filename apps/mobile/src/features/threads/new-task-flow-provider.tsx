@@ -94,8 +94,8 @@ import {
   resolveNewTaskDraftWorkspace,
 } from "./new-task-context-presentation";
 import {
-  findEnvironmentProjectMatch,
   isSameRepository,
+  matchCarriedFleetProject,
   resolveEnvironmentProjectMatch,
 } from "./new-task-project-selection";
 import { useNewTaskRouteFlow } from "./use-new-task-route-flow";
@@ -543,7 +543,11 @@ export function NewTaskFlowProvider(
     () => ({ flowKey, request: React.createRef<object | null>() }),
     [flowKey],
   );
-  /** Opens a fleet machine: its copy of the draft's repository, else its first project and a choice to make. */
+  /**
+   * Opens a fleet machine. Its one copy of the draft's project takes the draft there; without one the draft stays
+   * where it is and the person picks one of that machine's projects (chooseProject), so nothing starts in a project
+   * nobody chose.
+   */
   const switchToFleetMachine = async (
     environmentId: EnvironmentId,
   ): Promise<NewTaskFleetSwitchOutcome> => {
@@ -560,15 +564,15 @@ export function NewTaskFlowProvider(
     latestSwitchRef.current = null;
     setSwitchingToEnvironmentId(null);
     if (opened === null) return "failed";
-    const match = findEnvironmentProjectMatch(opened, selectedProject);
-    const project = match ?? opened[0]!;
-    carryDraftContentTo(project, { keepPullRequestWorkspace: isSameRepository(match, selectedProject) });
-    updateFlow({ environmentId, projectKey: scopedProjectKey(project.environmentId, project.id) });
-    return match !== null ? "switched" : "chooseProject";
+    const match = matchCarriedFleetProject(opened, selectedProject);
+    if (match === null) return "chooseProject";
+    carryDraftContentTo(match, { keepPullRequestWorkspace: isSameRepository(match, selectedProject) });
+    updateFlow({ environmentId, projectKey: scopedProjectKey(match.environmentId, match.id) });
+    return "switched";
   };
   const switchEnvironment = async (environmentId: EnvironmentId): Promise<boolean> => {
     if (fleet.isListed(environmentId)) {
-      return (await switchToFleetMachine(environmentId)) !== "failed";
+      return (await switchToFleetMachine(environmentId)) === "switched";
     }
     if (environmentId === selectedEnvironmentId) {
       latestSwitchRef.current = null;

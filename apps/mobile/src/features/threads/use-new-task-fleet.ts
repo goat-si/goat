@@ -199,6 +199,8 @@ export function buildNewTaskFleetThreadStart(input: {
 }): NewTaskFleetThreadStart | null {
   const { target, project, draft, metadata, serverConfig } = input;
   if (target === null || project === null || draft === null) return null;
+  // The relayed start carries no attachments (execute_remote_start refuses them): never build one that would drop them.
+  if (draft.attachments.length > 0) return null;
   const text = draft.text.trim();
   const modelSelection =
     resolveSelectableModelSelection(serverConfig, draft.modelSelection ?? null, project.id) ??
@@ -212,7 +214,6 @@ export function buildNewTaskFleetThreadStart(input: {
     transportEnvironmentId: target.transportEnvironmentId,
     machineLabel: target.label,
     threadId,
-    attachmentCount: draft.attachments.length,
     input: buildProjectThreadStartTurnInput({
       projectId: project.id,
       projectCwd: project.workspaceRoot,
