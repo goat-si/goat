@@ -80,6 +80,11 @@ export function activeTerminalThreads(): ReadonlySet<string> {
   return activeThreads;
 }
 
+/** When the thread's terminal last printed live output or took a keystroke (Date.now()), within the activity window. */
+export function terminalActivityAt(threadId: string): number | null {
+  return lastActivityByThread.get(threadId) ?? null;
+}
+
 export function subscribeActiveTerminalThreads(listener: () => void): () => void {
   activityListeners.add(listener);
   return () => activityListeners.delete(listener);

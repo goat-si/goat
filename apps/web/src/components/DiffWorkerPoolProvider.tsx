@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { subscribeClientSettings } from "../hooks/useSettings";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme";
 import { resolveDiffThemeName } from "../lib/diffRendering";
+import { registerIdleReclaimer } from "../lib/idleMemoryReclaim";
 import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
 
 export class DiffWorkerError extends Schema.TaggedError<DiffWorkerError>()("DiffWorkerError", {
@@ -92,6 +93,21 @@ function acquireDiffWorkerPool(poolSize: number) {
   return entry;
 }
 
+function terminateDiffWorkerPool(entry: NonNullable<typeof sharedWorkerPool>) {
+  clearTimeout(entry.idleTimer);
+  entry.idleTimer = undefined;
+  entry.unsubscribeTheme();
+  entry.pool.terminate();
+  if (sharedWorkerPool === entry) sharedWorkerPool = undefined;
+}
+
+// P14-6: an idle reclaim pass (lib/idleMemoryReclaim.ts) ends a pool no view uses now instead of waiting out its TTL;
+// the next diff view creates a new one.
+registerIdleReclaimer(() => {
+  const entry = sharedWorkerPool;
+  if (entry !== undefined && entry.consumers === 0 && entry.idleTimer !== undefined) terminateDiffWorkerPool(entry);
+});
+
 // Plain-text views do not queue a highlight task that could retry a blank first render.
 function DiffWorkerReady({ children }: { children?: ReactNode }) {
   const workerPool = useWorkerPool();
@@ -134,12 +150,7 @@ function subscribeSharedWorkerPool(onStoreChange: () => void) {
   return () => {
     entry.consumers -= 1;
     if (entry.consumers !== 0) return;
-    entry.idleTimer = setTimeout(() => {
-      entry.idleTimer = undefined;
-      entry.unsubscribeTheme();
-      entry.pool.terminate();
-      if (sharedWorkerPool === entry) sharedWorkerPool = undefined;
-    }, DIFF_WORKER_IDLE_TTL_MS);
+    entry.idleTimer = setTimeout(() => terminateDiffWorkerPool(entry), DIFF_WORKER_IDLE_TTL_MS);
   };
 }
 

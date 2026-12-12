@@ -447,7 +447,7 @@ export function __resetComposerDraftStoreForTests(options?: {
     getLocalStorageSafe()?.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
   } else {
     // Simulated page reload runs the same lifecycle flush as beforeunload/pagehide.
-    persistence.flush();
+    flushComposerDraftPersistence();
     persistence.reset();
   }
   useComposerDraftStoreInternal.setState({ byKey: readStoredDrafts() });
