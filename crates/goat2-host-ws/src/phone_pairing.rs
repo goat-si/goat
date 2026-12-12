@@ -199,6 +199,13 @@ struct PairBody {
     app_version: String,
     #[serde(default)]
     replaces_device_id: Option<String>,
+    /// Optional Ed25519 approval signing public key (43-char base64url) bound interactively during
+    /// the 6-digit SAS pairing ceremony when accompanied by a valid `PhoneBindPairV1` signature.
+    #[serde(default)]
+    sign_pub: Option<String>,
+    /// Base64url 64-byte Ed25519 signature over `PhoneBindPairV1(noisePub, sas/handshakeHash, signPub)`.
+    #[serde(default)]
+    sign_pub_proof: Option<String>,
 }
 
 fn refused(reason: &'static str) -> Response {
@@ -256,9 +263,32 @@ async fn pair(
     let Some(code) = goat2_mesh::pen::pair_code_from_sas(&conn.pairing.sas) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    match app.phones.start_pairing(
+    // Verify optional Ed25519 approval signPub proof (`PhoneBindPairV1`) before interactive SAS
+    // confirmation. Malformed or forged proof fails closed with 400 (never silently drops).
+    let verified_sign_pub = match (body.sign_pub.as_deref(), body.sign_pub_proof.as_deref()) {
+        (None, None) => None,
+        (Some(sp_raw), Some(proof_raw)) => {
+            let (Some(noise32), Some(sas32), Some(sign32), Some(sig64)) = (
+                goat2_host_mesh::qr_crypto::decode_b64url_32(&conn.pairing.noise_pub),
+                goat2_host_mesh::qr_crypto::decode_b64url_32(&conn.pairing.sas),
+                goat2_host_mesh::qr_crypto::decode_b64url_32(sp_raw),
+                goat2_host_mesh::qr_crypto::decode_b64url_64(proof_raw),
+            ) else {
+                return StatusCode::BAD_REQUEST.into_response();
+            };
+            let transcript =
+                goat2_host_mesh::qr_crypto::phone_bind_pair_v1(&noise32, &sas32, &sign32);
+            if !goat2_host_mesh::qr_crypto::verify_ed25519(&sign32, &transcript, &sig64) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            Some(sp_raw.to_owned())
+        }
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    match app.phones.start_pairing_with_sign_pub(
         &conn.pairing.invite,
         &conn.pairing.noise_pub,
+        verified_sign_pub,
         code,
         name.to_owned(),
         platform,

@@ -744,9 +744,10 @@ async fn start_inner(
             ws_tickets.clone(),
             http_guard.clone(),
         ))
-        .merge(crate::ws::router_with_tickets(
+        .merge(crate::ws::router_with_tickets_and_data_dir(
             Arc::new(host.clone()),
             ws_tickets.clone(),
+            data_dir.clone(),
         ))
         .merge(crate::speech::router_with_tickets_and_guard(
             speech.clone(),

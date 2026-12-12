@@ -3,7 +3,10 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/goat-si/goat/apps/pen/internal/login"
 )
 
 // The identity line J for a caller that is not a member (contract "Identity line forms"). Every value comes from
@@ -72,6 +75,54 @@ func lineHead(meshID, self, name string) error {
 		return errors.New("the service name is outside its alphabet")
 	}
 	return nil
+}
+
+// validTempWebID reports a safe ASCII identifier for temporary web session/grant/nonce IDs:
+// 1 to 64 characters from [A-Za-z0-9_-].
+func validTempWebID(s string) bool {
+	if len(s) < 1 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// tempWebIdentityLine renders the mutually exclusive v:2 identity line J for an ephemeral temporary
+// web session (pure ASCII, exact field order, NO "client" or "accountVerified" key). Older v:1
+// hosts reject v:2 fail-closed (NotCanonical).
+func tempWebIdentityLine(
+	meshID, self, sessionID, noisePub, origin string,
+	expiresAtMs, idleTimeoutMs uint64,
+	approverPhoneID, name string,
+) ([]byte, error) {
+	if err := lineHead(meshID, self, name); err != nil {
+		return nil, err
+	}
+	if !validTempWebID(sessionID) {
+		return nil, fmt.Errorf("temp web sessionId %q is invalid", sessionID)
+	}
+	if _, ok := decodeKey32(noisePub); !ok {
+		return nil, errors.New("the temp web key is not canonical base64url")
+	}
+	if !login.ValidTempWebOrigin(origin, true) {
+		return nil, fmt.Errorf("temp web origin %q is invalid", origin)
+	}
+	if expiresAtMs == 0 || idleTimeoutMs == 0 || expiresAtMs > maxSafeInteger || idleTimeoutMs > maxSafeInteger {
+		return nil, errors.New("temp web expiry or idle timeout is out of range")
+	}
+	if !validID(approverPhoneID) {
+		return nil, fmt.Errorf("approver phone id %q is not 26 base32 characters", approverPhoneID)
+	}
+	return []byte(`{"v":2,"mesh":"` + meshID + `","self":"` + self + `","tempWeb":{"sessionId":"` + sessionID +
+		`","noisePub":"` + noisePub + `","origin":"` + origin + `","expiresAtMs":` + strconv.FormatUint(expiresAtMs, 10) +
+		`,"idleTimeoutMs":` + strconv.FormatUint(idleTimeoutMs, 10) + `,"approverPhoneId":"` + approverPhoneID +
+		`"},"stream":"` + name + `"}`), nil
 }
 
 // validInviteID reports 16 canonical base64url characters (12 bytes), the service invite id.

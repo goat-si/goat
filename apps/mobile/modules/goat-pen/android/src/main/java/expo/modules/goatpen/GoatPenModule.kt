@@ -1,16 +1,33 @@
 package expo.modules.goatpen
 
+import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.security.KeyStore
+import java.security.SecureRandom
 import java.util.ArrayDeque
+import java.util.Arrays
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import mobile.Mobile
 import org.json.JSONObject
 import penbridge.AccountRoom
@@ -795,6 +812,33 @@ class GoatPenModule : Module() {
       synchronized(lock) { sleepIngresses.remove(handleId) }?.stop()
       Unit
     }
+    AsyncFunction("getApprovalSigningKeyStatus") { promise: Promise ->
+      offModuleQueue(promise, "ERR_BIOMETRIC_STATUS") {
+        approvalSigningKeyStatus()
+      }
+    }
+    AsyncFunction("provisionApprovalSigningKey") { reason: String, promise: Promise ->
+      ioExecutor.execute {
+        provisionApprovalKeyWithBiometrics(reason, promise)
+      }
+    }
+    AsyncFunction("signApprovalTranscript") { transcriptBase64Url: String, reason: String, promise: Promise ->
+      ioExecutor.execute {
+        val transcript = try {
+          decode(transcriptBase64Url)
+        } catch (e: Exception) {
+          promise.reject("ERR_INVALID_TRANSCRIPT", "Invalid base64url transcript", e)
+          return@execute
+        }
+        signApprovalWithBiometrics(transcript, reason, promise)
+      }
+    }
+    AsyncFunction("resetApprovalSigningKey") { promise: Promise ->
+      offModuleQueue(promise, "ERR_BIOMETRIC_RESET") {
+        deleteApprovalSigningMaterial()
+        null
+      }
+    }
 
     OnDestroy {
       backgroundQuiesce.destroy()
@@ -898,6 +942,257 @@ class GoatPenModule : Module() {
         destroyed
       }
       if (!dead) sendEvent("onSocketClose", event)
+    }
+  }
+
+  private fun approvalPrefs(): android.content.SharedPreferences? =
+    appContext.reactContext?.getSharedPreferences("si.goat.mobile.approvalSignKey.prefs.v1", Context.MODE_PRIVATE)
+
+  private fun isStrongBiometricAvailable(context: Context): Boolean {
+    val manager = BiometricManager.from(context)
+    return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+      BiometricManager.BIOMETRIC_SUCCESS
+  }
+
+  private fun loadApprovalKeystoreSecretKey(createIfMissing: Boolean): SecretKey? {
+    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    val existing = ks.getKey("si.goat.mobile.approvalSignKey.aes.v1", null) as? SecretKey
+    if (existing != null || !createIfMissing) return existing
+    val specBuilder = KeyGenParameterSpec.Builder(
+      "si.goat.mobile.approvalSignKey.aes.v1",
+      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+    )
+      .setKeySize(256)
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setUserAuthenticationRequired(true)
+      .setInvalidatedByBiometricEnrollment(true)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      specBuilder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+    } else {
+      @Suppress("DEPRECATION")
+      specBuilder.setUserAuthenticationValidityDurationSeconds(-1)
+    }
+    val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    keyGen.init(specBuilder.build())
+    return keyGen.generateKey()
+  }
+
+  private fun deleteApprovalSigningMaterial() {
+    approvalPrefs()?.edit()?.clear()?.commit()
+    runCatching {
+      val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+      if (ks.containsAlias("si.goat.mobile.approvalSignKey.aes.v1")) {
+        ks.deleteEntry("si.goat.mobile.approvalSignKey.aes.v1")
+      }
+    }
+  }
+
+  private fun approvalSigningKeyStatus(): Map<String, Any> {
+    val context = appContext.reactContext
+    val bioAvailable = context != null && isStrongBiometricAvailable(context)
+    val prefs = approvalPrefs()
+    val wrapped = prefs?.getString("wrappedSeed", null)
+    val signPub = prefs?.getString("signPub", null)
+    val hasKey = !wrapped.isNullOrEmpty() && !signPub.isNullOrEmpty() &&
+      runCatching { loadApprovalKeystoreSecretKey(false) != null }.getOrDefault(false)
+    val result = mutableMapOf<String, Any>(
+      "provisioned" to hasKey,
+      "biometricAvailable" to bioAvailable,
+      "biometricProtection" to if (bioAvailable) "android_keystore_biometric_aes" else "unavailable",
+    )
+    if (hasKey && signPub != null) {
+      result["signPub"] = signPub
+    }
+    return result
+  }
+
+  private fun mapBiometricErrorCode(errorCode: Int): String = when (errorCode) {
+    BiometricPrompt.ERROR_USER_CANCELED,
+    BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+    BiometricPrompt.ERROR_CANCELED -> "ERR_BIOMETRIC_CANCELLED"
+    BiometricPrompt.ERROR_HW_NOT_PRESENT,
+    BiometricPrompt.ERROR_HW_UNAVAILABLE,
+    BiometricPrompt.ERROR_NO_BIOMETRICS,
+    BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL,
+    BiometricPrompt.ERROR_LOCKOUT,
+    BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> "ERR_BIOMETRIC_UNAVAILABLE"
+    else -> "ERR_BIOMETRIC_FAILED"
+  }
+
+  private fun authenticateCryptoObject(
+    activity: FragmentActivity,
+    title: String,
+    subtitle: String,
+    cipher: Cipher,
+    promise: Promise,
+    onAuthenticated: (Cipher) -> Unit,
+  ) {
+    val settled = AtomicBoolean(false)
+    val executor = ContextCompat.getMainExecutor(activity)
+    val promptInfo = BiometricPrompt.PromptInfo.Builder()
+      .setTitle(title)
+      .setSubtitle(subtitle)
+      .setNegativeButtonText("Cancel")
+      .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+      .build()
+    val callback = object : BiometricPrompt.AuthenticationCallback() {
+      override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+        if (settled.compareAndSet(false, true)) {
+          promise.reject(mapBiometricErrorCode(errorCode), errString.toString(), null)
+        }
+      }
+
+      override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+        val authedCipher = result.cryptoObject?.cipher
+        if (authedCipher == null) {
+          if (settled.compareAndSet(false, true)) {
+            promise.reject("ERR_BIOMETRIC_FAILED", "Biometric authentication did not unlock cipher", null)
+          }
+          return
+        }
+        ioExecutor.execute {
+          try {
+            onAuthenticated(authedCipher)
+          } catch (e: Exception) {
+            if (settled.compareAndSet(false, true)) {
+              promise.reject("ERR_BIOMETRIC_CRYPTO", e.message ?: "Biometric operation failed", e)
+            }
+          }
+        }
+      }
+    }
+    activity.runOnUiThread {
+      if (activity.isFinishing || activity.isDestroyed) {
+        if (settled.compareAndSet(false, true)) {
+          promise.reject("ERR_BIOMETRIC_UNAVAILABLE", "Foreground activity is unavailable", null)
+        }
+        return@runOnUiThread
+      }
+      val prompt = BiometricPrompt(activity, executor, callback)
+      prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
+    }
+  }
+
+  private fun provisionApprovalKeyWithBiometrics(reason: String, promise: Promise) {
+    val context = appContext.reactContext
+    val activity = appContext.currentActivity as? FragmentActivity
+    if (context == null || activity == null || !isStrongBiometricAvailable(context)) {
+      promise.reject(
+        "ERR_BIOMETRIC_UNAVAILABLE",
+        "Strong biometric authentication is required and must be enrolled on this device.",
+        null,
+      )
+      return
+    }
+    try {
+      deleteApprovalSigningMaterial()
+      val aesKey = loadApprovalKeystoreSecretKey(true)
+        ?: error("Unable to generate Android Keystore wrapping key")
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, aesKey)
+      val subtitle = reason.trim().ifEmpty { "Protect your GOAT 2 approval key with biometrics" }
+      authenticateCryptoObject(
+        activity = activity,
+        title = "GOAT 2 Approval Key",
+        subtitle = subtitle,
+        cipher = cipher,
+        promise = promise,
+      ) { authedCipher ->
+        val seed = ByteArray(32)
+        try {
+          SecureRandom().nextBytes(seed)
+          val pub = Ed25519.publicKeyFromSeed(seed)
+          val pubB64 = encode(pub)
+          val iv = authedCipher.iv
+          val ciphertext = authedCipher.doFinal(seed)
+          val packed = ByteArray(iv.size + ciphertext.size)
+          System.arraycopy(iv, 0, packed, 0, iv.size)
+          System.arraycopy(ciphertext, 0, packed, iv.size, ciphertext.size)
+          val prefs = approvalPrefs() ?: error("SharedPreferences unavailable")
+          val saved = prefs.edit()
+            .putString("wrappedSeed", encode(packed))
+            .putString("signPub", pubB64)
+            .commit()
+          if (!saved) error("Failed to persist wrapped approval key")
+          promise.resolve(
+            mapOf(
+              "signPub" to pubB64,
+              "biometricProtection" to "android_keystore_biometric_aes",
+            ),
+          )
+        } finally {
+          Arrays.fill(seed, 0.toByte())
+        }
+      }
+    } catch (e: Exception) {
+      promise.reject("ERR_BIOMETRIC_PROVISION", e.message ?: "Failed to provision approval key", e)
+    }
+  }
+
+  private fun signApprovalWithBiometrics(transcript: ByteArray, reason: String, promise: Promise) {
+    val context = appContext.reactContext
+    val activity = appContext.currentActivity as? FragmentActivity
+    if (context == null || activity == null || !isStrongBiometricAvailable(context)) {
+      promise.reject(
+        "ERR_BIOMETRIC_UNAVAILABLE",
+        "Strong biometric authentication is unavailable on this device.",
+        null,
+      )
+      return
+    }
+    val wrappedB64 = approvalPrefs()?.getString("wrappedSeed", null)
+    if (wrappedB64.isNullOrEmpty()) {
+      promise.reject("ERR_KEY_NOT_PROVISIONED", "Approval signing key has not been provisioned", null)
+      return
+    }
+    try {
+      val packed = decode(wrappedB64)
+      if (packed.size <= 12) {
+        promise.reject("ERR_KEY_NOT_PROVISIONED", "Stored wrapped approval key is malformed", null)
+        return
+      }
+      val iv = packed.copyOfRange(0, 12)
+      val ciphertext = packed.copyOfRange(12, packed.size)
+      val aesKey = loadApprovalKeystoreSecretKey(false)
+      if (aesKey == null) {
+        deleteApprovalSigningMaterial()
+        promise.reject("ERR_KEY_NOT_PROVISIONED", "Android Keystore key is missing", null)
+        return
+      }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      try {
+        cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(128, iv))
+      } catch (e: KeyPermanentlyInvalidatedException) {
+        deleteApprovalSigningMaterial()
+        promise.reject("ERR_BIOMETRIC_INVALIDATED", "Biometric enrollment changed; re-bind approval key", e)
+        return
+      }
+      val subtitle = reason.trim().ifEmpty { "Confirm GOAT 2 approval" }
+      authenticateCryptoObject(
+        activity = activity,
+        title = "Confirm GOAT 2 Approval",
+        subtitle = subtitle,
+        cipher = cipher,
+        promise = promise,
+      ) { authedCipher ->
+        val seed = authedCipher.doFinal(ciphertext)
+        try {
+          val sig = Ed25519.sign(seed, transcript)
+          val pub = Ed25519.publicKeyFromSeed(seed)
+          promise.resolve(
+            mapOf(
+              "signature" to encode(sig),
+              "signPub" to encode(pub),
+              "biometricProtection" to "android_keystore_biometric_aes",
+            ),
+          )
+        } finally {
+          Arrays.fill(seed, 0.toByte())
+        }
+      }
+    } catch (e: Exception) {
+      promise.reject("ERR_SIGN_FAILED", e.message ?: "Failed to sign approval transcript", e)
     }
   }
 }

@@ -22,11 +22,10 @@ use tokio::sync::{mpsc, watch};
 use crate::api::WsHost;
 use crate::control_plane::{RaftServiceHealth, VoterPath};
 use crate::ws::WsOptions;
-use crate::ws::peer::{
-    Peer, PeerAccess, PeerCapability, PeerIo, PeerRole, accept_delivery, peer_router, serve_peers,
-};
+use crate::ws::peer::{PeerAccess, PeerCapability, PeerIo, PeerRole, peer_router, serve_peers};
 use crate::ws::phone::{
-    PhoneGate, PhoneServices, accept_phone_delivery, phone_router_with_services, serve_phones,
+    PhoneDeliveryClient, PhoneGate, PhoneServices, phone_router_with_services,
+    serve_phones_and_temp_web,
 };
 
 // The service name and this host's Pen channel and node live in goat2-host-peer (PART_HOT Wave 2 W2-boot).
@@ -459,9 +458,9 @@ async fn session(
         peer_router(host.clone(), access.clone(), options.clone()),
     ));
     let _server = AbortOnDrop(server);
-    // a paired phone's streams (ServiceFrom::Client): the dedicated phone router, never the peer router
+    // a paired phone's or temporary web session's streams: the dedicated phone router, never peer_router
     let active_phones = Arc::new(crate::pen_links::ActiveClientStreams::default());
-    let (phone_streams, mut raw_phone_rx) = mpsc::channel(128);
+    let (phone_streams, mut raw_phone_rx) = mpsc::channel::<(PeerIo, PhoneDeliveryClient)>(128);
     let (tracked_phone_tx, phone_rx) = mpsc::channel(128);
     let phone_tracker = Arc::clone(&active_phones);
     let _phone_forwarder = AbortOnDrop(tokio::spawn(async move {
@@ -476,6 +475,9 @@ async fn session(
         }
     }));
     let push_data_dir = node.dir.parent().map(Path::to_path_buf);
+    let (temp_web_sessions, temp_web_revoke_replay) =
+        crate::ws::pen_delivery::temp_web_sessions_for_pen_service(push_data_dir.as_deref());
+    let _temp_web_revoke_replayer = temp_web_revoke_replay.map(AbortOnDrop);
     let phone_services = PhoneServices {
         assets: host.assets(),
         uploads: host.uploads(),
@@ -489,8 +491,9 @@ async fn session(
             .map(|svc| goat2_host_assets::artifact_render::router(Some(svc))),
         account_data_dir: push_data_dir,
         account_router: None,
+        temp_web_sessions: Some(temp_web_sessions.clone()),
     };
-    let phone_server = tokio::spawn(serve_phones(
+    let phone_server = tokio::spawn(serve_phones_and_temp_web(
         phone_rx,
         phone_router_with_services(
             host.clone(),
@@ -631,7 +634,15 @@ async fn session(
                     tracing::debug!(target: "goat2_host::pen_service", "member stream refused: the member list is being refreshed");
                     continue;
                 }
-                dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
+                dispatch_delivery(
+                    delivery,
+                    &access,
+                    &mesh.phones,
+                    &temp_web_sessions,
+                    &pairings,
+                    &phone_streams,
+                    &peers,
+                );
             }
             delivery = recv_delivery(&mut raft_listener) => {
                 match delivery {

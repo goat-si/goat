@@ -93,6 +93,10 @@ it("uses GOAT 2 in iOS permission strings and plugin permission descriptions", a
   expect(config.ios?.infoPlist?.NSLocalNetworkUsageDescription).toContain("GOAT 2");
   expect(config.ios?.infoPlist?.NSBonjourServices).toEqual(["_pen._tcp"]);
   expect(config.ios?.infoPlist?.NSPhotoLibraryAddUsageDescription).toContain("GOAT 2");
+  expect(config.ios?.infoPlist?.NSFaceIDUsageDescription).toContain("GOAT 2");
+  expect(config.ios?.infoPlist?.NSFaceIDUsageDescription).toContain("Face ID");
+  expect(config.scheme).not.toBe("goat2-approve");
+  expect(config.ios?.infoPlist?.CFBundleURLTypes).toBeUndefined();
 
   const audioOptions = getPluginOptions(config, "expo-audio");
   expect(audioOptions?.microphonePermission).toContain("GOAT 2");

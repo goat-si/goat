@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "A coordenação ativa fica em pausa até a máquina Home voltar, ou você pode fazer esta máquina assumir o papel.",
   "onboarding.j5.title": "{homeName} está offline no momento",
   "onboarding.j5.wakeHint": "Ative {homeName} e mantenha o GOAT em execução na barra de menus para reconectar automaticamente.",
+  "onboarding.signKeyBind.approveAction": "Aprovar",
+  "onboarding.signKeyBind.declineAction": "Recusar",
+  "onboarding.signKeyBind.eyebrow": "Chave de aprovação móvel",
+  "onboarding.signKeyBind.keyLabel": "Chave de assinatura",
+  "onboarding.signKeyBind.phoneLabel": "Telefone pareado",
+  "onboarding.signKeyBind.subtitle": "Confirme a vinculação da chave biométrica deste telefone para aprovar entradas na frota e sessões web temporárias.",
+  "onboarding.signKeyBind.title": "Confirmar chave de aprovação para {phoneName}",
   "onboarding.stepProgress": "Etapa {current} de {total}"
 }

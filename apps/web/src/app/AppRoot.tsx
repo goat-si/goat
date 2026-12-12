@@ -17,6 +17,7 @@ import { configureCloudAccountFakeScene, isAuthGateFakeScene } from "../auth/clo
 import { configureFleetRuntimeFakeMode } from "../fleet/fleetRuntimeClient.ts";
 import { configureRemoteMcpFakeMode } from "../fleet/remoteMcpClient.ts";
 import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
+import { configureHostedQrFakeScene } from "../hosted/hostedQrAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 import { Workspace } from "./Workspace.tsx";
@@ -39,6 +40,7 @@ export function applyHostedOriginSceneGate(scene: string | null, hostedOrigin = 
   }
   if (isHostedFakeScene(scene)) {
     configureHostedFakeScene(scene);
+    configureHostedQrFakeScene(scene === "hosted-qr" ? "hosted-qr" : null);
   }
   return scene;
 }

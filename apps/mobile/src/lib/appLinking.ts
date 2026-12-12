@@ -1,4 +1,5 @@
 import { isSchemeOnlyUrl } from "@goat2/client/mobile-app-identity";
+import { isBlockedExternalApprovalDeepLink } from "@goat2/shared/qrApproval";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
 /**
@@ -7,7 +8,13 @@ import type { NavigationState, PartialState } from "@react-navigation/native";
  * the launcher, not app navigation. Without this filter it falls through
  * to the NotFound wildcard route on every dev launch.
  */
+const BLOCKED_APPROVAL_LINK_PATH =
+  /^[a-z][\w+.-]*:\/*(?:[^/?#]*\/--\/)?(?:approve|mesh-join|web-login)(?:[/?#]|$)/i;
+
 export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
+  if (isBlockedExternalApprovalDeepLink(url) || BLOCKED_APPROVAL_LINK_PATH.test(url.trim())) {
+    return false;
+  }
   return (
     !url.includes("expo-development-client") &&
     !url.includes("://expo-sharing") &&

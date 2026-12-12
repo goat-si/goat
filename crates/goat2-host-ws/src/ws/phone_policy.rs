@@ -800,6 +800,27 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
     phone_frame_allowed_for_scopes(frame, goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES)
 }
 
+/// Checks whether `frame` is authorized for an ephemeral QR-approved temporary web session
+/// (`PhoneTrustLevel::TemporaryWeb`).
+///
+/// Enforces BOTH the strict read-only scope ceiling (`TEMPORARY_WEB_SESSION_SCOPES`: zero
+/// `orchestration:operate`, zero `settings:write`, zero `terminal:*`, zero `filesystem:write`,
+/// zero `source-control:write`, zero `memory:write`) AND an explicit deny-list for sensitive
+/// host-inspection read frames (`SubscribePreviewFrames`, `ComputerUsePermissions`,
+/// `ListComputerUseApps`, `ListDesktopApps`).
+pub fn temporary_web_frame_allowed(frame: &ClientFrame) -> bool {
+    if matches!(
+        frame,
+        ClientFrame::SubscribePreviewFrames { .. }
+            | ClientFrame::ComputerUsePermissions { .. }
+            | ClientFrame::ListComputerUseApps { .. }
+            | ClientFrame::ListDesktopApps { .. }
+    ) {
+        return false;
+    }
+    phone_frame_allowed_for_scopes(frame, goat2_contracts::TEMPORARY_WEB_SESSION_SCOPES)
+}
+
 #[cfg(test)]
 mod tests {
     use goat2_contracts::{ProactiveAction, ProactiveBotSettings, ProactiveSourceKind};

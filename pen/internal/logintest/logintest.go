@@ -62,6 +62,8 @@ type Server struct {
 	// already has a registered mesh (modeling the race where another machine registers between token
 	// issuance and /v1/mesh/register).
 	OmitOfferedMesh bool
+	// AllowLoopbackWebQROrigin permits http://127.0.0.1 / http://localhost origins in /v1/web/qr/start.
+	AllowLoopbackWebQROrigin bool
 
 	mu                  sync.Mutex
 	entitlement         string
@@ -82,6 +84,9 @@ type Server struct {
 	eaCodes             map[string]*EarlyAccessCode
 	eaAccounts          map[string]login.EarlyAccessStatus
 	eaTokens            map[string]string // bearer token -> accountID
+	webQR               map[string]*webQRChallenge
+	webQRIssued         []int64
+	webRevoked          map[string]bool
 	started             chan Device
 	forgot              chan string
 	deleted             chan string
@@ -97,8 +102,8 @@ func New() *Server {
 		used: map[string]bool{}, names: map[string]string{}, appleTokens: map[string]login.Account{},
 		deletedAccts: map[string]bool{}, deletingAccts: map[string]bool{},
 		eaCodes: map[string]*EarlyAccessCode{}, eaAccounts: map[string]login.EarlyAccessStatus{},
-		eaTokens: map[string]string{},
-		started:  make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
+		eaTokens: map[string]string{}, webQR: map[string]*webQRChallenge{}, webRevoked: map[string]bool{},
+		started: make(chan Device, 64), forgot: make(chan string, 64), deleted: make(chan string, 64),
 		attempts: make(chan int, 64)}
 }
 
@@ -339,6 +344,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.redeemEarlyAccess(w, r, body)
 	case "/v1/entitlement/refresh":
 		s.refreshEntitlementHandler(w, r, body)
+	case "/v1/web/qr/start":
+		s.webQRStart(w, r, body)
+	case "/v1/web/qr/inspect":
+		s.webQRInspect(w, body)
+	case "/v1/web/qr/approve":
+		s.webQRApprove(w, body)
+	case "/v1/web/qr/poll":
+		s.webQRPoll(w, body)
+	case "/v1/web/sessions/revoke":
+		s.webSessionsRevoke(w, body)
 	default:
 		http.NotFound(w, r)
 	}

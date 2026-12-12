@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseMeshJoinQrUri } from "@goat2/shared/qrApproval";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { CloudAuthGate, shouldShowCloudAuthGate, type CloudAuthGateProps } from "./CloudAuthGate.tsx";
 import {
@@ -9,6 +10,8 @@ import {
   buildFakeAccountSnapshot,
   cancelCloudMeshJoin,
   parseCloudAccountStatus,
+  refreshCloudMeshJoinQr,
+  useCloudAccountStore,
 } from "./cloudAccountClient.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -130,10 +133,154 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
 
     const snap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
     const { container } = mountGate({ snapshotOverride: snap });
-    const cancelBtn = container.querySelector("[data-mesh-join-cancel]") as HTMLButtonElement;
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-mesh-join-cancel]");
     expect(cancelBtn).not.toBeNull();
     act(() => {
-      cancelBtn.click();
+      cancelBtn?.click();
     });
+  });
+
+  it("renders Scenario 1 QR URI with zero secrets/verifyCode, separate 6-digit verifyCode plate, and refreshes QR via POST /api/account/join/qr-refresh", async () => {
+    const nowMs = 1_797_000_000_000;
+    const qrExpiresAt = nowMs + 90_000;
+    const challenge1 = "AAAAAAAAAAAAAAAAAAAAAA";
+    const challenge2 = "BBBBBBBBBBBBBBBBBBBBBB";
+    const pubHash = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    const qrRequestId = "RRRRRRRRRRRRRRRRRRRRRR";
+    const approverNodeId = "approver_node_001";
+
+    const parsed = parseCloudAccountStatus({
+      authenticated: false,
+      authGateRequired: true,
+      status: "anonymous",
+      loginUrl: "https://auth.trygoat.ai",
+      providers: { google: "enabled", github: "disabled" },
+      account: null,
+      earlyAccess: null,
+      meshJoin: {
+        state: "pending_approval",
+        targetMeshId: "mesh_demo_001",
+        requestId: "8D65 E213",
+        qrRequestId,
+        qrApproverNodeId: approverNodeId,
+        queuedBy: "Mac Studio",
+        fingerprint: "8D65 E213 933E 02A1",
+        qrChallenge: challenge1,
+        qrExpiresAt,
+        qrVerifyCode: "482 913",
+        devicePubKeyHash: pubHash,
+        accountId: "acct_demo_001",
+      },
+    });
+    expect(parsed?.meshJoin?.qrChallenge).toBe(challenge1);
+    expect(parsed?.meshJoin?.qrRequestId).toBe(qrRequestId);
+    expect(parsed?.meshJoin?.qrApproverNodeId).toBe(approverNodeId);
+    expect(parsed?.meshJoin?.qrVerifyCode).toBe("482 913");
+
+    const snap = {
+      phase: "ready" as const,
+      data: parsed,
+      error: null,
+      pendingLogin: null,
+      loginExpired: false,
+      loginError: null,
+      busyAction: null,
+      nowMs,
+      fakeMode: null,
+      skippedLocal: false,
+    };
+
+    const { container, rerender } = mountGate({ snapshotOverride: snap });
+    const qrWrap = container.querySelector<HTMLElement>("[data-mesh-join-qr-value]");
+    expect(qrWrap).not.toBeNull();
+    const qrUri = qrWrap?.getAttribute("data-mesh-join-qr-value") ?? "";
+    expect(qrUri.startsWith("goat2-approve:mesh/v1?")).toBe(true);
+    // T1: QR must never embed verifyCode or any secret parameter.
+    expect(qrUri).not.toContain("482913");
+    expect(qrUri).not.toContain("482");
+    expect(qrUri).not.toContain("913");
+    expect(qrUri.toLowerCase()).not.toContain("verify");
+    expect(qrUri.toLowerCase()).not.toContain("token");
+    expect(qrUri.toLowerCase()).not.toContain("assertion");
+
+    const parsedQr = parseMeshJoinQrUri(qrUri, nowMs);
+    expect(parsedQr.ok).toBe(true);
+    if (parsedQr.ok) {
+      expect(parsedQr.payload.joinChallenge).toBe(challenge1);
+      expect(parsedQr.payload.requestId).toBe(qrRequestId);
+      expect(parsedQr.payload.approverNodeId).toBe(approverNodeId);
+      expect(parsedQr.payload.newDevicePubKeyHash).toBe(pubHash);
+      expect(parsedQr.payload.targetMeshId).toBe("mesh_demo_001");
+    }
+
+    // Independent 6-digit verifyCode plate displayed separately alongside desktop fallback.
+    expect(container.querySelector("[data-mesh-join-verify-code]")?.textContent).toBe("482 913");
+    expect(container.querySelector("[data-mesh-join-request-id]")?.textContent).toBe("8D65 E213");
+    expect(container.querySelector("[data-mesh-join-qr-timer]")?.textContent).toContain("1:30");
+
+    // Expired QR hides the SVG and shows expired notice + Refresh QR CTA.
+    rerender({ snapshotOverride: { ...snap, nowMs: qrExpiresAt + 1000 } });
+    expect(container.querySelector("[data-mesh-join-qr-value]")).toBeNull();
+    expect(container.querySelector("[data-mesh-join-qr-expired]")).not.toBeNull();
+
+    // Refresh QR posts to /api/account/join/qr-refresh and updates the store.
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      if (url.endsWith("/api/account/join/qr-refresh")) {
+        return new Response(
+          JSON.stringify({
+            requestId: "8D65 E213",
+            qrRequestId,
+            targetMeshId: "mesh_demo_001",
+            accountId: "acct_demo_001",
+            devicePubKeyHash: pubHash,
+            qrApproverNodeId: approverNodeId,
+            qrChallenge: challenge2,
+            qrExpiresAt: nowMs + 180_000,
+            qrVerifyCode: "719 204",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(parsed), { status: 200 });
+    });
+
+    __resetCloudAccountStoreForTests({
+      snapshot: snap,
+      config: { baseUrl: "http://127.0.0.1:4193", token: "tok" },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    let latestChallenge: string | null | undefined;
+    let latestVerifyCode: string | null | undefined;
+    function Probe() {
+      const live = useCloudAccountStore(false);
+      latestChallenge = live.data?.meshJoin?.qrChallenge;
+      latestVerifyCode = live.data?.meshJoin?.qrVerifyCode;
+      return null;
+    }
+    const probeDiv = document.createElement("div");
+    document.body.appendChild(probeDiv);
+    const probeRoot = createRoot(probeDiv);
+    cleanups.push(() => {
+      act(() => probeRoot.unmount());
+      probeDiv.remove();
+    });
+    act(() => {
+      probeRoot.render(<Probe />);
+    });
+
+    await act(async () => {
+      await refreshCloudMeshJoinQr();
+    });
+    act(() => {
+      probeRoot.render(<Probe />);
+    });
+
+    expect(calls.some((u) => u.endsWith("/api/account/join/qr-refresh"))).toBe(true);
+    expect(latestChallenge).toBe(challenge2);
+    expect(latestVerifyCode).toBe("719 204");
   });
 });

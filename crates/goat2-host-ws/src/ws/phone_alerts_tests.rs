@@ -146,7 +146,8 @@ async fn phone_socket_as(
     let router = phone_router(host, phones.clone(), PhoneGate::new(), options).layer(
         axum::middleware::from_fn(
             move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-                let client = client.clone();
+                // The phone socket admits a paired phone as a delivery client (temporary web is the other kind).
+                let client = Arc::new(PhoneDeliveryClient::from((*client).clone()));
                 async move {
                     req.extensions_mut().insert(ConnectInfo(PhoneAddr(client)));
                     next.run(req).await

@@ -50,6 +50,28 @@ export interface HostedAuthAssertion {
   readonly sig: string;
 }
 
+export interface TempWebGrantWire {
+  readonly v: 1;
+  readonly grantId: string;
+  readonly accountId: string;
+  readonly meshId: string;
+  readonly targetNodeId: string;
+  readonly sessionId: string;
+  readonly nonce: string;
+  readonly origin: string;
+  readonly webSignPub: string;
+  readonly webNoisePub: string;
+  readonly scope: "temporary_web_session";
+  readonly issuedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly idleTimeoutMs: number;
+  readonly approverPhoneId: string;
+  readonly approverSignPub: string;
+  readonly browserLabel?: string;
+  readonly ipRegion?: string;
+  readonly sig: string;
+}
+
 export interface HostedAuthHost {
   readonly nodeId: string;
   readonly name: string;
@@ -59,10 +81,14 @@ export interface HostedAuthHost {
 }
 
 export interface HostedAuthSession {
+  readonly mode?: "account" | "temporary_web_session";
   readonly account: HostedAuthAccount;
   readonly entitlement: string;
   readonly entitlementExpiresAt: number;
-  readonly assertion: HostedAuthAssertion;
+  readonly assertion?: HostedAuthAssertion;
+  readonly tempWebGrant?: TempWebGrantWire;
+  readonly sessionExpiresAtMs?: number;
+  readonly idleTimeoutMs?: number;
   readonly relayUrl: string;
   readonly hosts: ReadonlyArray<HostedAuthHost>;
   readonly localSign: KeyPair;
@@ -74,6 +100,7 @@ export interface HostedAuthSnapshot {
   readonly session: HostedAuthSession | null;
   readonly activeNodeId: string | null;
   readonly error: string | null;
+  readonly nowMs?: number;
 }
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -168,7 +195,7 @@ export function parseHostedSessionExchangePayload(
   localSign: KeyPair,
   localNoise: KeyPair,
   opts?: { readonly hostedOrigin?: boolean },
-): HostedAuthSession {
+): HostedAuthSession & { readonly assertion: HostedAuthAssertion } {
   const rec = asRecord(raw);
   if (!rec) throw new Error("malformed_web_session_response");
   const acctRec = asRecord(rec.account);
@@ -214,6 +241,7 @@ export function parseHostedSessionExchangePayload(
   }
 
   return {
+    mode: "account",
     account: { accountId, email, name, tier, browserWorkspace, relayAllowed, maxHosts },
     entitlement,
     entitlementExpiresAt,
@@ -238,7 +266,7 @@ export async function exchangeHostedWebAuthCode(opts: {
   readonly fetchImpl?: FetchLike;
   readonly random?: Random;
   readonly hostedOrigin?: boolean;
-}): Promise<HostedAuthSession> {
+}): Promise<HostedAuthSession & { readonly assertion: HostedAuthAssertion }> {
   const random = opts.random ?? defaultBrowserRandom;
   const localSign = generateEd25519(random);
   const localNoise = generateX25519(random);
@@ -282,6 +310,9 @@ const INITIAL_HOSTED_AUTH_STATE: HostedAuthSnapshot = {
 let authState: HostedAuthSnapshot = INITIAL_HOSTED_AUTH_STATE;
 const authListeners = new Set<() => void>();
 let bootstrapped = false;
+let tempSessionExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let tempSessionTickTimer: ReturnType<typeof setInterval> | null = null;
+let removeTempSessionLifecycleListeners: (() => void) | null = null;
 /** Bumped on sign-out and reset; an exchange started under an older generation never publishes its result. */
 let authGeneration = 0;
 let testFetchOverride: FetchLike | undefined;
@@ -292,6 +323,83 @@ let testAuthOriginOverride: string | undefined;
 function emitAuth(next: HostedAuthSnapshot): void {
   authState = next;
   for (const listener of authListeners) listener();
+}
+
+function clearTempSessionTimersAndLifecycle(): void {
+  if (tempSessionExpiryTimer !== null) {
+    clearTimeout(tempSessionExpiryTimer);
+    tempSessionExpiryTimer = null;
+  }
+  if (tempSessionTickTimer !== null) {
+    clearInterval(tempSessionTickTimer);
+    tempSessionTickTimer = null;
+  }
+  if (removeTempSessionLifecycleListeners !== null) {
+    removeTempSessionLifecycleListeners();
+    removeTempSessionLifecycleListeners = null;
+  }
+}
+
+/** Best-effort zeroing of in-memory ephemeral Ed25519 + X25519 private keys. */
+export function wipeHostedSessionKeys(session: HostedAuthSession | null | undefined = authState.session): void {
+  if (!session) return;
+  try {
+    session.localSign.privateKey.fill(0);
+  } catch {
+    // Ignore read-only/detached buffer errors.
+  }
+  try {
+    session.localNoise.privateKey.fill(0);
+  } catch {
+    // Ignore read-only/detached buffer errors.
+  }
+}
+
+function attachTempSessionLifecycle(expiresAtMs: number): void {
+  clearTempSessionTimersAndLifecycle();
+  const remaining = expiresAtMs - Date.now();
+  if (remaining <= 0) {
+    signOutHostedAuth();
+    return;
+  }
+  // Client-side enforcement of hard non-extendable absolute session TTL (backed by authoritative Pen + Host TTL).
+  tempSessionExpiryTimer = setTimeout(() => {
+    tempSessionExpiryTimer = null;
+    signOutHostedAuth();
+  }, Math.min(remaining, 0x7fff_ffff));
+  tempSessionTickTimer = setInterval(() => {
+    const cur = authState.session;
+    if (!cur || cur.mode !== "temporary_web_session" || typeof cur.sessionExpiresAtMs !== "number") {
+      clearTempSessionTimersAndLifecycle();
+      return;
+    }
+    const now = Date.now();
+    if (now >= cur.sessionExpiresAtMs) {
+      signOutHostedAuth();
+      return;
+    }
+    emitAuth({ ...authState, nowMs: now });
+  }, 1000);
+  if (typeof window !== "undefined") {
+    const onUnload = (): void => {
+      wipeHostedSessionKeys();
+      signOutHostedAuth();
+    };
+    const onPageShow = (event: PageTransitionEvent): void => {
+      if (event.persisted) {
+        wipeHostedSessionKeys();
+        signOutHostedAuth();
+      }
+    };
+    window.addEventListener("pagehide", onUnload);
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pageshow", onPageShow);
+    removeTempSessionLifecycleListeners = () => {
+      window.removeEventListener("pagehide", onUnload);
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }
 }
 
 function toHostedHostEntries(hosts: ReadonlyArray<HostedAuthHost>): ReadonlyArray<HostedHostEntry> {
@@ -407,7 +515,75 @@ export function selectHostedAuthNode(nodeId: string): void {
   emitAuth({ ...authState, activeNodeId: nodeId });
 }
 
+export function enterHostedTemporaryWebSession(opts: {
+  readonly grant: TempWebGrantWire;
+  readonly entitlement: string;
+  readonly entitlementExpiresAt?: number;
+  readonly relayUrl?: string;
+  readonly hosts: ReadonlyArray<HostedAuthHost>;
+  readonly localSign: KeyPair;
+  readonly localNoise: KeyPair;
+  readonly account?: Partial<HostedAuthAccount>;
+  readonly hostedOrigin?: boolean;
+}): HostedAuthSession {
+  const now = Date.now();
+  const validatedRelay =
+    (opts.relayUrl
+      ? validateHostedRelayOrigin(opts.relayUrl, { hostedOrigin: opts.hostedOrigin ?? true })
+      : null) ?? DEFAULT_HOSTED_RELAY_ORIGIN;
+  const targetHost =
+    opts.hosts.find((h) => h.nodeId === opts.grant.targetNodeId) ?? opts.hosts[0] ?? null;
+  const activeNodeId = targetHost?.nodeId ?? opts.grant.targetNodeId;
+  const sessionExpiresAtMs = opts.grant.expiresAtMs;
+  const entitlementExpiresAt = Math.min(
+    typeof opts.entitlementExpiresAt === "number" && Number.isFinite(opts.entitlementExpiresAt)
+      ? opts.entitlementExpiresAt
+      : sessionExpiresAtMs,
+    sessionExpiresAtMs,
+  );
+  const session: HostedAuthSession = {
+    mode: "temporary_web_session",
+    account: {
+      accountId: opts.account?.accountId ?? opts.grant.accountId,
+      email: opts.account?.email ?? "",
+      name: opts.account?.name ?? opts.account?.email ?? "Temporary session",
+      tier: opts.account?.tier ?? "temporary",
+      browserWorkspace: true,
+      relayAllowed: true,
+      maxHosts: 1,
+    },
+    entitlement: opts.entitlement,
+    entitlementExpiresAt,
+    tempWebGrant: opts.grant,
+    sessionExpiresAtMs,
+    idleTimeoutMs: opts.grant.idleTimeoutMs,
+    relayUrl: validatedRelay,
+    hosts: targetHost ? [targetHost] : opts.hosts,
+    localSign: opts.localSign,
+    localNoise: opts.localNoise,
+  };
+  syncHostedLiveWorkspace({
+    active: true,
+    gate: session.hosts.length === 0 ? "all_offline" : "ready",
+    path: session.hosts.length === 0 ? "offline" : "reconnecting",
+    relayHost: relayHostLabel(session.relayUrl),
+    activeNodeId,
+    hosts: toHostedHostEntries(session.hosts),
+  });
+  emitAuth({
+    status: "authenticated",
+    session,
+    activeNodeId,
+    error: null,
+    nowMs: now,
+  });
+  attachTempSessionLifecycle(sessionExpiresAtMs);
+  return session;
+}
+
 export function signOutHostedAuth(): void {
+  clearTempSessionTimersAndLifecycle();
+  wipeHostedSessionKeys();
   authGeneration += 1;
   clearHostedAssetBlobs();
   resetHostedLiveWorkspace();
@@ -438,6 +614,8 @@ export function __resetHostedAuthStoreForTests(opts?: {
   readonly navigate?: (url: string) => void;
   readonly authOrigin?: string;
 }): void {
+  clearTempSessionTimersAndLifecycle();
+  wipeHostedSessionKeys();
   authGeneration += 1;
   bootstrapped = opts?.bootstrapped ?? false;
   testFetchOverride = opts?.fetchImpl;

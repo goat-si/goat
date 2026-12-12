@@ -43,12 +43,26 @@ pub struct ServicePairing {
     pub sas: String,
 }
 
-/// Who a delivery comes from: exactly one of the three forms of line 3.
+/// An ephemeral QR-approved temporary web session (`v: 2` `"tempWeb"` identity line).
+/// Mutually exclusive with `ServiceClient` so older `v: 1` hosts fail closed and a temporary web
+/// session can never downgrade to `Owner` or `AccountVerifiedBrowser`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceTempWeb {
+    pub session_id: String,
+    pub noise_pub: String,
+    pub origin: String,
+    pub expires_at_ms: u64,
+    pub idle_timeout_ms: u64,
+    pub approver_phone_id: String,
+}
+
+/// Who a delivery comes from: exactly one of the four mutually exclusive forms of line 3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceFrom {
     Member(ServiceCaller),
     Client(ServiceClient),
     Pairing(ServicePairing),
+    TemporaryWeb(ServiceTempWeb),
 }
 
 /// A verified line 3 (service.ts:16-21).
@@ -76,6 +90,7 @@ impl ServiceIdentity {
             ServiceFrom::Member(c) => c.node_id.clone(),
             ServiceFrom::Client(c) => format!("client:{}", c.id),
             ServiceFrom::Pairing(p) => format!("pairing:{}", p.noise_pub),
+            ServiceFrom::TemporaryWeb(t) => format!("tempweb:{}", t.session_id),
         }
     }
 }
@@ -202,36 +217,76 @@ fn is_invite_id(s: &str) -> bool {
             .is_ok_and(|b| b.len() == 12 && URL_SAFE_NO_PAD.encode(&b) == s)
 }
 
+/// 12 to 64 base64url characters: an ephemeral temporary web session id.
+fn is_temp_web_session_id(s: &str) -> bool {
+    (12..=64).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Strict canonical ASCII origin (`https://host[:port]` or loopback `http://127.0.0.1[:port]` /
+/// `http://localhost[:port]` for tests), with zero JSON-escaping characters.
+fn is_temp_web_origin(s: &str) -> bool {
+    let rest = if let Some(r) = s.strip_prefix("https://") {
+        r
+    } else if let Some(r) = s.strip_prefix("http://127.0.0.1") {
+        if r.is_empty() || r.starts_with(':') {
+            return s.len() <= 64 && r.bytes().all(|b| b.is_ascii_digit() || b == b':');
+        }
+        return false;
+    } else if let Some(r) = s.strip_prefix("http://localhost") {
+        if r.is_empty() || r.starts_with(':') {
+            return s.len() <= 64 && r.bytes().all(|b| b.is_ascii_digit() || b == b':');
+        }
+        return false;
+    } else {
+        return false;
+    };
+    !rest.is_empty()
+        && s.len() <= 256
+        && rest.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b':')
+        })
+}
+
 /// The one rendering a node writes for each form (service.ts:92-101, identityline.go). Every value comes from an
 /// alphabet that needs no JSON escaping, so the text is built directly.
 fn canonical(i: &ServiceIdentity) -> String {
-    let from = match &i.from {
+    match &i.from {
         ServiceFrom::Member(c) => format!(
-            r#""caller":{{"nodeId":"{}","signPub":"{}","noisePub":"{}","name":"{}"}}"#,
-            c.node_id, c.sign_pub, c.noise_pub, c.name
+            r#"{{"v":1,"mesh":"{}","self":"{}","caller":{{"nodeId":"{}","signPub":"{}","noisePub":"{}","name":"{}"}},"stream":"{}"}}"#,
+            i.mesh, i.self_id, c.node_id, c.sign_pub, c.noise_pub, c.name, i.stream
         ),
         ServiceFrom::Client(c) => {
             if c.account_verified {
                 format!(
-                    r#""client":{{"id":"{}","noisePub":"{}","accountVerified":true}}"#,
-                    c.id, c.noise_pub
+                    r#"{{"v":1,"mesh":"{}","self":"{}","client":{{"id":"{}","noisePub":"{}","accountVerified":true}},"stream":"{}"}}"#,
+                    i.mesh, i.self_id, c.id, c.noise_pub, i.stream
                 )
             } else {
                 format!(
-                    r#""client":{{"id":"{}","noisePub":"{}"}}"#,
-                    c.id, c.noise_pub
+                    r#"{{"v":1,"mesh":"{}","self":"{}","client":{{"id":"{}","noisePub":"{}"}},"stream":"{}"}}"#,
+                    i.mesh, i.self_id, c.id, c.noise_pub, i.stream
                 )
             }
         }
         ServiceFrom::Pairing(p) => format!(
-            r#""pairing":{{"invite":"{}","noisePub":"{}","sas":"{}"}}"#,
-            p.invite, p.noise_pub, p.sas
+            r#"{{"v":1,"mesh":"{}","self":"{}","pairing":{{"invite":"{}","noisePub":"{}","sas":"{}"}},"stream":"{}"}}"#,
+            i.mesh, i.self_id, p.invite, p.noise_pub, p.sas, i.stream
         ),
-    };
-    format!(
-        r#"{{"v":1,"mesh":"{}","self":"{}",{from},"stream":"{}"}}"#,
-        i.mesh, i.self_id, i.stream
-    )
+        ServiceFrom::TemporaryWeb(t) => format!(
+            r#"{{"v":2,"mesh":"{}","self":"{}","tempWeb":{{"sessionId":"{}","noisePub":"{}","origin":"{}","expiresAtMs":{},"idleTimeoutMs":{},"approverPhoneId":"{}"}},"stream":"{}"}}"#,
+            i.mesh,
+            i.self_id,
+            t.session_id,
+            t.noise_pub,
+            t.origin,
+            t.expires_at_ms,
+            t.idle_timeout_ms,
+            t.approver_phone_id,
+            i.stream
+        ),
+    }
 }
 
 /// Each value of a form inside its alphabet.
@@ -255,6 +310,14 @@ fn valid_from(from: &ServiceFrom) -> bool {
             is_invite_id(&p.invite)
                 && decode_key32(&p.noise_pub).is_some()
                 && decode_key32(&p.sas).is_some()
+        }
+        ServiceFrom::TemporaryWeb(t) => {
+            is_temp_web_session_id(&t.session_id)
+                && decode_key32(&t.noise_pub).is_some()
+                && is_temp_web_origin(&t.origin)
+                && t.expires_at_ms > 0
+                && t.idle_timeout_ms > 0
+                && is_id(&t.approver_phone_id)
         }
     }
 }
@@ -285,35 +348,62 @@ pub fn verify_service_identity(
             .ok_or(ServiceLineError::NotCanonical)
     };
     let object = |k: &str| v.get(k).filter(|c| c.is_object());
-    // exactly one form; a second one fails the canonical comparison below
-    let from = if let Some(c) = object("caller") {
-        ServiceFrom::Member(ServiceCaller {
-            node_id: s(c, "nodeId")?,
-            sign_pub: s(c, "signPub")?,
-            noise_pub: s(c, "noisePub")?,
-            name: s(c, "name")?,
-        })
-    } else if let Some(c) = object("client") {
-        let account_verified = match c.get("accountVerified") {
-            None => false,
-            Some(flag) => match flag.as_bool() {
-                Some(true) => true,
-                _ => return Err(ServiceLineError::NotCanonical),
-            },
-        };
-        ServiceFrom::Client(ServiceClient {
-            id: s(c, "id")?,
-            noise_pub: s(c, "noisePub")?,
-            account_verified,
-        })
-    } else if let Some(p) = object("pairing") {
-        ServiceFrom::Pairing(ServicePairing {
-            invite: s(p, "invite")?,
-            noise_pub: s(p, "noisePub")?,
-            sas: s(p, "sas")?,
-        })
-    } else {
-        return Err(ServiceLineError::NotCanonical);
+    let u = |o: &serde_json::Value, k: &str| -> Result<u64, ServiceLineError> {
+        o.get(k)
+            .and_then(|x| x.as_u64())
+            .ok_or(ServiceLineError::NotCanonical)
+    };
+    let ver = v
+        .get("v")
+        .and_then(|x| x.as_u64())
+        .ok_or(ServiceLineError::NotCanonical)?;
+    // Mutually exclusive versioned forms: v=1 carries caller|client|pairing, v=2 carries tempWeb only.
+    let from = match ver {
+        1 => {
+            if let Some(c) = object("caller") {
+                ServiceFrom::Member(ServiceCaller {
+                    node_id: s(c, "nodeId")?,
+                    sign_pub: s(c, "signPub")?,
+                    noise_pub: s(c, "noisePub")?,
+                    name: s(c, "name")?,
+                })
+            } else if let Some(c) = object("client") {
+                let account_verified = match c.get("accountVerified") {
+                    None => false,
+                    Some(flag) => match flag.as_bool() {
+                        Some(true) => true,
+                        _ => return Err(ServiceLineError::NotCanonical),
+                    },
+                };
+                ServiceFrom::Client(ServiceClient {
+                    id: s(c, "id")?,
+                    noise_pub: s(c, "noisePub")?,
+                    account_verified,
+                })
+            } else if let Some(p) = object("pairing") {
+                ServiceFrom::Pairing(ServicePairing {
+                    invite: s(p, "invite")?,
+                    noise_pub: s(p, "noisePub")?,
+                    sas: s(p, "sas")?,
+                })
+            } else {
+                return Err(ServiceLineError::NotCanonical);
+            }
+        }
+        2 => {
+            let Some(t) = object("tempWeb") else {
+                return Err(ServiceLineError::NotCanonical);
+            };
+            ServiceFrom::TemporaryWeb(ServiceTempWeb {
+                session_id: s(t, "sessionId")?,
+                noise_pub: s(t, "noisePub")?,
+                origin: s(t, "origin")?,
+                expires_at_ms: u(t, "expiresAtMs")?,
+                idle_timeout_ms: u(t, "idleTimeoutMs")?,
+                approver_phone_id: s(t, "approverPhoneId")?,
+            })
+        }
+        _ => return Err(ServiceLineError::NotCanonical),
     };
     let identity = ServiceIdentity {
         mesh: s(&v, "mesh")?,

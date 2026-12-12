@@ -2,13 +2,19 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
+	"math/big"
 	"net"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 )
@@ -19,7 +25,17 @@ const (
 	PendingTTL = 24 * time.Hour
 	// DenyTTL is how long goat2-pen deny refuses a key.
 	DenyTTL = 24 * time.Hour
+
+	// Short-lived Scenario 1 QR challenge bounds and rate limits (C4 T1/T3).
+	DefaultQRChallengeTTL = 90 * time.Second
+	MinQRChallengeTTL     = 60 * time.Second
+	MaxQRChallengeTTL     = 120 * time.Second
+	QRRateLimitMax        = 5
+	QRRateLimitWindow     = 5 * time.Minute
 )
+
+// ErrQRRateLimited is returned when more than 5 QR challenges are minted/refreshed within 5 minutes.
+var ErrQRRateLimited = errors.New("qr_rate_limited: too many QR challenges issued; try again shortly")
 
 // Pending is a queued account join on a locked mesh.
 type Pending struct {
@@ -39,6 +55,18 @@ type Pending struct {
 	Assertion string     `json:"assertion"`
 	At        int64      `json:"at"`
 	Card      *mesh.Card `json:"card"`
+	// Scenario 1 Mobile QR approval fields (persisted in 0600 pending.json; never exposed in PendingView).
+	RequestID          string `json:"requestId,omitempty"`
+	QRChallenge        string `json:"qrChallenge,omitempty"`
+	QRExpiresAt        int64  `json:"qrExpiresAt,omitempty"`
+	QRUsed             bool   `json:"qrUsed,omitempty"`
+	VerifyCode         string `json:"verifyCode,omitempty"`
+	DeviceOS           string `json:"deviceOs,omitempty"`
+	ObservedRemoteAddr string `json:"observedRemoteAddr,omitempty"`
+	HostFingerprint    string `json:"hostFingerprint,omitempty"`
+	MeshID             string `json:"meshId,omitempty"`
+	ApproverNodeID     string `json:"approverNodeId,omitempty"`
+	AcctGen            uint64 `json:"acctGen,omitempty"`
 }
 
 type pendingFile struct {
@@ -63,7 +91,89 @@ type pendingBook struct {
 	mu       sync.Mutex
 	list     []Pending
 	denied   map[string]int64
+	qrIssued []int64
 	watchers map[chan []byte]struct{}
+}
+
+func clampQRTTL(ttl time.Duration) time.Duration {
+	if ttl <= 0 {
+		return DefaultQRChallengeTTL
+	}
+	if ttl < MinQRChallengeTTL {
+		return MinQRChallengeTTL
+	}
+	if ttl > MaxQRChallengeTTL {
+		return MaxQRChallengeTTL
+	}
+	return ttl
+}
+
+func randomToken128() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return ident.B64.EncodeToString(raw[:]), nil
+}
+
+func randomVerifyCode6() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", err
+	}
+	v := n.Int64()
+	return fmt.Sprintf("%03d %03d", v/1000, v%1000), nil
+}
+
+func sanitizeDeviceOS(raw string) string {
+	var out strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			out.WriteRune(r)
+			if out.Len() >= 32 {
+				break
+			}
+		}
+	}
+	return out.String()
+}
+
+func sanitizeIPRegion(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil && host != "" {
+		raw = host
+	}
+	var out strings.Builder
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+		out.WriteRune(r)
+		if out.Len() >= 64 {
+			break
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func (b *pendingBook) allowQRIssueLocked(now time.Time) error {
+	nowMs := now.UnixMilli()
+	cutoff := nowMs - QRRateLimitWindow.Milliseconds()
+	kept := b.qrIssued[:0]
+	for _, ts := range b.qrIssued {
+		if ts > cutoff {
+			kept = append(kept, ts)
+		}
+	}
+	b.qrIssued = kept
+	if len(b.qrIssued) >= QRRateLimitMax {
+		return ErrQRRateLimited
+	}
+	b.qrIssued = append(b.qrIssued, nowMs)
+	return nil
 }
 
 func loadPending(st *state.Store) (*pendingBook, error) {
@@ -118,9 +228,18 @@ func (b *pendingBook) publishLocked() {
 
 // add queues p, replacing an older request of the same key and dropping the oldest past 32.
 func (b *pendingBook) add(p Pending, now time.Time) error {
+	return b.addWithQR(p, now, false)
+}
+
+func (b *pendingBook) addWithQR(p Pending, now time.Time, rateLimitQR bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pruneLocked(now)
+	if rateLimitQR {
+		if err := b.allowQRIssueLocked(now); err != nil {
+			return err
+		}
+	}
 	b.list = slices.DeleteFunc(b.list, func(x Pending) bool { return x.SignPub == p.SignPub })
 	b.list = append(b.list, p)
 	sort.SliceStable(b.list, func(i, j int) bool { return b.list[i].At < b.list[j].At })
@@ -132,6 +251,93 @@ func (b *pendingBook) add(p Pending, now time.Time) error {
 	}
 	b.publishLocked()
 	return nil
+}
+
+// refreshQRForNoise rotates the short-lived QR challenge and independent 6-digit verifyCode for
+// an already-queued machine matching noisePub.
+func (b *pendingBook) refreshQRForNoise(
+	noisePub string,
+	ttl time.Duration,
+	now time.Time,
+	acctGen uint64,
+	meshID, approverNodeID string,
+	check func(Pending) error,
+) (Pending, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pruneLocked(now)
+	idx := -1
+	for i := range b.list {
+		if b.list[i].Card != nil && b.list[i].Card.C.NoisePub == noisePub {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Pending{}, errors.New("no pending join request for this device")
+	}
+	if until, denied := b.denied[b.list[idx].SignPub]; denied && now.UnixMilli() < until {
+		return Pending{}, errors.New("a member denied this machine; it may ask again after 24 hours")
+	}
+	if check != nil {
+		if err := check(b.list[idx]); err != nil {
+			return Pending{}, err
+		}
+	}
+	if err := b.allowQRIssueLocked(now); err != nil {
+		return Pending{}, err
+	}
+	reqID, err := randomToken128()
+	if err != nil {
+		return Pending{}, err
+	}
+	challenge, err := randomToken128()
+	if err != nil {
+		return Pending{}, err
+	}
+	code, err := randomVerifyCode6()
+	if err != nil {
+		return Pending{}, err
+	}
+	prev := b.list[idx]
+	next := prev
+	next.RequestID = reqID
+	next.QRChallenge = challenge
+	next.QRExpiresAt = now.Add(clampQRTTL(ttl)).UnixMilli()
+	next.QRUsed = false
+	next.VerifyCode = code
+	next.MeshID = meshID
+	next.ApproverNodeID = approverNodeID
+	next.AcctGen = acctGen
+	b.list[idx] = next
+	if err := b.saveLocked(); err != nil {
+		b.list[idx] = prev
+		return Pending{}, err
+	}
+	return next, nil
+}
+
+// clearQRChallenges burns and scrubs active QR challenges on all queued entries (logout/unbind).
+func (b *pendingBook) clearQRChallenges() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed := false
+	for i := range b.list {
+		if b.list[i].QRChallenge != "" || b.list[i].VerifyCode != "" || !b.list[i].QRUsed {
+			b.list[i].QRChallenge = ""
+			b.list[i].VerifyCode = ""
+			b.list[i].QRExpiresAt = 0
+			b.list[i].QRUsed = true
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return b.saveLocked()
 }
 
 func (b *pendingBook) all(now time.Time) []Pending {

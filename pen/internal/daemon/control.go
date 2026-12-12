@@ -79,6 +79,18 @@ type Request struct {
 	CallerNoisePub string           `json:"callerNoisePub,omitempty"`
 	CallerPairedAt string           `json:"callerPairedAt,omitempty"`
 	RevokePhones   map[string]int64 `json:"revokePhones,omitempty"`
+	// Scenario 1 QR approval ops (account.qr.inspect, account.qr.approve).
+	RequestID           string `json:"requestId,omitempty"`
+	JoinChallenge       string `json:"joinChallenge,omitempty"`
+	NewDevicePubKeyHash string `json:"newDevicePubKeyHash,omitempty"`
+	VerifyCode          string `json:"verifyCode,omitempty"`
+	ApproverPhoneID     string `json:"approverPhoneId,omitempty"`
+	ApprovedAtMs        uint64 `json:"approvedAtMs,omitempty"`
+	Signature           string `json:"signature,omitempty"`
+	// Scenario 2 temporary web session ops (temp_web.revoke).
+	SessionID string `json:"sessionId,omitempty"`
+	GrantID   string `json:"grantId,omitempty"`
+	All       bool   `json:"all,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -472,6 +484,16 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		return map[string]any{"denied": sanitizePendingViews([]Pending{p})[0]}, nil
 	case "account.join.cancel":
 		return d.CancelAccountJoin(), nil
+	case "account.join.qr.refresh":
+		return d.AccountJoinQRRefresh(ctx)
+	case "account.qr.inspect":
+		return d.inspectAccountQR(req)
+	case "account.qr.approve":
+		return d.approveAccountQR(ctx, req)
+	case "temp_web.list":
+		return d.ListTempWebSessions(), nil
+	case "temp_web.revoke":
+		return d.RevokeTempWeb(req.SessionID, req.GrantID, req.All)
 	case "phone.account.pending":
 		return map[string]any{"requests": d.phoneAdmits.views(d.now())}, nil
 	case "phone.account.answer":

@@ -29,13 +29,21 @@ import {
   SUBTLE_BOX,
   SUCCESS_BOX,
 } from "./authGateStyles.ts";
+import {
+  cancelHostedQrLogin,
+  isHostedQrLoginEnabled,
+  startHostedQrLogin,
+  useHostedQrLoginStore,
+} from "../hosted/hostedQrAuth.ts";
+import { HostedQrLoginPanel } from "../hosted/HostedQrLoginPanel.tsx";
 import { hasDesktopOpener, openInDesktopBrowser, startSignInFromTap } from "./signInTab.ts";
-import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../solarEntry.ts";
+import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon, SmartphoneIcon } from "../solarEntry.ts";
 import {
   cancelCloudMeshJoin,
   cancelCloudSignIn,
   isBlockingMeshJoinState,
   refreshCloudAccountStatus,
+  refreshCloudMeshJoinQr,
   signOutCloudAccount,
   skipCloudAuthGateLocally,
   submitCloudInviteRedeem,
@@ -160,6 +168,7 @@ export function CloudAuthGate({
   const tr = useWebT();
   const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
+  const hostedQrSnap = useHostedQrLoginStore();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const initialFocusAppliedRef = useRef(false);
 
@@ -274,6 +283,8 @@ export function CloudAuthGate({
     snap.pendingLogin === null && !isWaitlistState && data?.meshJoin && isBlockingMeshJoinState(data.meshJoin.state)
       ? data.meshJoin
       : null;
+  const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
+  const hostedQrActive = hostedQrEligible && hostedQrSnap.phase !== "idle";
 
   const bindDialogRef = (node: HTMLDivElement | null) => {
     dialogRef.current = node;
@@ -763,14 +774,21 @@ export function CloudAuthGate({
             <AccountMeshJoinPanel
               meshJoin={activeMeshJoin}
               busy={snap.busyAction !== null}
+              nowMs={snap.nowMs}
               onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
+              onRefreshQr={() => void refreshCloudMeshJoinQr()}
               onRetrySignIn={(provider) => handleStart(provider)}
               onCancel={() => void cancelCloudMeshJoin()}
             />
           ) : null}
 
-          {/* State: Unauthenticated (Google primary + GitHub status-aware secondary) */}
-          {snap.pendingLogin === null && activeMeshJoin === null && !isWaitlistState && data !== null && !data.authenticated ? (
+          {/* State: Hosted Temporary Web QR Login (60s QR + 2-digit Number Matching) */}
+          {snap.pendingLogin === null && activeMeshJoin === null && !isWaitlistState && hostedQrActive ? (
+            <HostedQrLoginPanel onBack={() => cancelHostedQrLogin()} />
+          ) : null}
+
+          {/* State: Unauthenticated (Google primary + GitHub status-aware secondary + optional Hosted Mobile QR) */}
+          {snap.pendingLogin === null && activeMeshJoin === null && !isWaitlistState && !hostedQrActive && data !== null && !data.authenticated ? (
             <div data-auth-gate-providers="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <button
                 type="button"
@@ -812,6 +830,20 @@ export function CloudAuthGate({
                   </div>
                 ) : null}
               </div>
+
+              {hostedQrEligible ? (
+                <button
+                  type="button"
+                  className="goat2-onb-btn-secondary"
+                  data-auth-gate-hosted-qr=""
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void startHostedQrLogin()}
+                  style={SECONDARY_BTN}
+                >
+                  <SmartphoneIcon size={15} />
+                  <span>{tr("hosted.signInWithMobileQrAction")}</span>
+                </button>
+              ) : null}
 
               {loginError ? <OnboardingDiagnosticsBanner error={loginError} stage="auth" primaryDataAttr="data-auth-gate-login-error" preserveRawMessage /> : null}
             </div>

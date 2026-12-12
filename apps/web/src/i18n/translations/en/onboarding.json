@@ -93,5 +93,12 @@
   "onboarding.j5.subtitle": "Active coordination pauses until your Home machine wakes up, or you can switch this machine to take over.",
   "onboarding.j5.title": "{homeName} is currently offline",
   "onboarding.j5.wakeHint": "Wake {homeName} and keep GOAT running in its menu bar to reconnect automatically.",
+  "onboarding.signKeyBind.approveAction": "Approve",
+  "onboarding.signKeyBind.declineAction": "Decline",
+  "onboarding.signKeyBind.eyebrow": "Phone approval key",
+  "onboarding.signKeyBind.keyLabel": "Signing key",
+  "onboarding.signKeyBind.phoneLabel": "Paired phone",
+  "onboarding.signKeyBind.subtitle": "Confirm binding this phone's biometric approval key so it can approve fleet joins and temporary web sessions.",
+  "onboarding.signKeyBind.title": "Confirm approval key for {phoneName}",
   "onboarding.stepProgress": "Step {current} of {total}"
 }

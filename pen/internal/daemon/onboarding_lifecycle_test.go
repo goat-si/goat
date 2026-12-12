@@ -186,7 +186,7 @@ func TestDeleteCascadeClearsIntentAfterRemoteDeleteEvenIfPushFailsAndSetsVouched
 		name:    "goat2",
 		gen:     1,
 		vouched: 1,
-		clients: map[string]string{"phone_key_1": "dev_phone_1"},
+		clients: map[string]serviceClientEntry{"phone_key_1": {ID: "dev_phone_1", NoisePub: "phone_key_1"}},
 	}
 	a.d.svc.mu.Unlock()
 

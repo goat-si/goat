@@ -49,6 +49,13 @@ type Msg struct {
 	Assertion json.RawMessage `json:"assertion,omitempty"`
 	ID        string          `json:"id,omitempty"`
 	Member    string          `json:"member,omitempty"`
+	// Scenario 1 QR challenge fields (sent over E2EE KindAccount ONLY to the joining machine).
+	QRRequestID      string `json:"qrRequestId,omitempty"`
+	QRChallenge      string `json:"qrChallenge,omitempty"`
+	QRExpiresAt      int64  `json:"qrExpiresAt,omitempty"`
+	QRApproverNodeID string `json:"qrApproverNodeId,omitempty"`
+	QRVerifyCode     string `json:"qrVerifyCode,omitempty"`
+	DeviceOS         string `json:"deviceOs,omitempty"`
 }
 
 // Lines frames LF-terminated JSON lines over records.

@@ -111,6 +111,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<PhoneRow>(&mut files, "PhoneRow");
     schema_file::<PhoneInvite>(&mut files, "PhoneInvite");
     schema_file::<PhoneTrustLevel>(&mut files, "PhoneTrustLevel");
+    schema_file::<TemporaryWebSessionRow>(&mut files, "TemporaryWebSessionRow");
+    schema_file::<TemporaryWebSessionAlert>(&mut files, "TemporaryWebSessionAlert");
     schema_file::<AttachmentUploadRequest>(&mut files, "AttachmentUploadRequest");
     schema_file::<AttachmentUploadUrl>(&mut files, "AttachmentUploadUrl");
     schema_file::<ComputerUsePermissions>(&mut files, "ComputerUsePermissions");

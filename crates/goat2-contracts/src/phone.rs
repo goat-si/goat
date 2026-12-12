@@ -297,15 +297,27 @@ pub const AUTH_STANDARD_CLIENT_SCOPES: &[&str] = &[
     "relay:write",
 ];
 
-/// Trust level recorded by the host on a paired Pen device.
-///
-/// Today GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or
-/// Mac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.
+/// Strictly read-only least-privilege scopes granted to ephemeral QR-approved temporary web
+/// sessions (`PhoneTrustLevel::TemporaryWeb`). Omits `orchestration:operate`, `settings:write`,
+/// `filesystem:write`, `terminal:*`, `source-control:write`, and `memory:write` so a temporary
+/// browser session can never direct agents, mutate state, or access secrets.
+pub const TEMPORARY_WEB_SESSION_SCOPES: &[&str] = &[
+    "orchestration:read",
+    "diagnostics:read",
+    "filesystem:read",
+    "memory:read",
+];
+
+/// Trust level recorded by the host on a paired Pen device or ephemeral temporary web session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PhoneTrustLevel {
     #[default]
     Owner,
+    /// Ephemeral QR-approved temporary browser session (`temporary_web_session`): strictly
+    /// read-only scopes, non-extendable short TTL, instant remote revocation.
+    #[serde(rename = "temporary_web_session")]
+    TemporaryWeb,
 }
 
 /// Scope token syntax (`<domain>:<action>`, 1..=64 ASCII `[a-z0-9:_-]`, containing at least one `:`).

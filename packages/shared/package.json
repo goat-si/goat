@@ -235,6 +235,10 @@
       "types": "./src/qrCode.ts",
       "import": "./src/qrCode.ts"
     },
+    "./qrApproval": {
+      "types": "./src/qrApproval.ts",
+      "import": "./src/qrApproval.ts"
+    },
     "./connectAuth": {
       "types": "./src/connectAuth.ts",
       "import": "./src/connectAuth.ts"

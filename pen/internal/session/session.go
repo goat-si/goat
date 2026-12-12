@@ -62,6 +62,9 @@ type Payload struct {
 	// Assertion carries an optional login service assertion proving the initiator's Noise static key belongs to
 	// the same cloud account this host is bound to (zero-QR browser workspace admission).
 	Assertion *login.Assertion `json:"assertion,omitempty"`
+	// TempWebGrant carries an optional mobile-signed ephemeral temporary web session grant
+	// (mutually exclusive with Assertion).
+	TempWebGrant *login.TempWebGrantV1 `json:"tempWebGrant,omitempty"`
 	// PQ "mlkem768" offers the hybrid key exchange (contract v1.14, pq.go). Initiate sets it from the policy; a
 	// responder older than v1.14 ignores the member.
 	PQ string `json:"pq,omitempty"`

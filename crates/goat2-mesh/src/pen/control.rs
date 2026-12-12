@@ -375,7 +375,18 @@ impl Registration {
         ops.broken = false;
         Ok(value)
     }
+}
 
+/// One listed phone entry pushed to Pen `service.clients` with an optional immutable pinned
+/// Ed25519 approval signing key (`sign_pub`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceClientEntry {
+    pub id: String,
+    pub noise_pub: String,
+    pub sign_pub: Option<String>,
+}
+
+impl Registration {
     /// service.clients: replaces the whole list of phones this registration admits. `generation` (the line's gen) must
     /// exceed every gen this registration applied; clients are (list id, Noise key) pairs, at most 8. Answered only
     /// after the node closed every session of a key the list dropped.
@@ -384,19 +395,45 @@ impl Registration {
         generation: u64,
         clients: &[(String, String)],
     ) -> Result<(), OpError> {
+        let entries: Vec<ServiceClientEntry> = clients
+            .iter()
+            .map(|(id, noise_pub)| ServiceClientEntry {
+                id: id.clone(),
+                noise_pub: noise_pub.clone(),
+                sign_pub: None,
+            })
+            .collect();
+        self.set_clients_with_pins(generation, &entries).await
+    }
+
+    /// service.clients with optional pinned Ed25519 approval `signPub` per listed phone.
+    pub async fn set_clients_with_pins(
+        &self,
+        generation: u64,
+        clients: &[ServiceClientEntry],
+    ) -> Result<(), OpError> {
         if !(1..=MAX_GEN).contains(&generation) {
             return Err(OpError::Invalid("gen"));
         }
         if clients.len() > MAX_CLIENTS
-            || !clients
-                .iter()
-                .all(|(id, key)| is_client_id(id) && super::key::decode_key32(key).is_some())
+            || !clients.iter().all(|c| {
+                is_client_id(&c.id)
+                    && super::key::decode_key32(&c.noise_pub).is_some()
+                    && c.sign_pub
+                        .as_deref()
+                        .is_none_or(|s| super::key::decode_key32(s).is_some())
+            })
         {
             return Err(OpError::Invalid("clients"));
         }
         let list: Vec<_> = clients
             .iter()
-            .map(|(id, key)| serde_json::json!({"id": id, "noisePub": key}))
+            .map(|c| match &c.sign_pub {
+                Some(sign_pub) => {
+                    serde_json::json!({"id": c.id, "noisePub": c.noise_pub, "signPub": sign_pub})
+                }
+                None => serde_json::json!({"id": c.id, "noisePub": c.noise_pub}),
+            })
             .collect();
         self.op(
             "service.clients",

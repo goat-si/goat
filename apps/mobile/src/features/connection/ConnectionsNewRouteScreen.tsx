@@ -2,6 +2,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import { useCameraPermissions } from "expo-camera";
 import * as Haptics from "expo-haptics";
+import type { EnvironmentId } from "@goat2/contracts";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   StackActions,
@@ -10,7 +11,6 @@ import {
   useRoute,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { useAtomValue } from "@effect/atom-react";
@@ -40,6 +40,7 @@ import { useConnectionsReady } from "../../state/workspace";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { leaveSettingsPage } from "../settings/settings-navigation";
+import { QrApprovalSheet, type QrApprovalRequest } from "../qr-approval/QrApprovalSheet";
 import { workspaceHasColumns } from "../workspace/workspace-selection-store";
 import { confirmHubRemoval } from "./confirmHubRemoval";
 import {
@@ -60,7 +61,6 @@ import {
 } from "./pairingErrorCopy";
 import { PairingManualSection } from "./PairingManualSection";
 import {
-  type CameraPermissionState,
   NoAccountPairingNotes,
   PairingScanCard,
 } from "./PairingScanCard";
@@ -77,31 +77,14 @@ import {
   usePairingLifecycleGuards,
 } from "./usePairingLifecycleGuards";
 import { useStoredHubEnvironment } from "./useStoredHubEnvironment";
-
-type ConnectionsNewRouteParams = {
-  readonly mode?: string;
-  readonly pairingUrl?: string;
-  /** Pen pairing payload arriving from `goat2://pair?pen=<payload>` OS Camera QR scans. */
-  readonly pen?: string;
-  readonly autoConnect?: string;
-  readonly routeFor?: EnvironmentId;
-  /** Use the new route first: a pairing again for more access must replace the old session. */
-  readonly preferRoute?: boolean;
-  readonly intent?: "hub" | "change-hub" | "add-server";
-  readonly replaceEnvironmentId?: EnvironmentId;
-};
+import {
+  connectRouteIdentity,
+  deriveCameraPermissionState,
+  pairingScreenCopy,
+  type ConnectionsNewRouteParams,
+} from "./connectionsNewRouteHelpers";
 
 type PenPairingController = Awaited<ReturnType<typeof createMobilePenPairing>>;
-
-function deriveCameraPermissionState(
-  permission: { readonly granted: boolean; readonly status?: string; readonly canAskAgain?: boolean } | null,
-): CameraPermissionState {
-  if (!permission) return "undetermined";
-  if (permission.granted) return "granted";
-  if (permission.status === "restricted") return "restricted";
-  if (permission.canAskAgain === false) return "denied";
-  return "undetermined";
-}
 
 export function ConnectionsNewRouteScreen({
   route,
@@ -137,15 +120,7 @@ export function ConnectionsNewRouteScreen({
   });
   // Fixed once the saved environments are known, so a hub paired elsewhere while this sheet is
   // open cannot turn "Connect hub" into "Change hub" and remove that hub on the next success.
-  const routeIdentity = JSON.stringify([
-    params.mode,
-    params.pairingUrl,
-    params.pen,
-    params.autoConnect,
-    params.routeFor,
-    params.intent,
-    params.replaceEnvironmentId,
-  ]);
+  const routeIdentity = connectRouteIdentity(params);
   const [openedIntent, setOpenedIntent] = useState<{
     readonly routeIdentity: string;
     readonly intent: ConnectHubIntent;
@@ -155,32 +130,7 @@ export function ConnectionsNewRouteScreen({
     setOpenedIntent({ routeIdentity, intent: resolvedIntent });
   }
   const intent = routeIntent ?? resolvedIntent;
-  const copy =
-    intent === "hub"
-      ? {
-          title: gt("Pair a machine"),
-          scanHint: gt(
-            "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
-          ),
-        }
-      : intent === "change-hub"
-        ? {
-            title: gt("Change machine"),
-            scanHint: gt(
-              "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code. Your current machine is removed from this phone after the new one connects.",
-            ),
-          }
-        : intent === "add-server"
-          ? {
-              title: gt("Pair another machine"),
-              scanHint: gt(
-                "In GOAT Desktop, open Settings → Machines → Devices, select Pair a device, then scan the QR code.",
-              ),
-            }
-          : {
-              title: gt("Add route"),
-              scanHint: gt("Scan the code from goat pair or desktop Connections settings"),
-            };
+  const copy = pairingScreenCopy(gt, intent);
 
   const replaceEnvironmentId =
     params.replaceEnvironmentId ?? selectHubEnvironmentId(localEnvironments, savedHub.storedHubId);
@@ -236,6 +186,7 @@ export function ConnectionsNewRouteScreen({
   const [lastPairingCode, setLastPairingCode] = useState<string | null>(null);
   const [networkPathNotice, setNetworkPathNotice] = useState<string | null>(null);
   const [penLinkInput, setPenLinkInput] = useState("");
+  const [qrApprovalRequest, setQrApprovalRequest] = useState<QrApprovalRequest | null>(null);
   const {
     penMachines,
     penMachinesLoading,
@@ -547,6 +498,20 @@ export function ConnectionsNewRouteScreen({
   const handleClassifiedInput = (raw: string, source: "qr" | "paste" | "pen-field") => {
     const fromManualField = source === "pen-field";
     const classified = classifyPairingInput(raw, { currentChannel: currentPenChannel });
+    if (classified.kind === "mesh-join-approve") {
+      setPenPairingError(null);
+      setScanComplete(true);
+      setScannerLocked(false);
+      setQrApprovalRequest({ kind: "mesh_join", payload: classified.payload });
+      return true;
+    }
+    if (classified.kind === "temp-web-approve") {
+      setPenPairingError(null);
+      setScanComplete(true);
+      setScannerLocked(false);
+      setQrApprovalRequest({ kind: "temp_web", payload: classified.payload });
+      return true;
+    }
     if (classified.kind === "pen-link") {
       if (classified.channelMismatch !== null) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -913,6 +878,7 @@ export function ConnectionsNewRouteScreen({
                   cameraPermission?.granted === true &&
                   screenFocused &&
                   !scanComplete &&
+                  qrApprovalRequest === null &&
                   pairingReady &&
                   !isSubmitting &&
                   !penPairingActive
@@ -995,6 +961,15 @@ export function ConnectionsNewRouteScreen({
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+      {qrApprovalRequest !== null ? (
+        <QrApprovalSheet
+          request={qrApprovalRequest}
+          onClose={() => {
+            setQrApprovalRequest(null);
+            setScanComplete(false);
+          }}
+        />
+      ) : null}
     </SettingsScreen>
   );
 }

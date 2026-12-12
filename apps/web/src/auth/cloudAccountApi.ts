@@ -205,6 +205,49 @@ export async function cancelCloudAccountMeshJoin(
   }
 }
 
+export interface CloudMeshJoinQrRefreshPayload {
+  readonly requestId: string | null;
+  readonly qrRequestId: string | null;
+  readonly targetMeshId: string | null;
+  readonly accountId: string | null;
+  readonly devicePubKeyHash: string | null;
+  readonly qrApproverNodeId: string | null;
+  readonly approverNodeId: string | null;
+  readonly qrChallenge: string | null;
+  readonly qrExpiresAt: number | null;
+  readonly qrVerifyCode: string | null;
+}
+
+export async function refreshCloudAccountMeshJoinQr(
+  config: FleetHostHttpConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<CloudMeshJoinQrRefreshPayload> {
+  const res = await fetchImpl(`${config.baseUrl}/api/account/join/qr-refresh`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: "{}",
+  });
+  if (!res.ok) {
+    const details = await readErrorDetails(res, `QR refresh failed (${res.status})`);
+    throw new AccountHttpError(details.message, res.status, details.code);
+  }
+  const rec = asRecord(await res.json());
+  const qrApproverNodeId = asString(rec?.qrApproverNodeId) ?? asString(rec?.approverNodeId);
+  return {
+    requestId: asString(rec?.requestId),
+    qrRequestId: asString(rec?.qrRequestId),
+    targetMeshId: asString(rec?.targetMeshId),
+    accountId: asString(rec?.accountId),
+    devicePubKeyHash: asString(rec?.devicePubKeyHash) ?? asString(rec?.qrPubKeyHash),
+    qrApproverNodeId,
+    approverNodeId: qrApproverNodeId,
+    qrChallenge: asString(rec?.qrChallenge),
+    qrExpiresAt: asNullableNumber(rec?.qrExpiresAt) ?? asNullableNumber(rec?.qrExpiresAtMs),
+    qrVerifyCode: asString(rec?.qrVerifyCode),
+  };
+}
+
 export async function logoutCloudAccount(
   config: FleetHostHttpConfig,
   fetchImpl: FetchLike = globalThis.fetch,
@@ -289,4 +332,64 @@ export async function answerPhoneAccountAdmit(
   }
   const rec = asRecord(await res.json());
   return { ok: true, state: asString(rec?.state) ?? (accept ? "approved" : "denied") };
+}
+
+export interface PendingPhoneSignKeyBind {
+  readonly bindId: string;
+  readonly phoneId: string;
+  readonly phoneName: string;
+  readonly noisePub: string;
+  readonly signPub: string;
+  readonly pairingGen: number;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+export async function fetchPendingPhoneSignKeyBinds(
+  config: FleetHostHttpConfig,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<ReadonlyArray<PendingPhoneSignKeyBind>> {
+  const res = await fetchImpl(`${config.baseUrl}/api/account/phone/bind-sign-key/pending`, {
+    method: "GET",
+    cache: "no-store",
+    headers: authHeaders(config.token),
+  });
+  if (!res.ok) return [];
+  const raw = asRecord(await res.json());
+  const list = Array.isArray(raw?.requests) ? raw.requests : [];
+  const out: PendingPhoneSignKeyBind[] = [];
+  for (const item of list) {
+    const rec = asRecord(item);
+    const bindId = asString(rec?.bindId);
+    const phoneId = asString(rec?.phoneId);
+    const phoneName = asString(rec?.phoneName) ?? phoneId;
+    const noisePub = asString(rec?.noisePub);
+    const signPub = asString(rec?.signPub);
+    const pairingGen = asNullableNumber(rec?.pairingGen) ?? 0;
+    const createdAtMs = asNullableNumber(rec?.createdAtMs) ?? 0;
+    const expiresAtMs = asNullableNumber(rec?.expiresAtMs) ?? 0;
+    if (!bindId || !phoneId || !phoneName || !noisePub || !signPub) continue;
+    out.push({ bindId, phoneId, phoneName, noisePub, signPub, pairingGen, createdAtMs, expiresAtMs });
+  }
+  return out;
+}
+
+export async function answerPendingPhoneSignKeyBind(
+  config: FleetHostHttpConfig,
+  bindId: string,
+  accept: boolean,
+  fetchImpl: FetchLike = globalThis.fetch,
+): Promise<{ readonly ok: true; readonly state: string } | { readonly ok: false; readonly message: string }> {
+  const path = accept ? "/api/account/phone/bind-sign-key/approve" : "/api/account/phone/bind-sign-key/deny";
+  const res = await fetchImpl(`${config.baseUrl}${path}`, {
+    method: "POST",
+    cache: "no-store",
+    headers: authHeaders(config.token, true),
+    body: JSON.stringify({ bindId }),
+  });
+  if (!res.ok) {
+    return { ok: false, message: await readErrorMessage(res, `approval key bind action failed (${res.status})`) };
+  }
+  const rec = asRecord(await res.json());
+  return { ok: true, state: asString(rec?.state) ?? (accept ? "bound" : "denied") };
 }

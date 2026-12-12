@@ -299,21 +299,28 @@ func (d *Daemon) replaceMesh(store *mesh.Store, relays []string, name string) er
 	if err != nil {
 		return err
 	}
-	// Atomically fence mesh store replacement with phone admissions, acctGen, and the E2EE room key
-	// under acctSave BEFORE publishing the new store so a concurrent room key commit (commitRoomKey) or
-	// serveAccountPhone can never observe the new mesh paired with an old mesh's room key or epoch.
-	// Lock order: acctSave -> meshMu -> mu, and acctSave -> roomKeys.mu (commitRoomKey).
+	// Atomically fence mesh store replacement with phone admissions, acctGen, temporary web sessions,
+	// and the E2EE room key under acctSave BEFORE publishing the new store so a concurrent room key
+	// commit (commitRoomKey) or serveAccountPhone can never observe the new mesh paired with an old
+	// mesh's room key or epoch.
+	// Lock order: admitMu -> acctSave -> meshMu -> mu, and acctSave -> tempWeb.mu / roomKeys.mu.
 	d.acctSave.Lock()
 	d.meshMu.Lock()
 	d.store = store
 	d.invites = invites
 	d.meshMu.Unlock()
-	d.acctGen++
+	d.bumpAcctGenLocked()
 	d.phoneAdmits.clearAll()
 	if err := d.roomKeys.clear(); err != nil {
 		d.opt.Logf("replaceMesh clear account room key: %v", err)
 	}
+	if d.tempWeb != nil {
+		if _, err := d.tempWeb.revokeAll(d.now()); err != nil {
+			d.opt.Logf("replaceMesh revoke temp web sessions: %v", err)
+		}
+	}
 	d.acctSave.Unlock()
+	d.closeTempWebClients(nil)
 	if d.pending != nil {
 		if _, err := d.pending.clearAll(); err != nil {
 			d.opt.Logf("replaceMesh clear pending: %v", err)

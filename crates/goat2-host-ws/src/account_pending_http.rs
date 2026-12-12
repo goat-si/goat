@@ -45,6 +45,20 @@ pub struct AccountMeshJoinPayload {
     pub requires_sign_in: bool,
     #[serde(default)]
     pub registration_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_request_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_challenge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_approver_node_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_verify_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_pub_key_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +118,20 @@ pub(super) fn extract_mesh_join(raw: &Value) -> Option<AccountMeshJoinPayload> {
             .get("registrationPending")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        qr_request_id: clean_str(mj.get("qrRequestId"), 64),
+        qr_challenge: clean_str(mj.get("qrChallenge"), 128),
+        qr_expires_at: mj
+            .get("qrExpiresAt")
+            .or_else(|| mj.get("qrExpiresAtMs"))
+            .and_then(Value::as_i64),
+        qr_approver_node_id: clean_str(mj.get("qrApproverNodeId"), 128),
+        qr_verify_code: clean_str(mj.get("qrVerifyCode"), 16),
+        device_pub_key_hash: clean_str(
+            mj.get("qrPubKeyHash")
+                .or_else(|| mj.get("devicePubKeyHash")),
+            64,
+        ),
+        account_id: clean_str(mj.get("accountId"), 128),
     })
 }
 
@@ -239,6 +267,45 @@ pub(super) async fn post_join_cancel(
         .await
     {
         Ok(_) => json_response(StatusCode::OK, json!({ "cancelled": true })),
+        Err(err) => pen_error_response(err),
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(super) async fn post_join_qr_refresh(
+    State(state): State<AccountHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    if !auth_ok(&headers, &state.ui_token) {
+        let mut r = json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "unauthorized", "message": "missing or invalid bearer token" }),
+        );
+        attach_origin_cors(&state.http_guard, &headers, &mut r);
+        return r;
+    }
+    let mut response = match state
+        .client
+        .call(
+            json!({ "op": "account.join.qr.refresh" }),
+            PEN_MUTATION_TIMEOUT,
+        )
+        .await
+    {
+        Ok(raw) => json_response(
+            StatusCode::OK,
+            json!({
+                "requestId": clean_str(raw.get("qrRequestId").or_else(|| raw.get("requestId")), 64),
+                "targetMeshId": clean_str(raw.get("targetMeshId").or_else(|| raw.get("meshId")), 64),
+                "approverNodeId": clean_str(raw.get("qrApproverNodeId").or_else(|| raw.get("approverNodeId")), 128),
+                "accountId": clean_str(raw.get("accountId"), 128),
+                "devicePubKeyHash": clean_str(raw.get("qrPubKeyHash").or_else(|| raw.get("devicePubKeyHash")), 64),
+                "qrChallenge": clean_str(raw.get("qrChallenge").or_else(|| raw.get("challenge")), 128),
+                "qrExpiresAt": raw.get("qrExpiresAt").or_else(|| raw.get("qrExpiresAtMs")).and_then(Value::as_i64),
+                "qrVerifyCode": clean_str(raw.get("qrVerifyCode").or_else(|| raw.get("verifyCode")), 16),
+            }),
+        ),
         Err(err) => pen_error_response(err),
     };
     attach_origin_cors(&state.http_guard, &headers, &mut response);

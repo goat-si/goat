@@ -1,7 +1,9 @@
 // Renders automatic Pen 2 mesh join progress inside CloudAuthGate (and Settings > Account):
-// joining, pending_approval (with short verification code + full fingerprint), waiting_for_online_member,
-// conflict_non_solo (fail-closed T2 protection), refused, and expired.
-import { useState } from "react";
+// joining, pending_approval (with 90s mobile QR + independent 6-digit verification code + desktop fallback),
+// waiting_for_online_member, conflict_non_solo (fail-closed T2 protection), refused, and expired.
+import { useState, useSyncExternalStore } from "react";
+import { buildMeshJoinQrUri, MESH_JOIN_QR_DEFAULT_TTL_SEC } from "@goat2/shared/qrApproval";
+import { QRCodeSvg } from "../components/ui/qr-code.tsx";
 import { CheckIcon, CopyIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
@@ -10,6 +12,7 @@ import {
   BORDER,
   CODE_WELL,
   COMPACT_BTN,
+  DANGER,
   FONT,
   INK,
   MONO,
@@ -25,9 +28,103 @@ import type { CloudAccountMeshJoinInfo, CloudAuthProvider } from "./cloudAccount
 export interface AccountMeshJoinPanelProps {
   readonly meshJoin: CloudAccountMeshJoinInfo;
   readonly busy?: boolean;
+  readonly nowMs?: number;
   readonly onRetryStatus: () => void;
+  readonly onRefreshQr?: () => void;
   readonly onRetrySignIn: (provider: CloudAuthProvider) => void;
   readonly onCancel: () => void;
+}
+
+const SAFE_APPROVER_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+let fallbackClockNowMs = Date.now();
+const fallbackClockListeners = new Set<() => void>();
+let fallbackClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function subscribeFallbackClock(listener: () => void): () => void {
+  fallbackClockListeners.add(listener);
+  if (fallbackClockListeners.size === 1) {
+    fallbackClockNowMs = Date.now();
+    fallbackClockTimer = setInterval(() => {
+      fallbackClockNowMs = Date.now();
+      for (const l of fallbackClockListeners) l();
+    }, 1000);
+  }
+  return () => {
+    fallbackClockListeners.delete(listener);
+    if (fallbackClockListeners.size === 0 && fallbackClockTimer !== null) {
+      clearInterval(fallbackClockTimer);
+      fallbackClockTimer = null;
+    }
+  };
+}
+
+function noopSubscribeClock(): () => void {
+  return () => {};
+}
+
+function getFallbackClockNowMs(): number {
+  return fallbackClockNowMs;
+}
+
+function formatSixDigitCode(code: string): string {
+  const digits = code.replace(/\D/g, "");
+  if (digits.length === 6) {
+    return `${digits.slice(0, 3)} ${digits.slice(3, 6)}`;
+  }
+  return code;
+}
+
+function formatQrCountdown(expiresAtMs: number, nowMs: number): string {
+  const remainingSec = Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
+  const mins = Math.floor(remainingSec / 60);
+  const secs = remainingSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function buildSafeMeshJoinQrUri(meshJoin: CloudAccountMeshJoinInfo, nowMs: number): string | null {
+  const { qrChallenge, devicePubKeyHash, targetMeshId, accountId, qrExpiresAt } = meshJoin;
+  const qrRequestId = meshJoin.qrRequestId ?? meshJoin.requestId;
+  const approverNodeId = meshJoin.qrApproverNodeId ?? meshJoin.approverNodeId;
+  if (
+    !qrChallenge ||
+    !devicePubKeyHash ||
+    !targetMeshId ||
+    !qrRequestId ||
+    !accountId ||
+    typeof qrExpiresAt !== "number" ||
+    !Number.isFinite(qrExpiresAt)
+  ) {
+    return null;
+  }
+  const expSec = Math.floor(qrExpiresAt / 1000);
+  const nowSec = Math.floor(nowMs / 1000);
+  if (expSec <= 0) return null;
+  const candidateApprover =
+    approverNodeId && SAFE_APPROVER_ID_RE.test(approverNodeId)
+      ? approverNodeId
+      : meshJoin.queuedBy && SAFE_APPROVER_ID_RE.test(meshJoin.queuedBy)
+        ? meshJoin.queuedBy
+        : targetMeshId;
+  // Keep building the immutable QR URI throughout its 90s lifetime even once <60s remain.
+  const remainingSec = expSec - nowSec;
+  const buildNowMs =
+    remainingSec > 0 && remainingSec < 60
+      ? (expSec - MESH_JOIN_QR_DEFAULT_TTL_SEC) * 1000
+      : nowMs;
+  try {
+    return buildMeshJoinQrUri({
+      joinChallenge: qrChallenge,
+      newDevicePubKeyHash: devicePubKeyHash,
+      targetMeshId,
+      approverNodeId: candidateApprover,
+      requestId: qrRequestId,
+      expSec,
+      nowMs: buildNowMs,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function blockerCopyKey(blocker: string | null): WebTranslationKey {
@@ -50,12 +147,20 @@ function blockerCopyKey(blocker: string | null): WebTranslationKey {
 export function AccountMeshJoinPanel({
   meshJoin,
   busy = false,
+  nowMs,
   onRetryStatus,
+  onRefreshQr,
   onRetrySignIn,
   onCancel,
 }: AccountMeshJoinPanelProps) {
   const tr = useWebT();
   const [copiedId, setCopiedId] = useState(false);
+  const fallbackNowMs = useSyncExternalStore(
+    nowMs === undefined ? subscribeFallbackClock : noopSubscribeClock,
+    getFallbackClockNowMs,
+    getFallbackClockNowMs,
+  );
+  const currentNowMs = nowMs ?? fallbackNowMs;
 
   const handleCopyCode = async (value: string) => {
     try {
@@ -110,6 +215,14 @@ export function AccountMeshJoinPanel({
 
   if (meshJoin.state === "pending_approval") {
     const shortCode = meshJoin.requestId ?? meshJoin.fingerprint?.slice(0, 9) ?? "";
+    const qrExpiresAt = typeof meshJoin.qrExpiresAt === "number" ? meshJoin.qrExpiresAt : null;
+    const qrExpired = qrExpiresAt !== null && currentNowMs >= qrExpiresAt;
+    const qrRemainingSec = qrExpiresAt !== null ? Math.max(0, Math.ceil((qrExpiresAt - currentNowMs) / 1000)) : null;
+    const qrUri = !qrExpired ? buildSafeMeshJoinQrUri(meshJoin, currentNowMs) : null;
+    const hasQrSection = qrUri !== null || (qrExpired && Boolean(meshJoin.qrChallenge));
+    const formattedVerifyCode = meshJoin.qrVerifyCode ? formatSixDigitCode(meshJoin.qrVerifyCode) : null;
+    const showQrRefreshCta =
+      onRefreshQr !== undefined && (qrExpired || (qrRemainingSec !== null && qrRemainingSec <= 25) || hasQrSection);
     return (
       <div
         data-auth-gate-mesh-join="pending_approval"
@@ -124,10 +237,147 @@ export function AccountMeshJoinPanel({
         </div>
 
         <p style={{ margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED }}>
-          {meshJoin.queuedBy
-            ? tr("authGate.meshJoinPendingQueuedBy", { machine: meshJoin.queuedBy })
-            : tr("authGate.meshJoinPendingHint")}
+          {hasQrSection
+            ? tr("authGate.meshJoinQrScanHint")
+            : meshJoin.queuedBy
+              ? tr("authGate.meshJoinPendingQueuedBy", { machine: meshJoin.queuedBy })
+              : tr("authGate.meshJoinPendingHint")}
         </p>
+
+        {hasQrSection ? (
+          <div
+            data-mesh-join-qr-card=""
+            style={{
+              backgroundColor: CODE_WELL,
+              border: `1px solid ${BORDER}`,
+              borderRadius: 10,
+              padding: 14,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 10,
+            }}
+          >
+            {qrUri !== null ? (
+              <div
+                data-mesh-join-qr-value={qrUri}
+                style={{
+                  backgroundColor: "#FFFFFF",
+                  border: `1px solid ${BORDER}`,
+                  borderRadius: 10,
+                  padding: 10,
+                  lineHeight: 0,
+                }}
+              >
+                <QRCodeSvg
+                  value={qrUri}
+                  size={164}
+                  level="M"
+                  marginSize={1}
+                  title={tr("authGate.meshJoinQrTitle")}
+                />
+              </div>
+            ) : (
+              <div
+                data-mesh-join-qr-expired=""
+                role="status"
+                style={{
+                  width: 184,
+                  height: 184,
+                  borderRadius: 10,
+                  border: `1px dashed ${BORDER}`,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  textAlign: "center",
+                  padding: 14,
+                  boxSizing: "border-box",
+                  fontFamily: FONT,
+                  fontSize: 12.5,
+                  color: DANGER,
+                }}
+              >
+                {tr("authGate.meshJoinQrExpired")}
+              </div>
+            )}
+
+            <div
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              {qrExpiresAt !== null ? (
+                <span
+                  role="timer"
+                  aria-live="off"
+                  data-mesh-join-qr-timer=""
+                  style={{
+                    fontFamily: MONO,
+                    fontSize: 12,
+                    fontVariantNumeric: "tabular-nums",
+                    color: qrExpired ? DANGER : MUTED,
+                  }}
+                >
+                  {qrExpired
+                    ? tr("authGate.meshJoinQrExpired")
+                    : tr("authGate.expiresIn", { time: formatQrCountdown(qrExpiresAt, currentNowMs) })}
+                </span>
+              ) : null}
+
+              {showQrRefreshCta ? (
+                <button
+                  type="button"
+                  className="goat2-onb-btn-secondary"
+                  data-mesh-join-qr-refresh=""
+                  disabled={busy}
+                  onClick={onRefreshQr}
+                  style={{ ...COMPACT_BTN, minHeight: 30, padding: "4px 10px" }}
+                >
+                  <RefreshCwIcon size={12} />
+                  <span>{tr("authGate.meshJoinQrRefresh")}</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {formattedVerifyCode ? (
+          <div
+            data-mesh-join-verify-code-plate=""
+            style={{
+              backgroundColor: CODE_WELL,
+              border: `1px solid ${BORDER}`,
+              borderRadius: 10,
+              padding: "12px 14px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <span style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: MUTED, textAlign: "center" }}>
+              {tr("authGate.meshJoinQrVerifyCodePrompt")}
+            </span>
+            <output
+              data-mesh-join-verify-code=""
+              style={{
+                fontFamily: MONO,
+                fontSize: 24,
+                fontWeight: 600,
+                letterSpacing: "0.14em",
+                fontVariantNumeric: "tabular-nums",
+                color: INK,
+              }}
+            >
+              {formattedVerifyCode}
+            </output>
+          </div>
+        ) : null}
 
         {shortCode ? (
           <div
@@ -143,7 +393,7 @@ export function AccountMeshJoinPanel({
             }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span style={{ fontFamily: FONT, fontSize: 11.5, fontWeight: 550, color: MUTED }}>
+              <span style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: MUTED }}>
                 {tr("authGate.meshJoinVerificationCodeLabel")}
               </span>
               <button
@@ -161,11 +411,12 @@ export function AccountMeshJoinPanel({
               data-mesh-join-request-id=""
               style={{
                 fontFamily: MONO,
-                fontSize: 22,
+                fontSize: hasQrSection ? 14 : 22,
                 fontWeight: 600,
                 letterSpacing: "0.08em",
                 fontVariantNumeric: "tabular-nums",
                 color: INK,
+                overflowWrap: "anywhere",
               }}
             >
               {shortCode}
@@ -175,7 +426,7 @@ export function AccountMeshJoinPanel({
                 data-mesh-join-fingerprint=""
                 style={{
                   fontFamily: MONO,
-                  fontSize: 11,
+                  fontSize: 12,
                   lineHeight: "16px",
                   color: MUTED,
                   overflowWrap: "anywhere",

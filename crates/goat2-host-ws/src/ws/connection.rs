@@ -209,6 +209,29 @@ pub(super) async fn connection(
     } else {
         None
     };
+    // Push real-time `temporary_web_session_alert` frames to local Desktop UI AND connected listed
+    // Owner phones whenever a new temporary web session connects on this host. Never sent to
+    // temporary web sessions or non-owner phones.
+    let _temp_web_alert_task = {
+        let hub = match &phone {
+            None => app.temp_web_sessions.clone(),
+            Some(session) => session.owner_temp_web_sessions(),
+        };
+        hub.map(|sessions| {
+            let mut rx = sessions.subscribe_alerts();
+            let tx = tx.clone();
+            let handle = tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(alert) => send(&tx, HostFrame::TemporaryWebSessionAlert { alert }),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+            AbortOnDrop(handle)
+        })
+    };
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,

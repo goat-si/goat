@@ -2501,6 +2501,7 @@ dependencies = [
  "goat2-thread-store",
  "libc",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

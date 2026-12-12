@@ -228,7 +228,7 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 	case "join":
 		d.serveJoin(ctx, sec)
 	case "account":
-		d.serveAccount(ctx, sec, slot)
+		d.serveAccount(ctx, sec, slot, observedRemoteAddr(c))
 	case "account-phone":
 		d.serveAccountPhone(ctx, sec)
 	default:
@@ -240,6 +240,20 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 func relayOf(c relay.Conn) string {
 	if r, ok := c.(interface{ Relay() string }); ok {
 		return r.Relay()
+	}
+	return ""
+}
+
+func observedRemoteAddr(c relay.Conn) string {
+	if ra, ok := c.(interface{ RemoteAddr() net.Addr }); ok {
+		if addr := ra.RemoteAddr(); addr != nil {
+			if s := sanitizeIPRegion(addr.String()); s != "" {
+				return s
+			}
+		}
+	}
+	if r := relayOf(c); r != "" {
+		return sanitizeIPRegion(r)
 	}
 	return ""
 }

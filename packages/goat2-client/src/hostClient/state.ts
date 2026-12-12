@@ -119,6 +119,8 @@ export abstract class HostClientState {
   protected readonly liveViewControlListeners = new Set<(control: import("@goat2/contracts-rs").LiveViewControlState) => void>();
   /** "Remote viewer active": remote viewers' control of this machine's live views (live_view_remote_changed). */
   protected readonly liveViewRemoteListeners = new Set<(state: import("@goat2/contracts-rs").LiveViewRemoteState) => void>();
+  /** Real-time alert pushed to Desktop UI & Owner phones when a temporary web session connects. */
+  protected readonly tempWebAlertListeners = new Set<(alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void>();
   protected previewDisconnectEpoch = 0;
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   protected readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`, this.hostStatusFeed);

@@ -16,6 +16,7 @@ import {
   logoutCloudAccount,
   redeemCloudInviteCode,
   redeemCloudLoginHandoff,
+  refreshCloudAccountMeshJoinQr,
   startCloudAccountLogin,
   type FetchLike,
 } from "./cloudAccountApi.ts";
@@ -39,6 +40,7 @@ export {
   logoutCloudAccount,
   redeemCloudInviteCode,
   redeemCloudLoginHandoff,
+  refreshCloudAccountMeshJoinQr,
   startCloudAccountLogin,
 } from "./cloudAccountApi.ts";
 
@@ -64,33 +66,9 @@ export {
   type CloudProviderAvailability,
   type CloudRedeemPayload,
 } from "./cloudAccountCodec.ts";
+import { readSkippedLocalFlag, writeSkippedLocalFlag } from "./cloudAuthGateSkipFlag.ts";
 
-export const CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY = "goat2.authGate.skippedLocal";
-
-function readSkippedLocalFlag(): boolean {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      return window.localStorage.getItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY) === "1";
-    }
-  } catch {
-    // Ignore storage access errors in restricted sandboxes.
-  }
-  return false;
-}
-
-function writeSkippedLocalFlag(skipped: boolean): void {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      if (skipped) {
-        window.localStorage.setItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY, "1");
-      } else {
-        window.localStorage.removeItem(CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY);
-      }
-    }
-  } catch {
-    // Ignore storage access errors in restricted sandboxes.
-  }
-}
+export { CLOUD_AUTH_GATE_SKIPPED_STORAGE_KEY } from "./cloudAuthGateSkipFlag.ts";
 
 // ---------- Shared Reactive External Store (zero component useEffects) ----------
 
@@ -115,6 +93,7 @@ let hydratedForKey: string | null = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let meshJoinPollTimer: ReturnType<typeof setInterval> | null = null;
+let meshJoinTickTimer: ReturnType<typeof setInterval> | null = null;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 let penRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let penRetryAttempts = 0;
@@ -161,6 +140,10 @@ function clearMeshJoinPollTimer(): void {
     clearInterval(meshJoinPollTimer);
     meshJoinPollTimer = null;
   }
+  if (meshJoinTickTimer !== null) {
+    clearInterval(meshJoinTickTimer);
+    meshJoinTickTimer = null;
+  }
 }
 
 function syncMeshJoinPolling(meshJoin: CloudAccountMeshJoinInfo | null | undefined): void {
@@ -174,14 +157,32 @@ function syncMeshJoinPolling(meshJoin: CloudAccountMeshJoinInfo | null | undefin
     clearMeshJoinPollTimer();
     return;
   }
-  if (meshJoinPollTimer !== null) return;
-  meshJoinPollTimer = setInterval(() => {
-    if (!isActiveMeshJoinState(state.data?.meshJoin?.state)) {
-      clearMeshJoinPollTimer();
-      return;
-    }
-    void refreshCloudAccountStatus({ silent: true });
-  }, 2500);
+  if (meshJoinPollTimer === null) {
+    meshJoinPollTimer = setInterval(() => {
+      if (!isActiveMeshJoinState(state.data?.meshJoin?.state)) {
+        clearMeshJoinPollTimer();
+        return;
+      }
+      void refreshCloudAccountStatus({ silent: true });
+    }, 2500);
+  }
+  const hasQrCountdown = meshJoin.state === "pending_approval" && typeof meshJoin.qrExpiresAt === "number";
+  if (hasQrCountdown && meshJoinTickTimer === null) {
+    meshJoinTickTimer = setInterval(() => {
+      const mj = state.data?.meshJoin;
+      if (mj?.state !== "pending_approval" || typeof mj.qrExpiresAt !== "number") {
+        if (meshJoinTickTimer !== null) {
+          clearInterval(meshJoinTickTimer);
+          meshJoinTickTimer = null;
+        }
+        return;
+      }
+      emit({ ...state, nowMs: Date.now() });
+    }, 1000);
+  } else if (!hasQrCountdown && meshJoinTickTimer !== null) {
+    clearInterval(meshJoinTickTimer);
+    meshJoinTickTimer = null;
+  }
 }
 
 function stopLoginTimers(): void {
@@ -721,6 +722,40 @@ export async function cancelCloudMeshJoin(): Promise<void> {
     // Still refresh status below so UI reflects daemon truth.
   }
   await refreshCloudAccountStatus({ silent: false });
+}
+
+export async function refreshCloudMeshJoinQr(): Promise<void> {
+  if (state.fakeMode !== null) return;
+  const config = activeConfig();
+  if (!config || !state.data?.meshJoin) return;
+  emit({ ...state, busyAction: "retry", error: null });
+  try {
+    const refreshed = await refreshCloudAccountMeshJoinQr(config, activeFetch());
+    const current = state.data;
+    if (!current?.meshJoin) {
+      emit({ ...state, busyAction: null, nowMs: Date.now() });
+      return;
+    }
+    const nextMeshJoin: CloudAccountMeshJoinInfo = {
+      ...current.meshJoin,
+      requestId: refreshed.requestId ?? current.meshJoin.requestId,
+      targetMeshId: refreshed.targetMeshId ?? current.meshJoin.targetMeshId,
+      ...(refreshed.qrRequestId ? { qrRequestId: refreshed.qrRequestId } : {}),
+      ...(refreshed.accountId ? { accountId: refreshed.accountId } : {}),
+      ...(refreshed.devicePubKeyHash ? { devicePubKeyHash: refreshed.devicePubKeyHash } : {}),
+      ...(refreshed.qrApproverNodeId
+        ? { qrApproverNodeId: refreshed.qrApproverNodeId, approverNodeId: refreshed.qrApproverNodeId }
+        : {}),
+      ...(refreshed.qrChallenge ? { qrChallenge: refreshed.qrChallenge } : {}),
+      ...(refreshed.qrExpiresAt !== null ? { qrExpiresAt: refreshed.qrExpiresAt } : {}),
+      ...(refreshed.qrVerifyCode ? { qrVerifyCode: refreshed.qrVerifyCode } : {}),
+    };
+    emit({ ...state, data: { ...current, meshJoin: nextMeshJoin }, busyAction: null, nowMs: Date.now() });
+    syncMeshJoinPolling(nextMeshJoin);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Could not refresh QR code";
+    emit({ ...state, busyAction: null, error: msg, nowMs: Date.now() });
+  }
 }
 
 export async function submitCloudInviteRedeem(code: string): Promise<EarlyAccessRedeemOutcome> {

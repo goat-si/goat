@@ -41,6 +41,13 @@ type AccountMeshJoinStatus struct {
 	CanRetry            bool   `json:"canRetry,omitempty"`
 	RequiresSignIn      bool   `json:"requiresSignIn,omitempty"`
 	RegistrationPending bool   `json:"registrationPending,omitempty"`
+	// Non-secret Scenario 1 QR approval fields populated while State == "pending_approval".
+	QRRequestID      string `json:"qrRequestId,omitempty"`
+	QRChallenge      string `json:"qrChallenge,omitempty"`
+	QRExpiresAt      int64  `json:"qrExpiresAt,omitempty"`
+	QRApproverNodeID string `json:"qrApproverNodeId,omitempty"`
+	QRPubKeyHash     string `json:"qrPubKeyHash,omitempty"`
+	QRVerifyCode     string `json:"qrVerifyCode,omitempty"`
 }
 
 func (s *AccountMeshJoinStatus) clone() *AccountMeshJoinStatus {
@@ -52,9 +59,11 @@ func (s *AccountMeshJoinStatus) clone() *AccountMeshJoinStatus {
 }
 
 type accountJoinController struct {
-	gen    uint64
-	cancel context.CancelFunc
-	status *AccountMeshJoinStatus
+	gen          uint64
+	cancel       context.CancelFunc
+	status       *AccountMeshJoinStatus
+	queuedMember *login.OfferedMember
+	queuedEnt    []byte
 }
 
 func (d *Daemon) accountJoinRetryInterval() time.Duration {
@@ -86,6 +95,9 @@ func (d *Daemon) cancelAccountJoinNonBlocking(clearStatus bool) uint64 {
 	gen := d.acctJoin.gen
 	cancel := d.acctJoin.cancel
 	d.acctJoin.cancel = nil
+	d.acctJoin.queuedMember = nil
+	zeroSecretBytes(d.acctJoin.queuedEnt)
+	d.acctJoin.queuedEnt = nil
 	if clearStatus {
 		d.acctJoin.status = nil
 	}
@@ -94,6 +106,41 @@ func (d *Daemon) cancelAccountJoinNonBlocking(clearStatus bool) uint64 {
 		cancel()
 	}
 	return gen
+}
+
+func (d *Daemon) setQueuedTargetForGen(gen uint64, by login.OfferedMember, entitlement string) {
+	d.acctJoinMu.Lock()
+	defer d.acctJoinMu.Unlock()
+	if gen != 0 && d.acctJoin.gen != gen {
+		return
+	}
+	cp := by
+	d.acctJoin.queuedMember = &cp
+	zeroSecretBytes(d.acctJoin.queuedEnt)
+	if ent := strings.TrimSpace(entitlement); ent != "" {
+		d.acctJoin.queuedEnt = []byte(ent)
+	} else {
+		d.acctJoin.queuedEnt = nil
+	}
+}
+
+func (d *Daemon) pendingApprovalStatus(startMesh, targetMesh, fp string, outcome mesh.AccountOutcome, deadline time.Time) *AccountMeshJoinStatus {
+	pubHash, _ := login.DevicePubKeyHash(d.id.SignPub, d.id.NoisePub)
+	return &AccountMeshJoinStatus{
+		State:            "pending_approval",
+		MeshID:           startMesh,
+		TargetMeshID:     targetMesh,
+		RequestID:        outcome.QueuedID,
+		QueuedBy:         outcome.QueuedBy,
+		Fingerprint:      fp,
+		ExpiresAt:        deadline.UnixMilli(),
+		QRRequestID:      outcome.QRRequestID,
+		QRChallenge:      outcome.QRChallenge,
+		QRExpiresAt:      outcome.QRExpiresAt,
+		QRApproverNodeID: outcome.QRApproverNodeID,
+		QRPubKeyHash:     pubHash,
+		QRVerifyCode:     outcome.QRVerifyCode,
+	}
 }
 
 func (d *Daemon) acctJoinGenCurrent(gen uint64) bool {
@@ -109,6 +156,11 @@ func (d *Daemon) setAccountJoinStatusForGen(gen uint64, st *AccountMeshJoinStatu
 		return false
 	}
 	d.acctJoin.status = st.clone()
+	if st == nil || st.State != "pending_approval" {
+		d.acctJoin.queuedMember = nil
+		zeroSecretBytes(d.acctJoin.queuedEnt)
+		d.acctJoin.queuedEnt = nil
+	}
 	return true
 }
 
@@ -503,15 +555,8 @@ func (d *Daemon) startAccountJoinFlow(
 	case err == nil && outcome.QueuedID != "":
 		// Locked mesh queued our request on `by`! Start background SyncApproved worker and return immediately.
 		deadline := d.now().Add(d.accountJoinPatience())
-		st := &AccountMeshJoinStatus{
-			State:        "pending_approval",
-			MeshID:       startMesh,
-			TargetMeshID: targetMesh,
-			RequestID:    outcome.QueuedID,
-			QueuedBy:     outcome.QueuedBy,
-			Fingerprint:  fp,
-			ExpiresAt:    deadline.UnixMilli(),
-		}
+		st := d.pendingApprovalStatus(startMesh, targetMesh, fp, outcome, deadline)
+		d.setQueuedTargetForGen(gen, by, tokCopy.Entitlement)
 		d.setAccountJoinStatusForGen(gen, st)
 		d.spawn(func() {
 			defer workerCancel()
@@ -994,15 +1039,8 @@ func (d *Daemon) runWaitingOnlineWorker(
 			}
 		case err == nil && outcome.QueuedID != "":
 			deadline := d.now().Add(d.accountJoinPatience())
-			d.setAccountJoinStatusForGen(gen, &AccountMeshJoinStatus{
-				State:        "pending_approval",
-				MeshID:       startMesh,
-				TargetMeshID: targetMesh,
-				RequestID:    outcome.QueuedID,
-				QueuedBy:     outcome.QueuedBy,
-				Fingerprint:  fp,
-				ExpiresAt:    deadline.UnixMilli(),
-			})
+			d.setQueuedTargetForGen(gen, by, tok.Entitlement)
+			d.setAccountJoinStatusForGen(gen, d.pendingApprovalStatus(startMesh, targetMesh, fp, outcome, deadline))
 			d.runPendingApprovalWorker(ctx, gen, startMesh, hasHostPhones, cl, tok, prov, loginURL, by, targetMesh, deadline)
 			return
 		case errors.As(err, &refused) && refused.Reason == "already a member":

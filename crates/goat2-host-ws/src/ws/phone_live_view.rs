@@ -118,6 +118,8 @@ pub struct PhoneServices {
     pub account_data_dir: Option<std::path::PathBuf>,
     /// Optional prebuilt account router (tests injecting a mock Pen client).
     pub account_router: Option<axum::Router>,
+    /// Optional shared registry for ephemeral QR-approved temporary web sessions.
+    pub temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
 }
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].

@@ -1,5 +1,10 @@
 import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { MOBILE_PAIRING_URL_PARAM } from "@goat2/client/mobile-pairing-link";
+import {
+  classifyApproveQrPayload,
+  type MeshJoinQrPayload,
+  type TempWebQrPayload,
+} from "@goat2/shared/qrApproval";
 import { readHostedPairingRequest } from "@goat2/shared/remote";
 
 import { isPenPairingQrPayload, PEN_PAIRING_QR_SCHEMES } from "../../connection/penRelays";
@@ -28,6 +33,14 @@ export type ClassifiedPairingInput =
       readonly code: string;
     }
   | { readonly kind: "sas-code"; readonly code: string }
+  | { readonly kind: "mesh-join-approve"; readonly payload: MeshJoinQrPayload }
+  | { readonly kind: "temp-web-approve"; readonly payload: TempWebQrPayload }
+  | {
+      readonly kind: "approve-qr-expired";
+      readonly target: "mesh" | "web";
+      readonly reason: string;
+    }
+  | { readonly kind: "approve-qr-invalid"; readonly reason: string }
   | {
       readonly kind: "unrecognized";
       readonly reason: "not-goat-qr" | "missing-pen-param" | "non-pairing-url";
@@ -153,7 +166,11 @@ function buildPenClassification(
  */
 export function classifyPairingInput(
   raw: string,
-  options?: { readonly currentChannel?: PenBuildChannel | null },
+  options?: {
+    readonly currentChannel?: PenBuildChannel | null;
+    readonly nowMs?: number;
+    readonly allowLoopbackWebOriginForTests?: boolean;
+  },
 ): ClassifiedPairingInput {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
@@ -161,6 +178,32 @@ export function classifyPairingInput(
   }
 
   const currentChannel = options?.currentChannel ?? null;
+
+  // 0. In-app-only QR approval payloads (`goat2-approve:mesh/v1?...`, `goat2-approve:web/v1?...`)
+  // and blocked external deep-link approval URLs.
+  const approveQr = classifyApproveQrPayload(
+    trimmed,
+    options?.nowMs,
+    options?.allowLoopbackWebOriginForTests === true
+      ? { allowLoopbackForTests: true }
+      : undefined,
+  );
+  if (approveQr !== null) {
+    switch (approveQr.kind) {
+      case "mesh_join":
+        return { kind: "mesh-join-approve", payload: approveQr.payload };
+      case "temp_web":
+        return { kind: "temp-web-approve", payload: approveQr.payload };
+      case "expired":
+        return {
+          kind: "approve-qr-expired",
+          target: approveQr.target === "mesh_join" ? "mesh" : "web",
+          reason: approveQr.reason,
+        };
+      case "invalid":
+        return { kind: "approve-qr-invalid", reason: approveQr.reason };
+    }
+  }
 
   // 1. Bare 6-digit SAS verification code (whole trimmed string only).
   if (BARE_SAS_CODE_PATTERN.test(trimmed)) {

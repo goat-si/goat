@@ -258,3 +258,80 @@ fn account_verified_client_line_parses_and_rejects_malformed_variants() {
         );
     }
 }
+
+#[test]
+fn temporary_web_v2_identity_line_is_canonical_and_fail_closed() {
+    let key = ServiceKey::from_bytes([0x5a; 32]);
+    let nd = [0x11; 32];
+    let ng = [0x22; 32];
+    let mesh = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let approver_phone = "cccccccccccccccccccccccccc";
+    let noise_pub = encode_key32(&[0x44; 32]);
+    let pin = ServicePin {
+        channel: PenChannel::Release,
+        key: &key,
+        name: "goat2",
+        nd,
+        ng,
+        mesh,
+        self_id,
+    };
+    let sign_line = |j: &str| -> Vec<u8> {
+        let label = format!("{}-svc/1 pen", pin.channel.proto());
+        let b: [u8; 32] = mac(pin.key, &label, &[&pin.nd, &pin.ng, j.as_bytes()])
+            .finalize()
+            .into_bytes()
+            .into();
+        format!("{j} {}\n", encode_key32(&b)).into_bytes()
+    };
+
+    let valid_j = format!(
+        r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"https://app.trygoat.ai","expiresAtMs":1770007200000,"idleTimeoutMs":1800000,"approverPhoneId":"{approver_phone}"}},"stream":"goat2"}}"#
+    );
+    let parsed = verify_service_identity(&sign_line(&valid_j), &pin).unwrap();
+    assert_eq!(
+        parsed.from,
+        ServiceFrom::TemporaryWeb(ServiceTempWeb {
+            session_id: "tws_0123456789abcdef".into(),
+            noise_pub: noise_pub.clone(),
+            origin: "https://app.trygoat.ai".into(),
+            approver_phone_id: approver_phone.into(),
+            expires_at_ms: 1_770_007_200_000,
+            idle_timeout_ms: 1_800_000,
+        })
+    );
+
+    // Every malformed, mixed-discriminator, wrong-version, reordered, or non-https-origin line MUST fail closed.
+    for bad_j in [
+        // v:1 with tempWeb must be rejected (no downgrade / confusion)
+        format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"https://app.trygoat.ai","expiresAtMs":1770007200000,"idleTimeoutMs":1800000,"approverPhoneId":"{approver_phone}"}},"stream":"goat2"}}"#
+        ),
+        // v:2 with client must be rejected (mutually exclusive discriminators)
+        format!(
+            r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"{approver_phone}","noisePub":"{noise_pub}"}},"stream":"goat2"}}"#
+        ),
+        // non-canonical field order
+        format!(
+            r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"https://app.trygoat.ai","approverPhoneId":"{approver_phone}","expiresAtMs":1770007200000,"idleTimeoutMs":1800000}},"stream":"goat2"}}"#
+        ),
+        // unknown version v:3
+        format!(
+            r#"{{"v":3,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"https://app.trygoat.ai","expiresAtMs":1770007200000,"idleTimeoutMs":1800000,"approverPhoneId":"{approver_phone}"}},"stream":"goat2"}}"#
+        ),
+        // non-HTTPS origin
+        format!(
+            r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"http://app.trygoat.ai","expiresAtMs":1770007200000,"idleTimeoutMs":1800000,"approverPhoneId":"{approver_phone}"}},"stream":"goat2"}}"#
+        ),
+        // extra unknown field (attempting escalation via accountVerified)
+        format!(
+            r#"{{"v":2,"mesh":"{mesh}","self":"{self_id}","tempWeb":{{"sessionId":"tws_0123456789abcdef","noisePub":"{noise_pub}","origin":"https://app.trygoat.ai","expiresAtMs":1770007200000,"idleTimeoutMs":1800000,"approverPhoneId":"{approver_phone}","accountVerified":true}},"stream":"goat2"}}"#
+        ),
+    ] {
+        assert!(
+            verify_service_identity(&sign_line(&bad_j), &pin).is_err(),
+            "expected error for malformed v2/tempWeb line: {bad_j}"
+        );
+    }
+}

@@ -14,6 +14,8 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironments } from "../../state/environments";
 import { isGoat2PenTarget } from "./SettingsRouteScreen.logic";
+import { ActiveWebSessionsSection } from "./ActiveWebSessionsSection";
+import { MeshDevicesRevokeSection } from "./MeshDevicesRevokeSection";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -77,11 +79,13 @@ export function SettingsAccountRouteScreen() {
   const [error, setError] = useState<string | null>(null);
   const [revealId, setRevealId] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
 
   const loadStatus = useCallback(async () => {
     if (!primaryEnv || !target) return;
     setLoading(true);
     setError(null);
+    setRefreshNonce((prev) => prev + 1);
     try {
       const next = await fetchMobileAccountStatus(target);
       cacheMobileAccountStatus(primaryEnv.environmentId, next);
@@ -387,6 +391,20 @@ export function SettingsAccountRouteScreen() {
                     onPress={() => void loadStatus()}
                   />
                 </SettingsSection>
+
+                {target ? (
+                  <>
+                    <ActiveWebSessionsSection
+                      environmentId={primaryEnv.environmentId}
+                      target={target}
+                      refreshNonce={refreshNonce}
+                    />
+                    <MeshDevicesRevokeSection
+                      environmentId={primaryEnv.environmentId}
+                      target={target}
+                    />
+                  </>
+                ) : null}
               </>
             ) : status && !status.deletionPending ? (
               <View className="gap-2 rounded-2xl border border-border bg-card p-4">

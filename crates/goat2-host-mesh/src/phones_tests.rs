@@ -12,6 +12,7 @@ fn phone(id: &str, key: &str) -> StoredPhone {
     StoredPhone {
         id: id.into(),
         noise_pub: key.into(),
+        sign_pub: None,
         name: "Pixel".into(),
         platform: "android".into(),
         paired_at: "2026-11-30T09:00:00Z".into(),
@@ -1803,4 +1804,61 @@ async fn an_unwritable_journal_keeps_the_revocation_in_memory_and_reports_not_sa
     // Pen takes it: dropped from memory (the unreadable journal path still reports the flush incomplete)
     let _ = phones.flush_room_revocations_with(|_| async { true }).await;
     assert!(phones.room_unjournaled.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn approval_sign_key_bind_requires_owner_confirmation_is_immutable_and_pushes_pin_to_pen() {
+    const KEY_C: &str = "Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M";
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    let initial = lines.recv().await.unwrap();
+    assert_eq!(initial["op"], "service.clients");
+    assert_eq!(phones.sign_pub_for(A, KEY_A), None);
+
+    // 1. Requesting a bind NEVER auto-binds silently; it only queues a pending LocalUiOnly request.
+    let pending = phones
+        .request_sign_key_bind(A, KEY_A, KEY_B.into())
+        .expect("bind request queued");
+    assert!(!pending.bind_id.is_empty());
+    assert_eq!(phones.sign_pub_for(A, KEY_A), None);
+    assert_eq!(phones.pending_sign_key_binds().len(), 1);
+
+    // 2. A competing attacker bind request replaces the pending queue entry, but denying leaves no pin.
+    let attacker_bind = phones
+        .request_sign_key_bind(A, KEY_A, KEY_C.into())
+        .expect("competing bind queued");
+    assert_ne!(attacker_bind.bind_id, pending.bind_id);
+    phones
+        .answer_sign_key_bind(&attacker_bind.bind_id, false)
+        .await
+        .expect("deny succeeds");
+    assert_eq!(phones.sign_pub_for(A, KEY_A), None);
+    assert!(phones.pending_sign_key_binds().is_empty());
+
+    // 3. Legitimate bind approved by Desktop local UI persists to phones.json and pushes signPub to Pen.
+    let legit = phones
+        .request_sign_key_bind(A, KEY_A, KEY_B.into())
+        .expect("legit bind queued");
+    let bound = phones
+        .answer_sign_key_bind(&legit.bind_id, true)
+        .await
+        .expect("approve succeeds");
+    assert_eq!(bound.sign_pub, KEY_B);
+    assert_eq!(phones.sign_pub_for(A, KEY_A).as_deref(), Some(KEY_B));
+    let pushed = lines.recv().await.unwrap();
+    assert_eq!(pushed["op"], "service.clients");
+    assert_eq!(pushed["clients"][0]["signPub"], KEY_B);
+
+    // 4. Reload from disk preserves the pinned signPub.
+    let reloaded = Arc::new(Phones::load(dir.path()));
+    assert_eq!(reloaded.sign_pub_for(A, KEY_A).as_deref(), Some(KEY_B));
+
+    // 5. Immutability: attempting to overwrite with a different signPub fails with AlreadyBound.
+    assert_eq!(
+        reloaded.request_sign_key_bind(A, KEY_A, KEY_C.into()),
+        Err(SignKeyBindError::AlreadyBound)
+    );
 }

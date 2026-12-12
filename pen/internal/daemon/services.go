@@ -85,6 +85,14 @@ func decodeKey32(s string) ([]byte, bool) {
 	return b, true
 }
 
+// serviceClientEntry is one listed phone client on a goat2 registration, holding its authoritative
+// Noise key and optional pinned Ed25519 approval signing public key (signPub).
+type serviceClientEntry struct {
+	ID       string
+	NoisePub string
+	SignPub  string
+}
+
 // serviceReg is one registration; it lives as long as its holder's control connection.
 type serviceReg struct {
 	id     string
@@ -108,12 +116,14 @@ type serviceReg struct {
 	endDone    chan struct{}
 	// handshakes are the admitted client and pairing handshakes, guarded by serviceBook.mu (clients.go).
 	handshakes map[*handshake]struct{}
-	// gen, clients and invite are the v1.3 ops' state, guarded by serviceBook.mu: the last list generation applied,
-	// the listed client keys (noisePub to client id) and the live service invite. out carries answers and events.
-	gen     uint64
-	clients map[string]string
-	invite  *serviceInvite
-	out     *holderQueue
+	// gen, clients, clientsByID and invite are the v1.3+ ops' state, guarded by serviceBook.mu: the last list
+	// generation applied, the listed client keys (noisePub -> entry and clientID -> entry) and the live service
+	// invite. out carries answers and events.
+	gen         uint64
+	clients     map[string]serviceClientEntry
+	clientsByID map[string]serviceClientEntry
+	invite      *serviceInvite
+	out         *holderQueue
 	// vouched is the gen of the list the program vouched for (service.clients.vouch, v1.8), guarded by
 	// serviceBook.mu; only while it equals gen does a refusal of a key the list does not name explain "unlisted".
 	vouched uint64
@@ -169,7 +179,7 @@ func (b *serviceBook) endLocked(reg *serviceReg) {
 		return
 	}
 	reg.ended = true
-	reg.clients, reg.invite = nil, nil
+	reg.clients, reg.clientsByID, reg.invite = nil, nil, nil
 	for c := range reg.conns {
 		reg.endConns = append(reg.endConns, c)
 	}
@@ -187,6 +197,18 @@ func (b *serviceBook) lookup(name string) *serviceReg {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.byName[name]
+}
+
+// lookupClientByID returns the authoritative serviceClientEntry for clientID on the live goat2 registration.
+func (b *serviceBook) lookupClientByID(clientID string) (serviceClientEntry, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reg := b.byName[clientsService]
+	if reg == nil || reg.ended {
+		return serviceClientEntry{}, false
+	}
+	entry, ok := reg.clientsByID[clientID]
+	return entry, ok
 }
 
 // commit is the point a delivery belongs to reg: only while reg is still current for its name.

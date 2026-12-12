@@ -458,11 +458,12 @@ func TestRevokeAllServiceClientsBumpsGenPreventingStaleRestore(t *testing.T) {
 
 	// Simulate an active goat2 service registration with gen=3 and 1 client.
 	phoneID := newcomer(t)
+	phoneNoise := ident.B64.EncodeToString(phoneID.NoisePub)
 	reg := &serviceReg{
 		id:      "reg-test-1",
 		name:    clientsService,
 		gen:     3,
-		clients: map[string]string{ident.B64.EncodeToString(phoneID.NoisePub): "aaaaaaaaaaaaaaaaaaaaaaaaaa"},
+		clients: map[string]serviceClientEntry{phoneNoise: {ID: "aaaaaaaaaaaaaaaaaaaaaaaaaa", NoisePub: phoneNoise}},
 	}
 	a.d.svc.mu.Lock()
 	a.d.svc.byName = map[string]*serviceReg{clientsService: reg}

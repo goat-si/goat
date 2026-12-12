@@ -1,9 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Trust level recorded by the host on a paired Pen device.\n\nToday GOAT 2 host only creates `owner` pairings (a person pairing their own phone, iPad, or\nMac); guest/share invites and isolated-bot pairings do not exist in the host pairing flow yet.",
-  "enum": [
-    "owner"
+  "description": "Trust level recorded by the host on a paired Pen device or ephemeral temporary web session.",
+  "oneOf": [
+    {
+      "enum": [
+        "owner"
+      ],
+      "type": "string"
+    },
+    {
+      "const": "temporary_web_session",
+      "description": "Ephemeral QR-approved temporary browser session (`temporary_web_session`): strictly\nread-only scopes, non-extendable short TTL, instant remote revocation.",
+      "type": "string"
+    }
   ],
-  "title": "PhoneTrustLevel",
-  "type": "string"
+  "title": "PhoneTrustLevel"
 }

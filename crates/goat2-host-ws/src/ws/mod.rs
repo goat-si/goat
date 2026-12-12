@@ -25,6 +25,7 @@ mod locate_thread;
 mod notification_dismiss;
 pub mod peer;
 mod peer_open;
+pub mod pen_delivery;
 pub mod phone;
 mod preview;
 mod push;
@@ -179,6 +180,8 @@ struct App {
     inbox_wires: Arc<InboxWires>,
     /// Single-use short-TTL ticket store for browser WebSocket upgrades (`?ticket=`).
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+    /// Shared temporary web session registry for real-time Desktop UI alerts.
+    temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
     /// Tests only ([WriterPause]); None in a served router.
     pause: Option<Arc<WriterPause>>,
 }
@@ -369,13 +372,27 @@ pub fn router(host: Arc<dyn WsHost>) -> Router {
     router_with(host, WsOptions::default())
 }
 pub fn router_with(host: Arc<dyn WsHost>, options: WsOptions) -> Router {
-    router_inner(host, options, None, None)
+    router_inner(host, options, None, None, None)
 }
 pub fn router_with_tickets(
     host: Arc<dyn WsHost>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
 ) -> Router {
-    router_inner(host, WsOptions::default(), Some(tickets), None)
+    router_inner(host, WsOptions::default(), Some(tickets), None, None)
+}
+pub fn router_with_tickets_and_data_dir(
+    host: Arc<dyn WsHost>,
+    tickets: crate::auth::ws_ticket::WsTicketStore,
+    data_dir: std::path::PathBuf,
+) -> Router {
+    let sessions = crate::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
+    router_inner(
+        host,
+        WsOptions::default(),
+        Some(tickets),
+        Some(sessions),
+        None,
+    )
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,12 +418,13 @@ fn router_paused(
     options: WsOptions,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
-    router_inner(host, options, None, pause)
+    router_inner(host, options, None, None, pause)
 }
 fn router_inner(
     host: Arc<dyn WsHost>,
     options: WsOptions,
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+    temp_web_sessions: Option<Arc<goat2_host_mesh::temp_web_sessions::TemporaryWebSessions>>,
     pause: Option<Arc<WriterPause>>,
 ) -> Router {
     // screen.app({ host }) reaches other machines through this host's Pen 2 dialer.
@@ -434,6 +452,7 @@ fn router_inner(
             locate_cache: Arc::default(),
             locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             ws_tickets,
+            temp_web_sessions,
             pause,
         })
 }
@@ -516,6 +535,7 @@ fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWi
         locate_cache: Arc::default(),
         locate_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         ws_tickets: None,
+        temp_web_sessions: None,
         pause: None,
     }
 }

@@ -279,6 +279,8 @@ const reactTests = [
   "src/features/workspace/WorkspaceMuseDock.test.tsx",
   "src/features/pull-requests/PullRequestsRouteScreen.test.tsx",
   "src/features/threads/ThreadDetailScreen.subagentStop.test.tsx",
+  "src/features/qr-approval/QrApprovalSheet.test.tsx",
+  "src/features/settings/ActiveWebSessionsSection.test.tsx",
   "src/features/goat-bot/MobileProactiveBriefingCard.test.tsx",
   "src/features/settings/MobileProactiveBotSection.test.tsx",
 ];

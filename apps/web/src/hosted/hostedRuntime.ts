@@ -9,7 +9,9 @@ export type HostedFakeScene =
   | "hosted-workspace"
   | "hosted-all-offline"
   | "hosted-mobile-handoff"
-  | "hosted-mobile-lite";
+  | "hosted-mobile-lite"
+  | "hosted-qr"
+  | "hosted-temp-session";
 
 export interface HostedHostEntry {
   readonly nodeId: string;
@@ -66,6 +68,8 @@ const HOSTED_SCENES = new Set<string>([
   "hosted-all-offline",
   "hosted-mobile-handoff",
   "hosted-mobile-lite",
+  "hosted-qr",
+  "hosted-temp-session",
 ]);
 
 export function isHostedFakeScene(scene: string | null): scene is HostedFakeScene {
