@@ -762,13 +762,13 @@ func TestPushStoreDurableBeforeAck(t *testing.T) {
 		t.Fatal("unregister dev-2")
 	}
 	// "Crash": a new service reads the files while the old one never saved or closed.
+	relayserver.CrashPushService(crashed)
 	p2, err := relayserver.NewPushService(relayserver.PushConfig{StorePath: path,
 		Providers: map[string]relayserver.PushProvider{relayserver.PushPlatformIOS: e.ios}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p2.Close() })
-	_ = crashed // left open on purpose: it stands for a process that died
 	e.rs.Push, e.push = p2, p2
 	if st := p2.Stats(); st.Registered != 1 {
 		t.Fatalf("after crash: %d registrations, want 1", st.Registered)
@@ -896,6 +896,7 @@ func TestPushCompactionKeepsTriggeringChange(t *testing.T) {
 	if code, _ := e.del(phone, acct, "dev-2", ts+1, ent); code != 204 {
 		t.Fatal("unregister dev-2")
 	}
+	relayserver.CrashPushService(e.push)
 	p2, err := relayserver.NewPushService(relayserver.PushConfig{StorePath: path}) // the first one "crashed"
 	if err != nil {
 		t.Fatal(err)
@@ -922,6 +923,7 @@ func TestPushFutureDatedNotifyReplayAfterRestart(t *testing.T) {
 		t.Fatalf("notify: %d %+v", code, res)
 	}
 	e.ios.next(t)
+	relayserver.CrashPushService(e.push)
 	p2, err := relayserver.NewPushService(relayserver.PushConfig{StorePath: path,
 		Providers: map[string]relayserver.PushProvider{relayserver.PushPlatformIOS: e.ios}}) // crash, no Close
 	if err != nil {

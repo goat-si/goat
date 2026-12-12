@@ -233,13 +233,14 @@ type PushService struct {
 	journalMu sync.Mutex
 	journal   *os.File
 	journaled int
-	// journalSize is the journal's last known-good length; a failed append is cut back to it.
+	// journalSize is the journal's last known-good length: appends write at it and a failed append is cut back to it.
 	journalSize   int64
 	journalBroken bool
 
 	seenIOMu sync.Mutex
 	// seenFile keeps notify dedupe entries (fixed 24-byte records) so a replay stays a duplicate
-	// across a restart; seenRecords counts the records it holds; seenSize is its good length.
+	// across a restart; seenRecords counts the records it holds; seenSize is its good length, where the next record
+	// is written.
 	seenFile    *os.File
 	seenRecords int
 	seenSize    int64
@@ -1072,7 +1073,7 @@ func (p *PushService) writeAtomic(path string, b []byte) error {
 }
 
 func (p *PushService) openJournalIOLocked() error {
-	f, err := os.OpenFile(p.journalPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := openStoreFile(p.journalPath())
 	if err != nil {
 		return err
 	}
@@ -1087,6 +1088,12 @@ func (p *PushService) openJournalIOLocked() error {
 	}
 	p.journal, p.journalSize = f, fi.Size()
 	return nil
+}
+
+// openStoreFile opens the journal or the dedupe file for writing at explicit offsets. Not O_APPEND: on Windows an
+// append-only handle has no FILE_WRITE_DATA, so the Truncate that rollback and compaction need is denied (#5557).
+func openStoreFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 }
 
 func (p *PushService) closeFiles() {
@@ -1119,7 +1126,7 @@ func (p *PushService) appendJournalIOLocked(e pushJournalEntry) error {
 		return errPushStore
 	}
 	b = append(b, '\n')
-	if _, err := p.journal.Write(b); err != nil {
+	if _, err := p.journal.WriteAt(b, p.journalSize); err != nil {
 		p.rollbackJournalIOLocked()
 		return errPushStore
 	}
@@ -1204,10 +1211,14 @@ func (p *PushService) compactStoreIOLocked() error {
 		if err := p.journal.Truncate(0); err != nil {
 			return err
 		}
+		// The journal is empty now, flushed or not: appends write at journalSize.
+		p.journalSize = 0
 		if err := p.syncIOLocked(p.journal); err != nil {
+			// Its length on disk is unknown (empty, or entries the snapshot already holds): refuse changes until a
+			// restart replays the snapshot and whatever the journal kept.
+			p.journalBroken = true
 			return err
 		}
-		p.journalSize = 0
 	}
 	p.journaled = 0
 	return nil
@@ -1225,7 +1236,7 @@ func (p *PushService) openSeenIOLocked() error {
 	if p.openSeenHook != nil {
 		f, err = p.openSeenHook(p.seenPath())
 	} else {
-		f, err = os.OpenFile(p.seenPath(), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		f, err = openStoreFile(p.seenPath())
 	}
 	if err != nil {
 		return err
@@ -1266,7 +1277,7 @@ func (p *PushService) appendSeenIOLocked(keys [][16]byte, exp time.Time) error {
 		b = append(b, k[:]...)
 		b = binary.BigEndian.AppendUint64(b, uint64(exp.UnixMilli()))
 	}
-	if _, err := p.seenFile.Write(b); err != nil {
+	if _, err := p.seenFile.WriteAt(b, p.seenSize); err != nil {
 		p.rollbackSeenIOLocked()
 		return errPushStore
 	}
@@ -1296,12 +1307,15 @@ func (p *PushService) compactSeenIOLocked() error {
 	}
 	p.mu.Unlock()
 
-	if err := p.writeAtomic(p.seenPath(), b); err != nil {
-		return err
-	}
+	// Closed before the replace: Windows refuses to rename over a file a handle still holds open (os.Rename is
+	// MoveFileEx, and Go opens files without FILE_SHARE_DELETE). If the write fails, the old file stays on disk and the
+	// next append reopens it, as after a failed reopen below.
 	if p.seenFile != nil {
 		p.seenFile.Close()
 		p.seenFile = nil
+	}
+	if err := p.writeAtomic(p.seenPath(), b); err != nil {
+		return err
 	}
 	if err := p.openSeenIOLocked(); err != nil {
 		// Transient reopen failure leaves seenFile == nil (not seenBroken), so subsequent notify
