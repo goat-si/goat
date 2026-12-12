@@ -92,6 +92,16 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     this.outbox.flush(this.sendTarget, (f) => this.send(f), this.checkOutboxEntryCapability);
   }
 
+  /**
+   * Takes over the messages another client on this device kept (a desktop thread popout that closed: Outbox.adopt) and
+   * sends the queued ones as this client's own would go. Returns how many joined.
+   */
+  adoptOutboxEntries(entries: ReadonlyArray<OutboxEntry>): number {
+    const joined = this.outbox.adopt(entries);
+    if (joined > 0) this.flushOutbox();
+    return joined;
+  }
+
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
   sendMessage(
     target: OutboxTarget,

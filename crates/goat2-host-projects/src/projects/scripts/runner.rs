@@ -105,6 +105,35 @@ pub async fn run_shell_script(
     timeout: Option<Duration>,
     timeout_after_output: bool,
 ) -> std::io::Result<ScriptOutcome> {
+    run_shell_script_with_env(
+        shell,
+        command,
+        project_root,
+        worktree,
+        cwd,
+        data_dir,
+        on_line,
+        (timeout, timeout_after_output),
+        goat2_host_secrets::ProjectSecretEnv::default(),
+    )
+    .await
+}
+
+/// [run_shell_script] with the project's secrets (P15-PR5): only in the child's environment, never
+/// a file; registered for redaction for the whole run, and taken out of every output line too.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
+pub async fn run_shell_script_with_env(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    on_line: Option<LineSink>,
+    (timeout, timeout_after_output): (Option<Duration>, bool),
+    secret_env: goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<ScriptOutcome> {
     use tokio::io::AsyncReadExt;
 
     let started = Instant::now();
@@ -136,6 +165,12 @@ pub async fn run_shell_script(
     ) {
         cmd.env(k, v);
     }
+    // Secrets last, so the project's own variables cannot replace them.
+    for (key, value) in secret_env.vars() {
+        cmd.env(key, value);
+    }
+    let _live_secrets = secret_env.register_live();
+    drop(secret_env);
     cmd.stdin(Stdio::null()).kill_on_drop(true);
     // The merged output pipe is made, and the child spawned, under the host's spawn lock
     // (goat2_engine_api::spawn_guard) in two separate calls.
@@ -169,6 +204,11 @@ pub async fn run_shell_script(
             };
             let mut st = state_reader.lock().unwrap_or_else(|p| p.into_inner());
             let line = crate::worktree::redact::redact_log_line(raw, &mut st);
+            // A live secret never survives the line redactor's early returns.
+            let line = goat2_secret_redaction::redact_live_values(
+                &line,
+                goat2_secret_redaction::replacement(),
+            );
             if cut {
                 st.hide_rest();
             }
@@ -266,4 +306,31 @@ pub async fn run_shell_script(
         std::io::ErrorKind::Unsupported,
         "Project lifecycle scripts run on macOS and Linux for now; this host cannot run them yet.",
     ))
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)] // reason: shell, command, paths, output sink, timeouts and secrets are separate inputs
+pub async fn run_shell_script_with_env(
+    shell: &Path,
+    command: &str,
+    project_root: &Path,
+    worktree: Option<&Path>,
+    cwd: &Path,
+    data_dir: &Path,
+    on_line: Option<LineSink>,
+    (timeout, timeout_after_output): (Option<Duration>, bool),
+    _secret_env: goat2_host_secrets::ProjectSecretEnv,
+) -> std::io::Result<ScriptOutcome> {
+    run_shell_script(
+        shell,
+        command,
+        project_root,
+        worktree,
+        cwd,
+        data_dir,
+        on_line,
+        timeout,
+        timeout_after_output,
+    )
+    .await
 }

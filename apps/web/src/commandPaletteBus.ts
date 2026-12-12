@@ -1,4 +1,5 @@
 import type { EnvironmentId, PullRequestLinkedThreadsResult } from "@goat2/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 
 export interface CommandPaletteLinkedThreads {
   readonly environmentId: EnvironmentId;
@@ -9,6 +10,8 @@ const COMMAND_PALETTE_OPEN_EVENT = "goat:open-command-palette";
 
 export interface CommandPaletteOpenDetail {
   readonly open?: "add-project" | "new-thread-in";
+  /** Optional explicit machine to target when opening the Add Project flow from any screen. */
+  readonly machine?: MachineRef;
   readonly query?: string;
   readonly linkedThreads?: CommandPaletteLinkedThreads;
 }

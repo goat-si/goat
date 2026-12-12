@@ -1,0 +1,403 @@
+//! Stream redaction/spooling, monitor coalescing, and process-group/job supervision for
+//! host-managed background processes.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use goat2_engine_api::now_rfc3339;
+use goat2_host_kit::process_bg::{
+    BgProcessStatus, MAX_LINE_BUFFER_BYTES, MAX_LOG_FILE_BYTES, MAX_MONITOR_LINE_BYTES,
+    MAX_MONITOR_LINES_PER_WAKE, MAX_MONITOR_WAKES_PER_PROCESS, MONITOR_COALESCE_MS, MonitorMatcher,
+    ProcessWakeMode, format_completion_wake, format_monitor_wake,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
+
+#[cfg(unix)]
+use super::STOP_GRACE;
+use super::{BgProcessWakeSink, PlatformJob, ProcessEntry, head_utf8_bytes, lock_or_recover};
+
+async fn emit_already_redacted(
+    redacted: &str,
+    entry: &Arc<ProcessEntry>,
+    spool: &Option<Arc<tokio::sync::Mutex<(tokio::fs::File, u64)>>>,
+    monitor_tx: &Option<mpsc::Sender<String>>,
+    matcher: &MonitorMatcher,
+) {
+    if redacted.is_empty() {
+        return;
+    }
+    record_bytes(entry, spool, redacted.as_bytes()).await;
+    if let Some(tx) = monitor_tx {
+        let trimmed = redacted.trim_end_matches(['\r', '\n']);
+        if matcher.matches(trimmed) {
+            let bounded = head_utf8_bytes(trimmed, MAX_MONITOR_LINE_BYTES);
+            let _ = tx.try_send(bounded);
+        }
+    }
+}
+
+async fn flush_redacted_segment(
+    raw: &[u8],
+    entry: &Arc<ProcessEntry>,
+    spool: &Option<Arc<tokio::sync::Mutex<(tokio::fs::File, u64)>>>,
+    monitor_tx: &Option<mpsc::Sender<String>>,
+    matcher: &MonitorMatcher,
+) {
+    if raw.is_empty() {
+        return;
+    }
+    let text = String::from_utf8_lossy(raw);
+    let redacted = goat2_secret_redaction::redact_text(&text);
+    emit_already_redacted(&redacted, entry, spool, monitor_tx, matcher).await;
+}
+
+fn find_redacted_tail_split(redacted: &str) -> usize {
+    const TAIL_OVERLAP: usize = 256;
+    if redacted.len() <= TAIL_OVERLAP {
+        return redacted.len();
+    }
+    let mut split = redacted.len() - TAIL_OVERLAP;
+    while split > 0 && !redacted.is_char_boundary(split) {
+        split -= 1;
+    }
+    if split == 0 {
+        let mut next = redacted.len() - TAIL_OVERLAP;
+        while next < redacted.len() && !redacted.is_char_boundary(next) {
+            next += 1;
+        }
+        next
+    } else {
+        split
+    }
+}
+
+pub(super) async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    entry: Arc<ProcessEntry>,
+    spool: Option<Arc<tokio::sync::Mutex<(tokio::fs::File, u64)>>>,
+    monitor_tx: Option<mpsc::Sender<String>>,
+    matcher: Arc<MonitorMatcher>,
+) {
+    let mut pending = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                pending.extend_from_slice(&chunk[..n]);
+                while let Some(nl) = pending.iter().position(|&b| b == b'\n') {
+                    let segment: Vec<u8> = pending.drain(..=nl).collect();
+                    flush_redacted_segment(&segment, &entry, &spool, &monitor_tx, &matcher).await;
+                }
+                if pending.len() >= MAX_LINE_BUFFER_BYTES {
+                    // Redact the full buffered window BEFORE splitting so a secret straddling the
+                    // split boundary is caught in full, while keeping a 256-byte tail for secrets
+                    // straddling into the next read chunk.
+                    let full_text = String::from_utf8_lossy(&pending);
+                    let redacted = goat2_secret_redaction::redact_text(&full_text);
+                    let split = find_redacted_tail_split(&redacted);
+                    emit_already_redacted(
+                        &redacted[..split],
+                        &entry,
+                        &spool,
+                        &monitor_tx,
+                        &matcher,
+                    )
+                    .await;
+                    pending.clear();
+                    pending.extend_from_slice(redacted[split..].as_bytes());
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        flush_redacted_segment(&pending, &entry, &spool, &monitor_tx, &matcher).await;
+    }
+}
+
+async fn record_bytes(
+    entry: &Arc<ProcessEntry>,
+    spool: &Option<Arc<tokio::sync::Mutex<(tokio::fs::File, u64)>>>,
+    bytes: &[u8],
+) {
+    {
+        let mut state = lock_or_recover(&entry.state);
+        state.buffer.push(bytes);
+    }
+    if let Some(spool) = spool {
+        let mut guard = spool.lock().await;
+        if guard.1 < MAX_LOG_FILE_BYTES {
+            let remaining = (MAX_LOG_FILE_BYTES - guard.1) as usize;
+            let to_write = remaining.min(bytes.len());
+            if to_write > 0 && guard.0.write_all(&bytes[..to_write]).await.is_ok() {
+                guard.1 = guard.1.saturating_add(to_write as u64);
+            }
+        }
+    }
+}
+
+pub(super) async fn run_monitor_coalescer(
+    sink: Arc<dyn BgProcessWakeSink>,
+    entry: Arc<ProcessEntry>,
+    mut rx: mpsc::Receiver<String>,
+    wake_mode: ProcessWakeMode,
+) {
+    let mut seq = 0usize;
+    while let Some(first) = rx.recv().await {
+        if entry.stopped_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        let mut batch = vec![goat2_secret_redaction::redact_text(&first)];
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(MONITOR_COALESCE_MS);
+        while batch.len() < MAX_MONITOR_LINES_PER_WAKE {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Ok(Some(line)) => batch.push(goat2_secret_redaction::redact_text(&line)),
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        if entry.stopped_flag.load(Ordering::SeqCst) {
+            break;
+        }
+        seq += 1;
+        let capped = seq >= MAX_MONITOR_WAKES_PER_PROCESS;
+        {
+            let mut state = lock_or_recover(&entry.state);
+            state.monitor_wakes = seq;
+        }
+        let text = format_monitor_wake(&entry.process_id, &entry.label, seq, &batch, capped);
+        let key = format!("bgproc:{}:ev:{seq}", entry.process_id);
+        let _ = sink
+            .deliver_wake(entry.thread_id.clone(), key, text, wake_mode)
+            .await;
+        if capped {
+            while rx.recv().await.is_some() {}
+            break;
+        }
+    }
+}
+
+pub(super) struct SuperviseArgs {
+    pub(super) sink: Arc<dyn BgProcessWakeSink>,
+    pub(super) entry: Arc<ProcessEntry>,
+    pub(super) child: tokio::process::Child,
+    pub(super) child_pid: Option<u32>,
+    pub(super) platform_job: Option<PlatformJob>,
+    pub(super) timeout: Duration,
+    pub(super) stop_rx: oneshot::Receiver<()>,
+    pub(super) stdout_task: Option<tokio::task::JoinHandle<()>>,
+    pub(super) stderr_task: Option<tokio::task::JoinHandle<()>>,
+    pub(super) monitor_handle: Option<tokio::task::JoinHandle<()>>,
+    pub(super) wake_mode: ProcessWakeMode,
+}
+
+pub(super) async fn supervise_process(args: SuperviseArgs) {
+    let SuperviseArgs {
+        sink,
+        entry,
+        mut child,
+        child_pid,
+        mut platform_job,
+        timeout,
+        mut stop_rx,
+        stdout_task,
+        stderr_task,
+        monitor_handle,
+        wake_mode,
+    } = args;
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+
+    let (status, exit_code) = tokio::select! {
+        res = child.wait() => {
+            // Reap any orphaned descendants in the process group that outlived the shell so
+            // completed entries never leave unsupervised background children behind.
+            #[cfg(unix)]
+            reap_remaining_unix_group(child_pid).await;
+            match res {
+                Ok(exit) => {
+                    let code = exit.code();
+                    let st = if exit.success() {
+                        BgProcessStatus::Completed
+                    } else {
+                        BgProcessStatus::Failed
+                    };
+                    (st, code)
+                }
+                Err(_) => (BgProcessStatus::Failed, None),
+            }
+        }
+        _ = &mut sleep => {
+            terminate_child_gracefully(&mut child, child_pid, &mut platform_job).await;
+            (BgProcessStatus::TimedOut, None)
+        }
+        _ = &mut stop_rx => {
+            terminate_child_gracefully(&mut child, child_pid, &mut platform_job).await;
+            (BgProcessStatus::Stopped, None)
+        }
+    };
+    let _ = platform_job.take();
+
+    if let Some(t) = stdout_task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    }
+    if let Some(t) = stderr_task {
+        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    }
+    if let Some(t) = monitor_handle {
+        let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+    }
+
+    lock_or_recover(&entry.stop_tx).take();
+
+    let (rendered_redacted, omitted_bytes, duration_ms) = {
+        let mut state = lock_or_recover(&entry.state);
+        let now_inst = Instant::now();
+        state.status = if entry.stopped_flag.load(Ordering::SeqCst) {
+            BgProcessStatus::Stopped
+        } else {
+            status
+        };
+        state.exit_code = exit_code;
+        state.ended_at = Some(now_rfc3339());
+        state.ended_instant = Some(now_inst);
+        let dur = now_inst
+            .saturating_duration_since(entry.started_instant)
+            .as_millis() as u64;
+        let redacted = goat2_secret_redaction::redact_text(&state.buffer.render());
+        (redacted, state.buffer.omitted_bytes(), dur)
+    };
+
+    entry.exited.notify_waiters();
+    sink.notify_changed(&entry.thread_id);
+
+    // Deterministic handshake with any active `waitMs` inline waiter (zero yield_now race).
+    loop {
+        let waiter_done = entry.inline_waiter_done.notified();
+        tokio::pin!(waiter_done);
+        waiter_done.as_mut().enable();
+        if !lock_or_recover(&entry.state).inline_waiter_active {
+            break;
+        }
+        waiter_done.await;
+    }
+
+    let (still_should_wake, final_status) = {
+        let state = lock_or_recover(&entry.state);
+        let wake = !state.inline_claimed
+            && !state.suppress_wake
+            && !entry.stopped_flag.load(Ordering::SeqCst);
+        (wake, state.status)
+    };
+
+    if still_should_wake {
+        let log_str = entry.log_path.as_ref().map(|p| p.display().to_string());
+        let text = format_completion_wake(
+            &entry.process_id,
+            &entry.label,
+            final_status,
+            exit_code,
+            duration_ms,
+            &rendered_redacted,
+            omitted_bytes,
+            log_str.as_deref(),
+        );
+        let key = format!("bgproc:{}:done", entry.process_id);
+        if let Err(err) = sink
+            .deliver_wake(entry.thread_id.clone(), key, text, wake_mode)
+            .await
+        {
+            tracing::warn!(
+                thread = %entry.thread_id,
+                process = %entry.process_id,
+                %err,
+                "failed to deliver background process completion wake"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn process_group_alive(pgid: i32) -> bool {
+    let rc = unsafe { libc::kill(-pgid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(unix)]
+async fn reap_remaining_unix_group(pid: Option<u32>) {
+    let Some(p) = pid else { return };
+    let Ok(pgid) = i32::try_from(p) else { return };
+    if pgid <= 0 || !process_group_alive(pgid) {
+        return;
+    }
+    unsafe {
+        libc::kill(-pgid, libc::SIGTERM);
+    }
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    while process_group_alive(pgid) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    if !process_group_alive(pgid) {
+        return;
+    }
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    let kill_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    while process_group_alive(pgid) && tokio::time::Instant::now() < kill_deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn terminate_child_gracefully(
+    child: &mut tokio::process::Child,
+    pid: Option<u32>,
+    platform_job: &mut Option<PlatformJob>,
+) {
+    #[cfg(unix)]
+    if let Some(p) = pid
+        && let Ok(pgid) = i32::try_from(p)
+        && pgid > 0
+    {
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+        while process_group_alive(pgid) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if !process_group_alive(pgid) {
+            return;
+        }
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        let kill_deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while process_group_alive(pgid) && tokio::time::Instant::now() < kill_deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = pid;
+        // Dropping the kill-on-close JobObject atomically terminates the shell and all descendants.
+        let _ = platform_job.take();
+    }
+    #[cfg(not(windows))]
+    let _ = platform_job;
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+}

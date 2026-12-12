@@ -184,7 +184,7 @@ use usage::{forget_usage, wire_usage_in};
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;
 pub use launch::{is_plan_mode_key, launch_args_is_plan_mode};
-pub use refresh::{invalidate_probes, status_only};
+pub use refresh::{invalidate_probes, list_settled, status_only};
 pub use usage::UsageProducer;
 
 use crate::skills::provider::merge_provider_skills;

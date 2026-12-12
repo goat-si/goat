@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Fermer la fenêtre",
+  "popout.dock": "Revenir dans la fenêtre principale",
+  "popout.failed.description": "GOAT n’a pas pu ouvrir de fenêtre pour ce fil. Réessayez depuis le menu du fil.",
+  "popout.failed.title": "Impossible d’ouvrir le fil dans une fenêtre",
+  "popout.limit.description": "Jusqu’à {limit} fils peuvent être ouverts dans leur propre fenêtre. Fermez-en un pour en ouvrir un autre.",
+  "popout.limit.title": "Trop de fils dans des fenêtres séparées",
+  "popout.loading": "Ouverture du fil…",
+  "popout.menu.popOut": "Ouvrir le fil dans une fenêtre",
+  "popout.refused": "GOAT n’a pas accepté cet appareil : ce fil ne peut pas être affiché.",
+  "popout.status.failed": "Échec",
+  "popout.status.idle": "Inactif",
+  "popout.status.needsYou": "Vous attend",
+  "popout.status.queued": "En file d’attente",
+  "popout.status.running": "En cours",
+  "popout.unavailable": "Ce fil n’est pas disponible. Il a peut-être été archivé ou supprimé.",
+  "popout.windowTitle": "Fil"
+}

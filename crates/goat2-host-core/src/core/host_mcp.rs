@@ -36,6 +36,8 @@ pub struct McpState {
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
     /// The last reason the keys store was refused, so the host reports each reason once.
     keys_refusal: Mutex<Option<String>>,
+    /// Host-managed asynchronous background processes (`process.run` / `read` / `list` / `stop`).
+    bg_processes: Arc<goat2_host_terminal::bg_process::BgProcessManager>,
 }
 
 impl McpState {
@@ -62,7 +64,12 @@ impl McpState {
             mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
             keys: Mutex::new(None),
             keys_refusal: Mutex::new(None),
+            bg_processes: Arc::new(goat2_host_terminal::bg_process::BgProcessManager::new()),
         }
+    }
+
+    pub(super) fn bg_processes(&self) -> &Arc<goat2_host_terminal::bg_process::BgProcessManager> {
+        &self.bg_processes
     }
 
     /// This host's MCP endpoint URL, set once when the server starts.
@@ -185,6 +192,10 @@ impl McpState {
 }
 
 impl Host {
+    pub fn bg_processes(&self) -> &Arc<goat2_host_terminal::bg_process::BgProcessManager> {
+        self.inner.mcp.bg_processes()
+    }
+
     /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
     /// (one file, one privacy check, one prune), opened on first use and kept for this host
     /// start; an open that failed is tried again on the next use.

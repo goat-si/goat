@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "Berichte zu GOAT-Ledger-Aufgaben: {count}",
   "ux.runtime.goat.cloud-machine-change": "Cloud-Maschinen geändert: {count}",
   "ux.runtime.goat.cloud-machine-list": "Cloud-Maschinen aufgelistet: {count}",
+  "ux.runtime.goat.code-run": "Code Mode ausgeführt: {count}",
   "ux.runtime.goat.connection-add": "SSH-Verbindungen gespeichert: {count}",
   "ux.runtime.goat.connection-list": "Gespeicherte Verbindungen aufgelistet: {count}",
   "ux.runtime.goat.connection-remove": "Gespeicherte Verbindungen entfernt: {count}",

@@ -1,7 +1,7 @@
 // Tailscale discovery tab: inline search at scale (20+ peers), two-bucket separation
 // (Ready to connect vs collapsible Already in your fleet), and smart 1-click Pen 2 / Windows / SSH connect.
 import { useState } from "react";
-import type { MachineInvite, TailnetPeer, TailscaleState } from "@goat2/contracts-rs";
+import type { MachineInvite, MachineRef, TailnetPeer, TailscaleState } from "@goat2/contracts-rs";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import type { TailscaleOffKey } from "../../identity/tailscaleReach.ts";
@@ -35,6 +35,7 @@ export interface AddMachineTailscaleTabProps {
   readonly onGenerateInvite: () => void;
   readonly onConnectOverSsh: (peer: TailnetPeer) => void;
   readonly onSwitchToPen: () => void;
+  readonly onDispatchMachine?: ((machine: MachineRef) => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -310,35 +311,49 @@ export function AddMachineTailscaleTab(props: AddMachineTailscaleTabProps) {
                         ? member.name
                         : `${member.name} (${peer.name})`;
                     return (
-                      <button
+                      <div
                         key={peer.address}
-                        type="button"
-                        className="add-machine-peer-row"
-                        data-add-machine-tailnet-peer={peer.address}
-                        data-add-machine-tailnet-linked={member.nodeId}
-                        disabled={props.busy}
-                        onClick={() => {
-                          props.fleet?.open(member.nodeId);
-                          props.onClose();
-                        }}
+                        style={{ display: "flex", alignItems: "center", gap: 6 }}
                       >
-                        <span className="add-machine-peer-main">
-                          <LaptopIcon className="add-machine-peer-icon" />
-                          <span className="add-machine-peer-text">
-                            <span className="add-machine-peer-name">{displayName}</span>
-                            <span className="add-machine-peer-meta">
-                              {` ${[
-                                peer.address,
-                                webT("fleet.add.tailnetLinked"),
-                                member.online
-                                  ? webT("fleet.add.tailnetLinkedOnline")
-                                  : webT("fleet.add.tailnetLinkedOffline"),
-                              ].join(" · ")}`}
+                        <button
+                          type="button"
+                          className="add-machine-peer-row"
+                          style={{ flex: "1 1 0%", minWidth: 0 }}
+                          data-add-machine-tailnet-peer={peer.address}
+                          data-add-machine-tailnet-linked={member.nodeId}
+                          disabled={props.busy}
+                          onClick={() => {
+                            props.fleet?.open(member.nodeId);
+                            props.onClose();
+                          }}
+                        >
+                          <span className="add-machine-peer-main">
+                            <LaptopIcon className="add-machine-peer-icon" />
+                            <span className="add-machine-peer-text">
+                              <span className="add-machine-peer-name">{displayName}</span>
+                              <span className="add-machine-peer-meta">
+                                {` ${[
+                                  peer.address,
+                                  webT("fleet.add.tailnetLinked"),
+                                  member.online
+                                    ? webT("fleet.add.tailnetLinkedOnline")
+                                    : webT("fleet.add.tailnetLinkedOffline"),
+                                ].join(" · ")}`}
+                              </span>
                             </span>
                           </span>
-                        </span>
-                        <span className="add-machine-peer-action">{webT("fleet.add.tailnetOpen")}</span>
-                      </button>
+                          <span className="add-machine-peer-action">{webT("fleet.add.tailnetOpen")}</span>
+                        </button>
+                        {member.online && props.onDispatchMachine ? (
+                          <Button
+                            actionId={`tailnet-dispatch:${member.nodeId}`}
+                            disabled={props.busy}
+                            onClick={() => props.onDispatchMachine?.({ nodeId: member.nodeId, name: member.name })}
+                          >
+                            {webT("fleet.add.newThreadShort")}
+                          </Button>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>

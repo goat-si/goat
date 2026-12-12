@@ -236,6 +236,7 @@ pub(crate) async fn ui_thread_panel(
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
     }
+    let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(
         client,
         PeerRpcBody::UiThreadPanel {
@@ -256,6 +257,8 @@ pub(crate) async fn ui_thread_panel(
                 );
                 error.retryable = true;
                 error
+            } else if tokio::time::Instant::now() >= answer_by {
+                unanswered_read(label, host.inner.mesh.remote_dispatch().rpc_timeout())
             } else {
                 goat2_contracts::CommandError {
                     code: ErrorCode::Unavailable,
@@ -832,6 +835,7 @@ pub(super) async fn ui_remote_machine_rpc(
     if let Some(ended) = caller_authority_ended() {
         return Err(ended);
     }
+    let answer_by = client.deadline;
     let (response, _, _) = Box::pin(send_peer_rpc(client, body))
         .await
         .map_err(|result| {
@@ -845,6 +849,8 @@ pub(super) async fn ui_remote_machine_rpc(
                 );
                 error.retryable = true;
                 error
+            } else if tokio::time::Instant::now() >= answer_by {
+                unanswered_read(label, host.inner.mesh.remote_dispatch().rpc_timeout())
             } else {
                 goat2_contracts::CommandError {
                     code: ErrorCode::Unavailable,

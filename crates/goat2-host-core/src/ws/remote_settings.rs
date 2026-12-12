@@ -648,8 +648,9 @@ pub(crate) async fn execute_peer_settings_frame(
                 }))
             }
             ClientFrame::SubscribeProviders { .. } => {
+                // Answers inside the caller's 30 s peer RPC bound (#5517); the first list is out in 10 s.
                 let Some(mut providers) = host
-                    .providers_ready(crate::providers::FIRST_LIST_WAIT)
+                    .providers_ready(crate::providers::REFRESH_ANSWER_WITHIN * 2)
                     .await
                 else {
                     return Err(goat2_contracts::CommandError {

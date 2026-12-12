@@ -36,6 +36,7 @@ import {
 } from "./fleetConnection";
 import { ProviderDriverKind } from "@goat2/contracts";
 import { FleetConnectionGlyph } from "./FleetConnectionGlyph";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
   rubberBand,
   stepSpring,
@@ -866,7 +867,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
               }}
               onKeyDown={(event) => {
                 if (selectedMachineId === null || !onClearSelection) return;
-                if (event.key !== "Enter" && event.key !== " ") return;
+                if ((event.key !== "Enter" && event.key !== " ") || isImeComposingEvent(event)) return;
                 event.preventDefault();
                 setHovered(null);
                 onClearSelection();
@@ -1004,7 +1005,7 @@ function MachineNode(props: {
   // The heat layer's glow replaces the busy halo.
   const glowing = (heated === "hot" || heated === "burning") && !reduced;
   const onKeyDown = (event: KeyboardEvent<SVGGElement>) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
+    if ((event.key !== "Enter" && event.key !== " ") || isImeComposingEvent(event)) return;
     event.preventDefault();
     onSelect(machine.id);
   };

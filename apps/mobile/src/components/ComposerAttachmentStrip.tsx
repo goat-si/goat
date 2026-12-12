@@ -28,6 +28,7 @@ import {
   retryComposerAttachmentUpload,
   useComposerAttachmentUploadState,
 } from "../state/composer-attachment-uploads";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 export interface ComposerAttachmentStripProps {
   readonly environmentId?: EnvironmentId;
@@ -139,7 +140,7 @@ const INLINE_PREVIEW_FALLBACK_MAX_CHARS = 256_000;
 async function materializeDataUrlPreview(id: string, dataUrl: string): Promise<string | null> {
   const comma = dataUrl.indexOf(",");
   if (comma < 0) return null;
-  const { Directory, File, Paths } = await import("expo-file-system");
+  const { Directory, File, Paths } = await loadFileSystem();
   const mimeType = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? "image/jpeg";
   const extension = (mimeType.split("/")[1] ?? "jpg").replace("jpeg", "jpg");
   const directory = new Directory(Paths.cache, PREVIEW_CACHE_DIRECTORY);
@@ -153,7 +154,7 @@ async function materializeDataUrlPreview(id: string, dataUrl: string): Promise<s
 }
 
 async function resolveOwnedComposerPreview(fileUri: string): Promise<string | null> {
-  const { Paths } = await import("expo-file-system");
+  const { Paths } = await loadFileSystem();
   return resolveOwnedComposerAttachmentFileUri(fileUri, Paths.document.uri);
 }
 

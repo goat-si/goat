@@ -17,6 +17,7 @@ pub mod forge;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod phone_policy;
+pub use goat2_host_kit::process_bg;
 pub mod push;
 pub mod remote_phone;
 pub mod remote_symmetry;

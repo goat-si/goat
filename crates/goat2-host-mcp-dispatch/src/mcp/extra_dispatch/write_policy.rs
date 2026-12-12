@@ -54,6 +54,24 @@ impl ExtraWritePolicy {
                 handoff_title: "This needs a person's threads.remote approval for ssh.host_prepare. GOAT asked them on the needs-you card; call again once they answer."
                     .to_owned(),
             }),
+            "process.run" => Some(Self {
+                scope: "process.run".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to run background shell commands?".to_owned(),
+                detail: "The agent wants to run process.run to start an asynchronous host shell command."
+                    .to_owned(),
+                handoff_title: "This needs a person's process.run approval for process.run. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
+            "process.stop" => Some(Self {
+                scope: "process.stop".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to stop a running background command?".to_owned(),
+                detail: "The agent wants to run process.stop to terminate a background process owned by this thread."
+                    .to_owned(),
+                handoff_title: "This needs a person's process.stop approval for process.stop. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
             _ => None,
         }
     }
@@ -624,6 +642,27 @@ pub(crate) async fn authorize_extra_write(
                     "a thread may only act on its own children",
                     false,
                 ));
+            }
+        }
+        "process.run" => {
+            let decoded: ProcessRunArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if decoded.command.trim().is_empty() {
+                return Err(invalid_params("command must not be blank"));
+            }
+            if decoded.client_request_id.trim().is_empty()
+                || decoded.client_request_id.encode_utf16().count() > 256
+            {
+                return Err(invalid_params(
+                    "clientRequestId must be 1 to 256 non-blank characters",
+                ));
+            }
+        }
+        "process.stop" => {
+            let decoded: ProcessStopArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if decoded.process_id.trim().is_empty() {
+                return Err(invalid_params("processId must not be blank"));
             }
         }
         _ => return Ok(()),

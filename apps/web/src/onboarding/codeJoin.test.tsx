@@ -102,6 +102,11 @@ describe("code join without an account (Part 10 #2b)", () => {
     expect(container.querySelector("[data-onboarding-sas-code]")?.textContent).toBe("042 917");
     click(container, '[data-onboarding-action="sas-confirm"]');
     await settle();
+    expect(container.querySelector("[data-code-join-joined]")?.textContent).toContain("studio");
+    const doneBtn = [...container.querySelectorAll<HTMLButtonElement>("[data-code-join-joined] button")].find((b) => b.textContent === "Done");
+    expect(doneBtn).toBeDefined();
+    act(() => doneBtn!.click());
+    await settle();
     expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
     expect(fake.codeJoinCalls.map((c) => c.type)).toEqual(["code_join_start", "code_join_finish"]);
     expect(fake.codeJoinCalls[0]).toMatchObject({ address: "100.64.0.20" });

@@ -1,6 +1,7 @@
 import { type Dispatch, useEffect, useReducer } from "react";
 
 import { captureCommandPaletteOpener, onOpenCommandPalette } from "../commandPaletteBus";
+import { setPendingAddProjectMachine } from "../palette/addProjectTarget";
 import { reduceCommandPaletteUiState } from "./CommandPalette.logic";
 
 /** Opens the palette when another part of the app asks for it. */
@@ -16,6 +17,7 @@ export function useCommandPaletteOpenRequests(
         if (detail.open === "new-thread-in") {
           openNewThreadIn();
         } else if (detail.open === "add-project") {
+          setPendingAddProjectMachine(detail.machine ?? null);
           openAddProject();
         } else if (detail.query !== undefined) {
           dispatch({

@@ -191,6 +191,27 @@ describe("shouldHandleAppLink", () => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
     expect(shouldHandleAppLink(url, false)).toBe(false);
   });
+
+  // Android Custom Tabs return the OAuth redirect as an ordinary deep link, so React Navigation sees it too (iOS's
+  // auth session keeps it). Routing it pushed the NotFound screen over the sign-in card after every Google sign-in.
+  it.each([
+    "goat2://oauth/callback?state=AbCdEfGhIjKlMnOpQrStUv&handoff=g2h_abc",
+    "goat2-dev://oauth/callback?state=AbCdEfGhIjKlMnOpQrStUv&handoff=g2h_abc",
+    "goat2-preview://oauth/callback?state=AbCdEfGhIjKlMnOpQrStUv&error=access_denied",
+    "goat2://oauth/callback",
+    "GOAT2://OAUTH/CALLBACK?state=x",
+    "exp://192.168.1.2:8081/--/oauth/callback?state=x&handoff=y",
+  ])("leaves the OAuth return %s to the auth session", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(false);
+    expect(shouldHandleAppLink(url, false)).toBe(false);
+  });
+
+  it.each(["goat2://threads/env/thread/files/oauth/callback", "goat2://oauth/callbacks", "goat2://settings/oauth/callback"])(
+    "still routes %s",
+    (url) => {
+      expect(shouldHandleAppLink(url, true)).toBe(true);
+    },
+  );
 });
 
 describe("cloud-only deep links", () => {

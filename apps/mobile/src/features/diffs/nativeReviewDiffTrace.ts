@@ -1,4 +1,6 @@
 // Opt in at bundle time for bounded Release diagnostics; never log source or RPC payloads.
+import { loadFileSystem } from "../../native/lazyNativeModules";
+
 const MAX_TRACE_EVENTS = 1_000;
 let eventCount = 0;
 let nextId = 0;
@@ -15,7 +17,7 @@ export function diffHighlightTraceHash(value: string): number {
 }
 
 function appendTraceLine(line: string) {
-  fileSink ??= import("expo-file-system")
+  fileSink ??= loadFileSystem()
     .then(({ File, Paths }) => {
       const file = new File(Paths.document, "goat-diff-highlight-trace.jsonl");
       file.create({ overwrite: true, intermediates: true });

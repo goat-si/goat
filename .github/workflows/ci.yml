@@ -1104,6 +1104,18 @@ jobs:
           pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts
           pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts
 
+      # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
+      # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in
+      # apps/web/scripts/check-entry-bundle.mjs; node:test proves the script's rules on hand-made bundles first, and the two
+      # source-graph tests prove the entry's static imports and that every lazy English group loads before its keys are named
+      # (the web unit suite runs them too, but only in full CI, so this job runs them on purpose).
+      - name: Check the web entry bundle
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          node --test apps/web/scripts/check-entry-bundle.test.mjs
+          node apps/web/scripts/check-entry-bundle.mjs
+          pnpm --filter @goat2/web exec vitest run --project unit src/test/entryIsolation.test.ts src/i18n/catalogGroups.test.ts
+
   fast-rust:
     name: Fast Rust check
     needs: [changes]

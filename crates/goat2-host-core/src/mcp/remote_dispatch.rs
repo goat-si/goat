@@ -476,6 +476,9 @@ pub(crate) use ui_control::*;
 
 mod ui_panel;
 pub(crate) use ui_panel::*;
+#[cfg(test)]
+#[path = "remote_dispatch/unanswered_read_tests.rs"]
+mod unanswered_read_tests;
 
 mod peer_launch;
 pub use peer_launch::*;

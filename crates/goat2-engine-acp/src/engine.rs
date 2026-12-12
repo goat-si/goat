@@ -241,6 +241,12 @@ pub struct AcpEngineFactory {
     /// ([crate::capabilities::native_fork_backed]); clones share it, so the factory's
     /// capabilities offer native fork only where the runtime backs it.
     fork_advertised: Arc<AtomicBool>,
+    /// Set once such an initialize also forks at one of the agent's step messages
+    /// ([AcpFlavor::forks_at_message]): the factory then offers a fork from a turn.
+    turn_fork_advertised: Arc<AtomicBool>,
+    /// The step message each finished turn of this factory's sessions ended on, for a fork from
+    /// that turn (src/engine/fork.rs); clones share it.
+    fork_points: Arc<fork::ForkPoints>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
 }
@@ -325,6 +331,42 @@ struct PendingSteer {
     /// Set when a permission decline/refusal occurs on this steer's prompt without a subsequent
     /// assistant reply (`STEER-01`), so a superseded steer never settles as `Completed`.
     had_unresolved_decline: bool,
+    /// A model step ended (ACP `usage_update`) after this steer was written: a reply after it
+    /// comes from a step that has the steer.
+    step_ended_after_send: bool,
+    /// The steer was written while a model step was producing output, on an agent whose
+    /// `usage_update` ends each step: until that step ends, its trailing text or delayed calls
+    /// are not the agent reading the steer.
+    needs_step_end: bool,
+}
+
+/// What a turn knows of the agent's model steps around its steers. ACP agents report
+/// `usage_update` at the end of each model step and send no `phase` on their messages.
+#[derive(Default)]
+struct SteerSteps {
+    /// The flavor reports the end of every model step with `usage_update`
+    /// ([AcpFlavor::reply_ends_with_usage_update]); without it a `usage_update` ends nothing.
+    usage_update_ends_steps: bool,
+    /// A steer of this turn was written to the agent.
+    steer_sent: bool,
+    /// A model step may be producing output: true from the moment a prompt or steer is
+    /// dispatched (inference starts) and on any output (text, reasoning, a tool call or its
+    /// update); only a step-ending `usage_update` clears it.
+    step_open: bool,
+    /// The projector's `assistant_text_seq` when each prompt's `session/prompt` answer was read
+    /// off the wire, so a superseded prompt settling later never closes text that came after it.
+    answered_at_text_seq: HashMap<u64, u64>,
+}
+
+impl SteerSteps {
+    fn for_flavor(flavor: &dyn AcpFlavor) -> Self {
+        Self {
+            usage_update_ends_steps: flavor.reply_ends_with_usage_update(),
+            // The turn's first prompt is dispatched as the turn starts: inference is under way.
+            step_open: true,
+            ..Self::default()
+        }
+    }
 }
 
 struct ActiveTurn {
@@ -423,6 +465,11 @@ struct ActiveTurn {
     steered_inputs: Vec<PendingSteer>,
     /// Most recent refused/denied/declined tool permission on the current prompt.
     permission_decline: Option<PermissionDeclineState>,
+    /// The agent's latest step `messageId` on this turn's message or thought chunks (recorded in
+    /// [Shared::fork_points] for a fork from this turn).
+    last_message_id: Option<String>,
+    /// Model-step state for steered prompts ([SteerSteps]).
+    steps: SteerSteps,
 }
 
 impl Drop for ActiveTurn {
@@ -488,6 +535,9 @@ struct State {
     /// The host stopped the start in flight before its turn was known (`interrupt("")`): the
     /// turn is not registered, or its prompt is withdrawn before it is written.
     starting_stopped: bool,
+    /// Native background commands still running after their run ended
+    /// (src/engine/outliving.rs): the process is kept for them.
+    outliving_commands: outliving::OutlivingCommands,
 }
 
 struct HeldWake {
@@ -603,6 +653,8 @@ struct Shared {
     program_status_check: Option<Arc<dyn Fn() -> goat2_engine_api::ProgramStatus + Send + Sync>>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
+    /// The factory's fork points ([AcpEngineFactory::fork_points]).
+    fork_points: Arc<fork::ForkPoints>,
 }
 
 impl Drop for Shared {
@@ -653,6 +705,7 @@ mod factory_start;
 mod fork;
 mod idle;
 mod launch;
+mod outliving;
 mod session;
 mod session_engine;
 mod signin;
@@ -673,6 +726,8 @@ use turn::*;
 
 #[cfg(test)]
 mod external_mcp_redaction_tests;
+#[cfg(test)]
+mod outliving_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
 #[cfg(test)]

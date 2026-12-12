@@ -12,6 +12,8 @@ const nativePen = vi.hoisted(() => {
   };
 });
 vi.mock("expo", () => ({
+  // No GoatPenRs in this build: onTransportActivity subscribes to nothing.
+  requireOptionalNativeModule: () => null,
   requireNativeModule: () =>
     new Proxy({ addListener: () => ({ remove() {} }) } as Record<string, unknown>, {
       get(target, prop: string) {
