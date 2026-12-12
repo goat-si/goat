@@ -739,3 +739,253 @@ async fn login_complete_error_does_not_recover_preexisting_account() {
     assert_ne!(resp.status(), reqwest::StatusCode::OK);
     handle.abort();
 }
+
+// #5588: 30 rapid sign-in starts all reached the login service. The host now forwards at most LOGIN_START_LIMIT per
+// rolling LOGIN_START_WINDOW per data dir and answers the rest 429 rate_limited with Retry-After.
+fn counting_device_flow_pen(
+    logins: Arc<std::sync::atomic::AtomicUsize>,
+) -> Arc<dyn PenAccountClient> {
+    Arc::new(MockPenClient {
+        handler: Box::new(move |req| {
+            if req["op"] == "account.login" {
+                logins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Ok(json!({
+                    "deviceCode": "dc-5588",
+                    "userCode": "ABCD-EFGH",
+                    "verificationUri": "https://auth.example.com/device",
+                    "expiresIn": 600,
+                    "interval": 5
+                }));
+            }
+            Ok(json!({}))
+        }),
+    })
+}
+
+async fn spawn_router(
+    router: Router,
+    port_guard: HttpGuard,
+    listener: tokio::net::TcpListener,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    let app = router.layer(axum::middleware::from_fn_with_state(
+        port_guard,
+        crate::http_guard::middleware,
+    ));
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), handle)
+}
+
+async fn spawn_data_dir_app(
+    client: Arc<dyn PenAccountClient>,
+    data_dir: &std::path::Path,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let guard = HttpGuard::for_server(listener.local_addr().unwrap().port());
+    let router = router_with_client_and_host(
+        client,
+        Some(data_dir.to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok".to_owned(),
+        guard.clone(),
+    );
+    spawn_router(router, guard, listener).await
+}
+
+async fn start_login(http: &reqwest::Client, base: &str, path: &str) -> reqwest::Response {
+    http.post(format!("{base}{path}"))
+        .bearer_auth("tok")
+        .header("content-type", "application/json")
+        .body(r#"{"provider":"google"}"#)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn rapid_sign_in_starts_over_both_urls_are_throttled_and_never_reach_pen() {
+    let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (base, handle) = spawn_guarded_app(
+        counting_device_flow_pen(logins.clone()),
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok",
+    )
+    .await;
+    let http = http_client();
+    let attempts = (0..12).map(|i| {
+        let (http, base) = (http.clone(), base.clone());
+        let path = if i % 2 == 0 {
+            "/api/account/login"
+        } else {
+            "/api/account/login/start"
+        };
+        async move { start_login(&http, &base, path).await }
+    });
+    let responses = futures_util::future::join_all(attempts).await;
+    let mut ok = 0;
+    let mut throttled = 0;
+    for resp in responses {
+        match resp.status() {
+            reqwest::StatusCode::OK => ok += 1,
+            reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                throttled += 1;
+                let retry_after: u64 = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse().ok())
+                    .expect("a 429 carries Retry-After in seconds");
+                assert!((1..=60).contains(&retry_after), "{retry_after}");
+                assert_eq!(
+                    resp.headers()
+                        .get("cache-control")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("no-store")
+                );
+                let body: Value = resp.json().await.unwrap();
+                assert_eq!(body["error"], "rate_limited");
+                assert!(
+                    body["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("Too many sign-in attempts.")
+                );
+            }
+            other => panic!("unexpected status {other}"),
+        }
+    }
+    assert_eq!((ok, throttled), (LOGIN_START_LIMIT, 12 - LOGIN_START_LIMIT));
+    assert_eq!(
+        logins.load(std::sync::atomic::Ordering::SeqCst),
+        LOGIN_START_LIMIT
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn unauthenticated_or_invalid_sign_in_starts_spend_no_budget() {
+    let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (base, handle) = spawn_guarded_app(
+        counting_device_flow_pen(logins.clone()),
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok",
+    )
+    .await;
+    let http = http_client();
+    for _ in 0..10 {
+        let resp = http
+            .post(format!("{base}/api/account/login"))
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"google"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let resp = http
+            .post(format!("{base}/api/account/login"))
+            .bearer_auth("tok")
+            .header("content-type", "application/json")
+            .body(r#"{"provider":"myspace"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+    for _ in 0..LOGIN_START_LIMIT {
+        assert_eq!(
+            start_login(&http, &base, "/api/account/login")
+                .await
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    assert_eq!(
+        start_login(&http, &base, "/api/account/login")
+            .await
+            .status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        logins.load(std::sync::atomic::Ordering::SeqCst),
+        LOGIN_START_LIMIT
+    );
+    handle.abort();
+}
+
+#[tokio::test]
+async fn routers_of_one_data_dir_share_the_start_limit_and_another_data_dir_does_not() {
+    let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let shared = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let pen = counting_device_flow_pen(logins.clone());
+    let (first, h1) = spawn_data_dir_app(pen.clone(), shared.path()).await;
+    let (second, h2) = spawn_data_dir_app(pen.clone(), shared.path()).await;
+    let (elsewhere, h3) = spawn_data_dir_app(pen, other.path()).await;
+    let http = http_client();
+    for i in 0..LOGIN_START_LIMIT {
+        let base = if i % 2 == 0 { &first } else { &second };
+        assert_eq!(
+            start_login(&http, base, "/api/account/login")
+                .await
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    assert_eq!(
+        start_login(&http, &second, "/api/account/login/start")
+            .await
+            .status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        "a second router of the same data dir is a way around the limit"
+    );
+    assert_eq!(
+        start_login(&http, &elsewhere, "/api/account/login")
+            .await
+            .status(),
+        reqwest::StatusCode::OK
+    );
+    for h in [h1, h2, h3] {
+        h.abort();
+    }
+}
+
+#[test]
+fn the_sign_in_start_window_rolls() {
+    let limiter = LoginStartLimiter::default();
+    let t0 = std::time::Instant::now();
+    for i in 0..LOGIN_START_LIMIT as u64 {
+        assert_eq!(limiter.try_reserve(t0 + Duration::from_secs(i)), Ok(()));
+    }
+    assert_eq!(
+        limiter.try_reserve(t0 + Duration::from_secs(10)),
+        Err(Duration::from_secs(50)),
+        "the wait runs until the oldest start leaves the window"
+    );
+    assert_eq!(
+        limiter.try_reserve(t0 + LOGIN_START_WINDOW),
+        Ok(()),
+        "the oldest start left"
+    );
+    assert!(
+        limiter.try_reserve(t0 + LOGIN_START_WINDOW).is_err(),
+        "and the window is full again"
+    );
+    assert_eq!(limiter.try_reserve(t0 + LOGIN_START_WINDOW * 3), Ok(()));
+    let throttled = login_start_throttled(Duration::from_millis(1_500));
+    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(throttled.headers().get(header::RETRY_AFTER).unwrap(), "2");
+    assert_eq!(
+        login_start_throttled(Duration::ZERO)
+            .headers()
+            .get(header::RETRY_AFTER)
+            .unwrap(),
+        "1"
+    );
+}

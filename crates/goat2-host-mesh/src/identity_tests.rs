@@ -209,7 +209,11 @@ async fn an_ec2_hostname_cut_by_pen_is_flagged_and_the_computer_label_is_suggest
         )
         .await;
         assert_eq!(id.machine_name.as_deref(), Some(name));
-        assert_eq!(id.shared_name, Some(SharedNameReason::ImageHostname), "{name}");
+        assert_eq!(
+            id.shared_name,
+            Some(SharedNameReason::ImageHostname),
+            "{name}"
+        );
         assert_eq!(
             id.suggested_machine_name.as_deref(),
             Some("apple-virtual-machine-1"),
