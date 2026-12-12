@@ -60,7 +60,7 @@ Class: C4 for the bundle (pairing secret on screen, clipboard, a patch to a thir
    the tap opens the launcher activity. The provider class and widget name are unchanged, so placed widgets keep
    working. `SubscriptionUsage.android.tsx` passes `widgetURL` (the snapshot URL, emptied by
    `publishSubscriptionUsage.android.ts` unless `isAllowedInternalAppUrl` accepts it); the JS interaction listener
-   goes. A widget placed before an update keeps its stored layout until GOAT opens once after the update.
+   goes. (Superseded by the A-gate fold below: a layout stored by an older install no longer outlives an update.)
 
 ### A-Gate (2026-12-13, gpt-6.1-terra xhigh on 3e522ace31): FAIL, folded before building
 
@@ -137,15 +137,35 @@ Gates on code head `47c02943a6`:
   `chooseWidgetLayout` on the JVM: 6/6 cases (stale stamp, older build, same build or OTA, nothing stored, no
   embedded layout, unreadable stamp).
 
-NOT RUN: Android Gradle build (no Android SDK on this Mac), so the `GoatNativeControlsModule.kt` registration line and
-the `ExpoWidgetEmittableTree.kt` edit are not compiled; any Android emulator check (widget tap cold after reboot and
-after an app update, Recents preview, clipboard clear); the iOS simulator paste prompt (agent device access is off
-in this thread); the Release Hermes iOS boot proof (coordinator's simulator lane); `ci:mobile` (lane instruction).
+- The `chooseWidgetLayout` harness: a `main()` in package `expo.modules.widgets` calling it on the six cases above,
+  built with `kotlinc -nowarn WidgetLayoutChoice.kt LayoutChoiceCheck.kt -include-runtime -d layout-check.jar` and run
+  with `java -cp layout-check.jar expo.modules.widgets.LayoutChoiceCheckKt` (scratch only, not committed).
+- Android Gradle build on the lane Android host (`scripts/android-build.sh assembleDebug` in the review worktree,
+  detached at `407d3d74fcae855246a53299b5876baf5e2a251d`, after `pnpm install --frozen-lockfile`): BUILD SUCCESSFUL,
+  1623 tasks, `:goat-native-controls:compileDebugKotlin` and `:expo-widgets:compileDebugKotlin` ran with 0 Kotlin
+  errors on the patched sources, `app-debug.apk` produced, leftovers cleaned.
+
+C-Gate (2026-12-13, exact head `407d3d74fc`): `anthropic/claude-opus-5-5` xhigh PASS, 0 P0/P1, four P3 (recorded under
+Open Gaps); `xai/grok-4.7` xhigh PASS, 0 P0/P1, one P3 (recorded under Open Gaps). Both read the two Kotlin edits as a
+compiler would and found them valid, and the Android build above confirms it.
+
+NOT RUN: any Android emulator check (widget tap cold after reboot and after an app update, Recents preview, clipboard
+clear); the iOS simulator paste prompt (agent device access is off in this thread); the Release Hermes iOS boot
+proof (coordinator's simulator lane); `ci:mobile` (lane instruction). Whether Android re-sends `APPWIDGET_UPDATE`
+after a package update is inferred from AOSP, not observed.
 
 ## Open Gaps
 
-- P1 risk until an Android build runs: the two uncompiled Kotlin edits listed under NOT RUN. Next step: an Android
-  Gradle build of this head (release pipeline or a lane with the Android SDK).
+- P3 (C-gate B): the clipboard clear runs once at `paired`; on Android 10+ an unfocused GOAT reads no clip, so a link
+  stays if the person is in another app when approval lands. Next step: a "not focused" result and one retry on the
+  next foreground.
+- P3 (C-gate B): a refused secure window keeps the code masked until GOAT next comes to the foreground. Next step: one
+  retry after the next frame.
+- P3 (C-gate A): `ConsumedClipboard` compares the clip item's own `text`; an item with only HTML or a URI (no text)
+  pairs through expo-clipboard's plain-text coercion but is not cleared. Android HTML clips normally carry text too.
+  Next step: compare the same plain text when `text` or `htmlText` is set, still without reading content URIs.
+- P3 (C-gate B): `chooseWidgetLayout` has no committed test (the harness above is scratch). Next step: a JVM unit test
+  if the expo-widgets patch gains a test home.
 - Device E2E on Android (widget after reboot and update, Recents, clipboard) and iOS (paste prompt): next step is a
   device-capable lane following each issue's reproduction steps.
 - iOS Recents (app switcher) still shows the code; #5667 is Android-only.
