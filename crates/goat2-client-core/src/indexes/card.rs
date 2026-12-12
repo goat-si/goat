@@ -94,7 +94,8 @@ pub(crate) fn view_equal(a: &ChildCard, b: &ChildCard) -> bool {
         && a.provider_instance_id == b.provider_instance_id
         && a.model == b.model
         && a.parent_thread_id == b.parent_thread_id
-        && a.launched_by.as_ref().map(|l| &l.thread_id) == b.launched_by.as_ref().map(|l| &l.thread_id)
+        && a.launched_by.as_ref().map(|l| &l.thread_id)
+            == b.launched_by.as_ref().map(|l| &l.thread_id)
         && a.node_id == b.node_id
 }
 
@@ -105,7 +106,9 @@ pub(crate) fn delegated_launch(card: &ChildCard) -> Option<&LaunchedBy> {
     }
     let launcher = card.launched_by.as_ref()?;
     let is_launch = matches!(launcher.kind.as_deref(), None | Some("launch"));
-    (launcher.via.as_deref() == Some("delegate_task") && !launcher.thread_id.is_empty() && is_launch)
+    (launcher.via.as_deref() == Some("delegate_task")
+        && !launcher.thread_id.is_empty()
+        && is_launch)
         .then_some(launcher)
 }
 

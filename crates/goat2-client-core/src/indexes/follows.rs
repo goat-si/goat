@@ -49,18 +49,21 @@ pub(crate) struct Follows {
     followers: BTreeMap<FollowedThreadKey, BTreeSet<String>>,
 }
 
-/// The rows with a repeated thread dropped (the first row for a thread wins).
-fn distinct(rows: Vec<FollowedThread>) -> Vec<FollowedThread> {
-    let mut seen = BTreeSet::new();
-    rows.into_iter().filter(|row| seen.insert(row.key())).collect()
-}
-
 impl Follows {
-    /// Sets one bot's whole followed list. A list equal to the held one tells nothing; otherwise the bot is told, and
-    /// every thread the bot started or stopped following.
-    pub(crate) fn replace(&mut self, bot_id: &str, rows: Vec<FollowedThread>, told: &mut FollowTold) {
-        let rows = distinct(rows);
-        let held = self.by_bot.get(bot_id).map(Vec::as_slice).unwrap_or_default();
+    /// Sets one bot's whole followed list, every row in the host's order (one thread may be followed for two tasks). A
+    /// list equal to the held one tells nothing; otherwise the bot is told, and every thread the bot started or stopped
+    /// following (a thread whose rows only changed keeps its followers, so it is not told).
+    pub(crate) fn replace(
+        &mut self,
+        bot_id: &str,
+        rows: Vec<FollowedThread>,
+        told: &mut FollowTold,
+    ) {
+        let held = self
+            .by_bot
+            .get(bot_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
         if held == rows.as_slice() {
             return;
         }
@@ -90,29 +93,42 @@ impl Follows {
         told.bots.insert(bot_id.to_owned());
     }
 
-    /// The bot follows `row`'s thread: an already followed thread keeps its place and takes the new row.
+    /// The bot follows `row`'s thread for `row`'s task: a held row for the same thread and task keeps its place and
+    /// takes the new fields; otherwise the row goes last.
     pub(crate) fn follow(&mut self, bot_id: &str, row: FollowedThread, told: &mut FollowTold) {
         let mut rows = self.by_bot.get(bot_id).cloned().unwrap_or_default();
-        match rows.iter_mut().find(|held| held.key() == row.key()) {
+        let same = |held: &FollowedThread| held.key() == row.key() && held.task_id == row.task_id;
+        match rows.iter_mut().find(|held| same(held)) {
             Some(held) => *held = row,
             None => rows.push(row),
         }
         self.replace(bot_id, rows, told);
     }
 
-    /// The bot stops following a thread.
-    pub(crate) fn unfollow(&mut self, bot_id: &str, thread: &FollowedThreadKey, told: &mut FollowTold) {
+    /// The bot stops following a thread, for every task (`channel.stopFollowingThread` names no task).
+    pub(crate) fn unfollow(
+        &mut self,
+        bot_id: &str,
+        thread: &FollowedThreadKey,
+        told: &mut FollowTold,
+    ) {
         let Some(held) = self.by_bot.get(bot_id) else {
             return;
         };
-        let rows: Vec<FollowedThread> = held.iter().filter(|row| &row.key() != thread).cloned().collect();
+        let rows: Vec<FollowedThread> = held
+            .iter()
+            .filter(|row| &row.key() != thread)
+            .cloned()
+            .collect();
         self.replace(bot_id, rows, told);
     }
 
     /// Forgets every follow (an account switch): every held bot and followed thread is told.
     pub(crate) fn clear(&mut self, told: &mut FollowTold) {
-        told.bots.extend(std::mem::take(&mut self.by_bot).into_keys());
-        told.threads.extend(std::mem::take(&mut self.followers).into_keys());
+        told.bots
+            .extend(std::mem::take(&mut self.by_bot).into_keys());
+        told.threads
+            .extend(std::mem::take(&mut self.followers).into_keys());
     }
 
     pub(crate) fn followed_by(&self, bot_id: &str) -> Vec<FollowedThread> {
@@ -130,6 +146,11 @@ impl Follows {
     pub(crate) fn sizes(&self) -> (u64, u64, u64, u64) {
         let rows = self.by_bot.values().map(|rows| rows.len() as u64).sum();
         let follows = self.followers.values().map(|bots| bots.len() as u64).sum();
-        (self.by_bot.len() as u64, rows, self.followers.len() as u64, follows)
+        (
+            self.by_bot.len() as u64,
+            rows,
+            self.followers.len() as u64,
+            follows,
+        )
     }
 }

@@ -141,7 +141,11 @@ fn delegated_owner(owners: &LauncherOwners, launcher: &LaunchedBy) -> Owner {
     if trimmed_non_empty(launcher.environment_id.as_deref()).is_none() {
         return Owner::Host;
     }
-    owners.owner_of(&launcher.thread_id, launcher.environment_id.as_deref(), None)
+    owners.owner_of(
+        &launcher.thread_id,
+        launcher.environment_id.as_deref(),
+        None,
+    )
 }
 
 /// The child list a held card belongs in (`childListOf`), or `None` when it is in none.
@@ -334,13 +338,13 @@ impl CardIndexes {
         };
         self.owners.remove(&key);
         let mut flipped_node = None;
-        if let Some(node) = &key.node_id {
-            if let Some(held) = self.node_card_counts.get_mut(node) {
-                *held -= 1;
-                if *held == 0 {
-                    self.node_card_counts.remove(node);
-                    flipped_node = Some(node.clone());
-                }
+        if let Some(node) = &key.node_id
+            && let Some(held) = self.node_card_counts.get_mut(node)
+        {
+            *held -= 1;
+            if *held == 0 {
+                self.node_card_counts.remove(node);
+                flipped_node = Some(node.clone());
             }
         }
         self.unindex_dependency(&key, &previous.card);
@@ -357,7 +361,9 @@ impl CardIndexes {
         if self.cards.is_empty() {
             return IndexNotifications::default();
         }
-        let told: BTreeSet<String> = std::mem::take(&mut self.children_by_parent).into_keys().collect();
+        let told: BTreeSet<String> = std::mem::take(&mut self.children_by_parent)
+            .into_keys()
+            .collect();
         self.cards.clear();
         self.parents_by_child.clear();
         self.node_card_counts.clear();
@@ -406,23 +412,32 @@ impl CardIndexes {
         self.cards.len() as u64
     }
 
-    /// Sets the followed threads of `bot_id` to `rows` (a `channel.listFollowedThreads` answer; a repeated thread keeps
-    /// its first row). An equal list tells nothing.
-    pub fn replace_followed_threads(&mut self, bot_id: &str, rows: Vec<FollowedThread>) -> IndexNotifications {
+    /// Sets the followed threads of `bot_id` to `rows`, a `channel.listFollowedThreads` answer kept whole and in order.
+    /// An equal list tells nothing.
+    pub fn replace_followed_threads(
+        &mut self,
+        bot_id: &str,
+        rows: Vec<FollowedThread>,
+    ) -> IndexNotifications {
         let mut told = FollowTold::default();
         self.follows.replace(bot_id, rows, &mut told);
         self.finish_follows(told)
     }
 
-    /// `bot_id` follows the row's thread (a followed thread keeps its place and takes the new row).
+    /// `bot_id` follows the row's thread for the row's task (a held row of that thread and task is updated in place).
     pub fn follow_thread(&mut self, bot_id: &str, row: FollowedThread) -> IndexNotifications {
         let mut told = FollowTold::default();
         self.follows.follow(bot_id, row, &mut told);
         self.finish_follows(told)
     }
 
-    /// `bot_id` stops following thread `thread_id` of environment `environment_id`.
-    pub fn unfollow_thread(&mut self, bot_id: &str, environment_id: &str, thread_id: &str) -> IndexNotifications {
+    /// `bot_id` stops following thread `thread_id` of environment `environment_id`, for every task.
+    pub fn unfollow_thread(
+        &mut self,
+        bot_id: &str,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> IndexNotifications {
         let mut told = FollowTold::default();
         let thread = FollowedThreadKey {
             environment_id: environment_id.to_owned(),
@@ -454,15 +469,21 @@ impl CardIndexes {
 
     /// True when told keys wait for [CardIndexes::drain_notifications].
     pub fn has_pending_notifications(&self) -> bool {
-        !(self.pending_child_lists.is_empty() && self.pending_bots.is_empty() && self.pending_threads.is_empty())
+        !(self.pending_child_lists.is_empty()
+            && self.pending_bots.is_empty()
+            && self.pending_threads.is_empty())
     }
 
     /// Every key told since the last drain, each once: one UI frame's worth of re-reads.
     pub fn drain_notifications(&mut self) -> IndexNotifications {
         IndexNotifications {
-            child_lists: std::mem::take(&mut self.pending_child_lists).into_iter().collect(),
+            child_lists: std::mem::take(&mut self.pending_child_lists)
+                .into_iter()
+                .collect(),
             bots: std::mem::take(&mut self.pending_bots).into_iter().collect(),
-            followed_threads: std::mem::take(&mut self.pending_threads).into_iter().collect(),
+            followed_threads: std::mem::take(&mut self.pending_threads)
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -473,13 +494,19 @@ impl CardIndexes {
 
     /// The index sizes.
     pub fn inspect(&self) -> IndexSizes {
-        let total = |index: &BTreeMap<String, BTreeSet<CardKey>>| index.values().map(|keys| keys.len() as u64).sum();
+        let total = |index: &BTreeMap<String, BTreeSet<CardKey>>| {
+            index.values().map(|keys| keys.len() as u64).sum()
+        };
         let (following_bots, followed_rows, followed_threads, followers) = self.follows.sizes();
         IndexSizes {
             cards: self.cards.len() as u64,
             placed: self.parents_by_child.len() as u64,
             parents: self.children_by_parent.len() as u64,
-            members: self.children_by_parent.values().map(|m| m.len() as u64).sum(),
+            members: self
+                .children_by_parent
+                .values()
+                .map(|m| m.len() as u64)
+                .sum(),
             node_card_counts: self
                 .node_card_counts
                 .iter()
@@ -534,27 +561,38 @@ impl CardIndexes {
 
     fn detach(&mut self, list: &str, key: &CardKey, changes: &mut ChildListChanges) {
         self.touch(list, changes);
-        if let Some((_, order)) = self.parents_by_child.remove(key) {
-            if let Some(members) = self.children_by_parent.get_mut(list) {
-                members.remove(&order);
-                if members.is_empty() {
-                    self.children_by_parent.remove(list);
-                }
+        if let Some((_, order)) = self.parents_by_child.remove(key)
+            && let Some(members) = self.children_by_parent.get_mut(list)
+        {
+            members.remove(&order);
+            if members.is_empty() {
+                self.children_by_parent.remove(list);
             }
         }
         changes.told.insert(list.to_owned());
     }
 
-    fn attach(&mut self, list: String, key: &CardKey, order: u64, rev: u64, changes: &mut ChildListChanges) {
+    fn attach(
+        &mut self,
+        list: String,
+        key: &CardKey,
+        order: u64,
+        rev: u64,
+        changes: &mut ChildListChanges,
+    ) {
         self.touch(&list, changes);
-        self.children_by_parent.entry(list.clone()).or_default().insert(
-            order,
-            Member {
-                key: key.clone(),
-                rev,
-            },
-        );
-        self.parents_by_child.insert(key.clone(), (list.clone(), order));
+        self.children_by_parent
+            .entry(list.clone())
+            .or_default()
+            .insert(
+                order,
+                Member {
+                    key: key.clone(),
+                    rev,
+                },
+            );
+        self.parents_by_child
+            .insert(key.clone(), (list.clone(), order));
         changes.told.insert(list);
     }
 
@@ -582,12 +620,18 @@ impl CardIndexes {
         };
         let replaced = match previous {
             Previous::Unchanged => return,
-            Previous::Card { rev: previous_rev, .. } if previous_rev == rev => return,
+            Previous::Card {
+                rev: previous_rev, ..
+            } if previous_rev == rev => return,
             Previous::Card { card, .. } => Some(card),
             Previous::Arrival => None,
         };
         self.touch(&to, changes);
-        if let Some(member) = self.children_by_parent.get_mut(&to).and_then(|m| m.get_mut(&order)) {
+        if let Some(member) = self
+            .children_by_parent
+            .get_mut(&to)
+            .and_then(|m| m.get_mut(&order))
+        {
             member.rev = rev;
         }
         let row_changed = match (replaced, self.cards.get(key)) {
@@ -608,8 +652,17 @@ impl CardIndexes {
 
     /// A card with id `thread_id` arrived or left, and when `flipped_node` is set it was that machine's first or last card:
     /// the only launches whose owner can change are those naming that launcher id or that machine.
-    fn place_launches_again(&mut self, thread_id: &str, flipped_node: Option<&str>, changes: &mut ChildListChanges) {
-        let mut keys = self.delegated_by_launcher.get(thread_id).cloned().unwrap_or_default();
+    fn place_launches_again(
+        &mut self,
+        thread_id: &str,
+        flipped_node: Option<&str>,
+        changes: &mut ChildListChanges,
+    ) {
+        let mut keys = self
+            .delegated_by_launcher
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default();
         if let Some(by_env) = flipped_node.and_then(|node| self.delegated_by_env.get(node)) {
             keys.extend(by_env.iter().cloned());
         }

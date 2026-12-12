@@ -249,6 +249,8 @@ function launcherArrival(): Vector {
       // lidge's first card makes it the owner of launches naming it.
       record(card("thr_misc", { machine: machine("uuid-lidge") })),
       record(card("thr_misc2", { machine: machine("uuid-lidge") })),
+      // An update is not an arrival: removing the machine's two cards still flips it.
+      record(card("thr_misc", { machine: machine("uuid-lidge"), title: "again" })),
       remove("thr_misc", "uuid-lidge"),
       remove("thr_misc2", "uuid-lidge"),
       // The one machine holding the launcher id owns launches naming an unknown machine.
