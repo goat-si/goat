@@ -100,6 +100,12 @@ Send pipeline audit, inferred by reading code at the baseline:
   - Kept open (P3, recorded below): no automatic retry of a failed paste upload when uploads return; Enter edits the
     active match's row or the first row on screen; an edit or a chip removal during BotChat's `dock.beforeSend` wait
     can release an upload that send holds (the removal race predates this slice).
+- C-gate round 2 (`xai/grok-4.7` xhigh, continuing its round 1) on `ae5ab791ff..86b1d893f3`: PASS, no P0/P1; its one
+  P3 (French said "envoi" for an upload) is fixed in `f343c682a7`, with a type narrowing the workspace typecheck caught
+  in the worker's landing. C-gate result: both reviewers at 0 P0/P1.
+- Under load (reviewers running tests on the same Mac), `src/composerUploads.browser.test.tsx` "uploads image and file"
+  timed out once at its 1 s poll on `86b1d893f3`; neither it nor `useComposerAttachmentUploads.ts` changed since
+  `ae5ab791ff`, and three runs alone passed 15/15.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -110,28 +116,29 @@ Send pipeline audit, inferred by reading code at the baseline:
 Observed on a macOS build host (Chromium from the repo's Playwright), base `41e5670357fa`:
 - RED on the base: `cd apps/web && pnpm exec vitest run --project browser src/composer/pastedTextSend.browser.test.tsx`
   failed 3 of 4 (restored chip never uploaded; failed upload produced no "Sent inline" and blocked the send; no
-  over-limit reason). The uploaded-chip case passed on the base (the omission already worked there).
-- GREEN on `ae5ab791ff`, the same file 4/4. Also on `ae5ab791ff`: `pnpm check:ratchets` (0 regressions),
-  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings), `pnpm check:frontend --changed origin/goat2` (ok),
-  `pnpm check:i18n` (9 languages, 0 missing, 0 problems), `pnpm check:parity` (ok),
-  `pnpm -r --workspace-concurrency 4 typecheck` (ok), `cd apps/web && pnpm test` (1156 files, 7831 tests passed, 1
-  skipped), `pnpm exec vitest run --project browser src/composer src/composerUploads.browser.test.tsx` (13 files, 46
-  tests passed), `node apps/web/scripts/check-entry-bundle.mjs` (passed).
-- Entry bundle: entry closure 9,514,211 -> 9,519,336 B raw, 2,886,743 -> 2,887,982 B gzip (+5,125 / +1,239). The only
+  over-limit reason). The uploaded-chip case passed on the base (the omission already worked there). The C-gate's
+  close-during-edit and stale-row fixes were RED on the model of `ae5ab791ff` (see the PABCD record).
+- On `f343c682a7` (the code of the PR head; later commits change only this entry): that file 4/4;
+  `pnpm check:ratchets` (0 regressions), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings),
+  `pnpm check:frontend --changed origin/goat2` (ok), `pnpm check:i18n` (9 languages, 0 missing, 0 problems),
+  `pnpm check:parity` (ok), `pnpm -r --workspace-concurrency 4 typecheck` (ok), `cd apps/web && pnpm test` (1156 files,
+  7834 tests passed, 1 skipped), `pnpm exec vitest run --project browser src/composer src/composerUploads.browser.test.tsx`
+  (13 files, 47 tests passed), `node apps/web/scripts/check-entry-bundle.mjs` (passed).
+- Entry bundle: entry closure 9,514,211 -> 9,519,343 B raw, 2,886,743 -> 2,887,986 B gzip (+5,132 / +1,243). The only
   viewer module in it is `composer/deferredPastedTextViewer.ts` (319 rendered bytes); `PastedTextViewer.tsx`, the model
   and the index are the `PastedTextViewer-*.js` chunk and the worker is `pastedText.worker-*.js`. The rest of the delta
   is the chip strip, composer state and upload wiring and 20 English strings.
 - 5 MB gates (`pnpm exec vitest run --project browser-perf src/composer/PastedTextViewer.performance.browser.test.tsx`,
-  timed with performance.now() inside the animation frame that has the rows): 5 MiB, 65,536 lines: open median 16.6 ms
-  (max 21.2), first match median 13.9 ms (max 16.0) for needles across the body, 120-frame flick at 60.00 fps with 0
-  long frames and at most 31 rows in the DOM, 0 workers after each close. 5 MiB on one line: open 8.1 ms, first match
-  15.3 ms on row 5,242.
+  timed with performance.now() inside the animation frame that has the rows): 5 MiB, 65,536 lines: open median 16.7 ms
+  (max 17.2), first match median 17.8 ms (max 17.9) for needles across the body, 120-frame flick at 60.00 fps with 0
+  long frames and at most 31 rows in the DOM, 0 workers after each close. 5 MiB on one line: open 19.4 ms, first match
+  17.9 ms on row 5,242.
 - `node apps/web/scripts/check-web-flat.mjs` exits 1 for four files this slice does not touch
   (`components/files/NewFolderField.tsx`, `composer/ComposerSuggestionGhost.tsx`, `fleet/FleetMachineSshRecovery.tsx`,
   `forge/ForgeListViewSwitch.tsx`); none is in the base manifest either (inferred: same files, same manifest entries).
 
 NOT RUN: the Electron desktop app by hand; mobile (no `apps/mobile` change); the full web browser project beyond the
-composer and upload files (CI `lane=web` covers it on the PR head).
+composer and upload files (CI `lane=web` on the PR head covers it).
 
 ## Open Gaps
 1. Revision undo history lives with the open viewer; closing it ends the history (the chip keeps its latest revision).
