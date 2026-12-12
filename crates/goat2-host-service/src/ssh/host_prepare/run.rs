@@ -370,7 +370,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
 
         // Stage 6: HealthWait
         state.server_healthy = false;
-        let health_cmd = match platform.health_command(validated.port) {
+        let health_cmd = match platform.health_command(validated.port, &validated.data_dir) {
             Ok(cmd) => cmd,
             Err(msg) => return state.fail(SshHostPrepareStage::HealthWait, msg),
         };

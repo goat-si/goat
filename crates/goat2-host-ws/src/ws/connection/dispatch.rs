@@ -9,7 +9,7 @@ use super::*;
     reason = "the arms keep the text they had in the connection loop, where tx and the other locals were owned"
 )]
 pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
-    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone } = cx;
+    let FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone } = cx;
     match frame {
         ClientFrame::ScreenTabReply { id, outcome } => {
             match (app.host.screen_relay(), relay_seq) {
@@ -137,6 +137,68 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 match result { Ok(Ok((lines,has_more,inherited_history))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more,inherited_history}); if room { tx.burst_done(); } } Ok(Err(e)) => { let code = if e == "inherited history line exceeds frame limit" { "payload_too_large" } else { "store_error" }; error(&tx,None,Some(req_id),code,e) }, Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
             });
         }
+        ClientFrame::FindInThread { req_id, thread_id, machine, query, include_inherited } => {
+            let trimmed_chars = query.trim().chars().count();
+            if trimmed_chars == 0 || query.chars().count() > goat2_contracts::THREAD_FIND_QUERY_MAX_CHARS {
+                error(&tx, None, Some(req_id), "bad_frame", "query must be 1..=200 non-blank characters");
+                return;
+            }
+            if let Some(machine) = remote_thread::remote_machine(&*app.host, machine) {
+                let (host, tx) = (app.host.clone(), tx.clone());
+                tokio::spawn(async move {
+                    remote_thread::forward(
+                        host,
+                        tx,
+                        machine,
+                        ClientFrame::FindInThread { req_id, thread_id, machine: None, query, include_inherited },
+                        None,
+                    ).await;
+                });
+                return;
+            }
+            let Ok(slot) = find_slots.clone().try_acquire_owned() else {
+                error(&tx, None, Some(req_id), "busy", "too many thread find reads in flight on this connection");
+                return;
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            if let Some(prev) = find_cancels.insert(thread_id.clone(), cancel.clone()) {
+                prev.store(true, Ordering::Relaxed);
+            }
+            let store = app.host.store();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let id = thread_id.clone();
+                let cancel_scan = cancel.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    local_find_in_thread(store.as_ref(), &id, &query, include_inherited, &cancel_scan)
+                }).await;
+                drop(slot);
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(found)) => {
+                        let room = tx.has_burst_room();
+                        send(
+                            &tx,
+                            HostFrame::ThreadFindMatches {
+                                machine: None,
+                                req_id,
+                                thread_id,
+                                matches: found.matches,
+                                total: found.total,
+                                truncated: found.truncated,
+                                incomplete: found.incomplete,
+                                scanned_through_seq: found.scanned_through_seq,
+                            },
+                        );
+                        if room { tx.burst_done(); }
+                    }
+                    Ok(Err(e)) => error(&tx, None, Some(req_id), "store_error", e),
+                    Err(e) => error(&tx, None, Some(req_id), "store_error", e),
+                }
+            });
+        }
         ClientFrame::Pong { .. } => {}
         // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
         ClientFrame::VcsCommits { req_id, thread_id, run_id, .. } => {
@@ -249,7 +311,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
         }
         ClientFrame::SubscribeSettings { sub_id, .. } => {
             subs.remove(&sub_id);
-            let rx = app.host.watch_settings(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            let rx = app.host.watch_settings(); let tx=tx.tagged(); let live=tx.live.clone(); let id=sub_id.clone(); let issue=app.host.settings_read_issue(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id,issue).await }); subs.insert(sub_id,Sub::new(handle,None,live));
         }
         ClientFrame::SubscribeUsage { sub_id } => {
             subs.remove(&sub_id);
@@ -520,6 +582,6 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 ),
             );
         }
-        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone }).await,
+        frame => super::dispatch_rest::dispatch_rest(frame, FrameCx { app, tx, subs, push_policy, preview_sub_counts, live_view_queue, vcs_slots, find_slots, find_cancels, relay_seq, providers_subs, dismiss_forwarder, conn_alive, conn_id, phone }).await,
     }
 }

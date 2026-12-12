@@ -39,6 +39,8 @@ pub struct BudgetHost {
     pub fleet: Mutex<Option<goat2_contracts::FleetSnapshot>>,
     pub host_status: watch::Sender<u64>,
     pub terminals: Option<Arc<goat2_host_ports::terminal::TerminalService>>,
+    /// What [WsHost::settings_read_issue] answers (#5720).
+    pub settings_read_issue: Mutex<Option<goat2_contracts::HostSettingsReadIssue>>,
 }
 
 impl BudgetHost {
@@ -57,6 +59,7 @@ impl BudgetHost {
             fleet: Mutex::new(None),
             host_status: watch::channel(0).0,
             terminals: None,
+            settings_read_issue: Mutex::new(None),
         }
     }
 
@@ -123,6 +126,12 @@ impl WsHost for BudgetHost {
     }
     fn watch_settings(&self) -> watch::Receiver<goat2_contracts::HostSettings> {
         self.settings.subscribe()
+    }
+    fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
+        self.settings_read_issue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         self.providers.subscribe()

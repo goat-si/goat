@@ -1,0 +1,7 @@
+{
+  "slack.host.loadFailed": "As configurações do Slack não foram carregadas.",
+  "slack.host.noAnswer": "O host não respondeu à solicitação ao Slack.",
+  "slack.host.noLinkCode": "O host não retornou um código de vinculação.",
+  "slack.host.noPing": "O host não informou uma verificação do Slack.",
+  "slack.host.requestFailed": "A solicitação ao Slack falhou."
+}

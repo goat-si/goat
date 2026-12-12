@@ -18,6 +18,8 @@ import { ProvidersProvider } from "../providers/context.tsx";
 import { ThreadMode } from "./ThreadMode.tsx";
 import { BotChat } from "../app/BotChat.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { dispatchDailyShortcut } from "../ui-state/v1ShortcutsDispatch.ts";
+import { clearComposerDraft, setComposerDraftText } from "../composer/composerDraftStore.ts";
 const THREAD_CONTEXT_DRAG_MIME = "application/x-goat-thread-context";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -253,6 +255,47 @@ function openThreadFrames(cards: ReadonlyArray<ThreadCard>, frames: ReadonlyArra
 }
 
 describe("a running thread never looks finished (P0)", () => {
+  it.each(["", "/side Check this separately"])("stops the focused turn with Escape while the run feed is ahead of the card (draft %j)", async (draft) => {
+    const card = makeCard("t-long", { appliedSeq: 3 });
+    const run = line(4, "2026-11-30T10:04:00Z", { type: "run.started", runId: "run-escape", inputIds: [], generation: 2, engineRef: null });
+    const { transport, client } = openThread([card], [...FINISHED_FIRST_TURN, run]);
+    expect(stopButton()).not.toBeNull();
+    const editor = host.querySelector<HTMLElement>("[data-goat2-composer-editor]")!;
+    const onKeyDown = (event: KeyboardEvent) => dispatchDailyShortcut(event, {
+      state: { ui: BASE_UI, cards: { "t-long": card }, rows: [], main: null, bot: null, projects: [] },
+      client, setUi: vi.fn(), toggleSidebar: vi.fn(),
+    });
+    const escape = (isComposing = false) => editor.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing }),
+    );
+    window.addEventListener("keydown", onKeyDown);
+    try {
+      await act(async () => {
+        editor.focus();
+        escape(true);
+        const menu = document.createElement("div");
+        menu.dataset.composerTriggerMenu = "true";
+        host.append(menu);
+        escape();
+        menu.remove();
+      });
+      expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toEqual([]);
+      if (draft) {
+        act(() => setComposerDraftText("t-long", draft));
+        expect(editor.textContent).toBe(draft);
+        expect(stopButton()).toBeNull();
+      }
+      await act(async () => { escape(); });
+      expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toEqual([
+        expect.objectContaining({ type: "stop_thread", threadId: "t-long" }),
+      ]);
+    } finally {
+      if (draft) act(() => clearComposerDraft("t-long"));
+      window.removeEventListener("keydown", onKeyDown);
+      client.close();
+    }
+  });
+
   it("shows the working row and Stop when the card says running and the log has no line of that run yet", async () => {
     const card = makeCard("t-long", {
       status: "running",

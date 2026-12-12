@@ -101,6 +101,7 @@
   "fleet.add.tailscaleDownload": "Télécharger Tailscale",
   "fleet.add.tailscaleMissing": "Tailscale n'est pas installé sur cette machine. Installez-le pour connecter des machines via votre tailnet.",
   "fleet.add.tailscaleOff": "Tailscale est désactivé sur cette machine. Activez-le pour connecter des machines via votre tailnet.",
+  "fleet.add.tailscaleSignIn": "Connectez-vous à Tailscale pour relier vos machines.",
   "fleet.add.title": "Ajouter une machine",
   "fleet.add.trustBody": "{host} a présenté cette clé. GOAT l’enregistrera et se connectera en tant que {alias}.",
   "fleet.add.trustCheck": "Si votre hébergeur affiche une clé d’hôte, vérifiez qu’elle correspond.",

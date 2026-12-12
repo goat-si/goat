@@ -1,0 +1,7 @@
+{
+  "clientRequestId": "req-goat1-import",
+  "dryRun": true,
+  "from": "/data/goat1/userdata",
+  "reqId": "r-goat1-import",
+  "type": "import_goat1_threads"
+}

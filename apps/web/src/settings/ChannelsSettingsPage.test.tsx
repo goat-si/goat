@@ -274,6 +274,37 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-slack-channel-picker="allowlist"] button[data-slack-channel-option="C0ENGCORE01"]')).not.toBeNull();
   });
 
+  it("reloads the dedicated Slack snapshot when its unified workspace row is removed", async () => {
+    setWebLocaleForTest("en");
+    const configured = config({ connectionId: "slack-ws-1", teamId: "T7777777777", botUserId: "U7777777777", status: "disabled", enabled: false });
+    const load = vi.fn()
+      .mockResolvedValueOnce({ kind: "ready", config: configured, linkedUsers: [] })
+      .mockResolvedValue({ kind: "ready", config: null, linkedUsers: [] });
+    const slackPort = { ...slackPortMock({ kind: "ready", config: configured, linkedUsers: [] }), load };
+    const host = await mount(
+      createElement(ChannelsSettingsMain, {
+        slackPort,
+        botChannelPort: botChannelPortMock({
+          kind: "ready",
+          connections: [channelConn({ connectionId: "slack-ws-1", externalScopeId: "T7777777777" })],
+        }),
+      }),
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    expect(host.querySelector<HTMLElement>('[data-slack-status-card]')?.textContent).toContain("T7777777777");
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    expect(card).not.toBeNull();
+    await act(async () => [...card!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Remove")?.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[data-channel-remove-confirm="slack-ws-1"] button')].find((button) => button.textContent === "Remove connection")?.click());
+    await act(async () => { await Promise.resolve(); });
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-channel-connection="slack-ws-1"]')).toBeNull();
+    expect(host.querySelector<HTMLElement>('[data-settings-page="slack"]')?.textContent).not.toContain("T7777777777");
+  });
+
   it("renders Korean localized copy for unified channels and Connect CTA", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");

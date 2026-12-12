@@ -8,7 +8,13 @@ import type { RunId } from "./RunId.ts";
  * any item/request settles as `interrupted`; a run with only `run.started` settles as
  * `unknown` and is never re-sent automatically.
  */
-export type RunAccepted = { runId: RunId, engineTurnRef: EngineTurnRef,
+export type RunAccepted = { runId: RunId,
+/**
+ * The engine's own id for the turn. Absent when the run has no engine turn: history imported
+ * from GOAT 1 is engine-less (#5518). A line that spells it `null` reads as absent, the same
+ * as `run.started`'s `engineRef`, so one such line never makes a whole thread unreadable.
+ */
+engineTurnRef?: EngineTurnRef,
 /**
  * What this run's reply runs on, written by a host with the bot model policy on.
  */

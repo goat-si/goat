@@ -10,7 +10,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod artifacts;
+pub mod goat1_import;
 mod store;
 pub mod thread_groups;
 
+pub use goat2_thread_store::ThreadFindScan;
 pub use store::*;

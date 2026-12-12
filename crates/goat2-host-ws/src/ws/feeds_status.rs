@@ -457,6 +457,8 @@ pub(super) async fn host_status(
                         pool_brain: value.pool_brain.clone(),
                         // Part 10 first run and account menu: identity_read / identity_set.
                         machine_identity: host.serves_machine_identity(),
+                        // Host-side single-thread Cmd+F scan (find_in_thread -> thread_find_matches).
+                        thread_find: true,
                         // N10 Dev-to-Nightly/Release import offer (owner sessions: local UI + owner-paired Pen).
                         dev_import: dev_import.clone(),
                         pull_request_methods: if host.serves_forge() {
@@ -649,10 +651,10 @@ pub(super) async fn storage_cleanup_feed(
 
 /// This machine's phones (R-D phones slice 3b): the whole list on subscribe and on every change, then a
 /// phone_pairing for every pairing still waiting (so a reconnect mid-pairing shows it again, R-E), then each
-/// pairing as it starts and ends. Local UI socket only (the peer router refuses the frame; the phone router never
-/// allows it).
+/// pairing as it starts and ends, and phone_invite_ended when this machine's live invite stops pairing (#5642). Local
+/// UI socket only (the peer router refuses the frame; the phone router never allows it).
 pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_id: String) {
-    use crate::phones::{PairingEvent, PairingView};
+    use crate::phones::{InviteEnd, PairingEvent, PairingView};
     let pairing = |v: PairingView| HostFrame::PhonePairing {
         sub_id: sub_id.clone(),
         pairing_id: v.pairing_id,
@@ -661,6 +663,11 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
         name: v.name,
         platform: v.platform,
         expires_at: v.expires_at,
+    };
+    let invite_ended = |end: InviteEnd| HostFrame::PhoneInviteEnded {
+        sub_id: sub_id.clone(),
+        invite_id: end.invite_id,
+        reason: end.reason,
     };
     let mut rx = phones.subscribe();
     // before the snapshot of the waiting pairings, so none starts or ends unseen in between
@@ -697,8 +704,10 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
                     shown.remove(&pairing_id);
                     send(&tx, HostFrame::PhonePairingEnded { sub_id: sub_id.clone(), pairing_id, outcome });
                 }
+                Ok(PairingEvent::InviteEnded(end)) => send(&tx, invite_ended(end)),
                 // fell behind: show what waits now; one shown that no longer waits has ended (how is not known
-                // any more, and the list feed shows an accepted phone)
+                // any more, and the list feed shows an accepted phone); every invite end the host still keeps is sent
+                // again, so a QR whose end was lost leaves the screen (the client ignores one it already has)
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     let waiting = phones.waiting();
                     let gone: Vec<String> = shown
@@ -718,6 +727,9 @@ pub(super) async fn phones_feed(phones: Arc<crate::phones::Phones>, tx: Tx, sub_
                         if shown.insert(view.pairing_id.clone()) {
                             send(&tx, pairing(view));
                         }
+                    }
+                    for end in phones.recent_invite_ends() {
+                        send(&tx, invite_ended(end));
                     }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One GOAT 1 thread, or part of one, the import could not bring over.",
+  "properties": {
+    "detail": {
+      "description": "What went wrong, without message text or paths.",
+      "type": "string"
+    },
+    "threadId": {
+      "description": "The GOAT 1 thread id.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "threadId",
+    "detail"
+  ],
+  "title": "Goat1ImportProblem",
+  "type": "object"
+}

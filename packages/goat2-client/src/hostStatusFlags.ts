@@ -76,6 +76,8 @@ export interface HostStatusFlags {
   readonly slackChannelSupported: boolean | null;
   /** host_status.fleetUsage: the host serves subscribe_fleet_usage. */
   readonly fleetUsageSupported: boolean | null;
+  /** host_status.threadFind: the host serves find_in_thread (host-side Cmd+F scan). */
+  readonly threadFindSupported: boolean | null;
   /** host_status.pullRequestMethods: the pull request methods the host serves; empty without a status. */
   readonly pullRequestMethods: ReadonlySet<string>;
 }
@@ -136,6 +138,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     threadPrTrackingSupported: known("threadPrTracking"),
     slackChannelSupported: known("slackChannel"),
     fleetUsageSupported: known("fleetUsage"),
+    threadFindSupported: known("threadFind"),
     pullRequestMethods: new Set(event === "status" && Array.isArray(methods) ? methods.filter((m): m is string => typeof m === "string") : []),
   };
 }

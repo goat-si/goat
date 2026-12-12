@@ -4,13 +4,27 @@ use super::*;
 
 impl Store {
     pub(super) fn append_locked(&self, slot: &mut Slot, events: Vec<LogEvent>) -> Result<Appended> {
+        self.append_locked_at(slot, events, None)
+    }
+
+    /// [Self::append_locked] with every line at `at` (already normalized by `line_time`)
+    /// instead of the current time.
+    pub(super) fn append_locked_at(
+        &self,
+        slot: &mut Slot,
+        events: Vec<LogEvent>,
+        at: Option<String>,
+    ) -> Result<Appended> {
         let mut card = slot.card.clone();
         let mut fold_state = slot.fold.clone();
         let old_status = card.status.clone();
         let mut lines: Vec<LogLine> = Vec::new();
         let mut pending_blobs: Vec<(usize, String, String)> = Vec::new();
         let mut finished = false;
-        let at = now_rfc3339()?;
+        let at = match at {
+            Some(at) => at,
+            None => now_rfc3339()?,
+        };
         for mut event in events {
             let blob_text = self.validate(slot, &card, &fold_state, &mut event)?;
             if !matches!(event, LogEvent::ItemCompleted(_)) {

@@ -2,6 +2,7 @@
 // with a manual invite-code fallback when no peer is discovered yet.
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import {
   cardSurfaceStyle,
   compactButtonStyle,
@@ -106,6 +107,7 @@ export function OnboardingJoinPeer({
   const webT = useWebT();
   const [manualOpen, setManualOpen] = useState(false);
   const [inviteCode, setInviteCode] = useState("");
+  const imeForm = useImeSafeFormProps(); // issue 5660: an IME Enter never submits the invite form
 
   const lanPeers = peers.filter((peer) => peer.source === "lan");
   const accountPeers = peers.filter((peer) => peer.source === "account");
@@ -442,6 +444,7 @@ export function OnboardingJoinPeer({
 
           {showManualForm ? (
             <form
+              {...imeForm}
               data-onboarding-manual-form="true"
               onSubmit={handleManualSubmit}
               style={{ display: "flex", gap: 8, alignItems: "center" }}

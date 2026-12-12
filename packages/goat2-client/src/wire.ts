@@ -21,7 +21,7 @@ export type ClientRequestCommandBody<T extends ClientRequestCommandType = Client
 /** The frames HostClient.command sends: every ClientFrame except subscriptions, streams and reads with their own path. */
 export type CommandFrame = Exclude<
   ClientFrame,
-  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" | "set_client_presence" }
+  { type: "subscribe_cards" | "subscribe_thread" | "subscribe_terminal" | "subscribe_projects" | "subscribe_project_clones" | "subscribe_host_status" | "subscribe_workspace" | "subscribe_fleet" | "subscribe_phones" | "subscribe_pull_request" | "subscribe_pull_request_refreshes" | "subscribe_memory" | "subscribe_usage" | "subscribe_preview_frames" | "query_usage" | "terminal_input" | "terminal_resize" | "unsubscribe" | "read_page" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "resync_item" | "pong" | "set_client_presence" }
 >;
 export type CommandType = CommandFrame["type"];
 /** A command without the correlation ids; the client adds reqId and clientRequestId. */
@@ -32,7 +32,7 @@ export type CommandBody<T extends CommandType = CommandType> = T extends Command
 export type CommandResult = FrameOf<HostFrame, "command_result">;
 export type ReadFrame = Extract<
   ClientFrame,
-  { type: "read_page" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" }
+  { type: "read_page" | "find_in_thread" | "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" }
 >;
 export type ReadBody<T extends ReadFrame["type"] = ReadFrame["type"]> =
   T extends ReadFrame["type"] ? Omit<FrameOf<ReadFrame, T>, "reqId"> : never;
@@ -114,11 +114,13 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   live_view_remote_changed: true,
   memory_status: true,
   mesh_hello: true,
+  thread_find_matches: true,
   notification_dismissed: true,
   phone_alert: true,
   page: true,
   phone_pairing: true,
   phone_pairing_ended: true,
+  phone_invite_ended: true,
   phones: true,
   ping: true,
   preview_frame: true,

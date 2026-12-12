@@ -35,6 +35,7 @@
   "botHome.liveThinking": "생각 중",
   "botHome.liveWorking": "작업 중",
   "botHome.liveWrappingUp": "마무리하는 중",
+  "botHome.mainBotPurpose": "내 메인 봇",
   "botHome.modelDock.action.botSettings": "봇 설정",
   "botHome.modelDock.action.checkAgain": "다시 확인",
   "botHome.modelDock.action.chooseChatModel": "대화 모델 선택",

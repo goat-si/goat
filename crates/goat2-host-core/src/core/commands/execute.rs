@@ -221,6 +221,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeThread { .. }
         | Command::Unsubscribe { .. }
         | Command::ReadPage { .. }
+        | Command::FindInThread { .. }
         | Command::ResyncItem { .. }
         | Command::VcsCommits { .. }
         | Command::VcsDiff { .. }
@@ -338,6 +339,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::FleetUpdateApply { .. }
         | Command::OpencodexSync { .. }
         | Command::ImportFromDev { .. }
+        | Command::ImportGoat1Threads { .. }
         | Command::DismissDevImportOffer { .. } => 13,
         Command::LinkThreadPullRequest { .. }
         | Command::UnlinkThreadPullRequest { .. }

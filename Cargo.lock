@@ -1419,6 +1419,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "unicode-general-category",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -1432,6 +1433,7 @@ dependencies = [
  "goat2-secret-redaction",
  "json5",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1440,6 +1442,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -1790,6 +1793,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-mesh",
+ "goat2-thread-store",
  "libc",
  "reqwest",
  "serde",
@@ -2405,6 +2409,7 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-secrets",
  "goat2-host-service",
+ "goat2-host-store",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-sandbox",
@@ -2590,6 +2595,7 @@ dependencies = [
 name = "goat2-host-store"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "goat2-contracts",
  "goat2-thread-store",
  "libc",
@@ -2669,6 +2675,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-fleet",
  "goat2-host-assets",
  "goat2-host-cua",

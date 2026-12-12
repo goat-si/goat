@@ -1,0 +1,7 @@
+{
+  "slack.host.loadFailed": "Slack 设置未能加载。",
+  "slack.host.noAnswer": "主机没有响应 Slack 请求。",
+  "slack.host.noLinkCode": "主机未返回关联码。",
+  "slack.host.noPing": "主机未上报 Slack 检查结果。",
+  "slack.host.requestFailed": "Slack 请求失败。"
+}
