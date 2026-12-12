@@ -62,7 +62,7 @@ three fields).
 
 ## Evidence
 
-- `cargo test -p goat2-client-core`: all binaries pass (index binaries: batch 3, follows 2, parity 1 over 14 vectors  and 541 steps, property 1 over 12 seeds x 400 steps, remote ids 4).
+- `cargo test -p goat2-client-core`: all binaries pass (index binaries: batch 3, follows 2, parity 1 over 14 vectors and 541 steps, property 1 over 12 seeds x 400 steps, remote ids 4).
 - Mutation check (each applied alone, then reverted): ECMAScript trim -> `str::trim`; running excerpt compared; `.`
   percent-encoded; self-exclusion removed; owner index told on update; per-call net filter removed; frame net filter
   removed; host node id ignored. Every one fails at least one index test binary.
