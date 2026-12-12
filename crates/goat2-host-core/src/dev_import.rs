@@ -36,6 +36,7 @@ use crate::worktree::setup_script::{
     APPROVED_SETUP_SCRIPTS_FILE, ApprovedScriptDigests, has_existing_approved_setup_scripts,
     import_approved_setup_scripts_if_absent,
 };
+pub(crate) use goat2_host_service::config::home_dir as user_home_dir;
 
 /// Environment override for locating the GOAT 2 (Dev) source data directory (used by tests and
 /// custom local setups; unset auto-discovers `~/.goat2-dev` only for the default `~/.goat2` home).
@@ -106,13 +107,6 @@ impl std::fmt::Display for DevImportError {
             Self::Unavailable(msg) | Self::Internal(msg) => f.write_str(msg),
         }
     }
-}
-
-pub(crate) fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
 }
 
 /// Strip Windows verbatim prefix (`\\?\`) while preserving UNC roots (`\\?\UNC\server\share` ->
