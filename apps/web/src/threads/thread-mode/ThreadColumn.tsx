@@ -57,6 +57,7 @@ import { useThreadRunControls } from "./useThreadRunControls.ts";
 import { useMainComposerBridge } from "./useMainComposerBridge.tsx";
 import { insertDroppedThreadContext, summarizeContext } from "./threadColumnHelpers.ts";
 import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
+import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -620,6 +621,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     macPlatform,
   });
   const canDropThreadContext = editing === null && dock.active !== "question" && !dock.inputDisabled;
+  // The host's next-prompt suggestion, offered by the empty composer of a thread whose last run finished.
+  const promptSuggestion = useComposerPromptSuggestion({
+    suggestion: card ? view?.promptSuggestion : null,
+    idle: !running && editing === null && dock.active === null && !dock.inputDisabled,
+    needsYou: (card?.openAsks ?? 0) > 0,
+    planMode: interactionMode === "plan",
+  });
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
   const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, runningPrimary, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
@@ -810,7 +818,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           triggerMenu={<V1ComposerTriggerMenu issueSearchAvailable={triggers.issueSearchAvailable} open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onRetrySearch={triggers.onRetrySearch} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
-          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftThreadId ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
+          input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}{card && browserAnnotations.length > 0 && <previewAnnotations.Chips threadId={card.id} annotations={browserAnnotations} />}<V1ComposerEditor draftIdentity={`${keepsSideDraft ? "side" : "thread"}:${draftThreadId ?? "new"}:${editing ?? "draft"}`} ref={inputRef} value={editing !== null ? editingDraft : draft} placeholder={dock.placeholder ?? webT("thread.composerPlaceholder", undefined, locale)} suggestion={promptSuggestion} ariaLabel={webT("thread.composerAria", undefined, locale)} disabled={dock.inputDisabled} isRunning={runningPrimary && editing === null && dock.active !== "question"} largePastes={editing !== null ? [] : composer.largePastes}
             {...(editing === null ? { contextRecords: composer.contextRecords, onContextRecordsChange: composer.setContextRecords, draftChips: composer.draftChips, onDraftChipsChange: composer.setDraftChips } : {})}
             onChange={editing !== null ? setEditingDraft : changeDraft} onSubmit={submitFromComposer}
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}

@@ -24,6 +24,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { AnyExtension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
@@ -95,6 +96,11 @@ export interface ComposerEditorHandle {
 export interface ComposerPromptEditorProps {
   readonly value: string;
   readonly placeholder: string;
+  /**
+   * A predicted next prompt shown as ghost text in the empty editor, in place of the placeholder. Tab or ArrowRight
+   * (and the Tab keycap) put it in the editor without sending it; Esc or typing dismisses it (`onDismiss`).
+   */
+  readonly suggestion?: ComposerSuggestion | null | undefined;
   readonly ariaLabel?: string;
   readonly title?: string | undefined;
   readonly disabled?: boolean;
@@ -136,6 +142,13 @@ export interface ComposerPromptEditorProps {
   readonly onEditorKeyDown?: (event: KeyboardEvent) => boolean;
 }
 
+/** A next-prompt suggestion the empty composer offers. */
+export interface ComposerSuggestion {
+  readonly text: string;
+  /** It was used, dismissed or typed over: the composer stops showing it for this run. */
+  readonly onDismiss: () => void;
+}
+
 function buildExtensions(
   richText: boolean,
   enableInlineChips: boolean,
@@ -173,6 +186,16 @@ function buildExtensions(
 
 // React Compiler cannot compile a component holding try/finally: the editor's update handlers skip their work while
 // this flag is set, and it clears even when applying the external content throws.
+/** Puts a suggestion's text in the empty editor with the caret at its end; the person sends it themselves. */
+function acceptSuggestion(view: EditorView, suggestion: ComposerSuggestion): void {
+  const { state } = view;
+  const tr = state.tr.insertText(suggestion.text, state.selection.from, state.selection.to);
+  tr.setSelection(TextSelection.create(tr.doc, tr.selection.to));
+  view.dispatch(tr);
+  view.focus();
+  suggestion.onDismiss();
+}
+
 function whileSyncingExternal(flag: { current: boolean }, apply: () => void): void {
   flag.current = true;
   try {
@@ -188,6 +211,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const {
       value,
       placeholder,
+      suggestion = null,
       ariaLabel = t("composer.editorMessage"),
       title,
       disabled = false,
@@ -248,6 +272,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
     const callbacksRef = useLatestRef({
       value,
+      suggestion,
       disabled,
       isRunning,
       richText,
@@ -326,6 +351,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 return true;
               }
               return false;
+            }
+
+            // The empty editor's suggestion: Tab or ArrowRight takes it in (never sends), Esc drops it.
+            const offered = cb.suggestion;
+            if (offered !== null && !cb.disabled && view.state.doc.textContent.length === 0) {
+              const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+              if (plain && (event.key === "Tab" || event.key === "ArrowRight")) {
+                event.preventDefault();
+                acceptSuggestion(view, offered);
+                return true;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                offered.onDismiss();
+                return true;
+              }
             }
 
             // W5-S2 trigger menu keyboard routing runs BEFORE Enter-to-send, ArrowUp/Down history, and Escape stop-turn.
@@ -549,6 +591,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             return;
           }
           deferredImeUpdateRef.current = false;
+          // Typing over a shown suggestion dismisses it for this run.
+          if (wasEmpty && !isNowEmpty) cb.suggestion?.onDismiss();
           cb.onTriggerEvent?.({
             type: "edit",
             trigger: detectTriggerInEditorState(updated.state),
@@ -900,6 +944,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     );
 
     const showPlaceholder = value.length === 0;
+    const shownSuggestion = showPlaceholder && !disabled ? suggestion : null;
 
     return (
       <div
@@ -919,7 +964,29 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           />
         ) : null}
         <div className="relative w-full">
-          {showPlaceholder ? (
+          {shownSuggestion ? (
+            <span
+              aria-live="off"
+              aria-description={t("composer.promptSuggestionHint")}
+              data-composer-suggestion="true"
+              className="pointer-events-none absolute top-0 left-0 right-0 flex min-w-0 select-none items-center gap-2 text-[14px] leading-[22px] text-muted-foreground opacity-70 motion-safe:animate-[goat2-popup-fade_120ms_ease-out]"
+            >
+              <span className="min-w-0 truncate">{shownSuggestion.text}</span>
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t("composer.promptSuggestionAccept")}
+                data-composer-suggestion-accept="true"
+                className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-[4px] border border-border px-1.5 font-sans text-[11px] leading-none text-muted-foreground"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (editor && !editor.isDestroyed) acceptSuggestion(editor.view, shownSuggestion);
+                }}
+              >
+                {t("composer.promptSuggestionKey")}
+              </button>
+            </span>
+          ) : showPlaceholder ? (
             <span
               aria-hidden="true"
               data-composer-placeholder="true"

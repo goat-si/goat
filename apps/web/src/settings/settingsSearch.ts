@@ -426,6 +426,17 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     keywords: ["composer", "slash", "skills", "commands", "menu"],
   }),
   defineSettingsSearchEntry({
+    id: "general-prompt-suggestions",
+    titleKey: "settings.general.composer.promptSuggestionsTitle",
+    descriptionKey: "settings.general.composer.promptSuggestionsDescription",
+    sectionKey: "settings.general.section.composer",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "prompt-suggestions",
+    scope: "host",
+    keywords: ["composer", "suggestion", "next prompt", "autocomplete", "tab", "ghost text"],
+  }),
+  defineSettingsSearchEntry({
     id: "general-composer-rich-text",
     titleKey: "settings.general.composer.richTextTitle",
     descriptionKey: "settings.search.composerRichText.description",
