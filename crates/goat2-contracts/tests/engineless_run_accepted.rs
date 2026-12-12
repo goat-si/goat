@@ -21,7 +21,11 @@ fn accepted(extra: Value) -> Value {
 fn a_null_engine_turn_ref_decodes_and_writes_back_without_the_key() {
     let line = decode(accepted(json!({"engineTurnRef": null}))).expect("null decodes");
     let written = serde_json::to_value(&line).unwrap();
-    assert_eq!(written, accepted(json!({})), "none is written as an absent key");
+    assert_eq!(
+        written,
+        accepted(json!({})),
+        "none is written as an absent key"
+    );
 }
 
 #[test]

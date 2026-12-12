@@ -87,7 +87,9 @@ pub(super) struct AttachmentFiles {
 impl AttachmentFiles {
     /// The file of a valid attachment id and its size, when it is in the folder.
     pub(super) fn find(&self, id: &str) -> Option<&(PathBuf, u64)> {
-        valid_attachment_id(id).then(|| self.files.get(id)).flatten()
+        valid_attachment_id(id)
+            .then(|| self.files.get(id))
+            .flatten()
     }
 
     /// The bytes of an attachment: a plain file of at most [MAX_ATTACHMENT_BYTES], checked again
@@ -140,7 +142,10 @@ fn sibling(db: &Path, suffix: &str) -> PathBuf {
 
 fn fingerprint(db: &Path) -> Result<Fingerprint, Goat1ImportError> {
     let mut parts = [None, None];
-    for (part, path) in parts.iter_mut().zip([db.to_path_buf(), sibling(db, "-wal")]) {
+    for (part, path) in parts
+        .iter_mut()
+        .zip([db.to_path_buf(), sibling(db, "-wal")])
+    {
         match fs::symlink_metadata(&path) {
             Ok(meta) => *part = Some((meta.len(), meta.modified().ok())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -174,7 +179,11 @@ fn immutable_uri(path: &Path) -> Option<String> {
     if path.starts_with("//") {
         return None;
     }
-    let mut uri = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    let mut uri = String::from(if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
             uri.push(byte as char);
@@ -214,9 +223,7 @@ impl Source {
         }
         for _ in 0..3 {
             let before = fingerprint(&db)?;
-            let uri = (!before.wal_in_use())
-                .then(|| immutable_uri(&db))
-                .flatten();
+            let uri = (!before.wal_in_use()).then(|| immutable_uri(&db)).flatten();
             let (conn, snapshot) = match uri {
                 Some(uri) => (open_immutable(&uri)?, None),
                 None => {
@@ -417,7 +424,9 @@ impl Source {
                  WHERE run_id = ?1 AND role = 'assistant' ORDER BY created_at, message_id",
             )?;
             let rows = stmt.query_map(params![run], |r| r.get::<_, String>(0))?;
-            rows.take(MAX_ITEMS_PER_THREAD).map(|r| r.map(json)).collect()
+            rows.take(MAX_ITEMS_PER_THREAD)
+                .map(|r| r.map(json))
+                .collect()
         };
         read().unwrap_or_default()
     }
@@ -459,7 +468,9 @@ fn json(text: String) -> Value {
 fn open_immutable(uri: &str) -> Result<Connection, Goat1ImportError> {
     let conn = Connection::open_with_flags(
         uri,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(sql_error)?;
     conn.pragma_update(None, "query_only", true)
@@ -490,8 +501,7 @@ fn open_copy(db: &Path) -> Result<(Connection, SnapshotDir), Goat1ImportError> {
 
 /// Read `from` and write a new file `to`: GOAT 1's file is opened for reading only.
 fn copy_plain(from: &Path, to: &Path) -> Result<(), Goat1ImportError> {
-    let mut source =
-        fs::File::open(from).map_err(|e| io_error("read the GOAT 1 database", &e))?;
+    let mut source = fs::File::open(from).map_err(|e| io_error("read the GOAT 1 database", &e))?;
     let mut target = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -521,7 +531,9 @@ mod uri_tests {
 
     #[test]
     fn attachment_ids_never_carry_separators_or_dots() {
-        assert!(valid_attachment_id("thread-1-0b8b3c1e-1f0a-4c5e-9d2a-3b4c5d6e7f80-png"));
+        assert!(valid_attachment_id(
+            "thread-1-0b8b3c1e-1f0a-4c5e-9d2a-3b4c5d6e7f80-png"
+        ));
         for bad in ["", "../x", "a/b", "a\\b", "a.png", "a b", "a\u{0}"] {
             assert!(!valid_attachment_id(bad), "{bad:?}");
         }

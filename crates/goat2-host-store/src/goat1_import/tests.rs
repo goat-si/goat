@@ -102,7 +102,10 @@ impl V1 {
         });
         merge(&mut payload, extra);
         let archived = payload["archivedAt"].as_str().map(str::to_owned);
-        let deleted = payload.get("deletedAt").and_then(Value::as_str).map(str::to_owned);
+        let deleted = payload
+            .get("deletedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         conn.execute(
             "INSERT INTO orchestration_v2_projection_threads VALUES
              (?1, ?2, ?3, 'codex', 'full-access', 'default', NULL, ?4, ?5, ?6, ?7, ?8)",
@@ -145,7 +148,15 @@ impl V1 {
         .unwrap();
     }
 
-    fn item(&self, conn: &Connection, thread: &str, run: Option<&str>, id: &str, ordinal: i64, body: Value) {
+    fn item(
+        &self,
+        conn: &Connection,
+        thread: &str,
+        run: Option<&str>,
+        id: &str,
+        ordinal: i64,
+        body: Value,
+    ) {
         let mut payload = json!({
             "id": id, "threadId": thread, "runId": run, "nodeId": "node-1",
             "providerThreadId": "provider-thread-1", "providerTurnId": "provider-turn-1",
@@ -172,7 +183,16 @@ impl V1 {
         .unwrap();
     }
 
-    fn message(&self, conn: &Connection, id: &str, thread: &str, run: &str, role: &str, text: &str, at: &str) {
+    fn message(
+        &self,
+        conn: &Connection,
+        id: &str,
+        thread: &str,
+        run: &str,
+        role: &str,
+        text: &str,
+        at: &str,
+    ) {
         let payload = json!({
             "id": id, "threadId": thread, "runId": run, "nodeId": null, "role": role,
             "text": text, "attachments": [], "streaming": false, "createdBy": "user",
@@ -212,43 +232,170 @@ fn sample() -> V1 {
     v1.project(&conn, "project-created", "Created", &created_root);
     v1.project(&conn, "project-gone", "Gone", "/no/such/goat1/folder");
 
-    v1.thread(&conn, "thread-main", "project-matched", "Fix the bug", json!({}));
-    v1.run(&conn, "thread-main", "run-1", 1, "completed", "2025-01-02T03:00:00.000Z", Some("2025-01-02T03:10:00.000Z"), "msg-1");
+    v1.thread(
+        &conn,
+        "thread-main",
+        "project-matched",
+        "Fix the bug",
+        json!({}),
+    );
+    v1.run(
+        &conn,
+        "thread-main",
+        "run-1",
+        1,
+        "completed",
+        "2025-01-02T03:00:00.000Z",
+        Some("2025-01-02T03:10:00.000Z"),
+        "msg-1",
+    );
     let attachments = json!([
         {"type": "image", "id": IMAGE_ID, "name": "screen.png", "mimeType": "image/png", "sizeBytes": IMAGE_BYTES.len()},
         {"type": "image", "id": MISSING_ID, "name": "gone.png", "mimeType": "image/png", "sizeBytes": 10},
     ]);
-    v1.item(&conn, "thread-main", Some("run-1"), "item-1", 1, user("Fix the bug please", "msg-1", attachments));
-    v1.item(&conn, "thread-main", Some("run-1"), "item-2", 2, json!({"type": "reasoning", "text": "Looking", "streaming": true}));
+    v1.item(
+        &conn,
+        "thread-main",
+        Some("run-1"),
+        "item-1",
+        1,
+        user("Fix the bug please", "msg-1", attachments),
+    );
+    v1.item(
+        &conn,
+        "thread-main",
+        Some("run-1"),
+        "item-2",
+        2,
+        json!({"type": "reasoning", "text": "Looking", "streaming": true}),
+    );
     v1.item(&conn, "thread-main", Some("run-1"), "item-3", 3, json!({"type": "command_execution", "input": "cargo test", "output": "test result: ok", "exitCode": 0, "commandActions": []}));
     v1.item(&conn, "thread-main", Some("run-1"), "item-4", 4, json!({"type": "file_change", "fileName": "src/lib.rs", "additions": 2, "deletions": 1, "diffStr": "@@ -1 +1,2 @@"}));
     v1.item(&conn, "thread-main", Some("run-1"), "item-5", 5, json!({"type": "subagent", "subagentId": "node-sub", "origin": "app_owned", "driver": "codex", "providerInstanceId": "codex", "childThreadId": "thread-child", "prompt": "check it", "result": "checked"}));
-    v1.item(&conn, "thread-main", Some("run-1"), "item-6", 6, json!({"type": "checkpoint", "checkpointId": "cp-1", "scopeId": "scope-1", "files": []}));
+    v1.item(
+        &conn,
+        "thread-main",
+        Some("run-1"),
+        "item-6",
+        6,
+        json!({"type": "checkpoint", "checkpointId": "cp-1", "scopeId": "scope-1", "files": []}),
+    );
     v1.item(&conn, "thread-main", Some("run-1"), "item-7", 7, json!({"type": "assistant_message", "messageId": "msg-answer", "text": "Fixed.", "streaming": false, "updatedAt": "2025-01-02T03:09:00.000Z", "completedAt": "2025-01-02T03:09:00.000Z"}));
-    v1.item(&conn, "thread-main", None, "item-loose", 8, json!({"type": "system_notice", "message": "outside any run"}));
-    v1.run(&conn, "thread-main", "run-2", 2, "failed", "2025-01-02T04:00:00.000Z", Some("2025-01-02T04:01:00.000Z"), "msg-2");
-    v1.item(&conn, "thread-main", Some("run-2"), "item-8", 9, user("", "msg-2", json!([])));
-    v1.message(&conn, "msg-2", "thread-main", "run-2", "user", "And the docs", "2025-01-02T04:00:00.000Z");
+    v1.item(
+        &conn,
+        "thread-main",
+        None,
+        "item-loose",
+        8,
+        json!({"type": "system_notice", "message": "outside any run"}),
+    );
+    v1.run(
+        &conn,
+        "thread-main",
+        "run-2",
+        2,
+        "failed",
+        "2025-01-02T04:00:00.000Z",
+        Some("2025-01-02T04:01:00.000Z"),
+        "msg-2",
+    );
+    v1.item(
+        &conn,
+        "thread-main",
+        Some("run-2"),
+        "item-8",
+        9,
+        user("", "msg-2", json!([])),
+    );
+    v1.message(
+        &conn,
+        "msg-2",
+        "thread-main",
+        "run-2",
+        "user",
+        "And the docs",
+        "2025-01-02T04:00:00.000Z",
+    );
     v1.item(&conn, "thread-main", Some("run-2"), "item-9", 10, json!({"type": "error", "failure": {"class": "provider_error", "message": "boom", "code": null, "retryable": false}}));
-    v1.run(&conn, "thread-main", "run-3", 3, "queued", "2025-01-02T05:00:00.000Z", None, "msg-3");
+    v1.run(
+        &conn,
+        "thread-main",
+        "run-3",
+        3,
+        "queued",
+        "2025-01-02T05:00:00.000Z",
+        None,
+        "msg-3",
+    );
 
     v1.thread(&conn, "thread-child", "project-created", "Check it", json!({
         "lineage": {"parentThreadId": "thread-main", "relationshipToParent": "subagent", "rootThreadId": "thread-main"},
         "createdAt": "2025-01-02T03:05:00.000Z",
     }));
-    v1.run(&conn, "thread-child", "run-c", 1, "completed", "2025-01-02T03:05:00.000Z", Some("2025-01-02T03:06:00.000Z"), "msg-c");
-    v1.item(&conn, "thread-child", Some("run-c"), "item-c1", 1, user("check it", "msg-c", json!([])));
+    v1.run(
+        &conn,
+        "thread-child",
+        "run-c",
+        1,
+        "completed",
+        "2025-01-02T03:05:00.000Z",
+        Some("2025-01-02T03:06:00.000Z"),
+        "msg-c",
+    );
+    v1.item(
+        &conn,
+        "thread-child",
+        Some("run-c"),
+        "item-c1",
+        1,
+        user("check it", "msg-c", json!([])),
+    );
     v1.item(&conn, "thread-child", Some("run-c"), "item-c2", 2, json!({"type": "assistant_message", "messageId": "msg-c2", "text": "checked", "streaming": false}));
 
-    v1.thread(&conn, "thread:odd", "project-gone", "Odd id", json!({
-        "archivedAt": "2025-01-05T00:00:00.000Z", "providerInstanceId": "someOtherAgent",
-        "modelSelection": {"instanceId": "someOtherAgent", "model": "other"},
-    }));
-    v1.run(&conn, "thread:odd", "run-o", 1, "running", "2025-01-04T00:00:00.000Z", None, "msg-o");
-    v1.item(&conn, "thread:odd", Some("run-o"), "item-o1", 1, user("go on", "msg-o", json!([])));
-    v1.item(&conn, "thread:odd", Some("run-o"), "item-o2", 2, json!({"type": "command_execution", "input": "sleep 100", "status": "running"}));
+    v1.thread(
+        &conn,
+        "thread:odd",
+        "project-gone",
+        "Odd id",
+        json!({
+            "archivedAt": "2025-01-05T00:00:00.000Z", "providerInstanceId": "someOtherAgent",
+            "modelSelection": {"instanceId": "someOtherAgent", "model": "other"},
+        }),
+    );
+    v1.run(
+        &conn,
+        "thread:odd",
+        "run-o",
+        1,
+        "running",
+        "2025-01-04T00:00:00.000Z",
+        None,
+        "msg-o",
+    );
+    v1.item(
+        &conn,
+        "thread:odd",
+        Some("run-o"),
+        "item-o1",
+        1,
+        user("go on", "msg-o", json!([])),
+    );
+    v1.item(
+        &conn,
+        "thread:odd",
+        Some("run-o"),
+        "item-o2",
+        2,
+        json!({"type": "command_execution", "input": "sleep 100", "status": "running"}),
+    );
 
-    v1.thread(&conn, "thread-gone", "project-matched", "Deleted", json!({"deletedAt": "2025-01-06T00:00:00.000Z"}));
+    v1.thread(
+        &conn,
+        "thread-gone",
+        "project-matched",
+        "Deleted",
+        json!({"deletedAt": "2025-01-06T00:00:00.000Z"}),
+    );
     v1.attachment(&format!("{IMAGE_ID}.png"), IMAGE_BYTES);
     v1
 }
@@ -262,7 +409,10 @@ struct Projects {
 impl Projects {
     fn new(v1: &V1) -> Self {
         let mut known = HashMap::new();
-        known.insert(v1.folder("matched"), ProjectId::new("goat2-project-matched"));
+        known.insert(
+            v1.folder("matched"),
+            ProjectId::new("goat2-project-matched"),
+        );
         Self {
             known,
             created: Vec::new(),
@@ -305,7 +455,12 @@ fn options(v1: &V1, data: &Path, dry_run: bool) -> Goat1ImportOptions {
 
 fn digest(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
-    Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
+    Some(
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 fn source_files(v1: &V1) -> Vec<(String, Option<String>)> {
@@ -348,19 +503,40 @@ fn imports_threads_runs_items_subagents_projects_and_attachments() {
     assert_eq!(report.threads_found, 3, "{report:?}");
     assert_eq!(report.threads_imported, 3, "{report:?}");
     assert_eq!(report.threads_failed, 0, "{report:?}");
-    assert_eq!(report.runs_imported, 4, "the queued run never ran: {report:?}");
+    assert_eq!(
+        report.runs_imported, 4,
+        "the queued run never ran: {report:?}"
+    );
     assert_eq!(report.items_imported, 8, "{report:?}");
-    assert_eq!(report.items_skipped, 2, "the checkpoint and the item outside any run: {report:?}");
-    assert_eq!((report.projects_matched, report.projects_created), (1, 1), "{report:?}");
-    assert_eq!((report.attachments_copied, report.attachments_skipped), (1, 1), "{report:?}");
+    assert_eq!(
+        report.items_skipped, 2,
+        "the checkpoint and the item outside any run: {report:?}"
+    );
+    assert_eq!(
+        (report.projects_matched, report.projects_created),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(
+        (report.attachments_copied, report.attachments_skipped),
+        (1, 1),
+        "{report:?}"
+    );
     assert_eq!(projects.created, vec![v1.folder("created")]);
     assert_eq!(staging_leftovers(data.path()), Vec::<String>::new());
-    assert_eq!(source_files(&v1), before, "the GOAT 1 database is never written");
+    assert_eq!(
+        source_files(&v1),
+        before,
+        "the GOAT 1 database is never written"
+    );
 
     // The main thread: original times, its project, engine-less runs.
     let main = store.card(&ThreadId::new("thread-main")).expect("imported");
     assert_eq!(main.title, "Fix the bug");
-    assert_eq!(main.project_id, Some(ProjectId::new("goat2-project-matched")));
+    assert_eq!(
+        main.project_id,
+        Some(ProjectId::new("goat2-project-matched"))
+    );
     assert!(main.engine_ref.is_none());
     assert_eq!(main.engine.model_selection.model, "gpt-5-codex");
     // The store writes line times in its own RFC 3339 form (no zero fraction).
@@ -377,10 +553,19 @@ fn imports_threads_runs_items_subagents_projects_and_attachments() {
         .collect();
     assert_eq!(inputs.len(), 2);
     assert_eq!(inputs[0].text, "Fix the bug please");
-    assert_eq!(inputs[1].text, "And the docs", "an empty item text falls back to the message");
-    let blob = inputs[0].attachments[0].blob.clone().expect("the image was copied");
+    assert_eq!(
+        inputs[1].text, "And the docs",
+        "an empty item text falls back to the message"
+    );
+    let blob = inputs[0].attachments[0]
+        .blob
+        .clone()
+        .expect("the image was copied");
     assert_eq!(store.read_blob(&main.id, &blob).unwrap(), IMAGE_BYTES);
-    assert!(inputs[0].attachments[1].blob.is_none(), "a missing file keeps only its name");
+    assert!(
+        inputs[0].attachments[1].blob.is_none(),
+        "a missing file keeps only its name"
+    );
     for line in &log {
         match &line.event {
             LogEvent::RunStarted(s) => assert!(s.engine_ref.is_none()),
@@ -407,22 +592,39 @@ fn imports_threads_runs_items_subagents_projects_and_attachments() {
     let kinds: Vec<&str> = items.iter().map(|(_, i)| i.body.type_tag()).collect();
     assert_eq!(
         kinds,
-        vec!["reasoning", "command_execution", "file_change", "subagent", "assistant_message", "error"]
+        vec![
+            "reasoning",
+            "command_execution",
+            "file_change",
+            "subagent",
+            "assistant_message",
+            "error"
+        ]
     );
-    assert_eq!(items[1].0, "2025-01-02T03:04:06Z", "an item keeps its own time");
+    assert_eq!(
+        items[1].0, "2025-01-02T03:04:06Z",
+        "an item keeps its own time"
+    );
     for (_, item) in &items {
         assert_eq!(item.thread_id, main.id);
         assert!(item.provider_thread_id.is_none() && item.provider_turn_id.is_none());
     }
     match &items[3].1.body {
-        TurnItemBody::Subagent { child_thread_id, .. } => {
-            assert_eq!(child_thread_id.as_ref().map(|c| c.as_str()), Some("thread-child"));
+        TurnItemBody::Subagent {
+            child_thread_id, ..
+        } => {
+            assert_eq!(
+                child_thread_id.as_ref().map(|c| c.as_str()),
+                Some("thread-child")
+            );
         }
         other => panic!("{other:?}"),
     }
 
     // The subagent thread keeps its parent link.
-    let child = store.card(&ThreadId::new("thread-child")).expect("imported");
+    let child = store
+        .card(&ThreadId::new("thread-child"))
+        .expect("imported");
     assert_eq!(child.kind, ThreadKind::Worker);
     let parent = child.parent.clone().expect("parent link");
     assert_eq!(parent.thread_id.as_str(), "thread-main");
@@ -436,14 +638,21 @@ fn imports_threads_runs_items_subagents_projects_and_attachments() {
     let odd = store.card(&odd_id).expect("imported");
     assert!(odd.archived_at.is_some());
     assert_eq!(odd.project_id, None, "its folder is gone");
-    assert_eq!(odd.engine.provider_instance_id.as_str(), "claude", "unknown instance: fallback");
+    assert_eq!(
+        odd.engine.provider_instance_id.as_str(),
+        "claude",
+        "unknown instance: fallback"
+    );
     let odd_log = lines(&store, odd_id.as_str());
     assert!(odd_log.iter().any(|l| matches!(&l.event,
         LogEvent::RunFinished(f) if f.outcome == RunOutcome::Interrupted && f.reason.is_some())));
     assert!(odd_log.iter().any(|l| matches!(&l.event,
         LogEvent::ItemCompleted(c) if c.item.status == goat2_contracts::TurnItemStatus::Interrupted)));
 
-    assert!(store.card(&ThreadId::new("thread-gone")).is_none(), "deleted in GOAT 1");
+    assert!(
+        store.card(&ThreadId::new("thread-gone")).is_none(),
+        "deleted in GOAT 1"
+    );
 }
 
 #[test]
@@ -457,19 +666,50 @@ fn a_second_import_brings_only_what_is_new() {
 
     let again = import(&options(&v1, data.path(), false), &store, &mut projects).unwrap();
     assert_eq!(again.threads_already_present, 3, "{again:?}");
-    assert_eq!((again.threads_imported, again.runs_imported, again.items_imported), (0, 0, 0));
+    assert_eq!(
+        (
+            again.threads_imported,
+            again.runs_imported,
+            again.items_imported
+        ),
+        (0, 0, 0)
+    );
     assert_eq!(projects.created.len(), 1, "no project is asked for again");
     assert_eq!(store.cards().len(), 3);
-    assert_eq!(lines(&store, "thread-main").len(), lines_before, "nothing is duplicated");
+    assert_eq!(
+        lines(&store, "thread-main").len(),
+        lines_before,
+        "nothing is duplicated"
+    );
 
     // A thread added in GOAT 1 afterwards is the only one the next run imports.
     let conn = v1.conn();
     v1.thread(&conn, "thread-new", "project-matched", "New", json!({}));
-    v1.run(&conn, "thread-new", "run-n", 1, "completed", "2025-02-01T00:00:00.000Z", Some("2025-02-01T00:01:00.000Z"), "msg-n");
-    v1.item(&conn, "thread-new", Some("run-n"), "item-n", 1, user("new", "msg-n", json!([])));
+    v1.run(
+        &conn,
+        "thread-new",
+        "run-n",
+        1,
+        "completed",
+        "2025-02-01T00:00:00.000Z",
+        Some("2025-02-01T00:01:00.000Z"),
+        "msg-n",
+    );
+    v1.item(
+        &conn,
+        "thread-new",
+        Some("run-n"),
+        "item-n",
+        1,
+        user("new", "msg-n", json!([])),
+    );
     drop(conn);
     let third = import(&options(&v1, data.path(), false), &store, &mut projects).unwrap();
-    assert_eq!((third.threads_imported, third.threads_already_present), (1, 3), "{third:?}");
+    assert_eq!(
+        (third.threads_imported, third.threads_already_present),
+        (1, 3),
+        "{third:?}"
+    );
 }
 
 #[test]
@@ -484,8 +724,16 @@ fn a_dry_run_reports_and_writes_nothing() {
     assert_eq!(report.threads_imported, 3, "{report:?}");
     assert_eq!(report.runs_imported, 4, "{report:?}");
     assert_eq!(report.items_imported, 8, "{report:?}");
-    assert_eq!((report.projects_matched, report.projects_created), (1, 1), "{report:?}");
-    assert_eq!((report.attachments_copied, report.attachments_skipped), (1, 1), "{report:?}");
+    assert_eq!(
+        (report.projects_matched, report.projects_created),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(
+        (report.attachments_copied, report.attachments_skipped),
+        (1, 1),
+        "{report:?}"
+    );
     assert!(store.cards().is_empty());
     assert!(projects.created.is_empty());
     assert_eq!(staging_leftovers(data.path()), Vec::<String>::new());
@@ -505,18 +753,51 @@ fn a_running_goat1_with_rows_still_in_its_wal_is_read_from_a_private_copy() {
     let writer = v1.conn();
     writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
     v1.thread(&writer, "thread-wal", "project-x", "In the WAL", json!({}));
-    v1.run(&writer, "thread-wal", "run-w", 1, "completed", "2025-03-01T00:00:00.000Z", Some("2025-03-01T00:01:00.000Z"), "msg-w");
-    v1.item(&writer, "thread-wal", Some("run-w"), "item-w", 1, user("from the wal", "msg-w", json!([])));
-    assert!(std::fs::metadata(v1.dir.path().join(format!("{DATABASE_FILE}-wal"))).unwrap().len() > 0);
+    v1.run(
+        &writer,
+        "thread-wal",
+        "run-w",
+        1,
+        "completed",
+        "2025-03-01T00:00:00.000Z",
+        Some("2025-03-01T00:01:00.000Z"),
+        "msg-w",
+    );
+    v1.item(
+        &writer,
+        "thread-wal",
+        Some("run-w"),
+        "item-w",
+        1,
+        user("from the wal", "msg-w", json!([])),
+    );
+    assert!(
+        std::fs::metadata(v1.dir.path().join(format!("{DATABASE_FILE}-wal")))
+            .unwrap()
+            .len()
+            > 0
+    );
     let before = source_files(&v1);
 
     let data = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open_unsynced(data.path()).unwrap();
-    let report = import(&options(&v1, data.path(), false), &store, &mut Projects::new(&v1)).unwrap();
+    let report = import(
+        &options(&v1, data.path(), false),
+        &store,
+        &mut Projects::new(&v1),
+    )
+    .unwrap();
     assert_eq!(report.threads_imported, 1, "{report:?}");
     let log = lines(&store, "thread-wal");
-    assert!(log.iter().any(|l| matches!(&l.event, LogEvent::InputAccepted(a) if a.text == "from the wal")));
-    assert_eq!(source_files(&v1), before, "GOAT 1's database, WAL and shm are untouched");
+    assert!(
+        log.iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(a) if a.text == "from the wal"))
+    );
+    assert_eq!(
+        source_files(&v1),
+        before,
+        "GOAT 1's database, WAL and shm are untouched"
+    );
     drop(writer);
 }
 
@@ -525,17 +806,34 @@ fn attachments_stay_inside_their_folder_and_under_the_size_limit() {
     let v1 = V1::empty();
     let conn = v1.conn();
     v1.thread(&conn, "thread-a", "project-x", "Attachments", json!({}));
-    v1.run(&conn, "thread-a", "run-a", 1, "completed", "2025-03-01T00:00:00.000Z", Some("2025-03-01T00:01:00.000Z"), "msg-a");
+    v1.run(
+        &conn,
+        "thread-a",
+        "run-a",
+        1,
+        "completed",
+        "2025-03-01T00:00:00.000Z",
+        Some("2025-03-01T00:01:00.000Z"),
+        "msg-a",
+    );
     let big = "thread-a-2b8b3c1e-1f0a-4c5e-9d2a-3b4c5d6e7f82-bin";
     let attachments = json!([
         {"type": "file", "id": "../../secret", "name": "secret.txt", "mimeType": "text/plain", "sizeBytes": 6},
         {"type": "file", "id": big, "name": "big.bin", "mimeType": "application/octet-stream", "sizeBytes": 1},
         {"type": "file", "id": "thread-a-link", "name": "link.txt", "mimeType": "text/plain", "sizeBytes": 6},
     ]);
-    v1.item(&conn, "thread-a", Some("run-a"), "item-a", 1, user("files", "msg-a", attachments));
+    v1.item(
+        &conn,
+        "thread-a",
+        Some("run-a"),
+        "item-a",
+        1,
+        user("files", "msg-a", attachments),
+    );
     drop(conn);
     std::fs::write(v1.dir.path().join("secret"), b"secret").unwrap();
-    let file = std::fs::File::create(v1.dir.path().join("attachments").join(format!("{big}.bin"))).unwrap();
+    let file = std::fs::File::create(v1.dir.path().join("attachments").join(format!("{big}.bin")))
+        .unwrap();
     file.set_len(source::MAX_ATTACHMENT_BYTES + 1).unwrap();
     drop(file);
     // A link inside the folder that points outside it (where links can be made).
@@ -547,8 +845,17 @@ fn attachments_stay_inside_their_folder_and_under_the_size_limit() {
 
     let data = tempfile::tempdir().unwrap();
     let (store, _) = LaneAStore::open_unsynced(data.path()).unwrap();
-    let report = import(&options(&v1, data.path(), false), &store, &mut Projects::new(&v1)).unwrap();
-    assert_eq!((report.attachments_copied, report.attachments_skipped), (0, 3), "{report:?}");
+    let report = import(
+        &options(&v1, data.path(), false),
+        &store,
+        &mut Projects::new(&v1),
+    )
+    .unwrap();
+    assert_eq!(
+        (report.attachments_copied, report.attachments_skipped),
+        (0, 3),
+        "{report:?}"
+    );
     let log = lines(&store, "thread-a");
     let input = log
         .iter()
@@ -580,7 +887,9 @@ fn a_missing_or_foreign_database_is_refused() {
         .execute_batch("CREATE TABLE unrelated (x TEXT);")
         .unwrap();
     match import(&opts, &store, &mut Projects::new(&v1)) {
-        Err(Goat1ImportError::Source(detail)) => assert!(detail.contains("not a GOAT 1 database"), "{detail}"),
+        Err(Goat1ImportError::Source(detail)) => {
+            assert!(detail.contains("not a GOAT 1 database"), "{detail}")
+        }
         other => panic!("{other:?}"),
     }
     assert_eq!(staging_leftovers(data.path()), Vec::<String>::new());
@@ -612,18 +921,54 @@ fn item_kinds_map_onto_goat2_items_or_are_left_out() {
     let thread = ThreadId::new("t");
     let run = goat2_contracts::RunId::new("r");
     let cases = [
-        (json!({"type": "proposed_plan", "planId": "p", "markdown": "# plan", "streaming": true}), Some("proposed_plan")),
-        (json!({"type": "todo_list", "planId": "p", "steps": [{"id": "1", "text": "a", "status": "completed", "durationMs": 5}]}), Some("todo_list")),
-        (json!({"type": "web_search", "patterns": ["x"]}), Some("web_search")),
-        (json!({"type": "file_search", "pattern": "x"}), Some("file_search")),
-        (json!({"type": "dynamic_tool", "toolName": "goat_run", "input": {"a": 1}, "output": "ok"}), Some("dynamic_tool")),
-        (json!({"type": "compaction", "driver": null, "summary": "s"}), Some("compaction")),
-        (json!({"type": "system_notice", "message": "m"}), Some("system_notice")),
-        (json!({"type": "run_interrupt_result", "message": "Stopped"}), Some("system_notice")),
-        (json!({"type": "approval_request", "requestId": "q", "requestKind": "command"}), Some("approval_request")),
-        (json!({"type": "thread_created", "targetThreadId": "thread-child", "targetRunId": "r9", "targetProviderInstanceId": "codex", "targetModel": "m"}), Some("thread_created")),
-        (json!({"type": "command_execution", "input": "ls", "commandActions": [{"type": "unknown-shape"}]}), Some("command_execution")),
-        (json!({"type": "checkpoint", "checkpointId": "c", "scopeId": "s", "files": []}), None),
+        (
+            json!({"type": "proposed_plan", "planId": "p", "markdown": "# plan", "streaming": true}),
+            Some("proposed_plan"),
+        ),
+        (
+            json!({"type": "todo_list", "planId": "p", "steps": [{"id": "1", "text": "a", "status": "completed", "durationMs": 5}]}),
+            Some("todo_list"),
+        ),
+        (
+            json!({"type": "web_search", "patterns": ["x"]}),
+            Some("web_search"),
+        ),
+        (
+            json!({"type": "file_search", "pattern": "x"}),
+            Some("file_search"),
+        ),
+        (
+            json!({"type": "dynamic_tool", "toolName": "goat_run", "input": {"a": 1}, "output": "ok"}),
+            Some("dynamic_tool"),
+        ),
+        (
+            json!({"type": "compaction", "driver": null, "summary": "s"}),
+            Some("compaction"),
+        ),
+        (
+            json!({"type": "system_notice", "message": "m"}),
+            Some("system_notice"),
+        ),
+        (
+            json!({"type": "run_interrupt_result", "message": "Stopped"}),
+            Some("system_notice"),
+        ),
+        (
+            json!({"type": "approval_request", "requestId": "q", "requestKind": "command"}),
+            Some("approval_request"),
+        ),
+        (
+            json!({"type": "thread_created", "targetThreadId": "thread-child", "targetRunId": "r9", "targetProviderInstanceId": "codex", "targetModel": "m"}),
+            Some("thread_created"),
+        ),
+        (
+            json!({"type": "command_execution", "input": "ls", "commandActions": [{"type": "unknown-shape"}]}),
+            Some("command_execution"),
+        ),
+        (
+            json!({"type": "checkpoint", "checkpointId": "c", "scopeId": "s", "files": []}),
+            None,
+        ),
         (json!({"type": "human_handoff", "handoff": {}}), None),
         (json!({"type": "secret_request", "label": "x"}), None),
         (json!({"type": "a_kind_from_the_future"}), None),
@@ -631,7 +976,8 @@ fn item_kinds_map_onto_goat2_items_or_are_left_out() {
     ];
     for (body, expected) in cases {
         let kind = body["type"].as_str().unwrap().to_owned();
-        let mut payload = json!({"status": "running", "ordinal": 3, "updatedAt": "2025-01-01T00:00:00Z"});
+        let mut payload =
+            json!({"status": "running", "ordinal": 3, "updatedAt": "2025-01-01T00:00:00Z"});
         merge(&mut payload, body);
         let item = source::V1Item {
             id: "i".into(),
@@ -639,10 +985,25 @@ fn item_kinds_map_onto_goat2_items_or_are_left_out() {
             kind: kind.clone(),
             payload,
         };
-        let converted = convert::item_from_v1(&item, &thread, &run, &ctx, &NoMessages, "2025-01-01T00:00:00Z");
-        assert_eq!(converted.as_ref().map(|i| i.body.type_tag()), expected, "{kind}");
+        let converted = convert::item_from_v1(
+            &item,
+            &thread,
+            &run,
+            &ctx,
+            &NoMessages,
+            "2025-01-01T00:00:00Z",
+        );
+        assert_eq!(
+            converted.as_ref().map(|i| i.body.type_tag()),
+            expected,
+            "{kind}"
+        );
         if let Some(item) = converted {
-            assert_eq!(item.status, goat2_contracts::TurnItemStatus::Interrupted, "{kind}");
+            assert_eq!(
+                item.status,
+                goat2_contracts::TurnItemStatus::Interrupted,
+                "{kind}"
+            );
             if let TurnItemBody::ThreadCreated { target_run_id, .. } = &item.body {
                 assert!(target_run_id.is_none());
             }

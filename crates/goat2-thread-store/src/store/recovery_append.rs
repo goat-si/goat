@@ -36,7 +36,12 @@ impl Store {
     /// the batch carries `at` (RFC 3339, written in UTC) instead of the current time, so the card
     /// keeps when the work happened there. `at` may not be before the thread's last line; the
     /// events are validated and folded exactly as [Store::append] does.
-    pub fn append_at(&self, id: &ThreadId, mut events: Vec<LogEvent>, at: &str) -> Result<Appended> {
+    pub fn append_at(
+        &self,
+        id: &ThreadId,
+        mut events: Vec<LogEvent>,
+        at: &str,
+    ) -> Result<Appended> {
         let (at, instant) = line_time(at)?;
         let entry = self
             .slot(id)

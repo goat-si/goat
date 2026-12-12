@@ -182,7 +182,8 @@ pub fn import(
             .or_insert_with(|| match v1_projects.get(&thread.project_id) {
                 None => (None, None),
                 Some(project) => {
-                    let choice = projects.project_for(&project.title, &project.root, options.dry_run);
+                    let choice =
+                        projects.project_for(&project.title, &project.root, options.dry_run);
                     let id = match choice {
                         ProjectChoice::Matched(id) => {
                             report.projects_matched += 1;
@@ -237,7 +238,9 @@ pub fn import(
             None => {
                 report.threads_imported += 1;
                 report.runs_imported = report.runs_imported.saturating_add(count(plan.runs.len()));
-                report.items_imported = report.items_imported.saturating_add(count(plan.item_count()));
+                report.items_imported = report
+                    .items_imported
+                    .saturating_add(count(plan.item_count()));
                 for attachment in plan.attachment_ids() {
                     match files.find(attachment) {
                         Some((_, len)) if *len <= source::MAX_ATTACHMENT_BYTES => {
@@ -270,15 +273,23 @@ pub fn import(
                 report.runs_imported = report.runs_imported.saturating_add(counts.runs);
                 report.items_imported = report.items_imported.saturating_add(counts.items);
                 report.items_skipped = report.items_skipped.saturating_add(counts.items_skipped);
-                report.attachments_copied =
-                    report.attachments_copied.saturating_add(counts.attachments_copied);
-                report.attachments_skipped =
-                    report.attachments_skipped.saturating_add(counts.attachments_skipped);
+                report.attachments_copied = report
+                    .attachments_copied
+                    .saturating_add(counts.attachments_copied);
+                report.attachments_skipped = report
+                    .attachments_skipped
+                    .saturating_add(counts.attachments_skipped);
             }
             Err(StoreError::ThreadExists(_)) => report.threads_already_present += 1,
             Err(e) => {
                 report.threads_failed += 1;
-                report.problem(&v1_id, format!("the thread could not be installed: {}", stage::store_detail(&e)));
+                report.problem(
+                    &v1_id,
+                    format!(
+                        "the thread could not be installed: {}",
+                        stage::store_detail(&e)
+                    ),
+                );
             }
         }
     }

@@ -67,14 +67,26 @@ fn goat1_folder(root: &Path, project_root: &Path) -> std::path::PathBuf {
         let mut item = json!({"id": id, "threadId": "thread-g1", "runId": "run-g1", "ordinal": ordinal,
             "status": "completed", "title": null, "startedAt": at, "completedAt": at, "updatedAt": at,
             "parentItemId": null, "nativeItemRef": null, "providerThreadId": null, "providerTurnId": null});
-        item.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        item.as_object_mut()
+            .unwrap()
+            .extend(body.as_object().unwrap().clone());
         item
     };
     for (id, ordinal, kind, body) in [
-        ("item-u", 1, "user_message", json!({"type": "user_message", "createdBy": "user", "creationSource": "web",
-            "messageId": "msg-g1", "inputIntent": "turn_start", "text": "hello from GOAT 1", "attachments": []})),
-        ("item-a", 2, "assistant_message", json!({"type": "assistant_message", "messageId": "msg-a",
-            "text": "hi from GOAT 1", "streaming": false})),
+        (
+            "item-u",
+            1,
+            "user_message",
+            json!({"type": "user_message", "createdBy": "user", "creationSource": "web",
+            "messageId": "msg-g1", "inputIntent": "turn_start", "text": "hello from GOAT 1", "attachments": []}),
+        ),
+        (
+            "item-a",
+            2,
+            "assistant_message",
+            json!({"type": "assistant_message", "messageId": "msg-a",
+            "text": "hi from GOAT 1", "streaming": false}),
+        ),
     ] {
         db.execute(
             "INSERT INTO orchestration_v2_projection_turn_items VALUES (?1, 'thread-g1', 'run-g1',
@@ -127,7 +139,9 @@ impl Running {
     async fn command(&self, frame: Value) -> Value {
         let (mut ws, _) = tokio_tungstenite::connect_async(&self.url).await.unwrap();
         let req_id = frame["reqId"].as_str().unwrap().to_owned();
-        ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+        ws.send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(60), ws.next())
                 .await
@@ -161,7 +175,10 @@ async fn a_live_host_imports_goat1_threads_once_and_keeps_them_across_a_restart(
     assert_eq!(dry["value"]["goat1Import"]["dryRun"], true);
     assert_eq!(dry["value"]["goat1Import"]["threadsImported"], 1);
     let id = ThreadId::new("thread-g1");
-    assert!(running.host.store().card(&id).is_none(), "a dry run writes nothing");
+    assert!(
+        running.host.store().card(&id).is_none(),
+        "a dry run writes nothing"
+    );
 
     let done = running
         .command(json!({"type": "import_goat1_threads", "reqId": "r-1", "clientRequestId": "c-1", "from": from}))
@@ -172,17 +189,37 @@ async fn a_live_host_imports_goat1_threads_once_and_keeps_them_across_a_restart(
     assert_eq!(report["projectsCreated"], 1, "{report}");
     let card = running.host.store().card(&id).expect("imported");
     assert_eq!(card.title, "From GOAT 1");
-    assert!(card.project_id.is_some(), "the GOAT 1 project became a GOAT 2 project");
+    assert!(
+        card.project_id.is_some(),
+        "the GOAT 1 project became a GOAT 2 project"
+    );
     let lines = running.host.store().read_after(&id, 0).unwrap();
-    assert!(lines.iter().any(|l| matches!(&l.event, LogEvent::InputAccepted(a) if a.text == "hello from GOAT 1")));
-    assert!(lines.iter().any(|l| matches!(&l.event, LogEvent::RunAccepted(a) if a.engine_turn_ref.is_none())));
+    assert!(
+        lines.iter().any(
+            |l| matches!(&l.event, LogEvent::InputAccepted(a) if a.text == "hello from GOAT 1")
+        )
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::RunAccepted(a) if a.engine_turn_ref.is_none()))
+    );
 
     let again = running
         .command(json!({"type": "import_goat1_threads", "reqId": "r-2", "clientRequestId": "c-2", "from": from}))
         .await;
-    assert_eq!(again["value"]["goat1Import"]["threadsImported"], 0, "{again}");
-    assert_eq!(again["value"]["goat1Import"]["threadsAlreadyPresent"], 1, "{again}");
-    assert_eq!(again["value"]["goat1Import"]["projectsCreated"], 0, "{again}");
+    assert_eq!(
+        again["value"]["goat1Import"]["threadsImported"], 0,
+        "{again}"
+    );
+    assert_eq!(
+        again["value"]["goat1Import"]["threadsAlreadyPresent"], 1,
+        "{again}"
+    );
+    assert_eq!(
+        again["value"]["goat1Import"]["projectsCreated"], 0,
+        "{again}"
+    );
 
     let relative = running
         .command(json!({"type": "import_goat1_threads", "reqId": "r-3", "clientRequestId": "c-3", "from": "goat1/userdata"}))
@@ -192,7 +229,11 @@ async fn a_live_host_imports_goat1_threads_once_and_keeps_them_across_a_restart(
 
     // The imported thread is an ordinary thread of this data folder now.
     let running = start(&data).await;
-    let card = running.host.store().card(&id).expect("still there after a restart");
+    let card = running
+        .host
+        .store()
+        .card(&id)
+        .expect("still there after a restart");
     assert_eq!(card.title, "From GOAT 1");
     running.stop().await;
 }

@@ -127,8 +127,16 @@ pub(crate) fn render_doctor_human(value: &Value) -> Option<String> {
     let mut lines = vec![format!(
         "Rebuilt the thread index from the thread folders: {threads} threads."
     )];
-    for problem in value.get("unindexed").and_then(Value::as_array).into_iter().flatten() {
-        let id = problem.get("threadId").and_then(Value::as_str).unwrap_or("-");
+    for problem in value
+        .get("unindexed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let id = problem
+            .get("threadId")
+            .and_then(Value::as_str)
+            .unwrap_or("-");
         let detail = problem.get("detail").and_then(Value::as_str).unwrap_or("-");
         lines.push(format!("Not indexed: {id}: {detail}"));
     }
@@ -144,7 +152,11 @@ pub(crate) fn render_import_human(value: &Value) -> Option<String> {
     let mut lines = vec![
         format!(
             "{} {} of {} GOAT 1 threads ({} runs, {} items, {} attachments).",
-            if dry_run { "Dry run: would import" } else { "Imported" },
+            if dry_run {
+                "Dry run: would import"
+            } else {
+                "Imported"
+            },
             count(value, "threadsImported"),
             count(value, "threadsFound"),
             count(value, "runsImported"),
@@ -169,7 +181,10 @@ pub(crate) fn render_import_human(value: &Value) -> Option<String> {
     if problems.is_some_and(|p| !p.is_empty()) {
         lines.push("Problems:".into());
         for problem in problems.into_iter().flatten() {
-            let id = problem.get("threadId").and_then(Value::as_str).unwrap_or("-");
+            let id = problem
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
             let detail = problem.get("detail").and_then(Value::as_str).unwrap_or("-");
             lines.push(format!("  {id}: {detail}"));
         }
@@ -198,7 +213,14 @@ mod tests {
             Ok(CliCommand::Doctor(DoctorCommand::ReindexThreads))
         );
         assert_eq!(
-            parsed(&["--json", "import", "goat1", "--from", "/g1/userdata", "--dry-run"]),
+            parsed(&[
+                "--json",
+                "import",
+                "goat1",
+                "--from",
+                "/g1/userdata",
+                "--dry-run"
+            ]),
             Ok(CliCommand::Import(ImportCommand::Goat1 {
                 from: Some("/g1/userdata".into()),
                 dry_run: true
@@ -248,14 +270,22 @@ mod tests {
     fn reindex_rebuilds_the_index_and_refuses_a_held_folder() {
         let dir = tempfile::tempdir().unwrap();
         let missing = reindex_threads(dir.path());
-        assert!(matches!(&missing, CliOutcome::Error { code, .. } if code == "no_threads"), "{missing:?}");
+        assert!(
+            matches!(&missing, CliOutcome::Error { code, .. } if code == "no_threads"),
+            "{missing:?}"
+        );
 
         let id = goat2_contracts::ThreadId::new("t-one");
         {
             let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
-            store.create_thread(Some(id.clone()), thread_created("one")).unwrap();
+            store
+                .create_thread(Some(id.clone()), thread_created("one"))
+                .unwrap();
             let held = reindex_threads(dir.path());
-            assert!(matches!(&held, CliOutcome::Error { code, .. } if code == "host_running"), "{held:?}");
+            assert!(
+                matches!(&held, CliOutcome::Error { code, .. } if code == "host_running"),
+                "{held:?}"
+            );
             store.close().unwrap();
         }
         // A damaged index is rebuilt from the folders: the thread's card comes back.

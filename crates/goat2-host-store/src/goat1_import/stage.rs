@@ -100,7 +100,11 @@ pub(super) fn stage_thread(
 ) -> Result<Counts, String> {
     let mut counts = Counts::default();
     store
-        .create_thread_at(Some(plan.id.clone()), plan.created.clone(), &plan.created_at)
+        .create_thread_at(
+            Some(plan.id.clone()),
+            plan.created.clone(),
+            &plan.created_at,
+        )
         .map_err(|e| format!("the thread could not be created: {}", store_detail(&e)))?;
     for run in &plan.runs {
         let input_id = run.input.as_ref().map(|i| i.input_id.clone());
@@ -148,7 +152,12 @@ pub(super) fn stage_thread(
                 Err(StoreError::InvalidEvent(_) | StoreError::PayloadTooLarge(_)) => {
                     counts.items_skipped += 1;
                 }
-                Err(e) => return Err(format!("an item could not be written: {}", store_detail(&e))),
+                Err(e) => {
+                    return Err(format!(
+                        "an item could not be written: {}",
+                        store_detail(&e)
+                    ));
+                }
             }
         }
         let finished = LogEvent::RunFinished(RunFinished {

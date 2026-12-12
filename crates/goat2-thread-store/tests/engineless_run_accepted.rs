@@ -37,7 +37,10 @@ fn engineless_run(start: u64, run: &str, input_id: &str, turn_ref_field: &str) -
             start + 3,
             delivered(input_id, run, DeliveredAs::Turn, DeliveryOutcome::Accepted),
         ),
-        line(start + 4, answer(run, &format!("{run}-a"), "imported answer")),
+        line(
+            start + 4,
+            answer(run, &format!("{run}-a"), "imported answer"),
+        ),
         line(start + 5, finished(run, RunOutcome::Completed)),
     ];
     let mut text = lines.join("\n");

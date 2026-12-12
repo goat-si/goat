@@ -55,7 +55,11 @@ impl Store {
         Self::open_inner(root.as_ref(), opts, true)
     }
 
-    fn open_inner(root: &Path, opts: StoreOptions, reindex: bool) -> Result<(Store, StartupReport)> {
+    fn open_inner(
+        root: &Path,
+        opts: StoreOptions,
+        reindex: bool,
+    ) -> Result<(Store, StartupReport)> {
         let t_total = Instant::now();
         let root = root.to_path_buf();
         let mut timings = StartupTimings::default();

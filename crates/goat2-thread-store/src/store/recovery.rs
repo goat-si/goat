@@ -391,7 +391,8 @@ impl Store {
             Err(StoreError::CorruptLog { detail, .. }) => return unindexed(report, detail),
             Err(e) => return Err(e),
         };
-        if let Some(note) = segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
+        if let Some(note) =
+            segments_note.or_else(|| checked.tail.pending.as_ref().map(pending_text))
         {
             report.untouched.push(Problem {
                 thread_id: id.to_string(),

@@ -24,7 +24,9 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 fn thread_elsewhere(id: &str) -> tempfile::TempDir {
     let source = tempfile::tempdir().unwrap();
     let (store, _) = open(source.path());
-    store.create_thread(Some(tid(id)), created(id, "/work")).unwrap();
+    store
+        .create_thread(Some(tid(id)), created(id, "/work"))
+        .unwrap();
     store
         .append(&tid(id), full_run("r1", "i1", "imported question"))
         .unwrap();
@@ -47,7 +49,9 @@ fn complete_data_folder() -> tempfile::TempDir {
     }
     let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
     let complete: String = db
-        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| r.get(0))
+        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(complete, "1");
     dir
@@ -79,7 +83,9 @@ fn open_reindexing_rebuilds_every_card_from_the_folders() {
         store
             .create_thread(Some(tid("t-two")), created("two", "/other"))
             .unwrap();
-        store.append(&tid("t-two"), full_run("r1", "i1", "two")).unwrap();
+        store
+            .append(&tid("t-two"), full_run("r1", "i1", "two"))
+            .unwrap();
         let cards = vec![
             store.card(&tid("t-local")).unwrap().unwrap(),
             store.card(&tid("t-two")).unwrap().unwrap(),
@@ -90,11 +96,8 @@ fn open_reindexing_rebuilds_every_card_from_the_folders() {
     // A stale row the folders no longer back: a rebuild drops it.
     {
         let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
-        db.execute(
-            "INSERT INTO cards (id, doc) VALUES ('t-gone', NULL)",
-            [],
-        )
-        .unwrap();
+        db.execute("INSERT INTO cards (id, doc) VALUES ('t-gone', NULL)", [])
+            .unwrap();
     }
     let (store, report) = Store::open_reindexing(dir.path(), StoreOptions::default()).unwrap();
     assert!(
@@ -110,7 +113,11 @@ fn open_reindexing_rebuilds_every_card_from_the_folders() {
     assert!(store.card(&tid("t-gone")).unwrap().is_none());
     store.close().unwrap();
     let (_, report) = open(dir.path());
-    assert!(matches!(report.index, IndexOutcome::Loaded), "{:?}", report.index);
+    assert!(
+        matches!(report.index, IndexOutcome::Loaded),
+        "{:?}",
+        report.index
+    );
     assert_eq!(report.logs_opened, 0);
 }
 

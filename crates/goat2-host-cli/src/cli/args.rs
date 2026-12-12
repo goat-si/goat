@@ -276,7 +276,10 @@ pub enum DoctorCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportCommand {
     /// GOAT 1 thread history from a GOAT 1 `userdata` folder (#5518).
-    Goat1 { from: Option<PathBuf>, dry_run: bool },
+    Goat1 {
+        from: Option<PathBuf>,
+        dry_run: bool,
+    },
 }
 
 /// Subcommands for `goat2 auth client`.

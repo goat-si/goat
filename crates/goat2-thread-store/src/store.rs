@@ -15,8 +15,8 @@ use crate::contract::*;
 use crate::error::{Result, StoreError};
 use crate::fold;
 use crate::fsutil::{
-    atomic_write, line_time, new_uuid, now_rfc3339, random_hex, sync_dir,
-    validate_new_thread_id, validate_thread_id,
+    atomic_write, line_time, new_uuid, now_rfc3339, random_hex, sync_dir, validate_new_thread_id,
+    validate_thread_id,
 };
 use crate::index::{self, INDEX_FILE, Index, RebuildReason};
 use crate::line::{self, Parsed};

@@ -25,7 +25,9 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
 fn thread_elsewhere(id: &str) -> tempfile::TempDir {
     let source = tempfile::tempdir().unwrap();
     let (store, _) = open(source.path());
-    store.create_thread(Some(tid(id)), created(id, "/work")).unwrap();
+    store
+        .create_thread(Some(tid(id)), created(id, "/work"))
+        .unwrap();
     store
         .append(&tid(id), full_run("r1", "i1", "imported question"))
         .unwrap();
@@ -48,7 +50,9 @@ fn complete_data_folder() -> tempfile::TempDir {
     }
     let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
     let complete: String = db
-        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| r.get(0))
+        .query_row("SELECT value FROM meta WHERE key = 'complete'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(complete, "1");
     dir
@@ -78,7 +82,10 @@ fn a_thread_folder_added_to_a_complete_index_is_found_at_the_next_start() {
     )));
     assert!(store.card(&tid("t-local")).unwrap().is_some());
     assert_eq!(report.threads, 2);
-    assert_eq!(report.logs_opened, 1, "only the added folder's log is opened");
+    assert_eq!(
+        report.logs_opened, 1,
+        "only the added folder's log is opened"
+    );
     assert!(store.index_complete());
     store.close().unwrap();
 
@@ -91,7 +98,14 @@ fn a_thread_folder_added_to_a_complete_index_is_found_at_the_next_start() {
 #[test]
 fn an_added_folder_without_card_json_is_folded_from_its_log() {
     let source = thread_elsewhere("t-bare");
-    std::fs::remove_file(source.path().join("threads").join("t-bare").join("card.json")).unwrap();
+    std::fs::remove_file(
+        source
+            .path()
+            .join("threads")
+            .join("t-bare")
+            .join("card.json"),
+    )
+    .unwrap();
     let dir = complete_data_folder();
     copy_dir(
         &source.path().join("threads").join("t-bare"),
@@ -116,7 +130,10 @@ fn an_added_folder_that_cannot_be_read_is_reported_and_left_in_place() {
         "{:?}",
         report.unindexed
     );
-    assert!(!store.index_complete(), "a folder without a card keeps the index incomplete");
+    assert!(
+        !store.index_complete(),
+        "a folder without a card keeps the index incomplete"
+    );
     assert!(broken.join("goat.jsonl").exists(), "nothing is deleted");
     assert!(store.card(&tid("t-local")).unwrap().is_some());
 }

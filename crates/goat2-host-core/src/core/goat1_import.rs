@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{Goat1ImportReport, ModelSelection, ProjectId, ProjectText, ProviderInstanceId};
+use goat2_contracts::{
+    Goat1ImportReport, ModelSelection, ProjectId, ProjectText, ProviderInstanceId,
+};
 use goat2_host_store::goat1_import::{
     self, DATABASE_FILE, Goat1ImportError, Goat1ImportOptions, Goat1Projects, ProjectChoice,
 };
@@ -42,9 +44,8 @@ impl Goat1Projects for HostProjects<'_> {
         if dry_run {
             return ProjectChoice::WouldCreate;
         }
-        let title = ProjectText::parse(title).or_else(|_| {
-            ProjectText::parse(&crate::projects::infer_project_title_from_path(root))
-        });
+        let title = ProjectText::parse(title)
+            .or_else(|_| ProjectText::parse(&crate::projects::infer_project_title_from_path(root)));
         let Ok(title) = title else {
             return ProjectChoice::Missing;
         };
@@ -101,12 +102,13 @@ impl Host {
             .into_iter()
             .map(ProviderInstanceId::new)
             .collect();
-        let fallback_model = crate::mcp::remote_dispatch::resolve_outside_client_model_selection(self, None)
-            .unwrap_or_else(|| ModelSelection {
-                instance_id: ProviderInstanceId::new("codex"),
-                model: crate::core::commands::DEFAULT_CODEX_MODEL.to_owned(),
-                options: None,
-            });
+        let fallback_model =
+            crate::mcp::remote_dispatch::resolve_outside_client_model_selection(self, None)
+                .unwrap_or_else(|| ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: crate::core::commands::DEFAULT_CODEX_MODEL.to_owned(),
+                    options: None,
+                });
         let data_dir = self.inner.opts.data_dir.clone();
         let default_cwd = crate::dev_import::user_home_dir()
             .unwrap_or_else(|| data_dir.clone())
@@ -129,7 +131,13 @@ impl Host {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let mut projects = HostProjects {
-                projects: host.inner.forge.projects().as_ref().ok().map(|p| p.as_ref()),
+                projects: host
+                    .inner
+                    .forge
+                    .projects()
+                    .as_ref()
+                    .ok()
+                    .map(|p| p.as_ref()),
             };
             goat1_import::import(&options, host.inner.store.as_ref(), &mut projects)
         })

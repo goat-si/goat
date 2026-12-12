@@ -223,7 +223,10 @@ pub(super) fn thread(
         follow_up_mode: FollowUpMode::Steer,
     };
     let mut clock = Clock::new();
-    let created_at = clock.at(&[Some(&source.created_at), str_of(&source.payload, "createdAt")]);
+    let created_at = clock.at(&[
+        Some(&source.created_at),
+        str_of(&source.payload, "createdAt"),
+    ]);
     let mut plan = ThreadPlan {
         id,
         created_at,
@@ -272,13 +275,12 @@ pub(super) fn thread(
             continue;
         }
         let run_id = RunId::new(run.id.clone());
-        let start_at = clock.at(&[
-            str_of(&run.payload, "startedAt"),
-            Some(&run.requested_at),
-        ]);
+        let start_at = clock.at(&[str_of(&run.payload, "startedAt"), Some(&run.requested_at)]);
         let first_user = run_items.iter().position(|i| i.kind == "user_message");
         let (input, input_clamped) = match first_user {
-            Some(index) => input_from_message(&run_items[index].payload, &run_items[index].id, messages),
+            Some(index) => {
+                input_from_message(&run_items[index].payload, &run_items[index].id, messages)
+            }
             None => str_of(&run.payload, "userMessageId")
                 .and_then(|message_id| {
                     messages
@@ -312,7 +314,8 @@ pub(super) fn thread(
         }
         if run_items.is_empty() {
             for (ordinal, message) in messages.assistant_messages(&run.id).iter().enumerate() {
-                if let Some(turn_item) = assistant_from_message(message, &plan.id, &run_id, ordinal) {
+                if let Some(turn_item) = assistant_from_message(message, &plan.id, &run_id, ordinal)
+                {
                     let at = clock.at(&[Some(&turn_item.updated_at)]);
                     converted.push((at, turn_item));
                 }
@@ -334,8 +337,9 @@ pub(super) fn thread(
         });
     }
     if failed_items > 0 {
-        plan.notes
-            .push(format!("{failed_items} items did not convert and were left out"));
+        plan.notes.push(format!(
+            "{failed_items} items did not convert and were left out"
+        ));
     }
     plan.archive_at = source
         .archived_at
@@ -538,7 +542,10 @@ pub(super) fn item_from_v1(
     for key in ["title", "startedAt", "completedAt"] {
         out.insert(
             key.into(),
-            get(key).filter(|v| v.is_string()).cloned().unwrap_or(Value::Null),
+            get(key)
+                .filter(|v| v.is_string())
+                .cloned()
+                .unwrap_or(Value::Null),
         );
     }
     let updated = get("updatedAt")
@@ -561,16 +568,25 @@ pub(super) fn item_from_v1(
     };
     let kind = match item.kind.as_str() {
         "user_message" => {
-            copy(&mut out, &["createdBy", "creationSource", "messageId", "inputIntent"]);
+            copy(
+                &mut out,
+                &["createdBy", "creationSource", "messageId", "inputIntent"],
+            );
             let message_id = str_of(&item.payload, "messageId").unwrap_or(&item.id);
-            out.insert("text".into(), json!(message_text(&item.payload, message_id, messages)));
+            out.insert(
+                "text".into(),
+                json!(message_text(&item.payload, message_id, messages)),
+            );
             out.insert("attachments".into(), json!(attachments(get("attachments"))));
             "user_message"
         }
         "assistant_message" => {
             copy(&mut out, &["phase", "delivery", "messageId"]);
             let message_id = str_of(&item.payload, "messageId").unwrap_or(&item.id);
-            out.insert("text".into(), json!(message_text(&item.payload, message_id, messages)));
+            out.insert(
+                "text".into(),
+                json!(message_text(&item.payload, message_id, messages)),
+            );
             if get("attachments").is_some() {
                 out.insert("attachments".into(), json!(attachments(get("attachments"))));
             }
@@ -603,13 +619,24 @@ pub(super) fn item_from_v1(
             "user_input_request"
         }
         "approval_request" => {
-            copy(&mut out, &["requestId", "requestKind", "prompt", "reason", "options"]);
+            copy(
+                &mut out,
+                &["requestId", "requestKind", "prompt", "reason", "options"],
+            );
             "approval_request"
         }
         "file_change" => {
             copy(
                 &mut out,
-                &["fileName", "additions", "deletions", "diffStr", "patch", "patchOmitted", "changes"],
+                &[
+                    "fileName",
+                    "additions",
+                    "deletions",
+                    "diffStr",
+                    "patch",
+                    "patchOmitted",
+                    "changes",
+                ],
             );
             "file_change"
         }
@@ -639,20 +666,33 @@ pub(super) fn item_from_v1(
             copy(&mut out, &["targetProviderInstanceId", "targetModel"]);
             out.insert("targetThreadId".into(), {
                 let mapped = mapped_thread("targetThreadId");
-                if mapped.is_null() { get("targetThreadId")?.clone() } else { mapped }
+                if mapped.is_null() {
+                    get("targetThreadId")?.clone()
+                } else {
+                    mapped
+                }
             });
             out.insert("targetRunId".into(), Value::Null);
             "thread_created"
         }
         "dynamic_tool" => {
             copy(&mut out, &["output", "outputOmitted", "toolSummary"]);
-            out.insert("toolName".into(), get("toolName").cloned().unwrap_or(Value::Null));
+            out.insert(
+                "toolName".into(),
+                get("toolName").cloned().unwrap_or(Value::Null),
+            );
             out.insert("input".into(), get("input").cloned().unwrap_or(Value::Null));
             "dynamic_tool"
         }
         "compaction" => {
-            copy(&mut out, &["summary", "beforeTokenCount", "afterTokenCount"]);
-            out.insert("driver".into(), get("driver").cloned().unwrap_or(Value::Null));
+            copy(
+                &mut out,
+                &["summary", "beforeTokenCount", "afterTokenCount"],
+            );
+            out.insert(
+                "driver".into(),
+                get("driver").cloned().unwrap_or(Value::Null),
+            );
             "compaction"
         }
         "handoff" => {
@@ -682,9 +722,19 @@ pub(super) fn item_from_v1(
         "subagent" => {
             copy(
                 &mut out,
-                &["subagentId", "origin", "driver", "providerInstanceId", "prompt", "progress"],
+                &[
+                    "subagentId",
+                    "origin",
+                    "driver",
+                    "providerInstanceId",
+                    "prompt",
+                    "progress",
+                ],
             );
-            out.insert("result".into(), get("result").cloned().unwrap_or(Value::Null));
+            out.insert(
+                "result".into(),
+                get("result").cloned().unwrap_or(Value::Null),
+            );
             out.insert("childThreadId".into(), mapped_thread("childThreadId"));
             "subagent"
         }
