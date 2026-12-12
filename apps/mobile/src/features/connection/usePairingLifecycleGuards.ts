@@ -6,6 +6,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type { PenMachine } from "../../connection/penMachines";
 import type { PairingView } from "../../connection/penPairing";
 import { getMobilePenMachines, subscribePenNetworkPath } from "../../connection/penPairingPlatform";
+import { penPaths, type PenPathState } from "../../connection/penPaths";
 import type { SafeGTFn } from "../../i18n/safeGT";
 import { runWithFinally } from "../../lib/asyncFinally";
 import type { CameraPermissionState } from "./PairingScanCard";
@@ -17,6 +18,7 @@ export function usePairedPenMachines(input: {
   readonly gt: SafeGTFn;
 }) {
   const penMachinesLoadRef = useRef(0);
+  const checkedRefusals = useRef(new WeakSet<PenPathState>());
   const [penMachines, setPenMachines] = useState<ReadonlyArray<PenMachine>>([]);
   const [penMachinesLoading, setPenMachinesLoading] = useState(false);
   const [penMachinesError, setPenMachinesError] = useState<string | null>(null);
@@ -55,6 +57,31 @@ export function usePairedPenMachines(input: {
     void refreshPenMachines();
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Reload paired Pen machines on focus or route change.
   }, [input.screenFocused, input.routeIdentity]);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- React to refusal on the live socket while the pairing screen stays open.
+  useEffect(() => {
+    if (!input.screenFocused || penMachines.length === 0) return;
+    const checkRefusals = () => {
+      for (const machine of penMachines) {
+        const path = penPaths.get(machine.nodeId);
+        if (
+          !machine.environmentId || machine.refusedAt !== undefined ||
+          (path.failure !== "not-admitted" && path.failure !== "not-listed") ||
+          checkedRefusals.current.has(path)
+        ) continue;
+        checkedRefusals.current.add(path);
+        void getMobilePenMachines()
+          .then((handle) => handle.revalidateMachineIdentity(machine.nodeId, machine.phoneKeyRef))
+          .then((outcome) => {
+            if (outcome === "refused" && input.mountedRef.current) void refreshPenMachines();
+          })
+          .catch(() => undefined);
+      }
+    };
+    checkRefusals();
+    return penPaths.subscribe(checkRefusals);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Check only on focus, machine list changes, or a new socket refusal.
+  }, [input.screenFocused, penMachines]);
 
   const handleRetryPenIdentity = async () => {
     if (penRetryingIdentity) return;

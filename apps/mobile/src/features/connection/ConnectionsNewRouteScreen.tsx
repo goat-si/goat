@@ -200,6 +200,9 @@ export function ConnectionsNewRouteScreen({
     mountedRef,
     gt,
   });
+  const pairedMachineRemoved = penPairingView?.tag === "paired" && penMachines.some(
+    (machine) => machine.nodeId === penPairingView.machineNodeId && machine.refusedAt !== undefined,
+  );
 
   const headerIconColor = useUniwindTheme()["--color-icon"];
   const cameraPermissionState = deriveCameraPermissionState(cameraPermission);
@@ -850,7 +853,7 @@ export function ConnectionsNewRouteScreen({
           }}
         >
           <View collapsable={false} className="gap-6.5">
-            {penPairingView !== null || penPairingError !== null ? (
+            {!pairedMachineRemoved && (penPairingView !== null || penPairingError !== null) ? (
               <PairingViewCard
                 view={penPairingView}
                 error={penPairingError}

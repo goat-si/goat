@@ -1,6 +1,6 @@
 import { fromBase64Url, toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
 import { PenError } from "../../../../packages/pen-protocol/src/client/errors";
-import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView, type PairResponse } from "../../../../packages/pen-protocol/src/client/pairingFlow";
+import { discardPairing, runPairing, resumePairing, noteSessionIssued, type PairingDeps, type PairingRecord, type PairingStore, type PairingView as ProtocolPairingView, type PairResponse } from "../../../../packages/pen-protocol/src/client/pairingFlow";
 import type { Clock, Random } from "../../../../packages/pen-protocol/src/client/runtime";
 import { allowedPenRelays, decodeMobilePenPairQr, loadPenRelays } from "./penRelays";
 import { createPenMachines } from "./penMachines";
@@ -9,6 +9,7 @@ import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection"
 
 type NativePen = typeof import("@goat/mobile-pen-native");
 type Identity = { deviceId: string; environmentId: string; label: string };
+export type PairingView = ProtocolPairingView & { readonly machineNodeId?: string };
 const pairingBusy = new WeakSet<SecureItems>();
 const recoveries = new WeakMap<SecureItems, Promise<Array<{ nodeId: string; outcome: "completed" | "pending" | "refused" }>>>();
 // Native rejects a node's 4401 refusal at dial with this code (penbridge RefusedCode, mapped by Swift and Kotlin).
@@ -377,18 +378,19 @@ export function createPenPairing(options: PenPairingOptions) {
     const knownIdentity = identity ?? (retained?.environmentId && retained.label
       ? { environmentId: retained.environmentId, label: retained.label }
       : undefined);
+    const savedView = { ...view, machineNodeId: nodeId };
     if (knownIdentity) {
       await machines.completeMachineIdentity(nodeId, knownIdentity, phoneKeyRef);
       if (probedKey) await noteSessionIssued({ store: pairingStore }, nodeId, probedKey);
-      options.show(view);
-      return view;
+      options.show(savedView);
+      return savedView;
     }
     // A pairing whose 200 was lost: the probe proved the key, so the phone is paired now. The machine's name comes
     // from the host's phone_hello afterwards, outside the pairing's busy flag (the write queues serialize it).
-    options.show(view);
+    options.show(savedView);
     const issued = probedKey;
     identifying = identify({ nodeId, noisePub: current.server.noisePub, relays, ...directOf(current.server.direct), phoneKeyRef }, issued);
-    return view;
+    return savedView;
   };
   type IdentityOutcome = "completed" | "pending" | "refused";
   /**
@@ -398,14 +400,16 @@ export function createPenPairing(options: PenPairingOptions) {
    * (no hook, unreachable, a plain 4401 or GOAT not registered with Pen right now, a bad first frame or a store
    * failure: retried on the next recovery).
    */
-  const identify = async (target: PenIdentityTarget, issuedKey?: Uint8Array): Promise<IdentityOutcome> => {
+  const identify = async (target: PenIdentityTarget, issuedKey?: Uint8Array, revalidating = false): Promise<IdentityOutcome> => {
     let outcome: IdentityOutcome = "pending";
     let phoneId: string | undefined;
     if (options.readIdentity) {
       try {
         const hello = await options.readIdentity(target);
         // The answer counts only for the key it came through: a re-pairing may have replaced it meanwhile.
-        await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label }, target.phoneKeyRef);
+        if (!revalidating) {
+          await machines.completeMachineIdentity(target.nodeId, { environmentId: hello.environmentId, label: hello.label }, target.phoneKeyRef);
+        }
         phoneId = hello.phoneId;
         outcome = "completed";
       } catch (error) {
@@ -445,6 +449,12 @@ export function createPenPairing(options: PenPairingOptions) {
       })().finally(() => recoveries.delete(options.storage));
       recoveries.set(options.storage, run);
       return run;
+    },
+    /** A refused live socket can carry an ambiguous 4401. Ask the host using the same saved phone key. */
+    async revalidateMachineIdentity(nodeId: string, phoneKeyRef: string): Promise<IdentityOutcome> {
+      const machine = await machines.load(nodeId);
+      if (!machine || machine.phoneKeyRef !== phoneKeyRef || machine.refusedAt !== undefined) return "pending";
+      return identify(machine, undefined, true);
     },
     /** Settles once the identity read started by the last lost-200 pairing has finished (tests, and a UI that waits). */
     async identified(): Promise<IdentityOutcome | undefined> { return identifying; },
@@ -608,5 +618,3 @@ export function createPenPairing(options: PenPairingOptions) {
     },
   };
 }
-
-export type { PairingView };
