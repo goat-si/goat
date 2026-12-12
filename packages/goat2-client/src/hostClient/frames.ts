@@ -14,6 +14,7 @@ import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.t
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
 import { threadKeyParts } from "../threadIdentity.ts";
+import { VcsBusyError } from "../vcsReadGate.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
   protected onFrame(frame: HostFrame) {
@@ -176,7 +177,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (!waiter) return;
       this.vcsPending.delete(reqId);
       this.platform.timers.clearTimeout(waiter.timer);
-      if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
+      if (frame.type === "error") waiter.reject(frame.code === "busy" ? new VcsBusyError(frame.message || frame.code) : new Error(frame.message || frame.code));
       else waiter.resolve(frame);
       return;
     }
