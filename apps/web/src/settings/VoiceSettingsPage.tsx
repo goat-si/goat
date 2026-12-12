@@ -1,6 +1,6 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import { useSyncExternalStore } from "react";
-import { hostHttpBase } from "../host/hostHttpBase.ts";
+import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import {
@@ -11,7 +11,7 @@ import {
   type VoicePreferences,
 } from "../voice/voicePreferences.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
-import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import {
   CARD_STYLE,
   CardHeader,
@@ -62,16 +62,6 @@ export type SpeechStatusStoreState =
   | { readonly phase: "loaded"; readonly status: SpeechCapabilityStatusPayload }
   | { readonly phase: "error"; readonly message: string; readonly previous: SpeechCapabilityStatusPayload | null };
 
-function resolveHostToken(): string | null {
-  if (typeof window === "undefined") return null;
-  const fromPreload = desktopHostEndpoint()?.token;
-  if (typeof fromPreload === "string" && fromPreload.length > 0) {
-    return fromPreload;
-  }
-  const fromQuery = new URLSearchParams(window.location.search).get("token");
-  return fromQuery && fromQuery.length > 0 ? fromQuery : null;
-}
-
 function isSpeechStatusPayload(value: unknown): value is SpeechCapabilityStatusPayload {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
@@ -91,7 +81,7 @@ export async function fetchSpeechStatus(
   if (!base) {
     return { kind: "offline" };
   }
-  const token = resolveHostToken();
+  const token = hostAuthToken();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
