@@ -111,6 +111,16 @@ describe("normalizePreviewUrl", () => {
     }
   });
 
+  it("omits the underlying parse exception for an invalid address", () => {
+    const input = new URL("https://example.com/");
+    input.username = "fixture-user";
+    input.password = "fixture-password";
+    const invalid = input.href.replace(input.hostname, "example.com:bad");
+    assert.throws(() => normalizePreviewUrl(invalid), (error: unknown) => {
+      return error instanceof Error && error.cause === undefined && !error.message.includes(input.password);
+    });
+  });
+
   it("allows valid goat2-local-preview URLs and rejects malformed ones", () => {
     const token = "a1b2c3d4".repeat(6);
     assert.equal(

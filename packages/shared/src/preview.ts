@@ -98,7 +98,6 @@ export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlN
     inputLength: Schema.Number,
     reason: Schema.Literals(["empty", "parse", "unsupported-protocol"]),
     protocol: Schema.optional(Schema.String),
-    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -241,12 +240,11 @@ export function normalizePreviewUrl(rawUrl: string): string {
   let parsed: URL;
   try {
     parsed = new URL(candidate);
-  } catch (cause) {
+  } catch {
     throw new PreviewUrlNormalizationError({
       inputLength: rawUrl.length,
       reason: "parse",
       protocol: previewUrlProtocol(candidate),
-      cause,
     });
   }
   // The server preview browser reports page URLs unredacted; a data: URL would put its

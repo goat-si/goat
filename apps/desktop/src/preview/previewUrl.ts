@@ -35,12 +35,10 @@ export class PreviewUrlNormalizationError extends Error {
     readonly inputLength: number;
     readonly reason: "empty" | "parse" | "unsupported-protocol";
     readonly protocol?: string | undefined;
-    readonly cause?: unknown;
   }) {
     const protocol = input.protocol === undefined ? "" : `: ${input.protocol}`;
     super(
       `Invalid preview URL (${input.reason}${protocol}; input length ${input.inputLength}). Use an http(s) URL or a schemeless host such as localhost:5173. With goat_preview_open, omit url when creating a new tab to open a blank tab.`,
-      input.cause === undefined ? undefined : { cause: input.cause },
     );
     this.name = "PreviewUrlNormalizationError";
     this.inputLength = input.inputLength;
@@ -114,12 +112,11 @@ export function normalizePreviewUrl(rawUrl: string): string {
   let parsed: URL;
   try {
     parsed = new URL(candidate);
-  } catch (cause) {
+  } catch {
     throw new PreviewUrlNormalizationError({
       inputLength: rawUrl.length,
       reason: "parse",
       protocol: previewUrlProtocol(candidate),
-      cause,
     });
   }
   // The server preview browser reports page URLs unredacted; a data: URL would put its

@@ -240,10 +240,7 @@ describe("normalizePreviewUrl", () => {
         protocol: "https:",
       });
       expect(error).not.toHaveProperty("rawUrl");
-      expect((error as PreviewUrlNormalizationError).cause).toBeInstanceOf(Error);
-      expect((error as PreviewUrlNormalizationError).message).not.toContain(
-        ((error as PreviewUrlNormalizationError).cause as Error).message,
-      );
+      expect(error).not.toHaveProperty("cause");
       expect((error as PreviewUrlNormalizationError).message).not.toMatch(
         /user|password|access_token|secret|fragment/,
       );
