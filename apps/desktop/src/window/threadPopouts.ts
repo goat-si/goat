@@ -1,0 +1,122 @@
+// P15: builds the thread popout windows that window/threadPopoutWindow.ts keeps. A popout is a small app window on the
+// app's own page at /popout/thread/<id>: the main window's preload and sandboxed web preferences without <webview> (the
+// built-in browser stays in the main window), the main window's window-open refusal, a navigation guard that keeps it
+// on its own page (another app page opens in the main window, anything else in the browser), its title from the page
+// (the thread's), and a reload after a renderer crash. Loaded with the subsystems (mainSubsystems.ts): popouts open on
+// a renderer's request, never at boot.
+import { BrowserWindow, nativeTheme, screen } from "electron";
+import { getInitialWindowBackgroundColor, getWindowTitleBarOptions, readWindowBackground } from "./DesktopWindowAppearance.ts";
+import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
+import { createRendererRecovery } from "./rendererLoadPolicy.ts";
+import {
+  createThreadPopoutManager,
+  THREAD_POPOUT_MIN_SIZE,
+  threadPopoutBounds,
+  threadPopoutNavigation,
+  threadPopoutUrl,
+  type ThreadPopoutManager,
+  type ThreadPopoutRef,
+  type ThreadPopoutRequest,
+} from "./threadPopoutWindow.ts";
+
+/** What main.ts knows about its own windows: the preload, the kept background colour, safe mode and the window icon. */
+export interface ThreadPopoutWindowOptions {
+  readonly preload: string;
+  readonly windowBackgroundFile: string;
+  readonly safeMode: boolean;
+  readonly icon?: string | undefined;
+}
+
+export interface ThreadPopoutInstallDeps extends ThreadPopoutWindowOptions {
+  readonly applicationUrl: string;
+  readonly isAppUrl: (url: string | undefined) => boolean;
+  readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
+  /** Opens a page of the app in the main window (mainIpcHandlers openAppLink). */
+  readonly openAppUrl: (url: string) => void;
+  readonly log: (line: string) => void;
+  readonly mainWindow: () => BrowserWindow | undefined;
+  /** The app's SecretCaptureGuard. */
+  readonly secretCapture: { register(win: BrowserWindow): void };
+  /** Starts the page through window/appWindowLoader.ts, so host endpoint changes reach the popout like any app window. */
+  readonly load: (win: BrowserWindow, url: string) => void;
+  /** A popout closed (apps/web threadPopoutOutbox.ts takes over its outbox in the main window). */
+  readonly onClosed: (ref: ThreadPopoutRef) => void;
+}
+
+export type ThreadPopouts = ThreadPopoutManager<BrowserWindow>;
+
+export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopouts {
+  return createThreadPopoutManager<BrowserWindow>({
+    createWindow: (request, index) => createThreadPopoutWindow(deps, request, index),
+    mainContents: () => {
+      const main = deps.mainWindow();
+      return main !== undefined && !main.isDestroyed() ? main.webContents : undefined;
+    },
+    secretCapture: deps.secretCapture,
+    onClosed: deps.onClosed,
+    log: deps.log,
+  });
+}
+
+function displayWorkAreas(log: (line: string) => void): Electron.Rectangle[] {
+  try {
+    return screen.getAllDisplays().map((display) => display.workArea);
+  } catch (error) {
+    log("thread popout: failed to read displays, using defaults: " + String(error));
+    return [];
+  }
+}
+
+function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: ThreadPopoutRequest, index: number): BrowserWindow {
+  const dark = nativeTheme.shouldUseDarkColors;
+  const main = deps.mainWindow();
+  const bounds = threadPopoutBounds({
+    requested: request.bounds,
+    index,
+    anchor: main !== undefined && !main.isDestroyed() ? main.getBounds() : undefined,
+    workAreas: displayWorkAreas(deps.log),
+  });
+  const win = new BrowserWindow({
+    ...bounds,
+    minWidth: THREAD_POPOUT_MIN_SIZE.width,
+    minHeight: THREAD_POPOUT_MIN_SIZE.height,
+    show: false,
+    autoHideMenuBar: true,
+    ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
+    ...(deps.icon !== undefined ? { icon: deps.icon } : {}),
+    backgroundColor: getInitialWindowBackgroundColor(dark, deps.safeMode ? null : readWindowBackground(deps.windowBackgroundFile)),
+    ...getWindowTitleBarOptions(dark, process.platform),
+    webPreferences: { ...mainWindowWebPreferences(deps.preload), webviewTag: false },
+  });
+  const contents = win.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
+    void deps.openExternalIfSafe(url);
+    return { action: "deny" };
+  });
+  const ownUrl = threadPopoutUrl(deps.applicationUrl, request);
+  const guard = (kind: "navigate" | "redirect") => (event: { preventDefault(): void }, url: string) => {
+    const target = threadPopoutNavigation(url, ownUrl, deps.isAppUrl);
+    if (target === "stay") return;
+    event.preventDefault();
+    if (kind === "redirect" || target === "refuse") deps.log("thread popout: stopped a " + kind + " away from its page; nothing was opened");
+    else if (target === "main-window") deps.openAppUrl(url);
+    else void deps.openExternalIfSafe(url);
+  };
+  contents.on("will-navigate", guard("navigate"));
+  contents.on("will-redirect", guard("redirect"));
+  const planRecovery = createRendererRecovery((line) => deps.log("thread popout: " + line));
+  contents.on("render-process-gone", (_event, details) => {
+    const reloadInMs = planRecovery(details, win.isDestroyed());
+    if (reloadInMs === null) return;
+    setTimeout(() => {
+      if (!win.isDestroyed()) contents.reload();
+    }, reloadInMs);
+  });
+  win.once("ready-to-show", () => {
+    if (win.isDestroyed()) return;
+    win.show();
+    win.focus();
+  });
+  deps.load(win, ownUrl);
+  return win;
+}

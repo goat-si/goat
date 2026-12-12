@@ -39,6 +39,22 @@ function setup() {
 const announce = { wsUrl: "ws://127.0.0.1:47321/ws" };
 
 describe("app window loader", () => {
+  it("loads a thread popout's own page, keeps the waiting app link for the main window and pushes it the endpoint", () => {
+    const { windows, loader } = setup();
+    loader.setPendingUrl("goat2-dev://app/settings");
+    const popout = new FakeWindow();
+    windows.push(popout);
+    loader.load(popout, "goat2-dev://app/popout/thread/t-1");
+    assert.deepEqual(popout.loads, ["goat2-dev://app/popout/thread/t-1"]);
+    const main = new FakeWindow();
+    windows.push(main);
+    loader.load(main);
+    assert.deepEqual(main.loads, ["goat2-dev://app/settings"], "the app link still opens in the next main window");
+    loader.publish(hostEndpointOf({ phase: "ready", announce, token: "t1" }));
+    assert.deepEqual(popout.sent, [{ wsUrl: announce.wsUrl, token: "t1", status: "ready" }]);
+    assert.equal(popout.reloads, 0);
+  });
+
   it("loads a window the moment it is created, while the host is still starting", () => {
     const { windows, loader } = setup();
     const win = new FakeWindow();

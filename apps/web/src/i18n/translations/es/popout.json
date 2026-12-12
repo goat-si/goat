@@ -1,0 +1,18 @@
+{
+  "popout.closeWindow": "Cerrar ventana",
+  "popout.dock": "Volver a la ventana principal",
+  "popout.failed.description": "GOAT no pudo abrir una ventana para este hilo. Vuelve a intentarlo desde el menú del hilo.",
+  "popout.failed.title": "No se pudo abrir el hilo en otra ventana",
+  "popout.limit.description": "Puedes tener hasta {limit} hilos en ventanas propias a la vez. Cierra uno para abrir otro.",
+  "popout.limit.title": "Demasiados hilos en ventanas propias",
+  "popout.loading": "Abriendo hilo…",
+  "popout.menu.popOut": "Abrir hilo en una ventana",
+  "popout.refused": "GOAT no aceptó este dispositivo, así que este hilo no se puede mostrar.",
+  "popout.status.failed": "Con error",
+  "popout.status.idle": "Inactivo",
+  "popout.status.needsYou": "Te necesita",
+  "popout.status.queued": "En cola",
+  "popout.status.running": "En curso",
+  "popout.unavailable": "Este hilo no está disponible. Puede que se haya archivado o eliminado.",
+  "popout.windowTitle": "Hilo"
+}
