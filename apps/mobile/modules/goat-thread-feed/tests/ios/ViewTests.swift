@@ -128,6 +128,26 @@ func runViewTests() {
 
   // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
   // Row ids may hold colons (activity ids are "visibility:thread:item"): streamed output still reaches the cell.
+  // Message footers: the meta text and the actions draw under the message, and a tap reports the action.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}},{"id":"u2","kind":"user","text":{"base":0,"value":"Hi"},"meta":"10:42","actions":[{"id":"copy","label":"Copy","symbol":"doc.on.doc"},{"id":"edit","label":"Edit"}]},{"id":"a","kind":"assistant","text":{"base":0,"value":"Done"},"meta":"10:43","actions":[{"id":"fork","label":"Fork"}]}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let plain = visibleCell(feed, "u")?.frame.height ?? 0
+    let withFooter = visibleCell(feed, "u2")
+    check((withFooter?.frame.height ?? 0) > plain + 10, "footer adds height: \(plain) -> \(withFooter?.frame.height ?? 0)")
+    let labels = withFooter.map { allSubviews($0).compactMap { ($0 as? UILabel)?.text } } ?? []
+    check(labels.contains("10:42"), "meta text shown: \(labels)")
+    let buttons = withFooter.map { allSubviews($0).compactMap { $0 as? UIButton } } ?? []
+    check(buttons.map(\.accessibilityLabel) == ["Copy", "Edit"], "footer buttons in order: \(buttons.map(\.accessibilityLabel))")
+    buttons.last?.sendActions(for: .touchUpInside)
+    let sent = feed.onRowAction.sent.last
+    check(sent?["rowId"] as? String == "u2" && sent?["actionId"] as? String == "edit", "row action event: \(String(describing: sent))")
+    let fork = visibleCell(feed, "a").map { allSubviews($0).compactMap { $0 as? UIButton } } ?? []
+    fork.first?.sendActions(for: .touchUpInside)
+    check(feed.onRowAction.sent.last?["actionId"] as? String == "fork", "assistant footer action")
+  }
+
   do {
     let feed = makeFeed()
     feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"local:thr_1:item_1","kind":"tool","title":"cargo test","status":"running","collapsed":false,"output":{"base":0,"value":"run"}}]}"#))

@@ -19,6 +19,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   let onScrollPositionChange = EventDispatcher()
   let onVisibleRangeChange = EventDispatcher()
   let onBackgroundTap = EventDispatcher()
+  let onRowAction = EventDispatcher()
 
   private(set) var model = FeedModel()
   let collectionView: FeedCollectionView
@@ -387,6 +388,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     case "onCopyCode": onCopyCode(payload)
     case "onToggleRow": onToggleRow(payload)
     case "onWebViewMessage": onWebViewMessage(payload)
+    case "onRowAction": onRowAction(payload)
     default: break
     }
   }

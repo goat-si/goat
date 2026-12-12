@@ -73,13 +73,19 @@ sealed class FeedBatchOutcome {
 
 private class Rejection(val reason: FeedRejection) : Exception(reason.wire)
 
-private enum class FieldType { STRING, BOOL, COUNT, HEIGHT, STATUS, TONE, URL, STRINGS, DECISIONS, PLAN_ITEMS, MEDIA_ITEMS }
+private enum class FieldType { STRING, BOOL, COUNT, HEIGHT, STATUS, TONE, URL, STRINGS, DECISIONS, PLAN_ITEMS, MEDIA_ITEMS, ACTIONS }
 
 private class KindSchema(val required: Map<String, FieldType>, val optional: Map<String, FieldType>)
 
 private val SCHEMAS: Map<FeedKind, KindSchema> = mapOf(
-  FeedKind.USER to KindSchema(emptyMap(), mapOf("pending" to FieldType.BOOL, "timestamp" to FieldType.STRING)),
-  FeedKind.ASSISTANT to KindSchema(emptyMap(), mapOf("streaming" to FieldType.BOOL, "model" to FieldType.STRING)),
+  FeedKind.USER to KindSchema(
+    emptyMap(),
+    mapOf("pending" to FieldType.BOOL, "timestamp" to FieldType.STRING, "meta" to FieldType.STRING, "actions" to FieldType.ACTIONS),
+  ),
+  FeedKind.ASSISTANT to KindSchema(
+    emptyMap(),
+    mapOf("streaming" to FieldType.BOOL, "model" to FieldType.STRING, "meta" to FieldType.STRING, "actions" to FieldType.ACTIONS),
+  ),
   FeedKind.REASONING to KindSchema(emptyMap(), mapOf("collapsed" to FieldType.BOOL, "label" to FieldType.STRING)),
   FeedKind.TOOL to KindSchema(
     mapOf("title" to FieldType.STRING, "status" to FieldType.STATUS),
@@ -161,6 +167,9 @@ private fun fieldIsValid(type: FieldType, value: JsonValue?): Boolean {
     FieldType.PLAN_ITEMS -> value.array?.all { it["text"]?.string != null && it["state"]?.string in PLAN_STATES } ?: false
     FieldType.MEDIA_ITEMS -> value.array?.all {
       it["id"]?.string != null && it["label"]?.string != null && it["kind"]?.string in MEDIA_KINDS
+    } ?: false
+    FieldType.ACTIONS -> value.array?.all {
+      !it["id"]?.string.isNullOrEmpty() && it["label"]?.string != null && (it["symbol"] == null || it["symbol"]?.string != null)
     } ?: false
   }
 }
