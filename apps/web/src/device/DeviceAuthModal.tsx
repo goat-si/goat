@@ -139,7 +139,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   }, [open, tab, state.hostStatus, environmentId]);
   // A closed dialog holds no pairing code, however it was closed (the code dies with the dialog's state on unmount).
   if (!open && pairingCode !== "") setPairingCode("");
-  const resetFeedback = () => { setConfirmWifiOff(false); setError(null); setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
+  const resetFeedback = () => { setConfirmWifiOff(false); setError(null); scanErrorRef.current = null; setInvalidField(null); setPairedStatus(null); setDuplicate(false); };
   // The guide link follows the document language; subscribeWebLocale watches its lang attribute.
   const documentLanguage = useSyncExternalStore(subscribeWebLocale, readDocumentLanguage, NO_DOCUMENT_LANGUAGE);
   const guideUrl = phoneSetupGuideUrl(tab, documentLanguage);
@@ -148,6 +148,7 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
     if (pending !== null || state.hostStatus !== "ready") return;
     setPending("refresh");
     setError(null);
+    scanErrorRef.current = null;
     await runThenCleanup(async () => {
       const result = await physicalList({ environmentId, input: {} });
       if (result._tag === "Success") {

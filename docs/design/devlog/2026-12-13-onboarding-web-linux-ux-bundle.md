@@ -75,7 +75,7 @@ Loop-spec: archetype satisfy-spec (verifier-defined). Trigger: coordinator dispa
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/420fe182` | bundle lane | #5563 #5564 #5566 | base `a99696f0cce6`, head `ecc9ac35a6` (2026-12-13) |
+| `goat/420fe182` | bundle lane | #5563 #5564 #5566 | base `a99696f0cce6`, reviewed `ecc9ac35a6`, folds through the PR head (2026-12-13) |
 
 ## Verification Proofs
 
@@ -98,7 +98,7 @@ RED proofs (each new test against the old behavior, then restored):
 - Web: baseline production files from `a99696f0cce6` with the new tests -> 17 failed / 126 (every new favicon, recovery and IME test; two PR-059 failures were a cascade from the new modal test not unmounting, fixed with try/finally).
 - e2e: favicon spec `Expected: 200, Received: 404` (the issue's symptom); recovery spec fails in both themes (no step rendered).
 - Rust: with the 503 `recovery` lines, the remote `details` mapping and the Linux branch removed -> `physical_ios_discovery_503_names_the_usbmuxd_step_only_when_known` and `unreachable_usbmuxd_names_the_linux_step_and_keeps_the_503_contract` fail; `physical_ios_list_recovery_crosses_pen2` fails with `left: Null, right: "usbmuxd_unreachable"`.
-- Stale-response guard: removing the request sequence check in the discovery effect makes the stale test fail (`expected <p> to be null`).
+- Stale-response guard: with the newer reply a generic 503, moving `setPhysicalRecovery` before the sequence check makes the stale test fail (`expected 'usbmuxd_unreachable' to be 'retry'`). Removing the clearing line in `DeviceAuthModal`'s background scan makes its fake-timer test fail.
 
 NOT RUN: real CJK IME on hardware, a real Linux host without usbmuxd (covered by the injected probe and the CI Linux runners), Windows.
 
@@ -106,6 +106,7 @@ NOT RUN: real CJK IME on hardware, a real Linux host without usbmuxd (covered by
 
 - xai/grok-4.7 xhigh on `ecc9ac35a6`: PASS, 0 P0/P1. P2 `DeviceAuthModal` background scan never cleared its own error after a later success -> fixed (`scanErrorRef`, clears only the scan's own message; mutation-checked test). P3 ko "이 기기" -> "이 컴퓨터". P3 "test hook ships in the host binary" -> rebutted: `test-support` is enabled only under `[dev-dependencies]` and the workspace uses `resolver = "3"`, so normal builds never unify it.
 - anthropic/claude-opus-5-5 xhigh on `ecc9ac35a6`: PASS, 0 P0/P1. P2 the UI step omitted "connect the iPhone or iPad by USB" (udev starts usbmuxd on Debian/Ubuntu only when an Apple device is attached) -> added in all 9 locales. P3 zh "先进的诊断" -> "高级诊断" (title and step), de Sie form, pt-BR run-on, doc comment order in `native_backend.rs` and a test-only doc link in `device/mod.rs` -> fixed. P3 the stale test could not catch a recovery set outside the sequence guard -> reworked (newer reply is a generic 503; mutation moving the setter before the guard now fails). P3 devlog proofs -> recorded above.
+- Round 2 (both reviewers, `continueFrom`, on `3148259213`): claude-opus-5-5 PASS, 0 P0/P1; its two P3s (reset `scanErrorRef` on manual Refresh and on close; devlog head and proofs) folded. Re-run after the folds: vitest `src/device` + `deviceRequestError` 122 passed, Playwright favicon + recovery 3 passed with recaptured Light/Dark, `check:i18n` and discipline clean, `cargo fmt --check` and `cargo check -p goat2-host-device --all-targets` clean.
 
 ## Open Gaps
 
