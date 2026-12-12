@@ -10,6 +10,8 @@ import type { HostTimer } from "./platform.ts";
 import { type ElevatedMachineInterest, type MachineInterestHoldOptions } from "../machineInterest.ts";
 import { type ProjectsFeed, type ProjectClonesFeed, type FleetFeed, type InboxFeed, INBOX_MAX_RESYNC_ATTEMPTS, INBOX_RESYNC_BACKOFF, INBOX_PARTIAL_STALL_MS, type MachineOpenState, IDLE_MACHINE_OPEN_STATE, type ProviderFeedState, type StorageCleanupFeed, NO_STORAGE_CLEANUP, type CommandOptions, newId } from "../clientSharedTypes.ts";
 import { HostClientWorkspace } from "./workspace.ts";
+import { HostClientState } from "./state.ts";
+import { commandTimeoutFor } from "../settingsCommands.ts";
 import { type FleetUsageFeed } from "../fleetUsageFeed.ts";
 import { type AttentionWatcher } from "../attentionFeed.ts";
 import { type MachineProjectsFeed } from "../remoteProjectsFeed.ts";
@@ -217,6 +219,7 @@ export abstract class HostClientFeeds extends HostClientWorkspace {
    * `machine` or `fleet`; only while host_status.remoteUsageLedger is true). Never touches `snapshot.usageLedger`;
    * null on an older host, a refusal, a timeout or a disconnect. */
   queryScopedUsageLedger(target: Feeds.UsageLedgerTarget, options: { readonly refresh?: boolean } = {}): Promise<ScopedUsageLedger | null> {
-    return Feeds.queryScopedUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: this.timers, newId, timeoutMs: this.commandTimeoutMs }, target, { ...options, parse: parseScopedUsageLedgerCommandValue });
+    const timeoutMs = commandTimeoutFor(this.commandTimeoutMs, HostClientState.DEFAULT_COMMAND_TIMEOUT_MS, Feeds.SCOPED_USAGE_LEDGER_COMMAND_TIMEOUT_MS);
+    return Feeds.queryScopedUsageLedgerOnce(this.feedSlots.usage, { link: this.feedSlots.link, timers: this.timers, newId, timeoutMs }, target, { ...options, parse: parseScopedUsageLedgerCommandValue });
   }
 }

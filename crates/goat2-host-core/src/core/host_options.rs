@@ -243,6 +243,9 @@ pub struct HostOptions {
     /// tests and fake-engine runs never hit the network; enabled by `server::start` for real
     /// production hosts unless `GOAT2_MEMORY_AUTO_DOWNLOAD=0` or `GOAT2_OFFLINE=1`.
     pub memory_auto_download: bool,
+    /// The usage ledger's cold-start warm-up delay ([crate::providers::usage_ledger::UsageLedgerService::set_cold_warmup]);
+    /// None (tests, so they never scan `$HOME`) or set by [production::apply_production_options].
+    pub usage_cold_warmup: Option<Duration>,
     /// Automatic runtime and server updates (S2/S3): None (tests and `HostOptions::new`) runs no
     /// loop; Some(service) runs it on a production host, `service` = it runs as the background
     /// service and may replace its own server ([production::apply_production_options]).
@@ -460,6 +463,7 @@ impl HostOptions {
             headless_browser: None,
             chrome_bridge: None,
             memory_auto_download: false,
+            usage_cold_warmup: None,
             auto_update_service: None,
             // The serving binary sets the real owner from its parsed config (server.rs).
             host_owner: crate::config::HostOwner::App,
