@@ -20,10 +20,10 @@ environment theme 1-2 s later once the host WebSocket answers.
 |---|---|
 | storage (appearanceThemeImport.ts) | `goat2:environment-theme`: read/write the validated environment theme, parsed by the same checks as `goat2:custom-themes` (safe colours, canvas+text). No review, no history. |
 | storage (appearanceThemeImport.ts) | `goat2:theme-boot`: `{palette, light?, dark?}`, each half a map of a fixed allowlist of shell properties (`THEME_BOOT_CSS_PROPERTIES`) taken from the same declarations `applyThemePaletteToDom` sets (extracted into a pure `paletteDeclarations(colors, appearance)`). Removed when the palette is Default or has no colours. |
-| applier (appearanceThemeImport.ts) | `applyThemePaletteToDom` also removes the boot's inline `background-color`, and keeps `<meta name="theme-color">` equal to the painted `--goat2-bg` of a palette (removed for Default / safe mode). |
+| applier (appearanceThemeImport.ts) | `applyThemePaletteToDom` also removes the boot's inline `background-color`, and keeps `<meta name="theme-color">` equal to the painted `--goat2-bg` as `#rrggbb` (the default look reports `#0e1117` / `#f5f5f5`; safe mode leaves it as it is). |
 | store (appearanceHostSync.ts) | `ensureInitialized` hydrates `environmentTheme` from storage. `setState` stores the environment theme when it changes and refreshes the boot cache when palette, custom themes or environment theme change. Only a host frame changes `environmentTheme`, so disconnects keep it; an explicit host frame without one clears it and its storage. |
 | boot (public/theme-boot.js) | After the safe-mode decision and only when `data-safe-appearance` is not set: read `goat2:theme-boot`, require `palette === goat2:theme-palette`, pick the resolved half, set only allowlisted properties whose value passes a strict colour pattern (hex or rgb/hsl/oklch/... without nested parens, <= 64 chars), and set `root.style.backgroundColor` to `--goat2-bg`. Everything inside try/catch. |
-| desktop (DesktopWindowAppearance.ts) | Defaults `#0E1117` / `#F5F5F5` (the `--goat2-bg` values). `window-background.json` in userData holds the last `#rrggbb` the page reported through `did-change-theme-color`; `getInitialWindowBackgroundColor(dark, saved)` uses it only when it is valid and its lightness matches the window's dark/light, and `--safe-mode` launches ignore it. |
+| desktop (DesktopWindowAppearance.ts) | Defaults `#0E1117` / `#F5F5F5` (the `--goat2-bg` values). `window-background.json` in userData holds the last `#rrggbb` the page reported through `did-change-theme-color` (null, which Electron reports at every navigation, is ignored); `getInitialWindowBackgroundColor(dark, saved)` uses it only when it is valid and its lightness matches the window's dark/light, and `--safe-mode` launches ignore it. |
 | desktop (main.ts) | Read the file in `createWindow` (sync, tiny, same as window-state.json) and attach the theme-color listener. No new IPC or preload change. |
 
 Safe mode is unchanged: the strike counter and `data-safe-appearance` decision run before the cache step, which skips
@@ -64,3 +64,13 @@ the kept colour until the default look paints; boot values are checked one prope
   `rgb(23, 27, 34)`, this branch `rgb(26, 31, 41)` / well `rgb(32, 38, 49)` (the kept theme).
 
 
+
+## C-gate (Grok 4.7, review task `thr_28595a4a0671e67372f5ef7607ef9168`, stopped by a GOAT server restart before its verdict)
+
+Its notes raised one more P1: Electron reports a null theme colour at every navigation and reload, before the new page
+sets its colour, so a page that then crashed or started in safe mode deleted `window-background.json`. Fixed:
+`rememberWindowBackground` ignores null and the default look reports its own background (so choosing Default still
+replaces a kept palette colour). Tests: "follows the page's theme colour ..." (desktop) and "reports the painted
+background as the page theme colour, the default look's included" (web). The same notes confirmed the
+`paletteDeclarations` extraction is equivalent (61 properties, same values and order; also checked by script) and the
+other two A-gate fixes. A fresh C-gate round reviewed the final head.

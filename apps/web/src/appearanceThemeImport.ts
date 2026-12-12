@@ -3,7 +3,7 @@
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
-import { paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
+import { DEFAULT_THEME_COLOR, paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -847,8 +847,9 @@ export function applyThemePaletteToDom(
   if (!colors) {
     root.removeAttribute("data-theme-palette");
     syncPaletteScope([]);
-    // Safe mode leaves the theme colour alone: removing it would make Desktop forget the kept window colour.
-    if (!isSafeAppearance()) syncThemeColorMeta(null);
+    // The default look reports its own background, so Desktop replaces the kept palette colour; safe mode leaves the
+    // theme colour as it is.
+    if (!isSafeAppearance()) syncThemeColorMeta(DEFAULT_THEME_COLOR[appearance]);
     return;
   }
 

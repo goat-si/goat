@@ -153,12 +153,15 @@ describe("appearance boot cache", () => {
     expect(getAppearancePaletteState().activePaletteId).toBe("ocean");
   });
 
-  it("reports the painted palette background as the page theme colour, and drops it for the default look", async () => {
+  it("reports the painted background as the page theme colour, the default look's included", async () => {
     const fake = await connected(WITH_THEME);
     expect(themeColorMeta()?.getAttribute("content")).toBe("#1a1f29");
     fake.pushAppearance({ themeMode: "dark", customThemes: [] });
     await settle();
-    expect(themeColorMeta()).toBeNull();
+    expect(themeColorMeta()?.getAttribute("content")).toBe("#0e1117");
+    fake.pushAppearance({ themeMode: "light", customThemes: [] });
+    await settle();
+    expect(themeColorMeta()?.getAttribute("content")).toBe("#f5f5f5");
   });
 
   it("reports an oklch palette background as #rrggbb, and leaves the theme colour alone in safe mode", async () => {

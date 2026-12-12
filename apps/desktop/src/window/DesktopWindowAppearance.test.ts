@@ -61,13 +61,13 @@ describe("normalizeWindowBackground", () => {
 });
 
 describe("window-background.json", () => {
-  it("round-trips the kept background and forgets it on null", () => {
+  it("round-trips the kept background", () => {
     const file = scratchFile();
     assert.equal(readWindowBackground(file), null);
     writeWindowBackground(file, { color: "#202631", dark: true });
     assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: true });
-    writeWindowBackground(file, null);
-    assert.equal(readWindowBackground(file), null);
+    writeWindowBackground(file, { color: "#0e1117", dark: true });
+    assert.deepEqual(readWindowBackground(file), { color: "#0e1117", dark: true });
   });
 
   it("reads a malformed or hostile file as nothing kept", () => {
@@ -98,9 +98,13 @@ describe("window-background.json", () => {
     dark = false;
     contents.emit("did-change-theme-color", {}, "#202631");
     assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: false });
+    // Electron reports null at every navigation or reload; a page that then crashes or starts in safe mode never sets
+    // its colour again, and the next window must still get the kept one.
     contents.emit("did-change-theme-color", {}, null);
-    assert.equal(readWindowBackground(file), null);
     contents.emit("did-change-theme-color", {}, "not a colour");
-    assert.equal(readWindowBackground(file), null);
+    assert.deepEqual(readWindowBackground(file), { color: "#202631", dark: false });
+    // The default look reports its own background, which replaces the kept palette colour.
+    contents.emit("did-change-theme-color", {}, "#0e1117");
+    assert.deepEqual(readWindowBackground(file), { color: "#0e1117", dark: false });
   });
 });

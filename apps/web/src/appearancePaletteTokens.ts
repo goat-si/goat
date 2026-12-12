@@ -106,6 +106,9 @@ export function paletteDeclarations(
 
 const THEME_COLOR_META_ATTRIBUTE = "data-goat2-palette";
 
+/** --goat2-bg of the default look (apps/web/src/app.css :root and html.dark), as the page reports it. */
+export const DEFAULT_THEME_COLOR: Readonly<Record<ThemeAppearance, string>> = { light: "#f5f5f5", dark: "#0e1117" };
+
 /** #rrggbb for channels in 0..1 (appearanceThemeImport.ts parseColorToRgba); alpha is dropped. */
 export function toHexColor(rgb: { readonly r: number; readonly g: number; readonly b: number }): string {
   const channel = (value: number) =>
@@ -116,8 +119,8 @@ export function toHexColor(rgb: { readonly r: number; readonly g: number; readon
 }
 
 /**
- * Keeps <meta name="theme-color"> equal to the palette's painted background (null removes it). The Desktop shell reads
- * it through did-change-theme-color to paint its next window in that colour before the page loads.
+ * Keeps <meta name="theme-color"> equal to the painted background (null removes it). The Desktop shell reads it
+ * through did-change-theme-color to paint its next window in that colour before the page loads.
  */
 export function syncThemeColorMeta(color: string | null): void {
   if (typeof document === "undefined" || !document.head) return;

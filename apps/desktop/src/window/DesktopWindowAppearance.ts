@@ -1,5 +1,5 @@
 import type * as Electron from "electron";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 const TITLEBAR_HEIGHT = 40;
 // Matches --workspace-topbar-height in apps/web/src/index.css. Native macOS
@@ -58,12 +58,8 @@ export function readWindowBackground(file: string): KeptWindowBackground | null 
   }
 }
 
-/** Keeps (or, for null, forgets) the page's palette background in a small file beside window-state.json. */
-export function writeWindowBackground(file: string, kept: KeptWindowBackground | null): void {
-  if (kept === null) {
-    rmSync(file, { force: true });
-    return;
-  }
+/** Keeps the page's background in a small file beside window-state.json. */
+export function writeWindowBackground(file: string, kept: KeptWindowBackground): void {
   const temporary = `${file}.tmp`;
   writeFileSync(temporary, JSON.stringify({ backgroundColor: kept.color, dark: kept.dark }));
   renameSync(temporary, file);
@@ -74,8 +70,10 @@ interface ThemeColorSource {
 }
 
 /**
- * Follows the page's <meta name="theme-color"> (apps/web/src/appearancePaletteTokens.ts: the palette's painted
- * background, absent for the default look) and keeps it for the next window. Writes only on a change.
+ * Follows the page's <meta name="theme-color"> (apps/web/src/appearanceThemeImport.ts: the painted background, the
+ * default look's included; untouched in safe mode) and keeps it for the next window. Writes only on a change. A null
+ * colour is ignored: Electron reports one at every navigation and reload, before the page sets its colour again, and a
+ * page that crashes or starts in safe mode then must not make the next window forget the kept colour.
  */
 export function rememberWindowBackground(
   contents: ThemeColorSource,
@@ -86,8 +84,9 @@ export function rememberWindowBackground(
   let last = readWindowBackground(file);
   contents.on("did-change-theme-color", (_event, raw) => {
     const color = normalizeWindowBackground(raw);
-    const next = color === null ? null : { color, dark: isDark() };
-    if (next?.color === last?.color && next?.dark === last?.dark) return;
+    if (color === null) return;
+    const next = { color, dark: isDark() };
+    if (next.color === last?.color && next.dark === last.dark) return;
     try {
       writeWindowBackground(file, next);
       last = next;
