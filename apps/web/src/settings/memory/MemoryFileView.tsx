@@ -454,6 +454,7 @@ export function MemoryFileView({
   const updatedLabel = formatRelativeMemoryTime(file.updatedAt, nowMs);
   const showRemoveConfirm = Boolean(onRemoveFile) && confirmRemovePath === file.path;
   const activeDreamStage = dreamStage?.trim() ? dreamStage.trim() : null;
+  const canEdit = file.kind !== "external" && file.kind !== "episodic" && !file.path.startsWith("external/");
 
   return (
     <article
@@ -519,7 +520,7 @@ export function MemoryFileView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "0 1 auto", minWidth: 0 }}>
-          {file.kind !== "external" && !file.path.startsWith("external/") ? <Button onClick={onEdit}>
+          {canEdit ? <Button onClick={onEdit}>
             <EditIcon size={13} />
             {webT("settings.memory.file.edit")}
           </Button> : null}

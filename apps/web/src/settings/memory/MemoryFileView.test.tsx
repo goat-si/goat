@@ -262,6 +262,24 @@ describe("MemoryFileView Read mode hides host metadata", () => {
     expect(container.querySelector("[data-memory-markdown-body]")?.textContent).not.toContain("<!--");
   });
 
+  it("does not offer an active Edit action for read-only episodic journal pages", () => {
+    const episodic = renderView({
+      ...makeDoc("# Episodic Memory\n\n- Disposable fact.\n"),
+      path: "episodic/2026-12-12.md",
+      kind: "episodic",
+      virtualMerged: true,
+    });
+    expect(
+      [...episodic.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Edit"),
+    ).toBe(false);
+    for (const fn of cleanups.splice(0)) fn();
+
+    const regular = renderView(makeDoc("- plain\n"));
+    expect(
+      [...regular.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Edit"),
+    ).toBe(true);
+  });
+
   it("prefers the host title from the tree entry and falls back to the path", () => {
     const withEntry = renderView(makeDoc("- plain\n"), {
       path: "USER.md",
