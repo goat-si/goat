@@ -20,7 +20,8 @@
   "app.errorBoundary.title": "Un problème est survenu",
   "app.errorBoundary.tryAgain": "Réessayer",
   "app.hostRefused": "L’hôte n’a pas accepté cette demande.",
-  "app.hostStartMenuHint": "Corrigez le problème puis réessayez depuis le menu de l’app (GOAT › Démarrer l’hôte).",
+  "app.hostStartMenuHint": "Corrigez le problème puis réessayez via {menu} dans la barre des menus.",
+  "app.hostStartRelaunchHint": "Corrigez le problème, puis quittez GOAT et rouvrez-le pour réessayer.",
   "app.loading": "Chargement…",
   "app.loadingBots": "Chargement des bots…",
   "app.reload": "Recharger"

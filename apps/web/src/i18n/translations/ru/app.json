@@ -20,7 +20,8 @@
   "app.errorBoundary.title": "Что-то пошло не так",
   "app.errorBoundary.tryAgain": "Попробовать ещё раз",
   "app.hostRefused": "Хост не принял это.",
-  "app.hostStartMenuHint": "Устраните проблему и повторите попытку в меню приложения (GOAT › Запустить хост).",
+  "app.hostStartMenuHint": "Устраните проблему и повторите попытку через {menu} в строке меню.",
+  "app.hostStartRelaunchHint": "Устраните проблему, затем закройте GOAT и откройте его снова, чтобы повторить попытку.",
   "app.loading": "Загрузка…",
   "app.loadingBots": "Загрузка ботов…",
   "app.reload": "Перезагрузить"
