@@ -167,12 +167,12 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
       [8, 'declare module react'],
     ],
   );
-  // A declaration file (or a script without imports or exports) adds globals to the zone's program: only the allowlist.
+  // Only runtime/webGlobals.d.ts adds globals to the zone's program: allowlisted names with their listed members.
   assert.deepEqual(
     lines(
       'packages/goat2-client/runtime/webGlobals.d.ts',
       [
-        'interface URL { readonly href: string }',
+        'interface URL { readonly href: string; searchParams: URLSearchParams; toString(): string }',
         'declare var URL: { prototype: URL; new (url: string): URL };',
         'declare function atob(data: string): string;',
         'interface AbortSignal { readonly aborted: boolean }',
@@ -180,6 +180,11 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
         'interface HTMLElement {}',
         'type Element = unknown;',
         'declare namespace JSX {}',
+        'interface URL { createObjectURL(blob: unknown): string }',
+        'declare var TextDecoder: { prototype: TextDecoder; new (): TextDecoder; canDecode(label: string): boolean };',
+        'interface File extends Blob { readonly name: string }',
+        'declare var TextEncoder: any;',
+        'interface URLSearchParams { [Symbol.iterator](): IterableIterator<[string, string]>; [Symbol.asyncIterator](): unknown }',
       ].join('\n'),
     ),
     [
@@ -188,11 +193,19 @@ test('goat2-client-runtime-zone-impure-imports refuses barrels, ambient DOM and 
       [6, 'declares global HTMLElement'],
       [7, 'declares global Element'],
       [8, 'declares global JSX'],
+      [9, 'declares URL.createObjectURL, not on the allowlist'],
+      [10, 'declares TextDecoder.canDecode, not on the allowlist'],
+      [11, 'declares File extending another type'],
+      [12, 'declares TextEncoder without a member list'],
+      [13, 'declares URLSearchParams.[Symbol.asyncIterator], not on the allowlist'],
     ],
   );
   assert.deepEqual(lines('packages/goat2-client/runtime/script.ts', 'var localStorage = {};\nfunction fetch() {}'), [
-    [1, 'declares global localStorage'],
-    [2, 'declares global fetch'],
+    [1, 'declares global localStorage outside packages/goat2-client/runtime/webGlobals.d.ts'],
+    [2, 'declares global fetch outside packages/goat2-client/runtime/webGlobals.d.ts'],
+  ]);
+  assert.deepEqual(lines('packages/goat2-client/runtime/more.d.ts', 'interface URL { canParse(url: string): boolean }'), [
+    [1, 'declares global URL outside packages/goat2-client/runtime/webGlobals.d.ts'],
   ]);
   assert.deepEqual([...RUNTIME_ZONE_GLOBALS].sort(), ['AbortSignal', 'File', 'TextDecoder', 'TextEncoder', 'URL', 'URLSearchParams', 'atob', 'btoa']);
 });
@@ -228,6 +241,19 @@ test('goat2-client-runtime-zone-impure-imports checks runtime/tsconfig.json and 
     ],
   );
   assert.deepEqual(details(pkg(runtimeExport), JSON.stringify({ compilerOptions: {} })), ['tsconfig lib is not set', 'tsconfig types is not empty']);
+  // Options that remap an allowed specifier or inject an import the scanner never sees.
+  assert.deepEqual(
+    details(
+      pkg(runtimeExport),
+      JSON.stringify({
+        compilerOptions: {
+          lib: ['ESNext'], types: [], paths: { '@goat2/contracts': ['./dom.ts'] }, baseUrl: '.', typeRoots: ['./types'],
+          customConditions: ['react-native'], jsx: 'react-jsx', jsxImportSource: 'preact',
+        },
+      }),
+    ),
+    ['tsconfig sets paths', 'tsconfig sets baseUrl', 'tsconfig sets typeRoots', 'tsconfig sets customConditions', 'tsconfig sets jsx', 'tsconfig sets jsxImportSource'],
+  );
 });
 
 test('goat2-client-impure-imports keeps src/ inside src/, without lib references or declared globals', () => {

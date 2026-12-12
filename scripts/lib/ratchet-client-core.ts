@@ -43,6 +43,19 @@ const ALLOWED_DEPENDENCIES: ReadonlySet<string> = new Set(["@goat2/contracts-rs"
 export const RUNTIME_ZONE_GLOBALS: ReadonlySet<string> = new Set([
   "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "atob", "btoa", "AbortSignal", "File",
 ]);
+/** The one file that may add them, and the members each may have (an interface's, then its constructor's). */
+const RUNTIME_ZONE_GLOBALS_FILE = "packages/goat2-client/runtime/webGlobals.d.ts";
+const CONSTRUCTOR_MEMBERS = ["prototype", "new"];
+const RUNTIME_ZONE_GLOBAL_MEMBERS: Readonly<Record<string, readonly string[]>> = {
+  URL: ["hash", "host", "hostname", "href", "origin", "password", "pathname", "port", "protocol", "search", "searchParams", "username", "toString", ...CONSTRUCTOR_MEMBERS],
+  URLSearchParams: ["append", "get", "set", "toString", "[Symbol.iterator]", ...CONSTRUCTOR_MEMBERS],
+  TextEncoder: ["encode", ...CONSTRUCTOR_MEMBERS],
+  TextDecoder: ["decode", ...CONSTRUCTOR_MEMBERS],
+  AbortSignal: ["aborted"],
+  File: ["name"],
+};
+/** Options that remap an allowed specifier or inject an import no source file spells. */
+const REMAPPING_OPTIONS = ["paths", "baseUrl", "typeRoots", "customConditions", "jsx", "jsxImportSource"] as const;
 const RUNTIME_EXPORT_KEY = "./runtime/*";
 const RUNTIME_EXPORT_TARGET = "./runtime/*.ts";
 const SOURCE_PATTERN = /\.(?:[cm]?[jt]sx?)$/u;
@@ -89,6 +102,35 @@ const ZONE_B: Zone = {
   globals: RUNTIME_ZONE_GLOBALS,
   barrels: false,
 };
+
+function memberName(member: ts.TypeElement, source: ts.SourceFile): string {
+  if (ts.isConstructSignatureDeclaration(member)) return "new";
+  if (ts.isCallSignatureDeclaration(member)) return "call";
+  if (ts.isIndexSignatureDeclaration(member)) return "[index]";
+  if (member.name === undefined) return "?";
+  return ts.isComputedPropertyName(member.name) ? `[${member.name.expression.getText(source)}]` : member.name.getText(source);
+}
+
+/** The global declarations runtime/webGlobals.d.ts makes: allowlisted names, each with its listed members only. */
+function globalsFileFindings(statement: ts.Statement, source: ts.SourceFile, push: (detail: string) => void): void {
+  const check = (name: string, members: readonly ts.TypeElement[]) => {
+    const allowed = RUNTIME_ZONE_GLOBAL_MEMBERS[name] ?? [];
+    for (const member of members) {
+      const label = memberName(member, source);
+      if (!allowed.includes(label)) push(`declares ${name}.${label}, not on the allowlist`);
+    }
+  };
+  if (ts.isInterfaceDeclaration(statement)) {
+    if (statement.heritageClauses !== undefined) push(`declares ${statement.name.text} extending another type`);
+    check(statement.name.text, statement.members);
+  } else if (ts.isVariableStatement(statement)) {
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || !RUNTIME_ZONE_GLOBALS.has(declaration.name.text)) continue;
+      if (declaration.type === undefined || !ts.isTypeLiteralNode(declaration.type)) push(`declares ${declaration.name.text} without a member list`);
+      else check(declaration.name.text, declaration.type.members);
+    }
+  }
+}
 
 function declaredNames(statement: ts.Statement): string[] {
   if (ts.isVariableStatement(statement)) {
@@ -151,9 +193,13 @@ function zoneSourceFindings(zone: Zone, filePath: string, text: string): Ratchet
       continue;
     }
     if (!addsGlobals) continue;
+    // Zone B takes globals from runtime/webGlobals.d.ts only, so no second file can merge members into an allowed name.
+    const globalsFile = zone.globals.size > 0 && file === RUNTIME_ZONE_GLOBALS_FILE;
     for (const name of declaredNames(statement)) {
-      if (!zone.globals.has(name)) push(line, `declares global ${name}`);
+      if (zone.globals.size > 0 && !globalsFile) push(line, `declares global ${name} outside ${RUNTIME_ZONE_GLOBALS_FILE}`);
+      else if (!zone.globals.has(name)) push(line, `declares global ${name}`);
     }
+    if (globalsFile) globalsFileFindings(statement, source, (detail) => push(line, detail));
   }
   return findings.sort((a, b) => a.line - b.line);
 }
@@ -172,12 +218,13 @@ export function runtimeZoneSourceFindings(filePath: string, text: string): Ratch
 function zoneTsconfigFindings(zone: Zone, tsconfigFile: string, tsconfigJson: string): RatchetFinding[] {
   const findings: RatchetFinding[] = [];
   const push = (detail: string) => findings.push({ ratchet: zone.ratchet, file: tsconfigFile, line: 1, detail });
-  const tsconfig = JSON.parse(tsconfigJson) as { compilerOptions?: { lib?: string[]; types?: string[] }; include?: string[]; files?: string[] };
+  const tsconfig = JSON.parse(tsconfigJson) as { compilerOptions?: { lib?: string[]; types?: string[] } & Record<string, unknown>; include?: string[]; files?: string[] };
   const options = tsconfig.compilerOptions ?? {};
   // With no lib, tsc picks the target's default set, which includes DOM.
   if (!Array.isArray(options.lib)) push("tsconfig lib is not set");
   else for (const lib of options.lib.filter((entry) => !PURE_LIB.test(entry))) push(`tsconfig lib includes ${lib}`);
   if (!Array.isArray(options.types) || options.types.length > 0) push("tsconfig types is not empty");
+  for (const option of REMAPPING_OPTIONS) if (option in options) push(`tsconfig sets ${option}`);
   const configDir = NodePath.posix.dirname(tsconfigFile);
   for (const field of ["include", "files"] as const) {
     for (const entry of tsconfig[field] ?? []) {
