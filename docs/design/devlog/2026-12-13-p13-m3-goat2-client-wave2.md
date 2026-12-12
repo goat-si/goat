@@ -75,9 +75,9 @@ did) when its closure needs only `@goat2/contracts-rs` and Zone A and it reads n
 `client-runtime/src` path. `@goat2/shared` modules (L1-lifted, `scripts/frontend-layers.json` lets them import L1)
 move under the same rules, to Zone A `src/shared/` or Zone B `runtime/shared/`, only when a moving client-runtime file
 needs them. A barrel whose members all moved becomes a shim of package specifiers. Measured result: 61 client-runtime
-files (7 to Zone A), the `scheduledTasks/index.ts` barrel and 4 `@goat2/shared` modules (`dpopCommon`,
+files (56 to Zone B, 5 to Zone A), the `scheduledTasks/index.ts` barrel and 4 `@goat2/shared` modules (`dpopCommon`,
 `orchestrationV2ThreadError`, `parseUrl` to Zone B, `goatMcpToolDefinition` to Zone A); 12 new explicit Zone A
-subpaths (7 for modules already in `src/` that moved files import by name).
+subpaths (6 for the moved Zone A files, 6 for modules already in `src/` that moved files import by name).
 
 Not taken (plan audit round 1): deleting test-only exports and their tests, and rewriting non-null assertions. Those
 files stay in client-runtime.
@@ -128,20 +128,21 @@ bindings (one module instance under Vite's resolver).
 
 ## Why not 250
 
-Reaching 250 needs 165 files moved; this slice moves 62. Measured over the dependency graph (each lever's added files
-counted with the others already applied), the levers that keep the zone contract are:
+Reaching 250 needs 165 files moved; this slice moves 62. Measured over the dependency graph (TypeScript-resolved
+imports, the same rules), each lever added on top of the ones above it:
 
-| Lever | Files it would add | What it needs |
-|---|---|---|
-| Delete or wire exports that only tests name (44 such exports in 30 files, 23 of them in client-runtime; `relay/connectReverification` and `goat2/phonePolicy` among them) | about 27 | an owner decision per capability (plan audit round 1) |
-| Rewrite non-null assertions with identical runtime behavior | about 7 | a rewrite TypeScript accepts without `!`, `as` or a new default |
-| Inject an id source and timers into `goat2/wire` (it already takes a `timers` port) | with the two above, about 30 more `goat2/*` method modules | a behavior-preserving refactor of the phone wire |
-| More `@goat2/shared` modules (`toolActivity`, `preview`, `sshRuntimeProtocol`, ...) | about 20 | their test-only exports resolved first |
-| Split `goat2/threadProjection` (1984 lines) and `goat2/prMethods` (1242) | about 5 | splits under 1000 lines |
+| Lever | Files moved (cumulative) | Ceiling | What it needs |
+|---|---|---|---|
+| This slice's rules | 62 | 353 | (this PR) |
+| Exports that only tests name, wired or removed (44 in 30 files; `relay/connectReverification` and `goat2/phonePolicy` among them) | 112 (+50) | 303 | an owner decision per capability (plan audit round 1) |
+| Non-null assertions rewritten (`notes/line-diff`, `state/terminalOutput`, `goat2/threadRegistry`, ...) | 127 (+15) | 288 | a rewrite TypeScript accepts without `!`, a cast or a new default |
+| `goat2/wire` takes its id source and timers by injection (it already takes a `timers` port), timers in Zone B | 158 (+31) | 257 | a behavior-preserving refactor of the phone wire and a Zone B globals decision |
+| `goat2/threadProjection` (1984 lines) and `goat2/prMethods` (1242) split | 161 (+3) | 254 | splits under 1000 lines |
+| `@goat2/usage-model` movable (its `v1Bridge` reads `window`) | 163 (+2) | 252 | a usage-model slice |
 
-All of them together reach about 126 files, still above 250 (about 289). What holds the remaining `165 is
-platform-bound or npm-bound: DOM and canvas code, `@pierre/diffs`, `jszip`, `unbash`, remark/unified through
-`@goat2/shared`, `jose` through `relayJwt`, and `@goat2/usage-model` (whose `v1Bridge` reads `window`).
+So 250 is within reach only with every lever and a few DOM separations besides; the largest single step is the first
+one. The rest of client-runtime is platform-bound or npm-bound: DOM and canvas code, `@pierre/diffs`, `jszip`,
+`unbash`, remark/unified through `@goat2/shared`, `jose` through `relayJwt`.
 
 ## Plan audit (A-Gate)
 
@@ -159,8 +160,86 @@ platform-bound or npm-bound: DOM and canvas code, `@pierre/diffs`, `jszip`, `unb
 - `effect` pinned by the catalog: frozen lockfile and Metro single instance checked (criteria 6, 7).
 - "Why not 250" remeasured with each lever's count instead of a single estimate.
 
+### Round 2 (on 685c18f9381 and an uncommitted probe of the move): same reviewer (continued), PASS
+
+No P0/P1; it reran the export-surface comparison itself (66/66, 0 program errors) and checked the barrel splits. P2s,
+taken: the comparison script exits non-zero on a program diagnostic or an empty surface and resolves the repository path
+to an absolute one (a relative path had produced false mismatches); the identity test covers all 65 forwarders of this
+slice (checked against the move list); the Metro check counts `effect` instances, not only moved modules; every
+comparison is pinned to `e4d2a513d27`.
+
+## Build
+
+On the base, as commits on top of the plan (each verified before the next):
+
+- `2b665788968` the move: the tool run over the measured list, the 3 lockfile lines, the 20 pruned lifted-list
+  entries and the 7 retargeted mocks.
+- `a2ece4c2574` `packages/client-runtime/src/forwarders.test.ts`: imports every one-line forwarder in client-runtime and
+  shared beside its target and asserts the same export names and identical bindings. RED first: with
+  `export default 1;` appended to `runtime/connection/model.ts` it failed (1 of 163, the forwarder lost the default);
+  GREEN after removing it (163/163). All 65 forwarders of this slice are among the 162 it checks.
+- `582e2c0aff9` `client-runtime-nonshim-prod-files` 415 -> 353; `CREDITS.md` (2 rows) and `docs/PROVENANCE.md` (2
+  rows) name the new paths; the `@goat2/client` README says `@goat2/shared` modules move the same way.
+
+## Verification Proofs (on `582e2c0aff9`, base `e4d2a513d27`)
+
+- Export surface: the tool's TypeScript comparison, recorded on the base and checked on the head, 66/66 paths (65
+  forwarders and the barrel) with the same names and value/type kinds, 0 program errors.
+- `pnpm check:ratchets` exit 0: `goat2-client-impure-imports` 0/0, `goat2-client-runtime-zone-impure-imports` 0/0,
+  `client-runtime-nonshim-prod-files` 353/353, `lifted-v1-package-stale-files` 0/0, unwired seams add no item
+  (`ts-orphan-exports-and-stubs` 253/254, the improvement is upstream).
+- `node scripts/check-discipline.ts e4d2a513d27 HEAD` 0 findings; `node scripts/check-surface-parity.ts` 0 findings;
+  `pnpm check:frontend --changed e4d2a513d27` ok (843 allowlisted, 0 new, 0 added, 0 loosened); `pnpm lint:oxlint`
+  exit 0, no warning in the three packages.
+- `pnpm -r typecheck` exit 0, 20 packages (web, mobile and desktop included).
+- Tests: `@goat2/client` 244 files / 2356 tests; `@goat2/client-runtime` 407 / 4744 (the forwarder test and every
+  test that stayed); `@goat2/shared` 115 / 1773; mobile unit and react 43 files / 568 passed, 1 skipped (the 13 tests
+  that import a moved path, the 25 tests beside production files that do, and `coreParity`, `highlights.parity`,
+  `hermesRuntimeSafety`, `startupModuleGraph`, `platformExportsCoverage`); web unit 17 files / 129 tests (the 10
+  tests beside importers of moved paths, `clipboardPath`, `lib/ratchets`, `coreParity`, `providerPort`,
+  `embeddedScriptTokens`, `modelShortName`).
+- Web bundle: `node apps/web/scripts/check-entry-bundle.mjs --report` on the base and the head, both passing with the
+  same sizes (entry 8,050,796 B raw / 2,439,296 B gzip; each first frame equal), and the 884 written files are
+  byte-identical, file names and content hashes included, while the head's module graph holds the new
+  `runtime/` and `src/shared/` paths (11 head-only modules).
+- Metro: `expo export:embed --platform android --dev false` exit 0 on the head; the source map holds 64 of the 65
+  moved modules, each once, at the new path (`connection/establishmentProgress` is not reachable from the app), 61
+  old forwarder paths, and one `effect` (one package root, one `Effect` module; no path through
+  `packages/goat2-client/node_modules`).
+- `pnpm install --frozen-lockfile` accepts the lockfile.
+
+NOT RUN: an iOS Metro bundle or a simulator boot (no `apps/mobile` production change; the Android Metro bundle above
+covers the resolver).
+NOT RUN: the full web and mobile suites locally (the `ci:web` and `ci:mobile` jobs run them on the PR head).
+NOT RUN: the desktop main-process tests (`apps/desktop` resolves no moved path; `pnpm -r typecheck` covers its types).
+
+## Code review (C-Gate) round 1 (on `582e2c0aff9`)
+
+Codex `xai/grok-4.7` xhigh: PASS (no P0/P1); codex `anthropic/claude-opus-5-5` xhigh: PASS (no P0/P1). Both rechecked
+the bytes (every changed line of the 85 copies is an import or export line), the bindings (each import resolves to the
+same declaring symbol at the old and new path), the forwarders, the zones, the lists, the lockfile and the Metro and web
+artifacts. Fixed forward on top:
+
+- Eight more client-runtime tests mocked `@goat2/shared/goatConnect` (grok P3, opus P3); the moved `connection/routes`
+  and `webhookAddress` read `@goat2/client/goat-connect`, so the route-enabled checks ran with GOAT Connect off where the
+  base ran them on (no assertion depended on it, 81/81 either way). They now mock `@goat2/client/goat-connect` like the
+  first seven; the `@goat2/shared` path forwards to it, so unmoved callers see the same mock.
+- "Why not 250" (opus P2): the lever rows are now cumulative measurements (above).
+- This devlog's Zone A counts, `CREDITS.md` (`scheduledTasks/index.ts` and `scheduleLabel.ts` are **adapted** now, their
+  specifiers changed) and two `@goat2/client` comments that still named the old `threadProjectionSubagents` path
+  (opus P3).
+
+## Open Gaps
+
+1. The levers in "Why not 250", each its own slice: the exports only tests name (owner decision per capability), the
+   non-null rewrites, `goat2/wire` injection, the two large-file splits, `@goat2/usage-model`.
+2. `src/mediaPath.ts` and the moved `src/shared/markdownImages.ts` both define `markdownImageSourceFragment`;
+   `src/appState/notifications.ts` and `src/quietHours.ts` both define `DEFAULT_HOST_NOTIFICATION_SETTINGS` (found by
+   an identity probe; the duplicates predate this slice and now sit in one package).
+3. Scanner follow-ups listed by #5577 stay open.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/ce0a1bc2` | P13-M3 lane | this slice | base `e4d2a513d27` (2026-12-13) |
+| `goat/ce0a1bc2` | P13-M3 lane | this slice | code head `582e2c0aff9` on base `e4d2a513d27`, C-Gate fixes on top (2026-12-13) |

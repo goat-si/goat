@@ -549,8 +549,8 @@ This is a conservative file-level inventory, not a claim that every line in each
 - `packages/client-runtime/src/rpc/client.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/rpc/client.ts`); `00a61b614bf`
 - `packages/client-runtime/src/scheduledTaskTimeZone.ts` — **identical** (GOAT 1: `packages/client-runtime/src/scheduledTaskTimeZone.ts`); `08d7337b764`
 - `packages/client-runtime/src/scheduledTaskWebhook.ts` — **identical** (GOAT 1: `packages/client-runtime/src/scheduledTaskWebhook.ts`); `08d7337b764`
-- `packages/client-runtime/src/scheduledTasks/index.ts` — **identical** (GOAT 1: `packages/client-runtime/src/scheduledTasks/index.ts`); `08d7337b764`
-- `packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts` — **identical** (GOAT 1: `packages/client-runtime/src/scheduledTasks/scheduleLabel.ts`); `08d7337b764`
+- `packages/client-runtime/src/scheduledTasks/index.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/scheduledTasks/index.ts`); `08d7337b764`
+- `packages/goat2-client/runtime/scheduledTasks/scheduleLabel.ts` — **adapted** (GOAT 1: `packages/client-runtime/src/scheduledTasks/scheduleLabel.ts`); `08d7337b764`
 - `packages/client-runtime/src/state/fleet.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/fleet.ts`); `08d7337b764`
 - `packages/client-runtime/src/state/fleetHeat.test.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/fleetHeat.test.ts`); `08d7337b764`
 - `packages/client-runtime/src/state/fleetHeat.ts` — **identical** (GOAT 1: `packages/client-runtime/src/state/fleetHeat.ts`); `08d7337b764`
