@@ -173,6 +173,7 @@ describe("prepareBundledCompileCache", () => {
     // The app starts a helper that inherits its stdout/stderr and lives on, writes the helper's pid, then exits.
     const app = [
       "const { spawn } = require('node:child_process'); const { writeFileSync, renameSync } = require('node:fs');",
+      // discipline-allow: test-fixed-sleep the helper's own lifetime (killed by the test), not a wait in the test
       "const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'inherit', 'inherit'] });",
       "writeFileSync(process.argv[1] + '.tmp', String(g.pid)); renameSync(process.argv[1] + '.tmp', process.argv[1]);",
       "g.unref(); process.exit(0);",
