@@ -89,15 +89,7 @@ import {
   type CheckpointRollbackDialogRequest,
 } from "./CheckpointRollbackDialog.tsx";
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
-import {
-  currentThreadUndoMarker,
-  executeCheckpointRollback,
-  isUndoStateValidForThread,
-  resolveCheckpointItemRollbackTarget,
-  useCheckpointRollbackStore,
-  useCheckpointPending,
-  useThreadCheckpoints,
-} from "../state/checkpointRollback.ts";
+import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
 import { findThreadCard, threadKey as machineThreadKey, threadKeyParts } from "../host/threadIdentity.ts";
@@ -511,6 +503,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   const effectiveIsGitRepo = isGitRepoProp === false ? false : hostCheckpoints.isGitRepo;
   const checkpointLoadError = rollbackSurfaceEligible && isGitRepoProp !== false ? hostCheckpoints.error : null;
+  const checkpointBanner = checkpointLoadError !== null ? checkpointLoadErrorBanner(checkpointLoadError, isWorking, tr) : null;
   const { pending: checkpointPending, retry: retryCheckpoints } = useCheckpointPending(threadId, rollbackSurfaceEligible && isGitRepoProp !== false, hostCheckpoints.loaded, checkpointLoadError);
   const supportsConversationRollback =
     rollbackSurfaceEligible && effectiveIsGitRepo && checkpointLoadError === null;
@@ -905,7 +898,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             footer={
               footer || statusLine || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
                 <>
-                  {checkpointLoadError !== null ? <div data-checkpoint-load-error="" role="status" className="text-xs text-muted-foreground">{tr("rollback.checkpoints.failed")} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
+                  {checkpointBanner !== null ? <div data-checkpoint-load-error={checkpointBanner.reason} role="status" className="text-xs text-muted-foreground">{checkpointBanner.label} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
                   {visibleUndoState !== null ? (
                     <div role="status" data-checkpoint-undo-banner="" className="mx-auto mb-2 flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
                       <span>{visibleUndoState.label ? tr("rollback.strip.restored", { target: visibleUndoState.label }) : tr("rollback.strip.restoredFallback")}</span>

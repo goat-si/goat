@@ -599,13 +599,62 @@
     "./client-ws-zstd": {
       "types": "./src/clientWsZstd.ts",
       "import": "./src/clientWsZstd.ts"
+    },
+    "./device-home-button": {
+      "types": "./src/shared/deviceHomeButton.ts",
+      "import": "./src/shared/deviceHomeButton.ts"
+    },
+    "./network-error-hints": {
+      "types": "./src/shared/networkErrorHints.ts",
+      "import": "./src/shared/networkErrorHints.ts"
+    },
+    "./safe-error-log": {
+      "types": "./src/shared/safeErrorLog.ts",
+      "import": "./src/shared/safeErrorLog.ts"
+    },
+    "./github-emoji-aliases": {
+      "types": "./src/shared/githubEmojiAliases.ts",
+      "import": "./src/shared/githubEmojiAliases.ts"
+    },
+    "./model-short-name": {
+      "types": "./src/shared/modelShortName.ts",
+      "import": "./src/shared/modelShortName.ts"
+    },
+    "./note-markdown": {
+      "types": "./src/shared/noteMarkdown.ts",
+      "import": "./src/shared/noteMarkdown.ts"
+    },
+    "./composer-dispatch": {
+      "types": "./src/shared/composerDispatch.ts",
+      "import": "./src/shared/composerDispatch.ts"
+    },
+    "./environment-hue": {
+      "types": "./src/shared/environmentHue.ts",
+      "import": "./src/shared/environmentHue.ts"
+    },
+    "./project-paths": {
+      "types": "./src/shared/projectPaths.ts",
+      "import": "./src/shared/projectPaths.ts"
+    },
+    "./thread-undo": {
+      "types": "./src/shared/threadUndo.ts",
+      "import": "./src/shared/threadUndo.ts"
+    },
+    "./unsent-question-answers": {
+      "types": "./src/shared/unsentQuestionAnswers.ts",
+      "import": "./src/shared/unsentQuestionAnswers.ts"
+    },
+    "./runtime/*": {
+      "types": "./runtime/*.ts",
+      "import": "./runtime/*.ts"
     }
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p runtime/tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*"
   },
   "devDependencies": {

@@ -30,6 +30,8 @@ const CLIENT_CORE_SOCKETS =
   "goat-pen-rs (not linked yet): one lock around the per-socket map and one short Rust engine call, no I/O and no wait on another thread";
 const GOAT_PEN_RS_STATS =
   "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); not linked into the app yet (no expo-module.config.json)";
+const CONVERSATION_CACHE =
+  "goat-pen-rs conversation cache (P12-15; not linked yet): runs on the module's own serial queue, never the JS thread, main or Expo's shared queue";
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
@@ -93,6 +95,20 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync unrouteSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync stats": `${GOAT_PEN_RS_STATS}; per socket: the socket's engine is looked up in a locked map first`,
+  "goat-pen-rs/android async-own-queue start": `${CONVERSATION_CACHE}: builds the host (directory and its protection class; no SQLite file is opened) and registers it with NativeSuspension`,
+  "goat-pen-rs/android async-own-queue loadBaseline": `${CONVERSATION_CACHE}: one read transaction of one scope`,
+  "goat-pen-rs/android async-own-queue saveBaseline": `${CONVERSATION_CACHE}: one bounded write transaction (8 MiB, p99 <= 20 ms; another process's lock waits at most the 2 s retry budget, and a background drain cancels it)`,
+  "goat-pen-rs/android async-own-queue removeScopes": `${CONVERSATION_CACHE}: one write transaction per 512 scopes`,
+  "goat-pen-rs/android async-own-queue listScopes": `${CONVERSATION_CACHE}: one read transaction of the scope keys`,
+  "goat-pen-rs/android async-own-queue clear": `${CONVERSATION_CACHE}: one write transaction per 512 scopes, or, when not started this launch, deletes the three database files without opening SQLite`,
+  "goat-pen-rs/android async-own-queue status": `${CONVERSATION_CACHE}: reads the cache's counters under its state lock`,
+  "goat-pen-rs/ios async-own-queue start": `${CONVERSATION_CACHE}: builds the host (directory and its protection class; no SQLite file is opened) and registers it with NativeSuspension`,
+  "goat-pen-rs/ios async-own-queue loadBaseline": `${CONVERSATION_CACHE}: one read transaction of one scope`,
+  "goat-pen-rs/ios async-own-queue saveBaseline": `${CONVERSATION_CACHE}: one bounded write transaction (8 MiB, p99 <= 20 ms; another process's lock waits at most the 2 s retry budget, and a background drain cancels it)`,
+  "goat-pen-rs/ios async-own-queue removeScopes": `${CONVERSATION_CACHE}: one write transaction per 512 scopes`,
+  "goat-pen-rs/ios async-own-queue listScopes": `${CONVERSATION_CACHE}: one read transaction of the scope keys`,
+  "goat-pen-rs/ios async-own-queue clear": `${CONVERSATION_CACHE}: one write transaction per 512 scopes, or, when not started this launch, deletes the three database files without opening SQLite`,
+  "goat-pen-rs/ios async-own-queue status": `${CONVERSATION_CACHE}: reads the cache's counters under its state lock`,
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",

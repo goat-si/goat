@@ -145,6 +145,17 @@ describe("MCP OAuth client store", () => {
     expect(h.opened).toEqual([]);
   });
 
+  it("reports a sign-in the host refused because too many wait for the browser, and opens nothing", async () => {
+    const h = harness({
+      "/api/mcp/oauth/remote/status": () => jsonResponse(200, { connections: [] }),
+      "/api/mcp/oauth/remote/login": () =>
+        jsonResponse(429, { error: "too_many_sign_ins", message: "x" }),
+    }, "node-2");
+    expect(await h.store.signIn("linear")).toBe(false);
+    expect(h.store.getSnapshot().failure).toEqual({ server: "linear", code: "too_many_sign_ins" });
+    expect(h.opened).toEqual([]);
+  });
+
   it("never opens a non-https authorization URL", async () => {
     const h = harness({
       "/api/mcp/oauth/status": () => jsonResponse(200, { connections: [] }),

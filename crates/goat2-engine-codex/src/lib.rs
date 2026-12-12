@@ -22,6 +22,7 @@ pub mod protocol;
 mod reset_text;
 mod retry;
 pub mod runtime;
+pub mod state_volume;
 pub mod subagent_config;
 pub mod subagents;
 pub mod text_generation;

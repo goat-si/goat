@@ -64,6 +64,15 @@ if (!initMode) {
     console.error("check:ratchets: MCP catalog drift (node scripts/mcp-catalog-codegen.ts --check); fix it with --write");
     process.exit(1);
   }
+  // P15-10: apps/web/src/feature-slots/featureIndex.gen.ts must match the feature manifests (scripts/lib/feature-index-codegen.ts).
+  const featureIndex = NodeChildProcess.spawnSync(process.execPath, ["scripts/generate-feature-index.ts", "--check"], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (featureIndex.status !== 0) {
+    console.error("check:ratchets: feature index drift or an invalid manifest (node scripts/generate-feature-index.ts --check); fix it with --write");
+    process.exit(1);
+  }
   // T0-1: the four unwired seams (phone commands, built-in skill cores, device actions and frames, TS orphan exports
   // and stubs) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
   const unwiredSeams = NodeChildProcess.spawnSync(process.execPath, ["scripts/audit-unwired-seams.ts"], {

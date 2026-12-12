@@ -342,11 +342,19 @@ pub fn read_item(
             if let ThreadItem::CommandExecution { command, .. } = item {
                 *input = command.clone();
             }
-            *output = raw
-                .get("aggregatedOutput")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            *output_omitted = output.is_none().then_some(true);
+            match raw.get("aggregatedOutput") {
+                Some(Value::String(text)) => {
+                    *output = Some(text.clone());
+                    *output_omitted = None;
+                }
+                // On detail re-read (`read_item`), only an explicit empty string confirms empty
+                // output; null/absent preserves `output_omitted` so a previously omitted or
+                // truncated command is never misreported as empty (#5532).
+                _ => {
+                    *output = None;
+                    *output_omitted = Some(true);
+                }
+            }
         }
         TurnItemBody::FileChange {
             patch,
@@ -468,15 +476,26 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             if completed {
                 status = item_status(s.as_deref());
             }
-            let output = aggregated_output
-                .as_deref()
-                .filter(|_| completed)
-                .and_then(kept_text);
+            let (output, output_omitted) = if !completed {
+                (None, None)
+            } else {
+                match aggregated_output.as_deref() {
+                    // Codex sends null / omits aggregatedOutput (or sends "") when a command
+                    // produced no output; keep an explicit empty string so empty output renders as
+                    // "No output." rather than "output was not kept" (#5532). Only outputs over
+                    // OUTPUT_KEEP_BYTES are genuinely omitted.
+                    None | Some("") => (Some(String::new()), None),
+                    Some(text) => match kept_text(text) {
+                        Some(kept) => (Some(kept), None),
+                        None => (None, Some(true)),
+                    },
+                }
+            };
             TurnItemBody::CommandExecution {
                 // The command line is the call's summary, bounded (see [summary_line]).
                 input: summary_line(command),
                 command_actions: Some(command_actions(actions)),
-                output_omitted: (completed && output.is_none()).then_some(true),
+                output_omitted,
                 output,
                 output_indicates_failure: None,
                 exit_code: *exit_code,

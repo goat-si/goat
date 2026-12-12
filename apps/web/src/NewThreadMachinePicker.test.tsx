@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
 import { EnvironmentId, ProjectId } from "@goat2/contracts";
-import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
+import { MACHINE_OPTIONS_RETRY_DELAYS_MS, MACHINE_OPTIONS_SLOW_MS, NewThreadMachinePicker } from "./NewThreadMachinePicker";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
 import { setWebLocaleForTest } from "./i18n/index.ts";
@@ -21,11 +21,13 @@ const gitStatus = vi.fn();
 const subscribe = vi.fn(() => () => {});
 const client = { command, listRefs, gitStatus, subscribe, getSnapshot: () => ({ connection: "open" }) };
 vi.mock("./host/HostProvider.tsx", () => ({ useClient: () => client, useOptionalHostClient: () => null, getActiveHostClient: () => null }));
-vi.mock("./fleet/useFleetFeed.ts", () => ({ useFleetFeed: () => ({ live: true, snapshot: { machines: [
-  { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false },
-  { status: { machine: { nodeId: "remote", name: "Studio" }, state: "online", path: "direct" }, cached: false },
-  { status: { machine: { nodeId: "offline", name: "Offline" }, state: "offline", path: "direct" }, cached: true },
-] } }) }));
+const defaultFleetMachines = () => [
+  { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false, sample: undefined as unknown },
+  { status: { machine: { nodeId: "remote", name: "Studio" }, state: "online", path: "direct" }, cached: false, sample: undefined as unknown },
+  { status: { machine: { nodeId: "offline", name: "Offline" }, state: "offline", path: "direct" }, cached: true, sample: undefined as unknown },
+];
+let fleetMachines = defaultFleetMachines();
+vi.mock("./fleet/useFleetFeed.ts", () => ({ useFleetFeed: () => ({ live: true, snapshot: { machines: fleetMachines } }) }));
 
 const project = (id: string, root: string): Project => ({ id, title: id, workspaceRoot: root, defaultModelSelection: null, scripts: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" } as unknown as Project);
 const providers = [{ instanceId: "remote-provider" }] as ServerProviderEntry[];
@@ -39,6 +41,7 @@ beforeEach(() => {
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
   localStorage.clear();
+  fleetMachines = defaultFleetMachines();
   __resetNewThreadDraftForTests();
   command.mockReset();
   listRefs.mockReset();
@@ -214,5 +217,71 @@ describe("remote new-thread machine options", () => {
     expect(combobox?.getAttribute("aria-label")).toBe("Branch: From current branch");
     expect(target?.workspaceStrategy).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
     expect(newThreadWorkspaceStrategy()).toEqual({ type: "worktree", baseRef: "HEAD", startFromOrigin: true });
+  });
+
+  it("shows a slow-loading warning after 5 s and auto-retries retryable provider-loading errors (#5526)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      let resolveFirst!: (value: unknown) => void;
+      command
+        .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+        .mockResolvedValueOnce({ ok: true, value: { machineNewThreadOptions: options } });
+      await act(async () => root.render(<NewThreadMachinePicker />));
+      await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
+      expect(container.querySelector("[data-machine-options-slow]")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(MACHINE_OPTIONS_SLOW_MS + 50); });
+      expect(container.querySelector("[data-machine-options-slow]")?.textContent).toContain("Still waiting for Studio to report providers");
+
+      await act(async () => {
+        resolveFirst({
+          ok: false,
+          error: {
+            code: "unavailable",
+            reason: "not_available",
+            message: "providers are still loading (waiting on: codex)",
+            retryable: true,
+          },
+        });
+      });
+      expect(container.querySelector("[data-machine-options-retrying]")?.textContent).toContain("waiting on: codex");
+      await act(async () => { await vi.advanceTimersByTimeAsync(MACHINE_OPTIONS_RETRY_DELAYS_MS[0]! + 50); });
+      expect(command).toHaveBeenCalledTimes(2);
+      expect(readNewThreadDraft().remoteProviders).toEqual(providers);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces a macOS external-volume / TCC warning for the selected machine without duplicating the path", async () => {
+    fleetMachines = [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false, sample: undefined },
+      {
+        status: { machine: { nodeId: "remote", name: "Studio" }, state: "online", path: "direct" },
+        cached: false,
+        sample: {
+          admission: { running: 0, waiting: 0 },
+          pressure: { level: "ok", reasons: [] },
+          disk: { level: "ok", availableBytes: 100_000_000_000 },
+          foldersNotResponding: [
+            {
+              path: "/Volumes/T7/codex-state",
+              since: "2026-12-12T00:00:00Z",
+              likelyMacosPermission: true,
+              hint: "Allow goat2-host in macOS System Settings > Privacy & Security > Removable Volumes or Full Disk Access.",
+            },
+          ],
+        },
+      },
+      { status: { machine: { nodeId: "offline", name: "Offline" }, state: "offline", path: "direct" }, cached: true, sample: undefined },
+    ];
+    command.mockResolvedValue({ ok: true, value: { machineNewThreadOptions: options } });
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    expect(container.querySelector("[data-machine-volume-warning]")).toBeNull();
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
+    const warning = container.querySelector("[data-machine-volume-warning]");
+    expect(warning?.textContent).toContain("Studio");
+    expect(warning?.textContent).toContain("/Volumes/T7/codex-state");
+    expect(warning?.textContent).toContain("Removable Volumes or Full Disk Access");
+    expect(warning?.className).toContain("text-warning");
   });
 });

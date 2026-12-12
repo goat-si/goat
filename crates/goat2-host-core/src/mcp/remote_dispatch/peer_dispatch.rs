@@ -106,7 +106,10 @@ pub async fn handle_peer_rpc_body(
                 None => SurfaceResult::err(
                     ErrorCode::Unavailable,
                     "not_available",
-                    "providers are still loading",
+                    goat2_host_ports::mcp::remote_dispatch::format_providers_loading_message(
+                        "providers are still loading",
+                        &host.inner.providers.pending_instances(),
+                    ),
                     true,
                 ),
             }

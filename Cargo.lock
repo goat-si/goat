@@ -1328,7 +1328,10 @@ name = "goat2-client-ffi"
 version = "0.0.0"
 dependencies = [
  "camino",
+ "goat2-client-cache",
  "goat2-client-core",
+ "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

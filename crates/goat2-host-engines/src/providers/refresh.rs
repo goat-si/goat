@@ -264,19 +264,94 @@ impl Providers {
                     } else {
                         match self.target_of(i) {
                             Ok(target) => {
-                                // First, so an ACP waiting_row lands as its sign-in is published.
-                                let skills = host.host_skills(&i.driver, None).await;
+                                let started = std::time::Instant::now();
+                                tracing::info!(
+                                    target: "goat2_host_engines::providers",
+                                    instance = %id,
+                                    driver = %i.driver,
+                                    generation,
+                                    "provider probe started"
+                                );
+                                // First, so an ACP waiting_row lands as its sign-in is published;
+                                // bounded by PROBE_DEADLINE so a stalled volume never hangs here.
+                                let skills = match tokio::time::timeout(
+                                    PROBE_DEADLINE,
+                                    host.host_skills(&i.driver, None),
+                                )
+                                .await
+                                {
+                                    Ok(skills) => skills,
+                                    Err(_) => {
+                                        tracing::warn!(
+                                            target: "goat2_host_engines::providers",
+                                            instance = %id,
+                                            driver = %i.driver,
+                                            elapsed_ms = started.elapsed().as_millis() as u64,
+                                            "host skills scan timed out during provider probe"
+                                        );
+                                        Vec::new()
+                                    }
+                                };
                                 let (probe, usage_update) = probe(factory, &target, options).await;
+                                let elapsed_ms = started.elapsed().as_millis() as u64;
+                                match probe.status {
+                                    ServerProviderState::Error | ServerProviderState::Warning => {
+                                        let reason = probe
+                                            .message
+                                            .as_deref()
+                                            .map(goat2_secret_redaction::redact_diagnostic)
+                                            .unwrap_or_default();
+                                        tracing::warn!(
+                                            target: "goat2_host_engines::providers",
+                                            instance = %id,
+                                            driver = %i.driver,
+                                            status = ?probe.status,
+                                            elapsed_ms,
+                                            reason = %reason,
+                                            "provider probe finished with warning or error"
+                                        );
+                                    }
+                                    _ if elapsed_ms >= 5_000 => {
+                                        tracing::warn!(
+                                            target: "goat2_host_engines::providers",
+                                            instance = %id,
+                                            driver = %i.driver,
+                                            status = ?probe.status,
+                                            elapsed_ms,
+                                            "provider probe finished slowly"
+                                        );
+                                    }
+                                    _ => {
+                                        tracing::info!(
+                                            target: "goat2_host_engines::providers",
+                                            instance = %id,
+                                            driver = %i.driver,
+                                            status = ?probe.status,
+                                            models = probe.models.len(),
+                                            elapsed_ms,
+                                            "provider probe finished"
+                                        );
+                                    }
+                                }
                                 let route = factory.model_route(&target);
                                 (probe, usage_update, Some(target), skills, route)
                             }
-                            Err(why) => (
-                                status_only(ServerProviderState::Error, &why),
-                                ProbeUsageUpdate::Unchanged,
-                                None,
-                                Vec::new(),
-                                None,
-                            ),
+                            Err(why) => {
+                                tracing::warn!(
+                                    target: "goat2_host_engines::providers",
+                                    instance = %id,
+                                    driver = %i.driver,
+                                    reason = %goat2_secret_redaction::redact_diagnostic(&why),
+                                    "provider probe skipped: target setup failed"
+                                );
+                                (
+                                    status_only(ServerProviderState::Error, &why),
+                                    ProbeUsageUpdate::Unchanged,
+                                    None,
+                                    Vec::new(),
+                                    None,
+                                )
+                            }
                         }
                     };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).

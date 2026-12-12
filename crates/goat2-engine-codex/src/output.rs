@@ -205,6 +205,11 @@ pub struct CommandOutput {
 }
 
 impl CommandOutput {
+    /// Whether this command has produced any live output chunks.
+    pub fn has_sent(&self) -> bool {
+        self.sent > 0 || self.stopped || !self.held.is_empty()
+    }
+
     /// A chunk from Codex; the text to stream now, if any.
     pub fn push(&mut self, redaction: &OutputRedaction, chunk: &str) -> Option<String> {
         if self.stopped {

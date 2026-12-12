@@ -62,6 +62,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<McpOAuthErrorCode>([
   "access_denied",
   "store",
   "invalid_request",
+  "too_many_sign_ins",
 ]);
 
 function headers(token: string, json: boolean): Record<string, string> {
