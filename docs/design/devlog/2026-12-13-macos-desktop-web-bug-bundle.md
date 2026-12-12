@@ -185,3 +185,34 @@ the `--base=./` build), and a protocol test asserts a nested route resolves its 
 - Playwright `no-provider-picker.spec.ts` Light/Dark, uploaded with `scripts/pr-evidence-upload.sh`.
 - NOT RUN (planned): packaged Nightly `open goat2-nightly://...` on macOS (needs a signed Nightly build of this head); the
   protocol, classifier and renderer paths are covered by the tests above.
+
+## Build (B, 2026-12-13)
+
+Commits on top of `origin/goat2` `6561eb7f60af` (red first: each new test was run and failed before its fix):
+
+- #5665 `5a6b9e5807`: `ElectronProtocol.ts` `nestedRouteAsset` (red: `/threads/assets/app.js` answered 404);
+  `deepLinks.ts` `parseAppThreadLink`, `describeIncomingDeepLink` (red: missing exports); `mainIpcHandlers.ts`/`main.ts`
+  log lines, `machineId` through `preload.cts`; web `lib/threadAppLinks.ts`, `threadLinkMarkdown` (red: still
+  `goat-thread`), `useDesktopBridges` start path and remote ids (red: path kept, remote ignored), shared
+  `threadLinkPaste` and `composerEditorPerf` (red: no chip). `shortcuts.test.ts` now expects the origin link: the
+  copy contract changed by the coordinator's decision.
+- #5671 `083ac834ed`: `coordinator.ts` `bornWhileWatching` priming; `notifications/bornLive.test.ts` (red on the
+  original coordinator: no completion banner, no first-ask banner).
+- #5664 `4ffb6a5c35`: `ModelPickerNoProviders.tsx`, 3 keys x 9 locales; `ModelPickerNoProviders.test.tsx` and
+  `BotWelcomeModel.test.tsx` (red: no panel). `ModelChip.test.tsx` no longer asserts the Favorites star hint for an
+  all-off provider list: that expectation was the bug.
+- #5660 `80ea6c2ce6`: `ui-state/imeForm.ts` on the identity, join-peer and both sign-in gate forms;
+  `FirstRunIdentity.test.tsx` (red: the composing Return saved the name); ratchet `form-ime-submit-guard-missing` frozen
+  at 36 (forms elsewhere still to audit); `ime-enter-guard-missing` now reads `./ime` inside `ui-state/`.
+- `880d6ff577`: new tests moved out of files at the 1000-line cap (`file-lines-over-1000`).
+- #5659/#5670 `984f3ef777`: `pen/protocol/CONTRACT.md` "Verification page".
+- Evidence: `apps/web/e2e/no-provider-picker.spec.ts` (Light/Dark, fake scene 2LEV-2): Send asks for a model, the picker
+  says a provider is needed, Add a provider opens Settings > Providers. Before: the original `ModelChip.tsx` shows
+  "FAVORITES / Star a model to keep it here."
+
+### goat-cloud follow-up (#5659, #5670)
+
+The checks live in the private goat-cloud login service; this repository only states them (contract above). Open there:
+show the requesting machine's `name`, repeat the user code with an out-of-context warning and offer deny on `/device`
+before any provider redirect; throttle wrong codes on `POST /v1/oauth/<provider>/start` per source with 429 and
+`Retry-After` (generic 404 before the threshold). Until goat-cloud ships them, both issues stay open (the PR says Refs).
