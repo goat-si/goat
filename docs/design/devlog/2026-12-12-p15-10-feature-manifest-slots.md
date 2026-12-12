@@ -142,6 +142,16 @@ delta is computed against the baseline above.
   until the mcp-app chunk loads; `HostTooOldNotice` follows `DeferredLoadFailedNotice`'s inline sizes; the registration
   test runs four Vite builds inside the web unit suite.
 
+### C-gate round 2 (2026-12-13, review head 6e7a3750f0)
+
+- codex xai/grok-4.7 xhigh: PASS, no P0/P1. Each round-1 finding fixed; the four moved files differ from c7b8b1fd6d only by the
+  slot edits and the `../` to `../../` rewrites.
+- codex anthropic/claude-opus-5-5 xhigh: PASS, no P0/P1. Compared all 26 renames against c7b8b1fd6d: no import dropped.
+- Open P3s for the first gated feature (fix forward): `hostHello.ts` reads every `error` event as an older host, while the
+  feed also sends `error` when a current host errors a live subscription (no resubscribe until reconnect); the ratchet still
+  skips `.gen.` files other than the index and does not see `new URL(..., import.meta.url)`; GOAT 1's "Server update
+  available" banner names both versions and offers the update, which `HostTooOldNotice` could link to (Fleet update).
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -162,6 +172,11 @@ On dd1bc748f0 (origin/goat2 c7b8b1fd6d merged in, 2026-12-13):
   `node scripts/check-surface-parity.ts` 0 findings; `pnpm check:i18n` 9 languages, 10,261 keys, 0 missing, 0 new hard-coded;
   `pnpm --filter @goat2/features test` 13/13.
 - `pnpm -r --workspace-concurrency 4 typecheck` exit 0; `pnpm --filter @goat2/web build` exit 0.
+- `cargo fmt --all --check` and `cargo check --workspace --all-targets --locked` exit 0; `cargo test -p goat2-contracts` all
+  binaries ok; host-ws `feeds_status` and `host_status_sends_a_lan_connections_change_on_its_own_watch` ok.
+- Web unit suite (`vitest run --project unit` in apps/web): 1,105 files, 7,454 passed, 1 skipped (not added by this slice).
+- Evidence: `apps/web/e2e/feature-slots.spec.ts` 4/4 and `src/feature-slots/McpAppSlot.browser.test.tsx` 2/2 (Chromium,
+  light and dark), captures uploaded to the PR, not committed.
 
 Before the merge, on the working tree after 82ea431179:
 
@@ -180,7 +195,8 @@ Before the merge, on the working tree after 82ea431179:
 - Evidence: `apps/web/e2e/feature-slots.spec.ts` 4/4 (bot inspector and Media Studio, light and dark, fetched through the slot host
   and each feature's module); `McpAppSlot.browser.test.tsx` 2/2 (MCP app through the slot, light and dark).
 
-NOT RUN yet: pnpm -r typecheck, the full web unit and browser suites, pnpm --filter @goat2/web build, cargo check --workspace.
+NOT RUN locally: the full web browser suite (only the slot browser test above), cargo clippy, cargo test --workspace and the mobile
+suites; the PR's ci:rust-test, ci:rust-full, ci:web and ci:mobile jobs cover them.
 
 ## Open Gaps
 
