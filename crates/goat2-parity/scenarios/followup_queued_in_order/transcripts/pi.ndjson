@@ -1,0 +1,37 @@
+{"type":"transcript_start","provider":"pi","protocol":"pi.rpc","version":"0.0.0 (written for GOAT 2)","scenario":"followup_queued_in_order","metadata":{"model":"parity/replay","description":"followup_queued_in_order over the Pi RPC driver: session state and models, then the scenario's turns.","engine":"pi","authored":{"date":"2026-12-12","follows":["crates/goat2-engine-sdk/src/pi/session/factory.rs:201","crates/goat2-engine-sdk/src/pi/session/factory.rs:293","crates/goat2-engine-sdk/src/pi/session/pump.rs:167","crates/goat2-engine-sdk/src/pi/events/translate.rs:105"],"reason":"No recorded pi session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's pi driver sends and what the provider answers; a recorded session replaces this file."}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_available_models","frame":{"id":"<any>","type":"get_available_models"}}
+{"type":"emit_inbound","label":"get_available_models","frame":{"id":"$request:get_available_models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"parity","id":"replay","name":"Parity replay"}]}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"prompt","frame":{"id":"<any>","type":"prompt","message":"Respond with exactly: first fixture turn complete","images":[],"streamingBehavior":"<any>"}}
+{"type":"emit_inbound","label":"prompt","frame":{"id":"$request:prompt","type":"response","command":"prompt","success":true}}
+{"type":"emit_inbound","label":"agent_start","frame":{"type":"agent_start"}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"first fixture turn complete"}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first fixture turn complete"}],"stopReason":"stop"}}}
+{"type":"emit_inbound","label":"agent_end","frame":{"type":"agent_end","messages":[]}}
+{"type":"emit_inbound","label":"agent_settled","frame":{"type":"agent_settled"}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_session_stats","frame":{"id":"<any>","type":"get_session_stats"}}
+{"type":"emit_inbound","label":"get_session_stats","frame":{"id":"$request:get_session_stats","type":"response","command":"get_session_stats","success":true,"data":{}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_available_models","frame":{"id":"<any>","type":"get_available_models"}}
+{"type":"emit_inbound","label":"get_available_models","frame":{"id":"$request:get_available_models","type":"response","command":"get_available_models","success":true,"data":{"models":[{"provider":"parity","id":"replay","name":"Parity replay"}]}}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"prompt","frame":{"id":"<any>","type":"prompt","message":"Respond with exactly: second fixture turn complete","images":[],"streamingBehavior":"<any>"}}
+{"type":"emit_inbound","label":"prompt","frame":{"id":"$request:prompt","type":"response","command":"prompt","success":true}}
+{"type":"emit_inbound","label":"agent_start","frame":{"type":"agent_start"}}
+{"type":"emit_inbound","label":"message_update","frame":{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"second fixture turn complete"}}}
+{"type":"emit_inbound","label":"message_end","frame":{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"second fixture turn complete"}],"stopReason":"stop"}}}
+{"type":"emit_inbound","label":"agent_end","frame":{"type":"agent_end","messages":[]}}
+{"type":"emit_inbound","label":"agent_settled","frame":{"type":"agent_settled"}}
+{"type":"expect_outbound","label":"get_state","frame":{"id":"<any>","type":"get_state"}}
+{"type":"emit_inbound","label":"get_state","frame":{"id":"$request:get_state","type":"response","command":"get_state","success":true,"data":{"model":{"provider":"parity","id":"replay"},"thinkingLevel":"off","sessionId":"pi-parity-1","isStreaming":false,"sessionFile":"<workspace>/.pi/pi-parity-1.jsonl"}}}
+{"type":"expect_outbound","label":"get_session_stats","frame":{"id":"<any>","type":"get_session_stats"}}
+{"type":"emit_inbound","label":"get_session_stats","frame":{"id":"$request:get_session_stats","type":"response","command":"get_session_stats","success":true,"data":{}}}

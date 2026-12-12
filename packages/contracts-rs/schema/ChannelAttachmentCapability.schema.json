@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Honest per-mode direct file transfer capabilities (0 B bridge egress invariant).",
+  "properties": {
+    "inboundDirect": {
+      "type": "boolean"
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outboundDirect": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "inboundDirect",
+    "outboundDirect"
+  ],
+  "title": "ChannelAttachmentCapability",
+  "type": "object"
+}

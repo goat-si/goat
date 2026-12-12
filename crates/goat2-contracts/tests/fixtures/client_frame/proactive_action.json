@@ -1,0 +1,8 @@
+{
+  "type": "proactive_action",
+  "reqId": "req-proactive-1",
+  "clientRequestId": "client-proactive-1",
+  "action": {
+    "action": "get_status"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "paused": false,
+  "nextBriefingAtMs": 1765500600000,
+  "lastRunAtMs": 1765414200000,
+  "lastOutcome": "surfaced",
+  "unreadBriefings": 1,
+  "pendingDrafts": 1,
+  "dailyTokensUsed": 1200,
+  "dailyTokenBudget": 50000,
+  "discordTokenConfigured": false
+}

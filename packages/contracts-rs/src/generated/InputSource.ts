@@ -5,4 +5,4 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * Who put an input in the mailbox.
  */
-export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, channelId: string, userId: string, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, };
+export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, channelId: string, userId: string, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, } | { "kind": "discord", connectionId: string, guildId?: string, channelId: string, threadId?: string, userId: string, messageId: string, } | { "kind": "telegram", connectionId: string, chatId: string, messageThreadId?: string, userId: string, messageId: string, };

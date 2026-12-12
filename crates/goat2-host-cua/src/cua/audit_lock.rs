@@ -12,6 +12,15 @@ use std::path::Path;
 /// in its caller's `held` slot, and the next attempt reuses it.
 pub struct AuditDirLock(File);
 
+impl Drop for AuditDirLock {
+    /// Unlocks before the file closes: the lock belongs to the open file description, and a child
+    /// forked by a sibling spawn before it execs holds a copy of it (std opens files close-on-exec,
+    /// so only that window), which would keep the lock after this owner is gone.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl AuditDirLock {
     /// Keeps `held` when it still locks `path`; otherwise opens `path` with `open`, takes its
     /// exclusive lock and stores it in `held`. The error names the failed step.
@@ -55,5 +64,36 @@ impl AuditDirLock {
             let _ = (&self.0, path);
             false
         }
+    }
+}
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// ci:full 48882281747 (macOS, audit_log_tests.rs:159): a child forked while the lock was held
+    /// keeps a copy of its open file description, so closing ours left the lock held after the
+    /// log was dropped. A dup stands in for that copy: dropping the lock must still release it.
+    #[test]
+    fn dropping_the_lock_releases_it_while_a_forked_copy_of_its_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("computer-audit.lock");
+        let mut held = None;
+        AuditDirLock::keep_or_acquire(&mut held, &path, |p| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(p)
+        })
+        .unwrap();
+        let forked_copy = held.as_ref().unwrap().0.try_clone().unwrap();
+        drop(held);
+        let other = File::open(&path).unwrap();
+        assert!(
+            other.try_lock().is_ok(),
+            "the audit lock outlived its owner in a forked copy"
+        );
+        drop(forked_copy);
     }
 }

@@ -22,9 +22,11 @@ import {
   useKeptPerComputer,
 } from "../goat-bot/useKeptPerComputer";
 import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
+import { pickMobileGoatBotEnvironment } from "../goat-bot/goatBotHomeMode";
 import { useMobileGoatBotHomeSettings } from "../goat-bot/useMobileGoatBotHomeSettings";
 import { useMobileGoatBotModel } from "../goat-bot/useMobileGoatBotModel";
 import { MobileBackupModelsSection } from "./MobileBackupModelsSection";
+import { MobileProactiveBotSection } from "./MobileProactiveBotSection";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsRow } from "./components/SettingsRow";
@@ -35,12 +37,64 @@ import {
   confirmResetMobileBotMemory,
   resetMobileBotMemory,
 } from "../../lib/goat2SessionActions";
+function resolveProactiveTarget(
+  home: Pick<
+    ReturnType<typeof useMobileGoatBotHomeSettings>,
+    "supported" | "resolution" | "environments" | "botRef" | "pickedEnvironmentId"
+  >,
+): { environmentId: EnvironmentId; connected: boolean } | null {
+  if (home.supported) {
+    if (home.resolution.state === "claimed" && home.resolution.homeKnown) {
+      return {
+        environmentId: home.resolution.claim.environmentId,
+        connected: home.resolution.homeConnected,
+      };
+    }
+    return null;
+  }
+  let fallbackEnv = pickMobileGoatBotEnvironment(
+    home.environments,
+    home.botRef ?? null,
+    home.pickedEnvironmentId ?? null,
+  );
+  if (!fallbackEnv) {
+    fallbackEnv = home.environments.find((entry) => entry.connected) ?? null;
+  }
+  if (!fallbackEnv) {
+    fallbackEnv = home.environments[0] ?? null;
+  }
+  if (!fallbackEnv) {
+    return null;
+  }
+  return {
+    environmentId: fallbackEnv.environmentId,
+    connected: fallbackEnv.connected,
+  };
+}
+
 /** The home belongs to the cluster, independent of the Settings environment filter. */
 export function SettingsGoatBotRouteScreen() {
   const gt = useSafeGT();
-  const { supported, resolution, targets, environments, writableIds, busy, error, changeHome } =
-    useMobileGoatBotHomeSettings();
+  const {
+    supported,
+    resolution,
+    targets,
+    environments,
+    writableIds,
+    busy,
+    error,
+    changeHome,
+    botRef,
+    pickedEnvironmentId,
+  } = useMobileGoatBotHomeSettings();
   const claim = resolution.state === "claimed" ? resolution.claim : null;
+  const proactiveTarget = resolveProactiveTarget({
+    supported,
+    resolution,
+    environments,
+    botRef,
+    pickedEnvironmentId,
+  });
   const label = (environmentId: EnvironmentId) =>
     environments.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
   const status =
@@ -124,6 +178,15 @@ export function SettingsGoatBotRouteScreen() {
             ) : null}
           </>
         )}
+        {proactiveTarget !== null ? (
+          <MobileProactiveBotSection
+            key={"proactive:" + proactiveTarget.environmentId}
+            environmentId={proactiveTarget.environmentId}
+            computer={label(proactiveTarget.environmentId)}
+            connected={proactiveTarget.connected}
+            canWrite={writableIds.has(proactiveTarget.environmentId)}
+          />
+        ) : null}
         <GoatBotThreadsVisibilitySection />
       </ScreenScrollView>
     </SettingsScreen>

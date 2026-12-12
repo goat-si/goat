@@ -1159,6 +1159,15 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
 
+  packages/channels-bridge:
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
+
   packages/client-runtime:
     dependencies:
       '@goat2/client':

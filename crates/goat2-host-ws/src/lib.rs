@@ -9,6 +9,7 @@
 
 pub mod account_http;
 pub mod bot_avatar_http;
+pub mod channel_oauth_http;
 pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
@@ -47,6 +48,7 @@ pub fn auth_routing_router(
         auth.2.clone(),
     )
     .merge(mcp_oauth)
+    .merge(channel_oauth_http::router_for_ws_host(host.0.clone()))
     .merge(fleet_routing_http::router(
         host.0.clone(),
         host.1,

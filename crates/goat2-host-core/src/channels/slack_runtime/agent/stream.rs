@@ -223,35 +223,17 @@ pub(super) async fn flush(
         .threads
         .get(thread_id)
         .and_then(|t| t.bot_name.clone());
-    let mut start = json!({
-        "connectionId": target.connection_id,
-        "leaseSeq": lease_seq,
-        "channelId": target.channel_id,
-        "threadTs": thread_ts,
-        "markdownText": pending,
-    });
-    // An app DM needs no recipient; in a channel the stream names the person it answers.
-    if !target.is_dm {
-        start["recipientTeamId"] = json!(target.team_id);
-        start["recipientUserId"] = json!(target.user_id);
-    }
-    let customized = bot_name.is_some() && rt.agent.customize_ok(&target.connection_id);
-    if let (true, Some(name)) = (customized, &bot_name) {
-        start["username"] = json!(name);
-        start["iconUrl"] = json!(GOAT_ICON);
-    }
-    let mut started = call(rt, "slack/stream_start", start.clone()).await;
-    if customized
-        && let Err(err) = &started
-        && err.slack_error() == Some("missing_scope")
-    {
-        rt.agent.mark_no_customize(&target.connection_id);
-        if let Some(fields) = start.as_object_mut() {
-            fields.remove("username");
-            fields.remove("iconUrl");
-        }
-        started = call(rt, "slack/stream_start", start).await;
-    }
+    let started = slack_ops::start_slack_stream(
+        &rt.slot,
+        &rt.agent,
+        &target,
+        lease_seq,
+        &thread_ts,
+        &pending,
+        bot_name.as_deref(),
+        REQUEST_TIMEOUT,
+    )
+    .await;
     match started {
         Ok(answer) => {
             if let Some(ts) = answer.get("ts").and_then(Value::as_str) {

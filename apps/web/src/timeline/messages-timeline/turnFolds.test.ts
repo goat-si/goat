@@ -94,31 +94,27 @@ describe("host-folded turns without an answer (Perf-R6a review)", () => {
   });
 });
 
-describe("thread find over folded turns (Perf-R6a review)", () => {
-  const history = { hasOlder: false, loading: false, error: null, onLoadOlder: () => { throw new Error("no older pages here"); } };
+describe("thread find over folded turns (Perf-R6a)", () => {
+  const history = { hasOlder: false, loading: false, error: null, onLoadOlder: vi.fn(), onFindOlder: vi.fn() };
   const digest = (runId: string) => ({ runId });
 
-  it("loads the newest folded turn first, then older history once none is left", () => {
-    const expanded: string[] = [];
-    const find = threadFindHistory(history, [digest("r1"), digest("r2")], undefined, (runId) => expanded.push(runId));
-    expect(find).toMatchObject({ hasOlder: true, loading: false, pageError: null });
-    find.onLoadOlder();
-    expect(expanded).toEqual(["r2"]);
-    expect(threadFindHistory(history, [digest("r1"), digest("r2")], { r2: { reqId: "x" } }, () => {})).toMatchObject({ hasOlder: true, loading: true });
-    expect(threadFindHistory(history, [digest("r1")], { r1: { reqId: null, error: "boom" } }, () => {})).toMatchObject({ hasOlder: true, pageError: "boom" });
-    const loadOlder = vi.fn();
-    const plain = threadFindHistory({ ...history, hasOlder: true, onLoadOlder: loadOlder }, undefined, undefined, undefined);
-    expect(plain).toMatchObject({ hasOlder: true, loading: false, pageError: null });
-    plain.onLoadOlder();
-    expect(loadOlder).toHaveBeenCalledOnce();
-    expect(threadFindHistory(undefined, [digest("r1")], undefined, undefined)).toMatchObject({ hasOlder: false });
+  it("counts folded turns as more to load through the history's find loader", () => {
+    expect(threadFindHistory(history, [digest("r1"), digest("r2")], undefined)).toMatchObject({ hasOlder: true, loading: false, pageError: null });
+    expect(threadFindHistory(history, [digest("r1"), digest("r2")], { r2: { reqId: "x" } })).toMatchObject({ hasOlder: true, loading: true });
+    expect(threadFindHistory(history, [digest("r1")], { r1: { reqId: null, error: "boom" } })).toMatchObject({ hasOlder: true, pageError: "boom" });
+    expect(threadFindHistory({ ...history, hasOlder: true }, undefined, undefined)).toMatchObject({ hasOlder: true, loading: false, pageError: null });
+    // Without a find loader (a view that cannot expand folded turns) they do not count.
+    expect(threadFindHistory({ ...history, onFindOlder: undefined }, [digest("r1")], undefined)).toMatchObject({ hasOlder: false });
+    expect(threadFindHistory(undefined, [digest("r1")], undefined)).toMatchObject({ hasOlder: false });
   });
 
-  it("retries a failed folded turn before starting another", () => {
-    const expanded: string[] = [];
-    const find = threadFindHistory(history, [digest("r1"), digest("r2"), digest("r3")], { r3: { reqId: null, error: "boom" } }, (runId) => expanded.push(runId));
-    expect(find.pageError).toBe("boom");
-    find.onLoadOlder();
-    expect(expanded).toEqual(["r3"]);
+  it("hands find the history's own stable loader on every render, never a new function", () => {
+    // Find loads again whenever this reference changes; a new closure per render paged the whole thread while it streamed.
+    const first = threadFindHistory({ ...history }, [digest("r1")], undefined).onLoadOlder;
+    const second = threadFindHistory({ ...history }, [digest("r1")], { r1: { reqId: "q" } }).onLoadOlder;
+    expect(first).toBe(history.onFindOlder);
+    expect(second).toBe(history.onFindOlder);
+    expect(threadFindHistory({ ...history, onFindOlder: undefined }, undefined, undefined).onLoadOlder).toBe(history.onLoadOlder);
+    expect(threadFindHistory(undefined, undefined, undefined).onLoadOlder).toBe(threadFindHistory(undefined, undefined, undefined).onLoadOlder);
   });
 });

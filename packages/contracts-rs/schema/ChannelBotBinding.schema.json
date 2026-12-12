@@ -1,0 +1,30 @@
+{
+  "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Maps an external scope (channel ID, guild ID, or chat ID) to a specific GOAT bot.",
+  "properties": {
+    "botId": {
+      "$ref": "#/$defs/BotId"
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scopeId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "scopeId",
+    "botId"
+  ],
+  "title": "ChannelBotBinding",
+  "type": "object"
+}

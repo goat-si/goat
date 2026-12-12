@@ -19,11 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotId, ItemId, LogEvent, ParentRef, ReplyAddress, SLACK_CONVERSATION_THREAD_PREFIX,
-    SlackChannelOp, SlackChannelResult, SlackConnectionConfig, SlackConnectionStatus,
-    SlackLinkCodeView, ThreadId, ThreadKind,
+    BotId, ParentRef, ReplyAddress, SlackChannelOp, SlackChannelResult, SlackConnectionConfig,
+    SlackConnectionStatus, ThreadId, ThreadKind,
 };
-use goat2_host_channels::slack::auth::SlackAuthDenyReason;
 use goat2_host_channels::slack::conversations::{SlackConversation, SlackConversationStore};
 use goat2_host_channels::slack::lease::InMemoryControlLeaseBackend;
 use goat2_host_channels::slack::{
@@ -41,9 +39,7 @@ use crate::core::commands::{NewThread, ask, create_thread, engine_config};
 use crate::store::StoreError;
 #[cfg(test)]
 use goat2_host_channels::slack_bridge::delivery_of;
-use goat2_host_channels::slack_bridge::{
-    HelperVerifier, POST_TIMEOUT, REQUEST_TIMEOUT, TransportSlot, post,
-};
+use goat2_host_channels::slack_bridge::{HelperVerifier, REQUEST_TIMEOUT, TransportSlot, post};
 pub use goat2_host_channels::slack_bridge::{
     TransportFactory, slack_factory, slack_factory_checked,
 };
@@ -277,7 +273,7 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
             .list_connections(now_ms())
             .unwrap_or_default()
             .into_iter()
-            .filter(|c| c.enabled)
+            .filter(|c| c.enabled && c.has_app_token)
             .map(|c| c.connection_id)
             .collect();
         let host = host.clone();
@@ -290,6 +286,9 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
                 }
             }
         });
+    }
+    if host.bot_channels().is_some() {
+        host.start_bot_channels();
     }
     Some(rt)
 }
@@ -451,7 +450,7 @@ mod command;
 mod flow;
 
 use bridge::*;
-pub(crate) use command::handle_command;
+pub(crate) use command::{HostSlackBridge, handle_command};
 
 #[cfg(test)]
 use flow::scan_thread;

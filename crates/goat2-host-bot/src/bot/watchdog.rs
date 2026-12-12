@@ -451,6 +451,7 @@ fn persist(host: &Host, now: bool) {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .dirty = true;
+            host.bot_services().work_wake.notify_one();
         }
     } else {
         host.bot_services()
@@ -458,6 +459,7 @@ fn persist(host: &Host, now: bool) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .dirty = true;
+        host.bot_services().work_wake.notify_one();
     }
 }
 
@@ -863,7 +865,9 @@ pub(crate) fn start(host: &Host) {
     }
 }
 
-/// Follow the cards stream and scan every [TICK].
+/// Follow the cards stream and scan every [TICK] while the work ledger holds work
+/// ([work_ledger::has_work]); with none the tick is not armed (Perf-R8: an idle host never runs
+/// it), and a ledger change ([work_ledger::with]) arms it again.
 pub fn start_supervisor(host: &Host) {
     use tokio::sync::broadcast::error::RecvError;
 
@@ -883,8 +887,18 @@ pub fn start_supervisor(host: &Host) {
     let task = tokio::spawn(async move {
         blocking(&h, |h| reconcile(h, now_ms())).await;
         flush(&h, now_ms()).await;
-        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + TICK, TICK);
+        let mut tick_at: Option<tokio::time::Instant> = None;
         loop {
+            // A short lock on the ledger the first reconcile above already loaded.
+            let armed = work_ledger::has_work(&h);
+            tick_at = armed.then(|| tick_at.unwrap_or_else(|| tokio::time::Instant::now() + TICK));
+            let state = &h.bot_services();
+            state
+                .watchdog_armed
+                .store(armed, std::sync::atomic::Ordering::Relaxed);
+            state
+                .watchdog_looks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             tokio::select! {
                 update = rx.recv() => match update {
                     Ok(CardUpdate::Changed(card)) => {
@@ -925,14 +939,50 @@ pub fn start_supervisor(host: &Host) {
                     Ok(_) => {}
                     Err(RecvError::Closed) => break,
                 },
-                _ = every.tick() => {
+                () = sleep_until_armed(tick_at), if tick_at.is_some() => {
+                    tick_at = None;
+                    h.bot_services()
+                        .watchdog_ticks
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     blocking(&h, |h| tick(h, now_ms())).await;
                     flush(&h, now_ms()).await;
                 }
+                () = h.bot_services().work_wake.notified() => {}
             }
         }
     });
     host.track(&task);
+}
+
+/// Sleeps until an armed deadline; an unarmed one never fires (its select arm is also disabled).
+async fn sleep_until_armed(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Ticks the supervisor ran since the host started (tests).
+#[doc(hidden)]
+pub fn ticks(host: &Host) -> u64 {
+    host.bot_services()
+        .watchdog_ticks
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `(times the supervisor checked for work, whether its tick was armed at the last check)`
+/// (tests).
+#[doc(hidden)]
+pub fn armed(host: &Host) -> (u64, bool) {
+    let state = host.bot_services();
+    (
+        state
+            .watchdog_looks
+            .load(std::sync::atomic::Ordering::Relaxed),
+        state
+            .watchdog_armed
+            .load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Hook (host shutdown): progress clocks reach the disk.

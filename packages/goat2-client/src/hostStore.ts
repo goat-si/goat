@@ -1,7 +1,7 @@
 // Pure folds over host frames (docs/structure/30_wire.md, crates/goat2-contracts subscribe.rs + log.rs).
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
-  BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ThreadCard,
+  BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
 } from "@goat2/contracts-rs";
 import { trimLiveLines } from "./liveLineWindow.ts";
@@ -150,6 +150,8 @@ export interface HostState {
   /** Each bot's work rows from the host's work ledger (goat2_p7_host_events S5, `bot_work_changed` on the cards
    * subscription, sent again with every cards answer). Absent until the host sends any (a host without the ledger). */
   botWork?: Readonly<Record<string, ReadonlyArray<BotWorkRow>>>;
+  /** Latest Proactive Bot status snapshot from `proactive_changed` on the cards subscription. */
+  proactiveStatus?: ProactiveStatusSnapshot;
   threads: Record<string, ThreadView>;
   /**
    * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
@@ -253,6 +255,14 @@ function withoutFoldPage(view: ThreadView, runId: string, loaded: boolean): Thre
   if (next.foldPages === undefined) delete next.foldPages;
   if (next.foldedTurns === undefined) delete next.foldedTurns;
   return next;
+}
+
+/**
+ * The folded turns thread find starts loading (Perf-R6a), newest first: every one without a page in flight, failed ones
+ * included (find asks again only when it retries).
+ */
+export function foldedTurnsToLoad(view: Pick<ThreadView, "foldedTurns" | "foldPages">): string[] {
+  return (view.foldedTurns ?? []).filter((turn) => view.foldPages?.[turn.runId]?.reqId == null).map((turn) => turn.runId).reverse();
 }
 
 /**
@@ -450,6 +460,9 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "bot_work_changed":
       if (frame.subId !== state.cardsSubId) return none(state);
       return none({ ...state, botWork: { ...state.botWork, [frame.botId]: frame.rows } });
+    case "proactive_changed":
+      if (frame.subId !== state.cardsSubId) return none(state);
+      return none({ ...state, proactiveStatus: frame.status });
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
       return none(dropToolOutput(withThread(state, frame.threadId, (t) => {

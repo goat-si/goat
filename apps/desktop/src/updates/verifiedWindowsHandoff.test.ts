@@ -18,7 +18,7 @@ it("rejects a prepared installer that differs from the verified download", async
     await assert.rejects(handoffPreparedUpdate({
       version: "2", downloadedFile: setup, method: "windows-installer", targetPath: root,
       targetDevIno: stat, stagedPath: setup, stagedDevIno: stat, stagingDir: "", backupPath: "",
-      keepBackup: false, relaunchKind: "exec", relaunchPath: "app.exe", expectedSealSha256: digest,
+      keepBackup: false, relaunchKind: "exec", relaunchPath: "app.exe", oldRelaunchPath: "app.exe", expectedSealSha256: digest,
       expectedTreeManifestSha256: manifest, preStaged: true, preparedAtMs: 0, releaseStagingClaim: () => {},
     }, {
       platform: "win32", downloadedFile: setup, updatesDir: root, processId: 1, isPackaged: true,
@@ -44,7 +44,7 @@ it("accepts the verified download digest in either letter case", async () => {
     await assert.rejects(handoffPreparedUpdate({
       version: "2", downloadedFile: setup, method: "windows-installer", targetPath: root,
       targetDevIno: stat, stagedPath: setup, stagedDevIno: stat, stagingDir: "", backupPath: "",
-      keepBackup: false, relaunchKind: "exec", relaunchPath: "app.exe", expectedSealSha256: digest,
+      keepBackup: false, relaunchKind: "exec", relaunchPath: "app.exe", oldRelaunchPath: "app.exe", expectedSealSha256: digest,
       expectedTreeManifestSha256: manifest, preStaged: true, preparedAtMs: 0, releaseStagingClaim: () => {},
     }, {
       platform: "win32", downloadedFile: setup, updatesDir: root, processId: 1, isPackaged: true,

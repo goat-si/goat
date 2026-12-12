@@ -1,0 +1,110 @@
+{
+  "claude": {
+    "engine": "claude",
+    "transcript": "transcripts/claude.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/claude.ndjson",
+      "commit": "none",
+      "sourceSha256": "d439d9705670226be571f3dbf028a643cfcb2c5f5ecf5cac2ca4305406e9511f",
+      "sha256": "d439d9705670226be571f3dbf028a643cfcb2c5f5ecf5cac2ca4305406e9511f",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-claude/src/launch/build.rs:214",
+          "crates/goat2-engine-claude/src/engine/inner_messages.rs:6",
+          "crates/goat2-engine-claude/src/engine/results.rs:6",
+          "crates/goat2-engine-claude/src/engine/session.rs:426"
+        ],
+        "reason": "No recorded claude session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's claude driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
+  "cursor": {
+    "engine": {
+      "acp": {
+        "flavor": "cursor"
+      }
+    },
+    "transcript": "transcripts/cursor.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/cursor.ndjson",
+      "commit": "none",
+      "sourceSha256": "21628e79f9b4242ef370185a79aee95052f96a5104c25bd69d432f34167d9b98",
+      "sha256": "21628e79f9b4242ef370185a79aee95052f96a5104c25bd69d432f34167d9b98",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-cursor/src/flavor.rs:53",
+          "crates/goat2-engine-cursor/src/probe.rs:256"
+        ],
+        "reason": "No recorded cursor session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's cursor driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
+  "antigravity": {
+    "engine": {
+      "acp": {
+        "flavor": "antigravity"
+      }
+    },
+    "transcript": "transcripts/antigravity.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/antigravity.ndjson",
+      "commit": "none",
+      "sourceSha256": "881446cf8c53e92a9bc5f4bbe9ed1c140e867899bc826eb552c193c3b92a72ce",
+      "sha256": "881446cf8c53e92a9bc5f4bbe9ed1c140e867899bc826eb552c193c3b92a72ce",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-acp/src/agents/antigravity.rs:416",
+          "crates/goat2-engine-acp/src/agents/antigravity_auth.rs:987",
+          "crates/goat2-engine-acp/src/agents/antigravity.rs:886",
+          "crates/goat2-engine-acp/src/engine/factory_handshake.rs:1"
+        ],
+        "reason": "No recorded antigravity session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's antigravity driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
+  "grok": {
+    "engine": {
+      "acp": {
+        "flavor": "grok"
+      }
+    },
+    "transcript": "transcripts/grok.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/grok.ndjson",
+      "commit": "none",
+      "sourceSha256": "456a8e5be76f334fbafa8640dfcdd0eafe6ea22925b207fc76c3fd232faf68e9",
+      "sha256": "456a8e5be76f334fbafa8640dfcdd0eafe6ea22925b207fc76c3fd232faf68e9",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-acp/src/agents/grok.rs:88",
+          "crates/goat2-engine-acp/src/agents/grok.rs:471"
+        ],
+        "reason": "No recorded grok session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's grok driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  },
+  "pi": {
+    "engine": "pi",
+    "transcript": "transcripts/pi.ndjson",
+    "provenance": {
+      "source": "crates/goat2-parity/scenarios/queue_cancel_while_active/transcripts/pi.ndjson",
+      "commit": "none",
+      "sourceSha256": "f7e28c506286cc55ae39e2768b14c511500e5d3097057a7a0a8bb2db30237398",
+      "sha256": "f7e28c506286cc55ae39e2768b14c511500e5d3097057a7a0a8bb2db30237398",
+      "authored": {
+        "date": "2026-12-12",
+        "follows": [
+          "crates/goat2-engine-sdk/src/pi/session/factory.rs:201",
+          "crates/goat2-engine-sdk/src/pi/session/factory.rs:293",
+          "crates/goat2-engine-sdk/src/pi/session/pump.rs:167",
+          "crates/goat2-engine-sdk/src/pi/events/translate.rs:105"
+        ],
+        "reason": "No recorded pi session of this scenario exists (recording needs a person with the signed-in CLI). The frames follow what GOAT 2's pi driver sends and what the provider answers; a recorded session replaces this file."
+      }
+    }
+  }
+}

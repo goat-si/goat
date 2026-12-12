@@ -1517,6 +1517,152 @@
       ],
       "type": "object"
     },
+    "BotChannelResult": {
+      "description": "Unified bot channel result returned in `CommandValue.bot_channel`.",
+      "oneOf": [
+        {
+          "properties": {
+            "connections": {
+              "items": {
+                "$ref": "#/$defs/ChannelConnectionConfig"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "connections",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connections"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connection": {
+              "$ref": "#/$defs/ChannelConnectionConfig"
+            },
+            "kind": {
+              "const": "connection",
+              "type": "string"
+            },
+            "linkedUsers": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChannelLinkedUserView"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "connection"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "oauth_start",
+              "type": "string"
+            },
+            "oauthStart": {
+              "$ref": "#/$defs/ChannelOAuthStartResult"
+            }
+          },
+          "required": [
+            "kind",
+            "oauthStart"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ChannelConnectionConfig"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "ping",
+              "type": "string"
+            },
+            "ping": {
+              "$ref": "#/$defs/ChannelPingView"
+            }
+          },
+          "required": [
+            "kind",
+            "ping"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "link_code",
+              "type": "string"
+            },
+            "linkCode": {
+              "$ref": "#/$defs/ChannelLinkCodeView"
+            }
+          },
+          "required": [
+            "kind",
+            "linkCode"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "scopes",
+              "type": "string"
+            },
+            "scopes": {
+              "items": {
+                "$ref": "#/$defs/ChannelScopeOption"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "scopes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "connectionId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "removed",
+              "type": "string"
+            },
+            "remoteRevokeWarning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "BotChatTab": {
       "description": "[BotProfile::chat_tabs]: one more chat of a bot. Closing keeps the thread (`closedAt` set);\nreopening clears it, most recently closed first.",
       "properties": {
@@ -2078,6 +2224,28 @@
       ],
       "type": "string"
     },
+    "ChannelAttachmentCapability": {
+      "description": "Honest per-mode direct file transfer capabilities (0 B bridge egress invariant).",
+      "properties": {
+        "inboundDirect": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outboundDirect": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "inboundDirect",
+        "outboundDirect"
+      ],
+      "type": "object"
+    },
     "ChannelAttentionEvent": {
       "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
       "properties": {
@@ -2193,6 +2361,36 @@
       ],
       "type": "string"
     },
+    "ChannelAuthMode": {
+      "description": "Identity authorization policy for inbound external channel messages.\n\nDefaults to [`ChannelAuthMode::Linked`] so unlinked external senders are denied unless an owner\nexplicitly opts into [`ChannelAuthMode::Workspace`].",
+      "enum": [
+        "linked",
+        "workspace"
+      ],
+      "type": "string"
+    },
+    "ChannelBotBinding": {
+      "description": "Maps an external scope (channel ID, guild ID, or chat ID) to a specific GOAT bot.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopeId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scopeId",
+        "botId"
+      ],
+      "type": "object"
+    },
     "ChannelBotNote": {
       "properties": {
         "date": {
@@ -2233,6 +2431,202 @@
       ],
       "type": "object"
     },
+    "ChannelConnectionConfig": {
+      "description": "Non-secret configuration and status snapshot for a multi-platform bot channel connection.\n\nWrite-only credentials never appear in this struct; only boolean presence flags are exposed.",
+      "properties": {
+        "allowedScopeIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "attachmentCapability": {
+          "$ref": "#/$defs/ChannelAttachmentCapability",
+          "default": {
+            "inboundDirect": false,
+            "outboundDirect": false
+          }
+        },
+        "authMode": {
+          "$ref": "#/$defs/ChannelAuthMode",
+          "default": "linked"
+        },
+        "botBindings": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChannelBotBinding"
+          },
+          "type": "array"
+        },
+        "botHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channelScope": {
+          "$ref": "#/$defs/ChannelScope",
+          "default": "all"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "externalScopeId": {
+          "description": "Provider-verified scope identifier (`team_id` for Slack, `guild_id` for Discord, `chat_id` for Telegram).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasAppToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasBotToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasPublicKey": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasSigningSecret": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hasUserToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "lastError": {
+          "description": "Redacted error summary; never contains raw credentials.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/ChannelConnectionMode",
+          "default": "byob"
+        },
+        "platform": {
+          "$ref": "#/$defs/ChannelPlatform"
+        },
+        "remoteRevokeWarning": {
+          "description": "Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ChannelConnectionStatus",
+          "default": "disabled"
+        },
+        "unlinkedRuntimeModeCeiling": {
+          "$ref": "#/$defs/RuntimeMode",
+          "default": "approval-required"
+        }
+      },
+      "required": [
+        "connectionId",
+        "platform",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ChannelConnectionMode": {
+      "description": "How a bot channel connection authenticates with its upstream platform.",
+      "oneOf": [
+        {
+          "const": "oauthManaged",
+          "description": "1-click GOAT-managed OAuth / Deep-Link onboarding via the zero-egress bridge.",
+          "type": "string"
+        },
+        {
+          "const": "byob",
+          "description": "Bring-your-own-bot credentials stored locally on the host.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChannelConnectionStatus": {
+      "description": "Runtime lifecycle status of a multi-platform bot channel connection.",
+      "enum": [
+        "disabled",
+        "connecting",
+        "connected",
+        "reconnecting",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ChannelLinkCodeView": {
+      "description": "One-time verification code for linking an external channel user to a GOAT account.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "deepLinkUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "ChannelLinkedUserView": {
+      "description": "An external channel user linked to a GOAT account.",
+      "properties": {
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalScopeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalUserId": {
+          "type": "string"
+        },
+        "goatAccountId": {
+          "type": "string"
+        },
+        "linkedAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "externalUserId",
+        "goatAccountId",
+        "linkedAt"
+      ],
+      "type": "object"
+    },
     "ChannelListBotNotesResult": {
       "properties": {
         "notes": {
@@ -2255,6 +2649,137 @@
         "revision",
         "notes",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "ChannelOAuthStartResult": {
+      "description": "Answer to `start_oauth`: browser/deep-link URL plus transaction state and expiry.",
+      "properties": {
+        "authorizeUrl": {
+          "type": "string"
+        },
+        "deepLinkBotHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAtMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "manualHandoffSupported": {
+          "default": false,
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "authorizeUrl",
+        "state",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
+    "ChannelPingView": {
+      "description": "Result of a `test_ping` op. Never carries credentials.",
+      "properties": {
+        "botHandle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalScopeId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latencyMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/ChannelConnectionStatus"
+        }
+      },
+      "required": [
+        "ok",
+        "ready",
+        "status",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ChannelPlatform": {
+      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "enum": [
+        "slack",
+        "discord",
+        "telegram"
+      ],
+      "type": "string"
+    },
+    "ChannelScope": {
+      "description": "Which channels/guilds/chats a connection accepts inbound messages from.",
+      "enum": [
+        "all",
+        "listed"
+      ],
+      "type": "string"
+    },
+    "ChannelScopeOption": {
+      "description": "One selectable external scope (Slack channel, Discord guild/channel, or Telegram chat/topic).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "isMember": {
+          "default": false,
+          "type": "boolean"
+        },
+        "isPrivate": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ],
       "type": "object"
     },
@@ -3223,6 +3748,10 @@
             }
           ]
         },
+        "botChannel": {
+          "$ref": "#/$defs/BotChannelResult",
+          "description": "Result of `bot_channel`: unified Slack/Discord/Telegram channel op answer\n(never carries stored credentials)."
+        },
         "botId": {
           "anyOf": [
             {
@@ -3791,6 +4320,10 @@
         "poolPrimary": {
           "$ref": "#/$defs/PoolPrimaryResult",
           "description": "`pool_primary_set`: the primary computer the Pool's record now names."
+        },
+        "proactive": {
+          "$ref": "#/$defs/ProactiveActionResult",
+          "description": "Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome."
         },
         "project": {
           "$ref": "#/$defs/Project",
@@ -9895,6 +10428,38 @@
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
+        "proactiveBot": {
+          "$ref": "#/$defs/ProactiveBotSettings",
+          "default": {
+            "contextualNudgesEnabled": true,
+            "dailyTokenBudget": 50000,
+            "enabled": false,
+            "morningBriefingEnabled": true,
+            "morningBriefingTime": "08:30",
+            "morningBriefingWeekdays": [
+              1,
+              2,
+              3,
+              4,
+              5
+            ],
+            "mutedChannels": [],
+            "mutedProjects": [],
+            "mutedRepos": [],
+            "nudgeCooldownMinutes": 30,
+            "paused": false,
+            "proactivityLevel": "balanced",
+            "sources": {
+              "discordChannelIds": [],
+              "discordEnabled": false,
+              "githubEnabled": true,
+              "slackChannelIds": [],
+              "slackEnabled": false,
+              "threadsEnabled": true
+            }
+          },
+          "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
         "providerOrder": {
           "default": [],
           "description": "Provider instance ids in the order the person put them in Settings > Providers\n(goat-si/goat#4257); the model picker's provider rail follows the same order. An instance\nnot listed (a new one) comes after the listed ones in the built-in order; a listed id the\nhost no longer reports is skipped. Default empty (the built-in order). A person's setting:\nonly the local UI's `update_settings` changes it. `update_settings` takes at most\n[MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).",
@@ -10569,6 +11134,82 @@
             "userId",
             "messageTs",
             "replyAddress"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A human message received from a Discord channel, thread, or DM.",
+          "properties": {
+            "channelId": {
+              "type": "string"
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "guildId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "discord",
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "threadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId",
+            "channelId",
+            "userId",
+            "messageId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A human message received from a Telegram chat or forum topic.",
+          "properties": {
+            "chatId": {
+              "type": "string"
+            },
+            "connectionId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "telegram",
+              "type": "string"
+            },
+            "messageId": {
+              "type": "string"
+            },
+            "messageThreadId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "userId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "connectionId",
+            "chatId",
+            "userId",
+            "messageId"
           ],
           "type": "object"
         }
@@ -16102,6 +16743,837 @@
       "enum": [
         "desktop",
         "browser"
+      ],
+      "type": "string"
+    },
+    "ProactiveActionResult": {
+      "description": "Response payload returned inside `CommandValue.proactive`.",
+      "properties": {
+        "audit": {
+          "items": {
+            "$ref": "#/$defs/ProactiveAuditEntry"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "briefings": {
+          "items": {
+            "$ref": "#/$defs/ProactiveBriefing"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "draft": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveDraft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "draftChallenge": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveDraftApprovalChallenge"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "drafts": {
+          "items": {
+            "$ref": "#/$defs/ProactiveDraft"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveAuditOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveStatusSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProactiveAuditEntry": {
+      "description": "One row in the quiet proactive health audit log.",
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "id": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ProactiveAuditOutcome"
+        },
+        "runKind": {
+          "$ref": "#/$defs/ProactiveBriefingKind"
+        },
+        "sources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tokenCostEst": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggerKind": {
+          "$ref": "#/$defs/ProactiveTriggerKind"
+        }
+      },
+      "required": [
+        "id",
+        "botId",
+        "runKind",
+        "triggerKind",
+        "outcome",
+        "tokenCostEst",
+        "detail",
+        "createdAtMs"
+      ],
+      "type": "object"
+    },
+    "ProactiveAuditOutcome": {
+      "description": "Quiet health audit outcome recorded for every harvest or scheduled tick.",
+      "enum": [
+        "surfaced",
+        "nothing_to_do",
+        "deferred_quiet_hours",
+        "paused",
+        "budget_paused",
+        "missed_beyond_grace",
+        "pool_not_primary",
+        "conflict_skipped",
+        "error"
+      ],
+      "type": "string"
+    },
+    "ProactiveBotSettings": {
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "properties": {
+        "contextualNudgesEnabled": {
+          "default": true,
+          "description": "Whether event-driven contextual nudges may fire outside quiet hours.",
+          "type": "boolean"
+        },
+        "dailyTokenBudget": {
+          "default": 50000,
+          "description": "Daily token/work cap across all proactive harvest cycles (`5_000..=500_000`, default `50_000`).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Master opt-in switch (default false: zero background work until the person opts in).",
+          "type": "boolean"
+        },
+        "morningBriefingEnabled": {
+          "default": true,
+          "description": "Whether the scheduled Morning Briefing is active when `enabled` is true.",
+          "type": "boolean"
+        },
+        "morningBriefingTime": {
+          "default": "08:30",
+          "description": "Morning briefing wall-clock time in 24-hour `HH:MM` format (default `\"08:30\"`).",
+          "type": "string"
+        },
+        "morningBriefingWeekdays": {
+          "default": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "description": "Days of the week for the Morning Briefing (`0` = Sunday .. `6` = Saturday; default Mon-Fri `[1,2,3,4,5]`).",
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 7,
+          "type": "array"
+        },
+        "mutedChannels": {
+          "default": [],
+          "description": "Muted channel identifiers (`slack:<channelId>` or `discord:<channelId>`).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "mutedProjects": {
+          "default": [],
+          "description": "Muted local project IDs.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "mutedRepos": {
+          "default": [],
+          "description": "Muted GitHub repositories (`owner/repo`).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "nudgeCooldownMinutes": {
+          "default": 30,
+          "description": "Minimum cooldown in minutes between contextual nudges from the same source (`5..=1440`, default `30`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "paused": {
+          "default": false,
+          "description": "Indefinite pause freeze across all proactive harvests and deliveries.",
+          "type": "boolean"
+        },
+        "pausedUntilMs": {
+          "description": "Optional temporary pause/snooze deadline (Unix epoch ms).",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "proactivityLevel": {
+          "$ref": "#/$defs/ProactiveLevel",
+          "default": "balanced",
+          "description": "Proactivity dial (`off` | `briefings_only` | `balanced` | `proactive`)."
+        },
+        "sources": {
+          "$ref": "#/$defs/ProactiveSourcesSettings",
+          "default": {
+            "discordChannelIds": [],
+            "discordEnabled": false,
+            "githubEnabled": true,
+            "slackChannelIds": [],
+            "slackEnabled": false,
+            "threadsEnabled": true
+          },
+          "description": "Per-source opt-ins and channel allowlists."
+        },
+        "timezone": {
+          "description": "Optional IANA timezone (for example `\"Asia/Seoul\"`), `\"UTC\"`, or absent for host local timezone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProactiveBriefing": {
+      "description": "A persisted Morning Briefing or Contextual Nudge delivered privately to the owner.",
+      "properties": {
+        "botId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ProactiveBriefingItem"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProactiveBriefingKind"
+        },
+        "provenance": {
+          "$ref": "#/$defs/ProactiveProvenance"
+        },
+        "status": {
+          "$ref": "#/$defs/ProactiveBriefingStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tokenCostEst": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggerKind": {
+          "$ref": "#/$defs/ProactiveTriggerKind"
+        }
+      },
+      "required": [
+        "id",
+        "botId",
+        "kind",
+        "triggerKind",
+        "firingId",
+        "createdAtMs",
+        "title",
+        "summary",
+        "items",
+        "provenance",
+        "status",
+        "tokenCostEst"
+      ],
+      "type": "object"
+    },
+    "ProactiveBriefingItem": {
+      "description": "One actionable item inside a Morning Briefing or Contextual Nudge.",
+      "properties": {
+        "causeKey": {
+          "description": "Stable deduplication key (`<kind>:<entity_id>:<state_hash>`).",
+          "type": "string"
+        },
+        "draftId": {
+          "description": "Optional private draft reply ID attached to this passive channel item.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalUrl": {
+          "description": "Optional GitHub PR or issue URL to open in 1 click.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "muteSourceId": {
+          "description": "Source key used for 1-click mute (project ID, `owner/repo`, `slack:<id>`, `discord:<id>`).",
+          "type": "string"
+        },
+        "projectId": {
+          "description": "Optional local project ID.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "description": "Optional repository (`owner/repo`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKind": {
+          "$ref": "#/$defs/ProactiveSourceKind"
+        },
+        "sourceLabel": {
+          "description": "Human-readable origin label (for example `owner/repo #42` or `#eng-releases`).",
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "threadId": {
+          "description": "Optional local thread to open in 1 click.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "urgency": {
+          "$ref": "#/$defs/ProactiveUrgencyTier"
+        },
+        "whySurfaced": {
+          "description": "Short explanation shown in the Provenance Drawer (\"Why this surfaced\").",
+          "type": "string"
+        }
+      },
+      "required": [
+        "causeKey",
+        "sourceKind",
+        "urgency",
+        "title",
+        "summary",
+        "sourceLabel",
+        "muteSourceId",
+        "updatedAtMs",
+        "whySurfaced"
+      ],
+      "type": "object"
+    },
+    "ProactiveBriefingKind": {
+      "description": "Kind of surfaced proactive card.",
+      "enum": [
+        "morning_briefing",
+        "contextual_nudge"
+      ],
+      "type": "string"
+    },
+    "ProactiveBriefingStatus": {
+      "description": "Lifecycle status of a surfaced briefing.",
+      "enum": [
+        "unread",
+        "read",
+        "dismissed"
+      ],
+      "type": "string"
+    },
+    "ProactiveDraft": {
+      "description": "Owner-private draft reply for a passive Slack or Discord channel signal.",
+      "properties": {
+        "authorLabel": {
+          "type": "string"
+        },
+        "briefingId": {
+          "type": "string"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "channelName": {
+          "type": "string"
+        },
+        "connectionId": {
+          "type": "string"
+        },
+        "createdAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "draftText": {
+          "type": "string"
+        },
+        "errorMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalMessageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "#/$defs/ProactiveDraftPlatform"
+        },
+        "replyToMessageId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceExcerpt": {
+          "type": "string"
+        },
+        "spentAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ProactiveDraftStatus"
+        },
+        "threadTs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "briefingId",
+        "platform",
+        "connectionId",
+        "channelId",
+        "channelName",
+        "authorLabel",
+        "sourceExcerpt",
+        "draftText",
+        "status",
+        "createdAtMs"
+      ],
+      "type": "object"
+    },
+    "ProactiveDraftApprovalChallenge": {
+      "description": "Short-lived server-minted approval challenge binding human confirmation to one draft send.",
+      "properties": {
+        "approvalNonce": {
+          "type": "string"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "draftId": {
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "threadTs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "draftId",
+        "approvalNonce",
+        "expiresAtMs",
+        "channelId"
+      ],
+      "type": "object"
+    },
+    "ProactiveDraftPlatform": {
+      "description": "External messenger target for a human-confirmed draft reply.",
+      "enum": [
+        "slack",
+        "discord"
+      ],
+      "type": "string"
+    },
+    "ProactiveDraftStatus": {
+      "description": "One-shot delivery status for a channel reply draft.",
+      "enum": [
+        "pending",
+        "sending",
+        "enqueued",
+        "sent",
+        "ambiguous",
+        "failed",
+        "discarded"
+      ],
+      "type": "string"
+    },
+    "ProactiveLevel": {
+      "description": "Overall proactivity dial controlling briefings and contextual nudges.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No proactive harvests, briefings, or nudges.",
+          "type": "string"
+        },
+        {
+          "const": "briefings_only",
+          "description": "Scheduled morning briefings only; no mid-day contextual nudges.",
+          "type": "string"
+        },
+        {
+          "const": "balanced",
+          "description": "Morning briefings plus high-signal contextual nudges (default when enabled).",
+          "type": "string"
+        },
+        {
+          "const": "proactive",
+          "description": "Morning briefings plus broader contextual nudges.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProactiveProvenance": {
+      "description": "Transparent receipt explaining why a briefing fired and what it covered.",
+      "properties": {
+        "evaluatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "incompleteSources": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lateCatchUp": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sourcesScanned": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "tokenCostEst": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "triggerKind": {
+          "$ref": "#/$defs/ProactiveTriggerKind"
+        }
+      },
+      "required": [
+        "triggerKind",
+        "firingId",
+        "evaluatedAtMs",
+        "timezone",
+        "tokenCostEst"
+      ],
+      "type": "object"
+    },
+    "ProactiveSourceKind": {
+      "description": "Supported incremental activity sources.",
+      "enum": [
+        "threads",
+        "github",
+        "slack",
+        "discord"
+      ],
+      "type": "string"
+    },
+    "ProactiveSourcesSettings": {
+      "description": "Per-source opt-in toggles and explicit channel allowlists.",
+      "properties": {
+        "discordChannelIds": {
+          "default": [],
+          "description": "Explicitly opted-in Discord channel snowflake IDs for passive read-only sweep (never auto-replies).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "discordEnabled": {
+          "default": false,
+          "description": "Opt-in passive read-only context sweep for listed Discord channels (default false).",
+          "type": "boolean"
+        },
+        "githubEnabled": {
+          "default": true,
+          "description": "Harvest incremental GitHub PR, CI check, review, and assigned issue momentum per active project.",
+          "type": "boolean"
+        },
+        "slackChannelIds": {
+          "default": [],
+          "description": "Explicitly opted-in Slack channel IDs for passive read-only sweep (never auto-replies).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "slackEnabled": {
+          "default": false,
+          "description": "Opt-in passive read-only context sweep for listed Slack channels (default false).",
+          "type": "boolean"
+        },
+        "threadsEnabled": {
+          "default": true,
+          "description": "Harvest incremental thread completions, failures, and needs-you deltas per project.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ProactiveStatusSnapshot": {
+      "description": "Compact live status snapshot broadcast over `HostFrame::ProactiveChanged`.",
+      "properties": {
+        "dailyTokenBudget": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dailyTokensUsed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "discordTokenConfigured": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "lastOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveAuditOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastRunAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "latestBriefing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProactiveBriefing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextBriefingAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "pausedUntilMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pendingDrafts": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unreadBriefings": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "enabled",
+        "paused",
+        "unreadBriefings",
+        "pendingDrafts",
+        "dailyTokensUsed",
+        "dailyTokenBudget",
+        "discordTokenConfigured"
+      ],
+      "type": "object"
+    },
+    "ProactiveTriggerKind": {
+      "description": "What triggered a proactive harvest or briefing.",
+      "enum": [
+        "schedule",
+        "event",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "ProactiveUrgencyTier": {
+      "description": "Urgency tier assigned to an activity delta.",
+      "enum": [
+        "silent",
+        "digest",
+        "nudge",
+        "interrupt"
       ],
       "type": "string"
     },
@@ -33137,6 +34609,10 @@
           "description": "This host's durable artifact store is open (capability [crate::ARTIFACTS_CAPABILITY],\nGOAT Artifacts P1-B): it serves `subscribe_artifacts` and the `artifact.*` agent tools.\nOmitted when false, which is also what a host before this field sends.",
           "type": "boolean"
         },
+        "botChannels": {
+          "description": "True when this host serves the unified `bot_channel` command (Slack, Discord, and\nTelegram onboarding, bindings, and routing). Omitted when false (Cycle 2 default-off gate).",
+          "type": "boolean"
+        },
         "botChatTabs": {
           "description": "This host runs bot chat tabs (#4246): `bot_chat_tab` and [crate::BotProfile::chat_tabs].\nClients show a bot's tab bar only when this is true. Omitted when false.",
           "type": "boolean"
@@ -34818,6 +36294,27 @@
         "subId",
         "botId",
         "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Proactive Bot status or latest briefing changed (on the `subscribe_cards` stream).",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ProactiveStatusSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "proactive_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "status"
       ],
       "type": "object"
     },

@@ -23,7 +23,7 @@ use super::pool_sync::ReplicaRefusal;
 use super::pool_view::PrimarySetError;
 use super::{
     BotState, alerts, attention, chat_tabs, expiry, guards, mcp, models, pool, pool_brain,
-    pool_sync, pool_view, proposals, routing, waits, watchdog, work_ledger,
+    pool_sync, pool_view, proactive, proposals, routing, waits, watchdog, work_ledger,
 };
 use crate::api::{
     BotCancelWaitArgs, BotListWaitsArgs, BotNotesChangeArgs, BotNotesReadArgs, BotProposeArgs,
@@ -133,6 +133,7 @@ impl BotRuntime for BotService {
         pool::start(host);
         guards::start(host);
         watchdog::start(host);
+        proactive::start(host);
     }
 
     /// Hook (host shutdown): queued attention events and read marks reach the disk.
@@ -144,6 +145,7 @@ impl BotRuntime for BotService {
             tracing::warn!(target: "goat2_host_core::bot", %err, "ui-state.json not written at shutdown");
         }
         watchdog::shutdown(host);
+        proactive::shutdown(host);
     }
 
     fn input_accepted(
@@ -535,5 +537,13 @@ impl BotRuntime for BotService {
         action: BotChatTabAction,
     ) -> CommandReply {
         chat_tabs::bot_chat_tab(host, bot_id, action).await
+    }
+
+    async fn proactive_action(
+        &self,
+        host: &Host,
+        action: goat2_contracts::ProactiveAction,
+    ) -> CommandReply {
+        proactive::handle_action(host, action).await
     }
 }

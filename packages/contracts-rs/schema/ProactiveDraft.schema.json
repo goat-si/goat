@@ -1,0 +1,113 @@
+{
+  "$defs": {
+    "ProactiveDraftPlatform": {
+      "description": "External messenger target for a human-confirmed draft reply.",
+      "enum": [
+        "slack",
+        "discord"
+      ],
+      "type": "string"
+    },
+    "ProactiveDraftStatus": {
+      "description": "One-shot delivery status for a channel reply draft.",
+      "enum": [
+        "pending",
+        "sending",
+        "enqueued",
+        "sent",
+        "ambiguous",
+        "failed",
+        "discarded"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Owner-private draft reply for a passive Slack or Discord channel signal.",
+  "properties": {
+    "authorLabel": {
+      "type": "string"
+    },
+    "briefingId": {
+      "type": "string"
+    },
+    "channelId": {
+      "type": "string"
+    },
+    "channelName": {
+      "type": "string"
+    },
+    "connectionId": {
+      "type": "string"
+    },
+    "createdAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "draftText": {
+      "type": "string"
+    },
+    "errorMessage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "externalMessageId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "platform": {
+      "$ref": "#/$defs/ProactiveDraftPlatform"
+    },
+    "replyToMessageId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sourceExcerpt": {
+      "type": "string"
+    },
+    "spentAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/ProactiveDraftStatus"
+    },
+    "threadTs": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "briefingId",
+    "platform",
+    "connectionId",
+    "channelId",
+    "channelName",
+    "authorLabel",
+    "sourceExcerpt",
+    "draftText",
+    "status",
+    "createdAtMs"
+  ],
+  "title": "ProactiveDraft",
+  "type": "object"
+}

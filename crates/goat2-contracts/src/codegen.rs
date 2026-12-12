@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 292] = [
+pub const ROOTS: [&str; 316] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -296,6 +296,23 @@ pub const ROOTS: [&str; 292] = [
     "SlackOutboxEntry",
     "SlackOutboxStatus",
     "SlackToolOptIns",
+    "ChannelPlatform",
+    "ChannelConnectionMode",
+    "ChannelConnectionStatus",
+    "ChannelAuthMode",
+    "ChannelScope",
+    "ChannelBotBinding",
+    "ChannelAttachmentCapability",
+    "ChannelConnectionConfig",
+    "ChannelCredentialsInput",
+    "ChannelLinkedUserView",
+    "ChannelLinkCodeView",
+    "ChannelScopeOption",
+    "ChannelPingView",
+    "ChannelOAuthStartResult",
+    "ChannelOAuthCompleteInput",
+    "BotChannelOp",
+    "BotChannelResult",
     "GuestShareRecord",
     "GuestShareCreateInput",
     "GuestShareSnapshotView",
@@ -321,6 +338,13 @@ pub const ROOTS: [&str; 292] = [
     "GitPullRequest",
     "GitPullResult",
     "ThreadCardPullRequest",
+    "ProactiveBotSettings",
+    "ProactiveAction",
+    "ProactiveActionResult",
+    "ProactiveStatusSnapshot",
+    "ProactiveBriefing",
+    "ProactiveDraft",
+    "ProactiveAuditEntry",
 ];
 
 const HEADER: &str =

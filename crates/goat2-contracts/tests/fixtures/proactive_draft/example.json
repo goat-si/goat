@@ -1,0 +1,14 @@
+{
+  "id": "drf_01",
+  "briefingId": "brf_01",
+  "platform": "slack",
+  "connectionId": "slack-main",
+  "channelId": "C01234567",
+  "channelName": "#eng-releases",
+  "threadTs": "1765495000.000100",
+  "authorLabel": "alex",
+  "sourceExcerpt": "Is the release branch ready to cut?",
+  "draftText": "Checking the latest build now and will follow up shortly.",
+  "status": "pending",
+  "createdAtMs": 1765495800000
+}

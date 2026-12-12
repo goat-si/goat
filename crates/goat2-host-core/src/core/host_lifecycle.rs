@@ -50,6 +50,7 @@ impl Host {
         commands::reset_bot_memory::recover_in_progress_bot_resets(self).await;
         crate::bot::start(self);
         crate::channels::slack_runtime::start(self);
+        self.start_bot_channels();
         inbox_feed::start(self).await;
         commands::rebuild_dedupe(self).await;
         if let Err(err) = fork::merge_receipt::reconcile_startup(
@@ -504,6 +505,7 @@ impl Host {
         // run's end makes are included), off the async workers.
         let host = self.clone();
         let _ = tokio::task::spawn_blocking(move || crate::bot::shutdown(&host)).await;
+        self.shutdown_bot_channels().await;
         crate::channels::slack_runtime::shutdown(self).await;
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;

@@ -114,6 +114,34 @@
         "awayAfterSecs": 60,
         "heldEscalationSecs": 30,
         "muteExemptNeedsYou": true
+      },
+      "proactiveBot": {
+        "enabled": false,
+        "proactivityLevel": "balanced",
+        "morningBriefingEnabled": true,
+        "morningBriefingTime": "08:30",
+        "morningBriefingWeekdays": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "contextualNudgesEnabled": true,
+        "paused": false,
+        "sources": {
+          "threadsEnabled": true,
+          "githubEnabled": true,
+          "slackEnabled": false,
+          "slackChannelIds": [],
+          "discordEnabled": false,
+          "discordChannelIds": []
+        },
+        "mutedRepos": [],
+        "mutedChannels": [],
+        "mutedProjects": [],
+        "dailyTokenBudget": 50000,
+        "nudgeCooldownMinutes": 30
       }
     }
   }

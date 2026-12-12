@@ -80,28 +80,47 @@ pub struct Recording {
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Codex,
-    Acp { flavor: AcpFlavor },
+    Acp {
+        flavor: AcpFlavor,
+    },
+    /// Claude Code over its stream-json stdio protocol, replayed by crate::fake_claude as the
+    /// program `GOAT2_CLAUDE_BIN` names.
+    Claude,
+    /// Pi over its `--mode rpc` JSON lines, replayed by crate::fake_claude (Pi dialect) as the
+    /// binary the runner configures for the `pi` provider instance.
+    Pi,
 }
 /// GOAT 2's built-in ACP providers the runner can stand in for (goat2-host-engines
-/// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`). Grok, Antigravity and
-/// registry agents follow: Grok's probe opens an ACP session of its own and its launch needs
-/// isolated auth slots, so the replay agent cannot stand in for it unchanged.
+/// engine/acp/builtin.rs: the program comes from `GOAT2_<FLAVOR>_BIN`, and the replay agent learns
+/// which flavor it plays from `GOAT2_PARITY_ACP_FLAVOR` to accept that flavor's launch arguments).
+/// Registry agents follow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AcpFlavor {
     Fx,
+    Antigravity,
+    Grok,
+    /// Cursor's native driver (goat2-engine-cursor) runs `cursor-agent acp` through GOAT's
+    /// shared ACP driver; its program comes from `GOAT2_CURSOR_BIN`.
+    Cursor,
 }
 impl AcpFlavor {
     /// The provider instance id (and driver) GOAT 2 registers for it.
     pub fn instance_id(self) -> &'static str {
         match self {
             Self::Fx => "fx",
+            Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
+            Self::Cursor => "cursor",
         }
     }
     /// The host variable naming its program.
     pub fn bin_env(self) -> &'static str {
         match self {
             Self::Fx => "GOAT2_FX_BIN",
+            Self::Antigravity => "GOAT2_ANTIGRAVITY_BIN",
+            Self::Grok => "GOAT2_GROK_BIN",
+            Self::Cursor => "GOAT2_CURSOR_BIN",
         }
     }
 }
@@ -111,6 +130,8 @@ impl Engine {
         match self {
             Self::Codex => "codex",
             Self::Acp { flavor } => flavor.instance_id(),
+            Self::Claude => "claudeAgent",
+            Self::Pi => "pi",
         }
     }
 }
@@ -715,18 +736,66 @@ pub enum SupportStatus {
     Pending,
 }
 
+/// The provider variants of a scenario: provider name -> the stream that stands in for the
+/// scenario's own ([LoadedScenario::load_for_provider]).
+pub const PROVIDERS_FILE: &str = "providers.json";
+
 /// A scenario loaded from disk, with replay streams validated against their provenance.
 #[derive(Debug)]
 pub struct LoadedScenario {
     pub dir: std::path::PathBuf,
     pub scenario: Scenario,
     pub outbound_counts: BTreeMap<String, usize>,
+    /// Per stream, how many of its expected frames come after a `process_may_stop` point: GOAT
+    /// may stop the agent before sending them (none for most streams).
+    pub outbound_may_skip: BTreeMap<String, usize>,
 }
 impl LoadedScenario {
     pub fn load(dir: &std::path::Path) -> Result<Self, String> {
-        use crate::transcript;
         let data = std::fs::read(dir.join("scenario.json")).map_err(|e| e.to_string())?;
         let scenario: Scenario = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        Self::validate(dir, scenario)
+    }
+
+    /// The scenario replayed against another provider: `providers.json` beside `scenario.json`
+    /// maps a provider name to the stream (engine, transcript, provenance) that answers the
+    /// scenario's engine turns in its place. The scenario's one stream is swapped for that one
+    /// (named after the provider), so the steps and the host-level expectation stay the same. A
+    /// provider variant replays a session written for GOAT 2, which v1 never ran: its v1 target is
+    /// unsupported.
+    pub fn load_for_provider(dir: &std::path::Path, provider: &str) -> Result<Self, String> {
+        let data = std::fs::read(dir.join("scenario.json")).map_err(|e| e.to_string())?;
+        let mut scenario: Scenario = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        let variants = std::fs::read(dir.join(PROVIDERS_FILE))
+            .map_err(|e| format!("{PROVIDERS_FILE}: {e}"))?;
+        let mut variants: BTreeMap<String, Stream> =
+            serde_json::from_slice(&variants).map_err(|e| format!("{PROVIDERS_FILE}: {e}"))?;
+        let stream = variants
+            .remove(provider)
+            .ok_or_else(|| format!("{PROVIDERS_FILE} has no stream for provider {provider}"))?;
+        let mut names = scenario.streams.keys();
+        let (Some(base), None) = (names.next().cloned(), names.next()) else {
+            return Err("a provider variant swaps the scenario's only stream".into());
+        };
+        for thread in scenario.threads.values_mut() {
+            if thread.stream.as_deref() == Some(base.as_str()) {
+                thread.stream = Some(provider.to_owned());
+            }
+        }
+        scenario.streams = BTreeMap::from([(provider.to_owned(), stream)]);
+        scenario.targets.insert(
+            "v1".into(),
+            serde_json::from_value(serde_json::json!({
+                "status": "unsupported",
+                "reason": format!("provider variant {provider}: a session written for GOAT 2"),
+            }))
+            .map_err(|e| e.to_string())?,
+        );
+        Self::validate(dir, scenario)
+    }
+
+    fn validate(dir: &std::path::Path, scenario: Scenario) -> Result<Self, String> {
+        use crate::transcript;
         if scenario.v != 1 {
             return Err("scenario version must be 1".into());
         }
@@ -735,6 +804,7 @@ impl LoadedScenario {
         }
         let root = dir.canonicalize().map_err(|e| e.to_string())?;
         let mut outbound_counts = BTreeMap::new();
+        let mut outbound_may_skip = BTreeMap::new();
         for (name, stream) in &scenario.streams {
             let path = root
                 .join(&stream.transcript)
@@ -757,8 +827,10 @@ impl LoadedScenario {
                         "a written session is neither a transform nor a recording: {name}"
                     ));
                 }
-                if !matches!(stream.engine, Engine::Acp { .. }) {
-                    return Err(format!("only ACP sessions are written by hand: {name}"));
+                if matches!(stream.engine, Engine::Codex) {
+                    return Err(format!(
+                        "Codex sessions are recorded, never written by hand: {name}"
+                    ));
                 }
                 let own = format!(
                     "crates/goat2-parity/scenarios/{}/{}",
@@ -814,10 +886,20 @@ impl LoadedScenario {
                 .map_err(|e| e.to_string())?;
             }
             let records = transcript::parse(&bytes).map_err(|e| e.to_string())?;
-            if let Engine::Acp { .. } = stream.engine {
-                crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+            match stream.engine {
+                Engine::Acp { .. } => {
+                    crate::fake_acp::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+                }
+                Engine::Claude | Engine::Pi => {
+                    crate::fake_claude::sessions(&bytes).map_err(|e| format!("{name}: {e}"))?;
+                }
+                Engine::Codex => {}
             }
             outbound_counts.insert(name.clone(), transcript::outbound_count(&records));
+            outbound_may_skip.insert(
+                name.clone(),
+                transcript::outbound_after_stop_points(&records),
+            );
         }
         for (name, thread) in &scenario.threads {
             if thread
@@ -1113,6 +1195,7 @@ impl LoadedScenario {
             dir: root,
             scenario,
             outbound_counts,
+            outbound_may_skip,
         })
     }
 }

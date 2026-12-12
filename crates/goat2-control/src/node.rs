@@ -286,6 +286,8 @@ pub struct ControlNode {
     reclaim: tokio::task::AbortHandle,
     /// The reclaim task's view of the hand-back to Home (Some while leading a stand-in term).
     hand_back: tokio::sync::watch::Receiver<Option<crate::reclaim::HandBack>>,
+    /// How many times the reclaim task looked at the leader's metrics (Perf-R8 tests).
+    reclaim_looks: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// The runtime the node runs on.
     rt: tokio::runtime::Handle,
     /// A witness's last-resort election (`witness_watch`); None on a campaigning voter.
@@ -371,6 +373,7 @@ impl ControlNode {
         ))
         .abort_handle();
         let (hand_back_tx, hand_back) = tokio::sync::watch::channel(None);
+        let reclaim_looks = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let reclaim = tokio::spawn(crate::reclaim::run_home_reclaim(
             id,
             raft.clone(),
@@ -378,6 +381,7 @@ impl ControlNode {
             std::time::Duration::from_millis(timings.election_max_ms + 2 * timings.heartbeat_ms),
             std::time::Duration::from_millis(timings.heartbeat_ms),
             hand_back_tx,
+            reclaim_looks.clone(),
         ))
         .abort_handle();
         let (pauses, paused) = tokio::sync::watch::channel((0, std::time::Duration::ZERO));
@@ -399,6 +403,7 @@ impl ControlNode {
             term_writer,
             reclaim,
             hand_back,
+            reclaim_looks,
             rt: tokio::runtime::Handle::current(),
             witness,
             stopper,

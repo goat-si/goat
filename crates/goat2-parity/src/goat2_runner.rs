@@ -497,8 +497,8 @@ pub mod drive {
     use crate::{
         goat2_map::{AliasMap, alias_stamps},
         scenario::{
-            AcpFlavor, AutoSettleAfter, AwaitCond, Engine, HostStop, LoadedScenario, SendMode,
-            Step, step_id, terminal_step,
+            AutoSettleAfter, AwaitCond, Engine, HostStop, LoadedScenario, SendMode, Step, step_id,
+            terminal_step,
         },
         trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TerminalRefusal, TraceEvent},
     };
@@ -1105,12 +1105,35 @@ pub mod drive {
         }
     }
 
+    /// The `pi` provider instance with the replay CLI as its binary, in the host's
+    /// `provider-instances.json` (kept as is when a restarted host finds it).
+    fn write_pi_instance(data_dir: &Path, binary: &Path) -> Result<(), String> {
+        let path = data_dir.join("provider-instances.json");
+        if path.is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+        let instances = serde_json::json!([{
+            "instanceId": "pi",
+            "driver": "pi",
+            "enabled": true,
+            "config": {"binaryPath": binary.to_string_lossy()},
+        }]);
+        std::fs::write(&path, instances.to_string()).map_err(|e| e.to_string())
+    }
+
     fn start_host(
         base: &Path,
         transcript: Option<&Path>,
-        acp: Option<AcpFlavor>,
+        engine: &Engine,
         auto_settle_after: Option<&AutoSettleAfter>,
     ) -> Result<Host, String> {
+        let acp = match engine {
+            Engine::Acp { flavor } => Some(*flavor),
+            Engine::Codex | Engine::Claude | Engine::Pi => None,
+        };
+        let claude = matches!(engine, Engine::Claude);
+        let pi = matches!(engine, Engine::Pi);
         let host_bin = std::env::var_os("GOAT2_HOST_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-host"));
@@ -1120,13 +1143,30 @@ pub mod drive {
         let fake_acp = std::env::var_os("GOAT2_PARITY_FAKE_ACP_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-parity-fake-acp"));
-        // The fake codex always answers title jobs; the ACP replay agent only an ACP recording.
+        let fake_claude = std::env::var_os("GOAT2_PARITY_FAKE_CLAUDE_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sibling("goat2-parity-fake-claude"));
+        // The fake codex always answers title jobs; the other replay programs only their own
+        // provider's recording.
         let mut needed = vec![
             ("goat2-host", &host_bin),
             ("goat2-parity-fake-codex", &fake),
         ];
         if acp.is_some() {
             needed.push(("goat2-parity-fake-acp", &fake_acp));
+        }
+        if claude {
+            needed.push(("goat2-parity-fake-claude", &fake_claude));
+        }
+        let fake_pi = std::env::var_os("GOAT2_PARITY_FAKE_PI_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| sibling("goat2-parity-fake-pi"));
+        if pi {
+            needed.push(("goat2-parity-fake-pi", &fake_pi));
+            // Pi has no program variable: its instance's binaryPath names the replay CLI
+            // (goat2-host-engines providers settings BINARY_PATH), written before the host opens
+            // its provider instances.
+            write_pi_instance(&base.join("data"), &fake_pi)?;
         }
         for (what, path) in needed {
             if !path.is_file() {
@@ -1162,9 +1202,11 @@ pub mod drive {
         // An ACP recording goes to the replay agent, which the host runs as that flavor's
         // program; the fake codex then has none (it still answers title jobs).
         let none = base.join("no-recording.ndjson");
-        let (codex_transcript, acp_transcript) = match acp {
-            Some(_) => (none.clone(), transcript.map_or(none, Path::to_path_buf)),
-            None => (transcript.map_or(none.clone(), Path::to_path_buf), none),
+        let (codex_transcript, acp_transcript) = match engine {
+            Engine::Codex => (transcript.map_or(none.clone(), Path::to_path_buf), none),
+            Engine::Acp { .. } | Engine::Claude | Engine::Pi => {
+                (none.clone(), transcript.map_or(none, Path::to_path_buf))
+            }
         };
         command
             .env("GOAT2_PARITY_FAKE_TRANSCRIPT", codex_transcript)
@@ -1177,7 +1219,12 @@ pub mod drive {
         if let Some(flavor) = acp {
             command
                 .env(flavor.bin_env(), &fake_acp)
+                .env("GOAT2_PARITY_ACP_FLAVOR", flavor.instance_id())
                 .env("GOAT2_ACP_MCP_BRIDGE", base.join("acp").join(ACP_BRIDGE));
+        }
+        // A Claude recording: the replay CLI is the host's Claude program (GOAT2_CLAUDE_BIN).
+        if claude {
+            command.env("GOAT2_CLAUDE_BIN", &fake_claude);
         }
         command
             .stdin(Stdio::piped())
@@ -1308,7 +1355,17 @@ pub mod drive {
     }
 
     pub fn run(scenario_dir: &Path) -> Result<ObservedTrace, String> {
-        let scenario = LoadedScenario::load(scenario_dir)?;
+        run_for(scenario_dir, None)
+    }
+
+    /// [run], or with `provider` the scenario's provider variant
+    /// ([LoadedScenario::load_for_provider]): the same steps and expectation, answered by that
+    /// provider's recording.
+    pub fn run_for(scenario_dir: &Path, provider: Option<&str>) -> Result<ObservedTrace, String> {
+        let scenario = match provider {
+            Some(provider) => LoadedScenario::load_for_provider(scenario_dir, provider)?,
+            None => LoadedScenario::load(scenario_dir)?,
+        };
         if let Some(reason) = unsupported(&scenario) {
             return Ok(trace(
                 &scenario,
@@ -1343,10 +1400,6 @@ pub mod drive {
         let workspace_text = workspace.to_string_lossy().into_owned();
         let stream = scenario.scenario.streams.iter().next();
         let engine = stream.map_or(Engine::Codex, |(_, s)| s.engine.clone());
-        let acp = match &engine {
-            Engine::Acp { flavor } => Some(*flavor),
-            Engine::Codex => None,
-        };
         let mut model = "gpt-5.4".to_owned();
         let mut transcript = None;
         if let Some((_, stream)) = stream {
@@ -1377,7 +1430,7 @@ pub mod drive {
         let mut taken: Vec<(String, String)> = Vec::new();
         let first_start = wall_ms();
         let mut session = Session {
-            host: Some(start_host(base, transcript.as_deref(), acp, None)?),
+            host: Some(start_host(base, transcript.as_deref(), &engine, None)?),
             host_starts: vec![first_start],
             ..Session::default()
         };
@@ -1461,7 +1514,7 @@ pub mod drive {
                 session.host = Some(start_host(
                     base,
                     transcript.as_deref(),
-                    acp,
+                    &engine,
                     auto_settle_after_secs.as_ref(),
                 )?);
                 session.cards_caught_up = false;
@@ -1810,14 +1863,16 @@ pub mod drive {
                 .push((position, rank, key, item));
         }
         drop(session);
-        let stream_report = transcript.as_ref().map(|path| match acp {
-            Some(_) => {
-                crate::fake_acp::claim_count(path).map(|n| fake_reports(&base.join("acp"), n))
-            }
-            None => {
-                crate::fake_codex::claim_count(path).map(|n| fake_reports(&base.join("fake"), n))
-            }
-        });
+        let stream_report =
+            transcript.as_ref().map(|path| match &engine {
+                Engine::Acp { .. } => {
+                    crate::fake_acp::claim_count(path).map(|n| fake_reports(&base.join("acp"), n))
+                }
+                Engine::Claude | Engine::Pi => crate::fake_claude::claim_count(path)
+                    .map(|n| fake_reports(&base.join("acp"), n)),
+                Engine::Codex => crate::fake_codex::claim_count(path)
+                    .map(|n| fake_reports(&base.join("fake"), n)),
+            });
         let mut merged: Vec<(Key, usize, usize, Vec<TraceEvent>)> = Vec::new();
         let mut incomplete = false;
         for (alias, mut items) in per_thread {
@@ -1921,7 +1976,8 @@ pub mod drive {
         };
         let dir = PathBuf::from(value("--scenario")?);
         let out = PathBuf::from(value("--out")?);
-        let trace = run(&dir)?;
+        let provider = value("--provider").ok();
+        let trace = run_for(&dir, provider.as_deref())?;
         let tmp = out.with_extension(format!("{}.tmp", std::process::id()));
         std::fs::write(
             &tmp,

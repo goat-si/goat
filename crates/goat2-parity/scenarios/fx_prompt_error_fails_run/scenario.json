@@ -106,7 +106,7 @@
           "thread": "t1",
           "run": "r1",
           "status": "failed",
-          "cause": "Internal error: {\n  \"details\": \"fx parity: model backend unavailable\"\n}"
+          "cause": "Internal error: fx parity: model backend unavailable"
         }
       ]
     },

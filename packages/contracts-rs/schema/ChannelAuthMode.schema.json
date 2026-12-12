@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Identity authorization policy for inbound external channel messages.\n\nDefaults to [`ChannelAuthMode::Linked`] so unlinked external senders are denied unless an owner\nexplicitly opts into [`ChannelAuthMode::Workspace`].",
+  "enum": [
+    "linked",
+    "workspace"
+  ],
+  "title": "ChannelAuthMode",
+  "type": "string"
+}

@@ -1,0 +1,40 @@
+{
+  "id": "brf_01",
+  "botId": "goat",
+  "kind": "morning_briefing",
+  "triggerKind": "schedule",
+  "firingId": "morning:2026-12-12",
+  "createdAtMs": 1765495800000,
+  "title": "Morning briefing",
+  "summary": "1 pull request check failed since yesterday.",
+  "items": [
+    {
+      "causeKey": "github:goat-si/goat#42:checks_failed",
+      "sourceKind": "github",
+      "urgency": "nudge",
+      "title": "CI failed on PR #42",
+      "summary": "Unit tests failed on head commit.",
+      "sourceLabel": "goat-si/goat #42",
+      "muteSourceId": "goat-si/goat",
+      "updatedAtMs": 1765495000000,
+      "externalUrl": "https://github.com/goat-si/goat/pull/42",
+      "repo": "goat-si/goat",
+      "whySurfaced": "Required check transitioned to failed."
+    }
+  ],
+  "provenance": {
+    "triggerKind": "schedule",
+    "firingId": "morning:2026-12-12",
+    "evaluatedAtMs": 1765495800000,
+    "timezone": "Asia/Seoul",
+    "sourcesScanned": [
+      "threads",
+      "github"
+    ],
+    "incompleteSources": [],
+    "tokenCostEst": 600,
+    "lateCatchUp": false
+  },
+  "status": "unread",
+  "tokenCostEst": 600
+}

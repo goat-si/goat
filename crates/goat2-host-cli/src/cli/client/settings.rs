@@ -256,6 +256,7 @@ pub(super) fn update_settings_frame(
         provider_order: None,
         remote_live_access: None,
         notifications: None,
+        proactive_bot: None,
         machine: None,
     }
 }

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One-time verification code for linking an external channel user to a GOAT account.",
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "deepLinkUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAt": {
+      "description": "RFC 3339 UTC timestamp.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "expiresAt"
+  ],
+  "title": "ChannelLinkCodeView",
+  "type": "object"
+}

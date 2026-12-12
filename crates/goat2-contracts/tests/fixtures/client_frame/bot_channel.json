@@ -1,0 +1,9 @@
+{
+  "type": "bot_channel",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "request": {
+    "op": "list_connections",
+    "platform": "discord"
+  }
+}

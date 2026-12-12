@@ -171,11 +171,8 @@ fn path(host: &Host, digest: &str) -> std::io::Result<std::path::PathBuf> {
             "invalid digest",
         ));
     }
-    Ok(host
-        .options()
-        .data_dir
-        .join("bot/pending_escalations")
-        .join(format!("{digest}.json")))
+    let data = &host.options().data_dir;
+    Ok(data.join(format!("bot/pending_escalations/{digest}.json")))
 }
 
 pub(crate) fn snapshot(host: &Host, sender: &ThreadId, recipient: &ThreadId) -> Option<Policy> {
@@ -433,6 +430,7 @@ pub fn open(
             let _ = std::fs::remove_file(&temp);
             return Err("cannot save approval".into());
         }
+        host.inner.bot.state().expiry.wake(); // the expiry tick sweeps while a body waits
         #[cfg(unix)]
         if std::fs::File::open(dir).and_then(|d| d.sync_all()).is_err() {
             let _ = std::fs::remove_file(&path);

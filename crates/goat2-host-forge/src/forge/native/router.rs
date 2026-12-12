@@ -265,6 +265,19 @@ impl ScopedForgeBackend for RouterForgeBackend {
         )?;
         Ok(Box::pin(fenced(fence, dispatched)))
     }
+    fn dispatch_repo_activity_feed(
+        &self,
+        request: &RepositoryRef,
+        input: &Value,
+        identity: &CredentialIdentity,
+        value: Option<&SecretValue>,
+        fence: DispatchFence,
+    ) -> Dispatched<Value> {
+        let dispatched = self
+            .target(identity.provider())?
+            .dispatch_repo_activity_feed(request, input, identity, value, fence.clone())?;
+        Ok(Box::pin(fenced(fence, dispatched)))
+    }
     fn dispatch_pr_read(
         &self,
         request: &PullRequestRef,

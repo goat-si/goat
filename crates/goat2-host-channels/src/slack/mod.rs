@@ -59,6 +59,10 @@ use self::outbox::{OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxError, Slac
 
 pub use self::chunk::{SLACK_CHUNK_UTF16_UNITS, chunk_slack_text};
 pub use self::manager_tools::SLACK_OWNER_ACCOUNT_ID;
+pub use self::manager_views::{
+    map_slack_status, slack_to_unified_config, to_slack_auth_mode, to_slack_bindings,
+    to_slack_scope,
+};
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub(super) const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;

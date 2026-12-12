@@ -195,6 +195,9 @@ fn sessions(transcript: &Path) -> Result<Sessions, String> {
             )),
             Record::EmitInbound { frame, .. } => segments.last_mut().unwrap().push((false, frame)),
             Record::RuntimeExit { .. } => segments.push(Vec::new()),
+            Record::ProcessMayStop { .. } => {
+                return Err("process_may_stop is an ACP recording record (crate::fake_acp)".into());
+            }
             _ => {}
         }
     }

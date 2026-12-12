@@ -486,7 +486,8 @@ async fn start_inner(
         goat2_host_core::core::presence::system_probe(),
         goat2_host_core::push::doorbell::Timeouts::default(),
         Some(phone_alerts.clone()),
-    );
+    )
+    .map_err(|e| format!("push doorbell HTTP client: {e}"))?;
     if host.set_doorbell(doorbell).is_err() {
         return Err(String::from("push doorbell already installed").into());
     }

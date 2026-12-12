@@ -199,6 +199,9 @@ impl HomeReclaim {
 }
 
 /// Runs for the life of a node; acts only while this node leads and Home is another voter.
+/// While it does not (a follower, Home leading itself, no Home set) it sleeps until the node's
+/// metrics change in a way that could start a hand-back ([`hand_back_inputs`]), and looks at most
+/// once per [`RECLAIM_CHECK`] (Perf-R8: an idle record no longer wakes it every second).
 ///
 /// `ack_within` decides "answering": the election timeout plus two heartbeats (an ack's age
 /// sawtooths up to one heartbeat plus a round trip, and over a relay plus the 1 s look, so a
@@ -213,15 +216,31 @@ pub(crate) async fn run_home_reclaim(
     ack_within: Duration,
     heartbeat: Duration,
     progress: tokio::sync::watch::Sender<Option<HandBack>>,
+    looks: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) {
     let start = tokio::time::Instant::now();
     let mut policy = HomeReclaim::default();
+    let mut metrics = raft.metrics();
     let mut tick = tokio::time::interval(RECLAIM_CHECK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        // Marked seen before the look, so a change during it wakes the wait below.
+        let inputs = hand_back_inputs(&metrics.borrow_and_update());
+        looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(seen) = look(id, &raft, &state, ack_within, heartbeat).await else {
             policy.reset();
             progress.send_if_modified(|p| p.take().is_some());
+            // Heartbeats and replication progress change the metrics too: wait for a change of
+            // what decides whether there is a hand-back to follow.
+            loop {
+                if metrics.changed().await.is_err() {
+                    return;
+                }
+                if hand_back_inputs(&metrics.borrow_and_update()) != inputs {
+                    break;
+                }
+            }
             continue;
         };
         let hand_over = policy.observe(start.elapsed(), seen);
@@ -267,6 +286,24 @@ async fn look(
         answering,
         ready,
     })
+}
+
+/// What [`look`] depends on that only a metrics change can change: this node's role, who leads,
+/// the voters, and the applied log (Home is set by an applied entry).
+type HandBackInputs = (
+    ServerState,
+    Option<NodeId>,
+    Option<openraft::type_config::alias::LogIdOf<crate::types::TypeConfig>>,
+    Option<openraft::type_config::alias::LogIdOf<crate::types::TypeConfig>>,
+);
+
+fn hand_back_inputs(m: &openraft::RaftMetrics<crate::types::TypeConfig>) -> HandBackInputs {
+    (
+        m.state,
+        m.current_leader,
+        *m.membership_config.log_id(),
+        m.last_applied,
+    )
 }
 
 /// A machine as a voter id (its `BasicNode.addr` is the machine id).
