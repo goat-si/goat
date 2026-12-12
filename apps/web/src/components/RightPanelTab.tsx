@@ -8,7 +8,7 @@ import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { GalleryIcon } from "../media-gen/icons.tsx";
 import type { SourceControlProviderKind } from "@goat2/contracts";
 import { pullRequestTabReference } from "./pullRequestTabReference";
-import type { EnvironmentThreadShell } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
 import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";

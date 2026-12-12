@@ -1,7 +1,7 @@
 import type { GitReviewScope } from "~/runtime-overrides/client-runtime/state/review.ts";
-import type { ThreadStructureVisibleTurnItem } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import type { ThreadStructureVisibleTurnItem } from "@goat2/client-runtime/state/models";
 import { turnItemDetailRevision } from "@goat2/client-runtime/work-log/item-detail";
-import { scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { RunId, ScopedThreadRef, ThreadId, TurnItemId } from "@goat2/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";

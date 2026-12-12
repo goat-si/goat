@@ -1,7 +1,7 @@
 import { generate, lexer, parse, walk } from "css-tree";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { THEME_COLOR_ROLES } from "./themePalettes.ts";
-import { ThemeCssResourceError } from "./themeCssErrors.ts";
+import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 
 export { THEME_CSS_MAX_LENGTH };
 

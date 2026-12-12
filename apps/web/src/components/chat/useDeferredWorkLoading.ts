@@ -1,4 +1,4 @@
-import { parseScopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
 import type { RunId } from "@goat2/contracts";
 import { use, useEffect, useEffectEvent, useState } from "react";
 

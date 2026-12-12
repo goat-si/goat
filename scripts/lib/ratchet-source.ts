@@ -53,7 +53,6 @@ export const MIGRATED_LIFT_SEAM_FILES: ReadonlySet<string> = new Set([
     "androidFoldScene", "deviceFraming", "deviceMotion", "deviceViewSnap", "duoScene", "duoSnap", "duoViewer", "model",
     "modelScene", "phoneInteraction", "phoneScene", "renderScheduler", "screenshot", "shapeProfile",
   ].map((name) => `apps/web/src/runtime-overrides/client-runtime/device/${name}.ts`),
-  "apps/web/src/runtime-overrides/shared/themeCssErrors.ts",
   "apps/web/src/runtime-overrides/shared/themeCssSanitizer.ts",
 ]);
 

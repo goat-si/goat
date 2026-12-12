@@ -1,7 +1,7 @@
 import { useGT } from "gt-react";
 import { deriveInstanceId } from "@goat2/client-runtime/provider-instance-ids";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { ACP_LOCAL_PRESETS } from "~/runtime-overrides/provider-acp-registry/localPresets.ts";
+import { ACP_LOCAL_PRESETS } from "@goat2/client/provider-meta";
 
 import { useAtomValue } from "@effect/atom-react";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";

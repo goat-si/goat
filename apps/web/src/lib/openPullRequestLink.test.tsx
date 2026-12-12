@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { DEFAULT_CLIENT_SETTINGS, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import { act, type MouseEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";

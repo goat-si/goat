@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { resolveDeviceModelId } from "~/runtime-overrides/client-runtime/device/model.ts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import {
   DeviceHostId,
   DeviceId,

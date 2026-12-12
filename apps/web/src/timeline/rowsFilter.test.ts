@@ -16,12 +16,12 @@ import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiff
 const V1_SHA256 = "ce0023ca35ce1f7a93010e895cf8acd673fb44c308d5b5857f545f18d14b2dc6";
 const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", import.meta.url));
 
-// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/), and
-// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift; map both back before comparing with the
-// GOAT 1 bytes.
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
+// Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
+// parser at its own client-runtime module; map them back before comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
-    .replaceAll('"~/runtime-overrides/client-runtime/environment/index.ts"', '"@goat2/client-runtime/environment"')
+    .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 

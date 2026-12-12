@@ -1,6 +1,6 @@
 import { filePreviewKind } from "@goat2/shared/filePreview";
 import { shouldPreserveAssistantLineBreaks } from "~/runtime-overrides/shared/markdownPipeline.ts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {
   assistantReplyStatusBadge,
