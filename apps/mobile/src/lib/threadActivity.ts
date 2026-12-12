@@ -95,9 +95,9 @@ import * as DateTime from "effect/DateTime";
 import { groupAdjacentActivities } from "./threadActivityGroups";
 import {
   activityGroupForVisibility,
-  finalAnswerIds,
   DEFAULT_THREAD_FEED_DISPLAY,
   liveAnswerPreview,
+  retainedAnswerIds,
   type ThreadFeedDisplay,
   zenAnswerMessageIds,
 } from "./threadActivity.toolCallVisibility";
@@ -756,7 +756,7 @@ function deriveThreadFeedRunFolds(
   feedFailedRunIds: ReadonlySet<RunId>,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const terminalAssistantMessageIdByRun = new Map<RunId, string>();
-  const retainedAnswerIds = finalAnswerIds(feed);
+  const retainedIds = retainedAnswerIds(feed);
   const interruptedRunIds = new Set<RunId>();
   const failedRunIds = new Set(feedFailedRunIds);
   const promptIndexByRunId = new Map<RunId, number>();
@@ -856,7 +856,7 @@ function deriveThreadFeedRunFolds(
         .filter(
           (entry) =>
             entry.id !== terminalAssistantId &&
-            !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            !(entry.type === "message" && retainedIds.has(entry.message.id)) &&
             entry.type !== "html-render" &&
             entry.type !== "sent-message" &&
             entry.type !== "mcp-app" &&

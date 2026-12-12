@@ -7,6 +7,10 @@
       "types": "./src/pairingCode.ts",
       "import": "./src/pairingCode.ts"
     },
+    "./assistantReplyText": {
+      "types": "./src/assistantReplyText.ts",
+      "import": "./src/assistantReplyText.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

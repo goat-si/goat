@@ -905,6 +905,10 @@ impl AcpFlavor for Antigravity {
     fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= PROMPT_STEERING_RELEASE)
     }
+    /// `agy` reports `usage_update` when a model step completes.
+    fn reply_ends_with_usage_update(&self) -> bool {
+        true
+    }
     /// Tear down the `agy` process immediately after an interrupt so wedged in-flight turns cannot
     /// poison subsequent prompts; the next turn resumes cleanly via `session/resume`.
     fn restart_after_interrupt(&self) -> bool {

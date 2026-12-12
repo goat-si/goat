@@ -46,6 +46,14 @@ describe("summarizeGoatToolCalls", () => {
     );
   });
 
+  it("counts code mode runs as code mode runs", () => {
+    const runs = [completed({ code: "return 1;" }), completed({ code: "return 2;" })];
+    expect(summarizeGoatToolCalls("code-run", runs).label).toBe("Ran code mode 2 times");
+    expect(summarizeGoatToolCalls("code-run", [{ input: { code: "x" }, output: undefined, outcome: "failed" }]).label).toBe(
+      "Tried to run code mode 1 time",
+    );
+  });
+
   it("describes continuing work on another machine", () => {
     expect(
       summarizeGoatToolCalls("channel-task-move", [completed({ taskId: "task-1", host: "mini" })])

@@ -104,6 +104,7 @@ const GOAT_ACTIONS = new Set<string>([
   'worktree-diff-file',
   'environment-read',
   'environment-update',
+  'code-run',
   'host-status',
   'provider-diagnose',
   'ssh-host-list',

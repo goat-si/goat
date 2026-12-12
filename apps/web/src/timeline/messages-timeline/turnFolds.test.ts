@@ -8,6 +8,8 @@ import { projectGoat2Thread } from "../projectThread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems, formatDuration } from "../../session-logic.ts";
 import { deriveMessagesTimelineRows } from "../../components/chat/MessagesTimeline.logic.ts";
 import { hostFoldedTurnsByRunId, threadFindHistory, type HostFoldedTurn } from "./turnFolds.ts";
+import { fakeFoldSettledTurns } from "../../host/fake-host/fakeFold.ts";
+import type { ToolCallVisibility } from "@goat2/contracts/settings";
 
 const T = "2026-12-12T01:00:00.000Z";
 const at = (s: number) => new Date(Date.parse(T) + s * 1000).toISOString();
@@ -26,7 +28,10 @@ const foldedReplay = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), answ
   accepted(6, "i2", "second"), started(7, "r2", ["i2"]), command(8, "r2", "c2", "ls"), answer(9, "r2", "a2", "Done with the second."), finished(10, "r2")];
 const r1 = RunId.make("r1");
 
-function rows(lines: LogLine[], extra: { hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn>; expandedRunIds?: ReadonlySet<RunId> } = {}) {
+function rows(
+  lines: LogLine[],
+  extra: { hostFoldedTurns?: ReadonlyMap<RunId, HostFoldedTurn>; expandedRunIds?: ReadonlySet<RunId>; toolCallVisibility?: ToolCallVisibility } = {},
+) {
   const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
   const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
   return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, ...extra });
@@ -116,5 +121,54 @@ describe("thread find over folded turns (Perf-R6a)", () => {
     expect(second).toBe(history.onFindOlder);
     expect(threadFindHistory({ ...history, onFindOlder: undefined }, undefined, undefined).onLoadOlder).toBe(history.onLoadOlder);
     expect(threadFindHistory(undefined, undefined, undefined).onLoadOlder).toBe(threadFindHistory(undefined, undefined, undefined).onLoadOlder);
+  });
+});
+
+describe("replies a steered turn keeps when it folds", () => {
+  const reply = (seq: number, runId: string, id: string, text: string, phase?: "final_answer" | "commentary"): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, ...(phase === undefined ? {} : { phase }) }) });
+  const steer = (seq: number, runId: string): LogLine[] => [
+    line(seq, at(seq), { type: "input.accepted", inputId: "i-s", from: { kind: "user" }, mode: "steer", text: "STEER: also check the lock", clientRequestId: "c-s" }),
+    line(seq, at(seq), { type: "input.steering", inputId: "i-s", runId }),
+    line(seq, at(seq), { type: "input.delivered", inputId: "i-s", runId, as: "steer", outcome: "accepted" }),
+  ];
+  const report = "Findings so far:\n- the cache is stale\n- the lock is never released";
+  const result = "## Result\nThe cache now refreshes and the lock is released on every path.";
+  // r1: an unphased substantive reply (an engine that sends no phase), a tool, the steer, thin narration, a tool, a
+  // short reply the engine marked final, explicit commentary, a tool and the final answer. r2 is the latest turn.
+  const steered = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), reply(3, "r1", "a-report", report), command(4, "r1", "c1", "ls"),
+    ...steer(5, "r1"), reply(6, "r1", "a-narr", "Checking files."), command(7, "r1", "c2", "cat lock.rs"),
+    reply(8, "r1", "a-pre", "Lock checked.", "final_answer"), reply(9, "r1", "a-comm", "Looking at the cache next.", "commentary"),
+    command(10, "r1", "c3", "cargo test"), reply(11, "r1", "a-final", result, "final_answer"), finished(12, "r1"),
+    accepted(13, "i2", "second"), started(14, "r2", ["i2"]), answer(15, "r2", "a2", "Done with the second."), finished(16, "r2")];
+  const shownTexts = (list: ReturnType<typeof rows>) =>
+    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
+
+  it("the demo host's replay folding keeps every final answer and unphased substantive reply", () => {
+    const { lines } = fakeFoldSettledTurns(steered);
+    const kept = new Set(lines.flatMap((entry) => (entry.type === "item.completed" ? [entry.item.id] : [])));
+    for (const id of ["a-report", "a-pre", "a-final", "a2"]) expect(kept.has(id), id).toBe(true);
+    for (const id of ["a-narr", "a-comm", "c1", "c2", "c3"]) expect(kept.has(id), id).toBe(false);
+  });
+
+  it("the demo host's replay folding drops a trailing commentary once the turn kept an answer", () => {
+    const tail = [accepted(1, "i1", "first"), started(2, "r1", ["i1"]), reply(3, "r1", "a-final", result, "final_answer"),
+      reply(4, "r1", "a-tail", "Cleaning up the scratch files.", "commentary"), finished(5, "r1"),
+      accepted(6, "i2", "second"), started(7, "r2", ["i2"]), reply(8, "r2", "a-only", "Looked around; nothing to change.", "commentary"), finished(9, "r2"),
+      accepted(10, "i3", "third"), started(11, "r3", ["i3"]), answer(12, "r3", "a3", "Done with the third."), finished(13, "r3")];
+    const kept = new Set(fakeFoldSettledTurns(tail).lines.flatMap((entry) => (entry.type === "item.completed" ? [entry.item.id] : [])));
+    expect(kept.has("a-final")).toBe(true);
+    expect(kept.has("a-tail")).toBe(false);
+    // A turn whose only message is commentary keeps it.
+    expect(kept.has("a-only")).toBe(true);
+  });
+
+  it.each(["showAll", "zen"] as const)("a settled turn in %s shows the substantive reply above the steer and folds the narration", (toolCallVisibility) => {
+    const shown = shownTexts(rows(steered, { toolCallVisibility }));
+    expect(shown).toContain(report);
+    expect(shown).toContain("Lock checked.");
+    expect(shown).toContain(result);
+    expect(shown).not.toContain("Checking files.");
+    expect(shown).not.toContain("Looking at the cache next.");
   });
 });
