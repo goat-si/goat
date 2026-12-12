@@ -65,6 +65,16 @@ fn edit_result(path: &Path, original: &str, old: &str, new: &str) -> Value {
 const ROLE_A: &str = "---\nname: user role\ntype: user\nmodified: 2026-12-01T09:00:00Z\n---\nThe user is a data scientist.\n";
 const ROLE_B: &str = "---\nname: user role\ntype: user\nmodified: 2026-12-02T09:00:00Z\n---\nThe user is a Rust engineer.\n";
 
+/// `unix` (a `/`-rooted path) as an absolute path of this platform: itself on Unix, `C:\...` with
+/// backslashes on Windows (where a path without a drive is not absolute).
+fn abs(unix: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{}", unix.replace('/', "\\"))
+    } else {
+        unix.to_owned()
+    }
+}
+
 #[test]
 fn modified_stamp_is_ignored_only_inside_leading_frontmatter() {
     assert_eq!(
@@ -98,23 +108,40 @@ fn modified_stamp_is_ignored_only_inside_leading_frontmatter() {
 #[test]
 fn only_a_projects_memory_folder_named_by_init_counts() {
     let ok = memory_dir_from_init(
-        &json!({"memory_paths": {"auto": "/home/u/.claude/projects/-tmp-x/memory/"}}),
+        &json!({"memory_paths": {"auto": abs("/home/u/.claude/projects/-tmp-x/memory/")}}),
     );
     assert_eq!(
         ok,
-        Some(PathBuf::from("/home/u/.claude/projects/-tmp-x/memory"))
+        Some(PathBuf::from(abs("/home/u/.claude/projects/-tmp-x/memory")))
     );
     for bad in [
         json!({"memory_paths": {"auto": "relative/projects/x/memory"}}),
-        json!({"memory_paths": {"auto": "/home/u/.claude/projects/../memory"}}),
-        json!({"memory_paths": {"auto": "/home/u/.claude/memory"}}),
-        json!({"memory_paths": {"auto": "/home/u/.claude/projects/x/memory/sub"}}),
-        json!({"memory_paths": {"auto": "/home/u/.claude/projects/x/memory\n"}}),
+        json!({"memory_paths": {"auto": abs("/home/u/.claude/projects/../memory")}}),
+        json!({"memory_paths": {"auto": abs("/home/u/.claude/memory")}}),
+        json!({"memory_paths": {"auto": abs("/home/u/.claude/projects/x/memory/sub")}}),
+        json!({"memory_paths": {"auto": abs("/home/u/.claude/projects/x/memory\n")}}),
         json!({"memory_paths": {"auto": 7}}),
         json!({"memory_paths": {}}),
         json!({}),
     ] {
         assert_eq!(memory_dir_from_init(&bad), None, "{bad}");
+    }
+    // Windows: a forward-slash drive spelling names the same folder; a path without a drive is
+    // not absolute there and never counts.
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            memory_dir_from_init(
+                &json!({"memory_paths": {"auto": "C:/home/u/.claude/projects/-tmp-x/memory/"}})
+            ),
+            Some(PathBuf::from(r"C:\home\u\.claude\projects\-tmp-x\memory"))
+        );
+        assert_eq!(
+            memory_dir_from_init(
+                &json!({"memory_paths": {"auto": "/home/u/.claude/projects/-tmp-x/memory"}})
+            ),
+            None
+        );
     }
 }
 
@@ -134,8 +161,9 @@ fn the_first_init_keeps_the_turn_it_arrives_in_and_a_moved_folder_forgets() {
         journal.plan("first").is_some(),
         "the same folder again keeps the turns"
     );
-    journal
-        .on_init(&json!({"memory_paths": {"auto": "/elsewhere/.claude/projects/-other/memory"}}));
+    journal.on_init(
+        &json!({"memory_paths": {"auto": abs("/elsewhere/.claude/projects/-other/memory")}}),
+    );
     assert!(journal.plan("first").is_none());
 }
 

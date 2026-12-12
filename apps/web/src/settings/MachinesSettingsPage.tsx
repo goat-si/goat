@@ -21,6 +21,7 @@ import {
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest, useMachineOpenState } from "../host/HostProvider.tsx";
 import { addMachineFleet, prefetchAddMachineDialog, useAddMachine } from "../fleet/useAddMachine.tsx";
+import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "./SettingsListDetail.tsx";
@@ -296,6 +297,7 @@ function Detail({
   readonly onStepDown?: StepDownHandler | undefined;
 }) {
   const webT = useWebT();
+  const client = useClient();
   const hubOverview = summarizeFleetHub(snapshot, live);
   const isCurrentHub =
     !hubOverview.singleMachineQuiet &&
@@ -360,6 +362,28 @@ function Detail({
             {current ? null : <RouteBadge machine={machine} />}
           </div>
         </div>
+        {!current && live && machineOnline(machine.status) ? (
+          <button
+            type="button"
+            data-machine-new-thread={machine.status.machine.nodeId}
+            onClick={() => dispatchToMachine(machine.status.machine, { client })}
+            style={{
+              all: "unset",
+              alignItems: "center",
+              backgroundColor: "var(--fg-primary, #0F0F10)",
+              borderRadius: 8,
+              boxSizing: "border-box",
+              cursor: "pointer",
+              display: "flex",
+              flexShrink: 0,
+              height: 30,
+              paddingInline: 12,
+              ...mText(12, 16, "var(--fg-on-primary, #FFFFFF)", 500),
+            }}
+          >
+            {webT("fleet.add.newThreadShort")}
+          </button>
+        ) : null}
         {!current && live && !alerts.some((alert) => alert.machine.nodeId === machine.status.machine.nodeId) ? <HostMachineConnection key={machine.status.machine.nodeId} status={machine.status} live={live} /> : null}
         {showPeerConnect ? <PeerConnectButton key={`connect:${machine.status.machine.nodeId}`} machine={machine} /> : null}
       </div>

@@ -58,6 +58,7 @@ import type {
   MacSnapShotOptions,
 } from "./snapShot/index.ts";
 import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
+import type { ThreadPopoutOpenResult, ThreadPopoutRef, ThreadPopoutRequest } from "./window/threadPopoutWindow.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -863,6 +864,16 @@ const trustedDesktopApi = Object.freeze({
   setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> =>
     ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),
   setSecretCapture: (active: boolean, token: string): Promise<{ applied: boolean }> => ipcRenderer.invoke("goat2:set-secret-capture", { active, token }),
+  // P15: a thread in its own window (open, or focus the one it has), closed or docked back into the main window.
+  threadPopouts: Object.freeze({
+    open: (request: ThreadPopoutRequest): Promise<ThreadPopoutOpenResult> => ipcRenderer.invoke("goat2:thread-popout-open", request),
+    close: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", ref),
+    dock: (ref: ThreadPopoutRef): Promise<{ closed: boolean }> => ipcRenderer.invoke("goat2:thread-popout-close", { ...ref, dock: true }),
+    list: (): Promise<ThreadPopoutRef[]> => ipcRenderer.invoke("goat2:thread-popout-list"),
+    onClosed: (listener: (ref: ThreadPopoutRef) => void): (() => void) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, ref: ThreadPopoutRef) => listener(ref); ipcRenderer.on("goat2:thread-popout-closed", wrapped);
+      return () => ipcRenderer.removeListener("goat2:thread-popout-closed", wrapped); },
+  }),
   onDeepLink: (listener: (event: DesktopThreadDeepLink) => void): (() => void) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== "object" || payload === null) return;

@@ -13,6 +13,7 @@ import {
   type ReviewDraft,
 } from "./pullRequestReviewDrafts";
 import type { PullRequestParams } from "./usePullRequestDiff";
+import { loadFileSystem } from "../../native/lazyNativeModules";
 
 const state = Atom.make<{
   drafts: Record<string, ReviewDraft>;
@@ -25,7 +26,7 @@ let loading: Promise<void> | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let savedDrafts: Record<string, ReviewDraft> | null = null;
 async function draftFile() {
-  const { Directory, File, Paths } = await import("expo-file-system");
+  const { Directory, File, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, "pull-request-drafts");
   directory.create({ idempotent: true, intermediates: true });
   return new File(directory, "drafts.json");

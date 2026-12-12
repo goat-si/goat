@@ -74,7 +74,14 @@ impl PenLinks {
                 .or_else(|| m.last_hello.as_ref().map(|h| h.hello.host_version.clone()));
             let sample = m.last_status.as_ref().and_then(|s| s.sample.clone());
             let work = m.last_status.as_ref().and_then(|s| s.work.clone());
-            let cached = (!connected && (sample.is_some() || work.is_some())).then_some(true);
+            // Without a link the numbers are a last-known record, unless Pen sees the machine online and its own
+            // status arrived within LIVE_STATUS_FOR (the unlinked probe asks every 15 s while someone looks): such a
+            // machine is live, linked or not (#5517: a newly joined machine read "last known" until machine.connect).
+            let live_unlinked = state == MachineState::Online
+                && m.last_status_at
+                    .is_some_and(|at| at.elapsed() < LIVE_STATUS_FOR);
+            let cached = (!connected && !live_unlinked && (sample.is_some() || work.is_some()))
+                .then_some(true);
             // Only a path Pen named counts: a link whose pipe wrote no path line (Pen older than 1.9) shows no path,
             // never "direct" (GOAT 1 said "route not confirmed", HubLinkLines.tsx:26 @ 916b5ccc1b2).
             let (path, direct_route) = if connected {

@@ -40,7 +40,9 @@ export const MATRIX_VIEWPORTS: ReadonlyArray<MatrixViewport> = [
 
 export const MATRIX_SCENES: ReadonlyArray<MatrixScene> = [
   { id: "demo-home", path: "/?fake=1", fakeOnly: true, description: "the demo host's home" },
-  { id: "demo-fleet-rows", path: "/?fake=1&demo=fleet-rows", fakeOnly: true, expectText: { desktop: "Full Mac", mobile: "2 of 2 online" }, description: "#4794 fleet-rows preset (the narrow Computers card shows only its count)" },
+  // A phone opens on the thread with the sidebar folded; its old "2 of 2 online" came from the 980px layout a phone
+  // used before index.html declared a viewport (every cell now checks that it lays out at its own width).
+  { id: "demo-fleet-rows", path: "/?fake=1&demo=fleet-rows", fakeOnly: true, expectText: { desktop: "Full Mac" }, description: "#4794 fleet-rows preset" },
   { id: "demo-phones", path: "/?fake=1&demo=phones", fakeOnly: true, description: "#4794 phones preset" },
   { id: "demo-lan", path: "/?fake=1&demo=lan", fakeOnly: true, description: "#4794 lan preset" },
   { id: "live-home", path: "", fakeOnly: false, description: "a live host at the base url" },
@@ -176,10 +178,12 @@ export function goatCell(cells: ReadonlyArray<MatrixCell>, baseUrl: string): str
     "  const settled = await tab.waitFor({ load: 'networkIdle' }, { timeoutMs: 15000 });",
     "  const failed = await tab.network({ failedOnly: true, limit: 20 });",
     "  const site = await tab.analyze();",
-    "  const page = await tab.evaluate(\"({ errorBoundary: document.querySelector('[data-root-error-boundary]') !== null, text: document.body.innerText.slice(0, 20000) })\");",
+    "  const page = await tab.evaluate(\"({ errorBoundary: document.querySelector('[data-root-error-boundary]') !== null, text: document.body.innerText.slice(0, 20000), layoutWidth: window.innerWidth })\");",
     "  const shot = await tab.screenshot();",
     "  const problems = [];",
     "  if (!settled.met) problems.push('did not settle');",
+    "  // A phone lays out a page without a width=device-width viewport 980px wide and zooms it out.",
+    "  if (page.layoutWidth !== cell.viewport.width) problems.push('laid out ' + page.layoutWidth + 'px wide in a ' + cell.viewport.width + 'px viewport');",
     "  if (page.errorBoundary) problems.push('the root error boundary is showing');",
     "  if (cell.expectText && !page.text.includes(cell.expectText)) problems.push('missing text ' + cell.expectText);",
     "  if (site.consoleErrors > 0) problems.push(site.consoleErrors + ' console error(s)');",

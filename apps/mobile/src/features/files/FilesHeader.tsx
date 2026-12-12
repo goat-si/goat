@@ -8,6 +8,7 @@ import {
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { SearchField } from "../../components/ui/SearchField";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useHardwareBack } from "../../lib/backHandler";
 
 export function FilesHeader(props: {
@@ -17,7 +18,10 @@ export function FilesHeader(props: {
   readonly onRefresh: () => void;
   readonly onBack?: () => void;
   readonly leading?: ReactNode;
+  /** New folder in the thread's workspace; absent when the connection cannot make one. */
+  readonly onNewFolder?: () => void;
 }) {
+  const gt = useSafeGT();
   const { paddingTop, paddingBottom } = useToolbarLayout();
   const searchRef = useRef<TextInputInstance>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -59,8 +63,12 @@ export function FilesHeader(props: {
           trailing={
             <AndroidAnchoredMenu
               title="File options"
-              actions={[{ id: "refresh", title: "Refresh files" }]}
+              actions={[
+                ...(props.onNewFolder ? [{ id: "new-folder", title: gt("New folder") }] : []),
+                { id: "refresh", title: "Refresh files" },
+              ]}
               onPressAction={({ nativeEvent }) => {
+                if (nativeEvent.event === "new-folder") props.onNewFolder?.();
                 if (nativeEvent.event === "refresh") props.onRefresh();
               }}
             >

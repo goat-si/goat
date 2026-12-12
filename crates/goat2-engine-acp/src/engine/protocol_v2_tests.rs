@@ -1311,6 +1311,809 @@ fn steer_closes_open_assistant_reply_as_final_answer_and_preserves_commentary() 
     );
 }
 
+// ---- steered step boundaries (ACP `usage_update` ends each model step) ----------------------
+
+fn session_update(shared: &Arc<Shared>, update: Value) {
+    shared.on_session_update(&json!({"sessionId": "sess-1", "update": update}));
+}
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    events
+}
+
+/// Every completed assistant message in `events`: its text and phase, in order.
+fn assistant_messages(
+    events: &[EngineEvent],
+) -> Vec<(String, Option<goat2_contracts::AssistantMessagePhase>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, phase, .. } => {
+                    Some((text.clone(), phase.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn steer_statuses(events: &[EngineEvent]) -> Vec<(Vec<InputId>, SteerStatus)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::SteerUpdated {
+                input_ids, status, ..
+            } => Some((input_ids.clone(), status.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_chunk(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn thought_chunk(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn usage_update() -> Value {
+    json!({"sessionUpdate": "usage_update", "used": 1200, "size": 1_000_000})
+}
+
+fn tool_call(id: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Read", "kind": "read",
+        "status": status, "rawInput": {"path": "src/lib.rs"}})
+}
+
+fn tool_call_update(id: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status})
+}
+
+const FINAL: Option<goat2_contracts::AssistantMessagePhase> =
+    Some(goat2_contracts::AssistantMessagePhase::FinalAnswer);
+
+/// An Antigravity turn as a session starts it: its step state follows the flavor
+/// ([AcpFlavor::reply_ends_with_usage_update]).
+fn antigravity_turn(shared: &Arc<Shared>) -> ActiveTurn {
+    let mut turn = active_turn(2, "initial");
+    turn.steps = SteerSteps::for_flavor(shared.flavor.as_ref());
+    turn
+}
+
+/// A turn on an Antigravity session whose first prompt (1) is still running when `steer`
+/// (prompt 2) is written to the agent.
+fn steered_turn_with_prompt_one_in_flight(shared: &Arc<Shared>, steer: &str) {
+    let mut state = shared.state.lock().expect("state");
+    state.prompt_counter = 2;
+    let mut turn = antigravity_turn(shared);
+    turn.in_flight_prompts.insert(1);
+    turn.active_prompts.insert(1);
+    turn.prompt_seq = 2;
+    turn.add_pending_steer(2, vec![InputId::new(steer)]);
+    turn.mark_steer_sent(2);
+    state.turn = Some(turn);
+}
+
+fn prompt_one_answered(shared: &Arc<Shared>) {
+    let mut state = shared.state.lock().expect("state");
+    let turn = state.turn.as_mut().expect("turn");
+    turn.in_flight_prompts.remove(&1);
+    turn.succeeded_prompts.insert(1);
+}
+
+#[test]
+fn a_thought_closes_a_substantive_reply_as_final_answer_and_leaves_narration_unphased() {
+    let mut projector = TurnProjector::new(
+        ThreadId::new("thread-1"),
+        "antigravity",
+        "sess-1",
+        "turn-1",
+        0,
+    );
+    let mut out = Vec::new();
+    projector.apply(&text_chunk("Checking files."), &mut out);
+    projector.apply(&thought_chunk("Looking closer."), &mut out);
+    let report = "Here is what I found:\n- the cache is stale\n- the lock is never released";
+    projector.apply(&text_chunk(report), &mut out);
+    projector.apply(&thought_chunk("The person changed the request."), &mut out);
+    // A substantive reply while a tool still runs is not a finished answer.
+    projector.apply(&tool_call("t1", "in_progress"), &mut out);
+    projector.apply(&text_chunk("# Partial\nStill reading."), &mut out);
+    projector.apply(&thought_chunk("Waiting on the read."), &mut out);
+    assert_eq!(
+        assistant_messages(&out),
+        vec![
+            ("Checking files.".to_owned(), None),
+            (report.to_owned(), FINAL),
+            ("# Partial\nStill reading.".to_owned(), None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_steered_step_boundary_splits_the_pre_steer_reply_from_the_answer_to_the_steer() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_turn_with_prompt_one_in_flight(&shared, "in-2");
+    // The rest of the step the steer arrived in, then the agent answers prompt 1 and ends the step.
+    session_update(&shared, text_chunk("Pre-steer reply."));
+    prompt_one_answered(&shared);
+    session_update(&shared, usage_update());
+    // The next step reads the steer and answers it.
+    session_update(&shared, text_chunk("Answer to the steer."));
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let events = drain(&mut rx);
+    assert_eq!(
+        assistant_messages(&events),
+        vec![
+            ("Pre-steer reply.".to_owned(), FINAL),
+            ("Answer to the steer.".to_owned(), FINAL),
+        ]
+    );
+    assert_eq!(
+        steer_statuses(&events),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn usage_update_finalizes_the_answer_to_a_steer_before_a_later_wakeup_tool() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_turn_with_prompt_one_in_flight(&shared, "in-2");
+    prompt_one_answered(&shared);
+    session_update(&shared, text_chunk("Answer to the steer."));
+    session_update(&shared, usage_update());
+    // A later step schedules a wakeup: it must not downgrade the answer to unphased.
+    session_update(&shared, tool_call("t-wake", "in_progress"));
+    let events = drain(&mut rx);
+    assert_eq!(
+        assistant_messages(&events),
+        vec![("Answer to the steer.".to_owned(), FINAL)]
+    );
+}
+
+#[tokio::test]
+async fn an_unsteered_turns_text_before_a_later_tool_stays_unphased() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Checking files."));
+    session_update(&shared, usage_update());
+    session_update(&shared, tool_call("t1", "in_progress"));
+    assert_eq!(
+        assistant_messages(&drain(&mut rx)),
+        vec![("Checking files.".to_owned(), None)]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_only_step_after_the_steer_leaves_it_pending_so_a_later_failure_cancels_it() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, tool_call("t1", "in_progress"));
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    // The step the steer was written in ends; the next step only calls a tool. Without a reply
+    // (or its prompt's clean end) nothing proves the agent read the steer.
+    session_update(&shared, tool_call_update("t1", "completed"));
+    session_update(&shared, usage_update());
+    session_update(&shared, tool_call("t2", "in_progress"));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    // A quota failure on the steered prompt cancels it, so the host can requeue it.
+    assert!(shared.settle("turn-1", 2, Err("quota exceeded".into())));
+    let after = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            after.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{after:?}"
+    );
+}
+
+#[tokio::test]
+async fn reasoning_and_calls_after_a_step_end_never_read_a_steer_only_a_reply_does() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Working on it."));
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    session_update(&shared, usage_update());
+    // A delayed call (it may belong to the step before the steer) and reasoning prove nothing.
+    session_update(&shared, tool_call("t-delayed", "in_progress"));
+    session_update(&shared, thought_chunk("Looking at the new request."));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    session_update(&shared, text_chunk("Answer to the steer."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_prompt_finishing_cleanly_closes_its_reply_before_completing_its_steer() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.in_flight_prompts.insert(1);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+        state.turn = Some(turn);
+    }
+    session_update(&shared, text_chunk("Answer to the second message."));
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let events = drain(&mut rx);
+    let closed = events
+        .iter()
+        .position(|event| matches!(event, EngineEvent::ItemCompleted { .. }))
+        .expect("the reply closes at the superseded prompt's end");
+    let steered = events
+        .iter()
+        .position(|event| matches!(event, EngineEvent::SteerUpdated { .. }))
+        .expect("its steer completes");
+    assert!(closed < steered, "{events:?}");
+    assert_eq!(
+        assistant_messages(&events),
+        vec![("Answer to the second message.".to_owned(), FINAL)]
+    );
+    assert_eq!(
+        steer_statuses(&events),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_prompt_never_splits_text_that_arrived_after_its_answer_on_the_wire() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.in_flight_prompts.insert(1);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.register_prompt_rpc_id("7".into(), 2);
+        turn.mark_steer_sent(2);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+        state.turn = Some(turn);
+    }
+    session_update(&shared, text_chunk("Answer to the second message."));
+    // Prompt 2's answer is read off the wire, then more text arrives before its settle runs.
+    shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_mut()
+        .expect("turn")
+        .note_prompt_response_by_rpc_id("7", true);
+    session_update(&shared, text_chunk(" And the third."));
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    assert!(assistant_messages(&drain(&mut rx)).is_empty());
+}
+
+#[tokio::test]
+async fn a_usage_update_from_an_agent_that_does_not_end_steps_with_it_ends_nothing() {
+    // Grok reports usage mid-stream: its usage_update is not a step boundary.
+    let (shared, mut rx) = test_shared();
+    assert!(!shared.flavor.reply_ends_with_usage_update());
+    assert!(crate::agents::antigravity::Antigravity::default().reply_ends_with_usage_update());
+    let grok_turn = |shared: &Arc<Shared>| {
+        let mut turn = active_turn(2, "initial");
+        turn.steps = SteerSteps::for_flavor(shared.flavor.as_ref());
+        turn.in_flight_prompts.insert(1);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+        turn
+    };
+    // Partial text, a usage report, more text: one reply, never closed early as an answer.
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        state.turn = Some(grok_turn(&shared));
+    }
+    session_update(&shared, text_chunk("Partial answer"));
+    session_update(&shared, usage_update());
+    session_update(&shared, text_chunk(" continues here."));
+    session_update(&shared, tool_call("t1", "in_progress"));
+    let events = drain(&mut rx);
+    assert_eq!(
+        assistant_messages(&events),
+        vec![("Partial answer continues here.".to_owned(), None)]
+    );
+    assert!(steer_statuses(&events).is_empty(), "{events:?}");
+    // A tool-only update after a usage report does not read a steer either.
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.turn = Some(grok_turn(&shared));
+    }
+    prompt_one_answered(&shared);
+    session_update(&shared, usage_update());
+    session_update(&shared, tool_call("t2", "in_progress"));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+}
+
+#[tokio::test]
+async fn a_steer_written_mid_step_is_read_only_after_that_step_ends() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let mut turn = antigravity_turn(&shared);
+        turn.in_flight_prompts.insert(1);
+        turn.active_prompts.insert(1);
+        state.turn = Some(turn);
+    }
+    // The step is producing output when the steer is written.
+    session_update(&shared, text_chunk("Working on it"));
+    {
+        let mut state = shared.state.lock().expect("state");
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    prompt_one_answered(&shared);
+    // That step's trailing text and a call it made late are not the agent reading the steer.
+    session_update(&shared, text_chunk(" (still the step before the steer)."));
+    session_update(&shared, tool_call("t-late", "in_progress"));
+    session_update(&shared, tool_call_update("t-late", "completed"));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    // Once the step ends, the next step's reply reads it.
+    session_update(&shared, usage_update());
+    session_update(&shared, text_chunk("Answer to the steer."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn a_steer_written_between_steps_is_read_by_the_next_reply() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        state.turn = Some(antigravity_turn(&shared));
+    }
+    session_update(&shared, text_chunk("First step."));
+    session_update(&shared, usage_update());
+    {
+        let mut state = shared.state.lock().expect("state");
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    session_update(&shared, text_chunk("Answer to the steer."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+/// Opens a permission the person must answer (approval-required mode) and returns its key and the
+/// lines the agent receives back.
+async fn open_permission(
+    shared: &Arc<Shared>,
+    tool_call_id: &str,
+) -> (String, futures::channel::mpsc::UnboundedReceiver<String>) {
+    shared.policy.lock().expect("policy").runtime_mode =
+        goat2_contracts::RuntimeMode::ApprovalRequired;
+    let params = json!({
+        "sessionId": "sess-1",
+        "toolCall": {"toolCallId": tool_call_id, "title": "Run shell", "kind": "execute",
+            "rawInput": {"command": "ls"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "deny", "name": "Reject", "kind": "reject_once"}
+        ]
+    });
+    let (responder, answers) = test_responder("session/request_permission", params.clone()).await;
+    shared.on_permission(params, responder);
+    let key = shared
+        .state
+        .lock()
+        .expect("state")
+        .pending
+        .keys()
+        .next()
+        .cloned()
+        .expect("an open permission");
+    (key, answers)
+}
+
+/// An Antigravity turn whose prompt `prompt_seq` carries the sent steer `steer`.
+fn steered_antigravity_turn(shared: &Arc<Shared>, prompt_seq: u64, steer: &str) {
+    let mut state = shared.state.lock().expect("state");
+    state.prompt_counter = prompt_seq;
+    let mut turn = antigravity_turn(shared);
+    turn.prompt_seq = prompt_seq;
+    turn.add_pending_steer(prompt_seq, vec![InputId::new(steer)]);
+    turn.mark_steer_sent(prompt_seq);
+    state.turn = Some(turn);
+}
+
+#[tokio::test]
+async fn a_steer_written_before_the_first_output_is_read_only_after_the_first_step_ends() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        // The first prompt is dispatched with the turn: inference is under way, no output yet.
+        let mut turn = antigravity_turn(&shared);
+        turn.in_flight_prompts.insert(1);
+        turn.active_prompts.insert(1);
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+        assert!(turn.steered_inputs[0].needs_step_end);
+        state.turn = Some(turn);
+    }
+    // The first prompt answers, then the first step's delayed words arrive: not a reply to the
+    // steer.
+    prompt_one_answered(&shared);
+    session_update(&shared, text_chunk("First words of the first step."));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    session_update(&shared, usage_update());
+    session_update(&shared, text_chunk("Answer to the steer."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn an_open_request_keeps_a_cleanly_finished_superseded_prompts_steer_pending() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let mut turn = antigravity_turn(&shared);
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+        state.turn = Some(turn);
+    }
+    let (_key, _answers) = open_permission(&shared, "perm-open").await;
+    drain(&mut rx);
+    // Prompt 2 ends cleanly while the permission still waits for the person.
+    assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    let state = shared.state.lock().expect("state");
+    assert_eq!(state.turn.as_ref().expect("turn").steered_inputs.len(), 2);
+}
+
+#[tokio::test]
+async fn a_turn_that_ends_while_a_request_is_open_cancels_its_steer() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_antigravity_turn(&shared, 2, "in-2");
+    let (_key, _answers) = open_permission(&shared, "perm-open").await;
+    drain(&mut rx);
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_permission_leaves_pending_and_taints_the_steer_in_one_critical_section() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_antigravity_turn(&shared, 2, "in-2");
+    // The critical section of answer_request: the request leaves `pending` and the decline is
+    // resolved under one guard, so nothing can observe an empty `pending` with no decline.
+    let (key, _answers) = open_permission(&shared, "perm-1").await;
+    {
+        let mut guard = shared.state.lock().expect("state");
+        let state = &mut *guard;
+        let Some(Pending::Permission {
+            options,
+            identity,
+            suppress_session,
+            ..
+        }) = state.pending.remove(&key)
+        else {
+            panic!("an open permission");
+        };
+        let mut out = Vec::new();
+        let answer = shared.resolve_permission_answer(
+            state,
+            &RequestOutcome::Decline,
+            &options,
+            identity.as_ref(),
+            suppress_session,
+            &mut out,
+        );
+        assert!(answer.refusal.is_none());
+        assert!(state.pending.is_empty());
+        let turn = state.turn.as_ref().expect("turn");
+        assert!(turn.permission_decline_without_reply().is_some());
+        assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
+    }
+    // Through the session: the agent hears the decline and the turn's end cancels the steer.
+    let (key, mut answers) = open_permission(&shared, "perm-2").await;
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Decline,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .expect("answer");
+    {
+        let state = shared.state.lock().expect("state");
+        assert!(state.pending.is_empty());
+        assert!(
+            state
+                .turn
+                .as_ref()
+                .expect("turn")
+                .permission_decline_without_reply()
+                .is_some()
+        );
+    }
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the answer")
+    .expect("answer line");
+    assert!(line.contains("\"deny\""), "{line}");
+    drain(&mut rx);
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_permission_taints_the_steer_before_the_agent_hears_the_refusal() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_antigravity_turn(&shared, 2, "in-2");
+    shared.policy.lock().expect("policy").runtime_mode =
+        goat2_contracts::RuntimeMode::ApprovalRequired;
+    // A screen call without a complete tool identity: GOAT refuses it on its own.
+    let params = json!({
+        "sessionId": "sess-1",
+        "toolCall": {"toolCallId": "bad-screen", "title": "Run screen.run?", "rawInput": {"code": "x"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]
+    });
+    let (responder, mut answers) =
+        test_responder("session/request_permission", params.clone()).await;
+    shared.on_permission(params, responder);
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the refusal")
+    .expect("answer line");
+    assert!(line.contains("\"reject\""), "{line}");
+    // The refusal was recorded with the decision: no request waits, the steer is tainted.
+    {
+        let state = shared.state.lock().expect("state");
+        assert!(state.pending.is_empty());
+        let turn = state.turn.as_ref().expect("turn");
+        assert!(turn.permission_decline_without_reply().is_some());
+        assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
+    }
+    let events = drain(&mut rx);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            EngineEvent::ItemCompleted { item, .. }
+                if matches!(&item.body, TurnItemBody::SystemNotice { message, .. }
+                    if message.contains("could not confirm which tool"))
+        )),
+        "{events:?}"
+    );
+    // The prompt then ends with no reply: the steer is cancelled, never completed.
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{statuses:?}"
+    );
+}
+
+/// A flavor whose permission policy denies every tool. Each time it decides, it notes whether the
+/// engine's state lock was held: a denial is decided in the critical section that records it, so
+/// no reply or prompt settle can see the request handled before the decline is recorded.
+#[derive(Default)]
+struct DenyingFlavor {
+    shared: OnceLock<std::sync::Weak<Shared>>,
+    decided_under_state_lock: Mutex<Vec<bool>>,
+}
+
+impl AcpFlavor for DenyingFlavor {
+    fn driver(&self) -> &str {
+        "denying"
+    }
+    fn engine_driver(&self) -> goat2_contracts::EngineDriver {
+        goat2_contracts::EngineDriver::Antigravity
+    }
+    fn launch(&self, _spec: &SessionSpec) -> Result<crate::flavor::LaunchCommand, EngineError> {
+        Ok(crate::flavor::LaunchCommand::new("denying", ["--acp"]))
+    }
+    fn permission_disposition(&self, _policy: &RuntimePolicy, _request: &Value) -> Disposition {
+        let held = self
+            .shared
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|shared| {
+                matches!(
+                    shared.state.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                )
+            });
+        self.decided_under_state_lock
+            .lock()
+            .expect("probe")
+            .push(held);
+        Disposition::Deny
+    }
+}
+
+#[tokio::test]
+async fn a_policy_denial_is_recorded_under_the_lock_that_decides_it() {
+    let (mut shared, mut rx) = test_shared();
+    let flavor = Arc::new(DenyingFlavor::default());
+    Arc::get_mut(&mut shared).expect("unique").flavor = flavor.clone();
+    assert!(flavor.shared.set(Arc::downgrade(&shared)).is_ok());
+    steered_antigravity_turn(&shared, 2, "in-2");
+    let params = json!({
+        "sessionId": "sess-1",
+        "toolCall": {"toolCallId": "edit-1", "title": "Edit src/lib.rs", "kind": "edit",
+            "rawInput": {"path": "src/lib.rs"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]
+    });
+    let (responder, mut answers) =
+        test_responder("session/request_permission", params.clone()).await;
+    shared.on_permission(params, responder);
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the denial")
+    .expect("answer line");
+    assert!(line.contains("\"reject\""), "{line}");
+    // The policy decided while the state lock was held, and the same critical section recorded
+    // the decline: no moment where the request is neither open nor declined.
+    assert_eq!(
+        *flavor.decided_under_state_lock.lock().expect("probe"),
+        [true]
+    );
+    {
+        let state = shared.state.lock().expect("state");
+        assert!(state.pending.is_empty());
+        let turn = state.turn.as_ref().expect("turn");
+        assert_eq!(
+            turn.permission_decline_without_reply()
+                .and_then(|decline| decline.refusal_reason.as_deref()),
+            Some("policy denied the tool permission")
+        );
+        assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
+    }
+    // The prompt then ends with no reply: the steer is cancelled, never completed.
+    drain(&mut rx);
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_strict_sandbox_refusal_taints_the_steer_before_the_agent_hears_it() {
+    let (mut shared, mut rx) = antigravity_steering_shared();
+    Arc::get_mut(&mut shared)
+        .expect("unique")
+        .strict_mcp_only_tools = Some(vec!["memory_read".into()]);
+    steered_antigravity_turn(&shared, 2, "in-2");
+    // An ordinary tool in a sandbox that permits only its memory MCP tools.
+    let params = json!({
+        "sessionId": "sess-1",
+        "toolCall": {"toolCallId": "edit-1", "title": "Edit src/lib.rs", "kind": "edit",
+            "rawInput": {"path": "src/lib.rs"}},
+        "options": [
+            {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+        ]
+    });
+    let (responder, mut answers) =
+        test_responder("session/request_permission", params.clone()).await;
+    shared.on_permission(params, responder);
+    let line = tokio::time::timeout(
+        Duration::from_secs(10),
+        futures::StreamExt::next(&mut answers),
+    )
+    .await
+    .expect("the agent hears the refusal")
+    .expect("answer line");
+    assert!(line.contains("\"reject\""), "{line}");
+    {
+        let state = shared.state.lock().expect("state");
+        assert!(state.pending.is_empty());
+        let turn = state.turn.as_ref().expect("turn");
+        assert_eq!(
+            turn.permission_decline_without_reply()
+                .and_then(|decline| decline.refusal_reason.as_deref()),
+            Some("only sandboxed memory MCP tools are permitted")
+        );
+        assert!(turn.steered_inputs.iter().all(|s| s.had_unresolved_decline));
+    }
+    drain(&mut rx);
+    assert!(shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
+    let statuses = steer_statuses(&drain(&mut rx));
+    assert!(
+        matches!(
+            statuses.as_slice(),
+            [(ids, SteerStatus::Cancelled { .. })] if ids == &[InputId::new("in-2")]
+        ),
+        "{statuses:?}"
+    );
+}
+
 #[test]
 fn usage_update_does_not_bump_deferred_finalize_generation() {
     let (shared, _rx) = test_shared();
@@ -1360,6 +2163,7 @@ fn usage_update_does_not_bump_deferred_finalize_generation() {
             prompt_rpc_ids: HashMap::new(),
             steered_inputs: Vec::new(),
             permission_decline: None,
+            steps: SteerSteps::default(),
         });
     }
     let active = shared.on_session_update(&json!({

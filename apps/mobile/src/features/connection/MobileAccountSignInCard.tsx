@@ -30,6 +30,7 @@ import {
   mobileCloudSession,
   type MobileCloudMachineEntry,
 } from "../cloud/mobileCloudSession";
+import { loadDevice, loadPenNative } from "../../native/lazyNativeModules";
 
 // Hermes does not inline process.env.APP_VARIANT; the embedded Expo config carries the scheme this build registered.
 function activeAppScheme(): string {
@@ -42,7 +43,7 @@ function formatSasCode(code: string): string {
 }
 
 async function resolveMobileDeviceName(): Promise<string> {
-  const Device = await import("expo-device").catch(() => null);
+  const Device = await loadDevice().catch(() => null);
   return Device?.deviceName ?? (Platform.OS === "ios" ? "iPhone" : "Android");
 }
 
@@ -82,7 +83,7 @@ async function fetchAccountRoomKeyOverPen(
     readonly expectedMeshId: string;
   },
 ): Promise<{ readonly roomKey: string; readonly relayUrl?: string } | null> {
-  const penNative = await import("@goat/mobile-pen-native");
+  const penNative = await loadPenNative();
   const res = await penNative.fetchAccountRoomKeyNative({
     noiseKey: opts.noiseKey,
     requestId: `rk-${Date.now()}`,

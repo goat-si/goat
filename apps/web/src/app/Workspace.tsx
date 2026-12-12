@@ -934,8 +934,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <FirstRunIdentityGate onHome={openGoatHome} /> : null}
         {!scene && !isHostedLive && !workspaceBlocked ? <CodeJoinGate /> : null}
-        {!scene && !isHostedLive ? <CodeJoinDock /> : null}
-        {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
         {commandPalette}
         <HelpDocsDialog
           open={helpDialogs.helpOpen}
@@ -966,6 +964,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           }}
         />
       </div>
+      {!scene && !isHostedLive ? <CodeJoinDock /> : null}
+      {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
       {!authGateBlocking && hostedFullScreenOverlay ? (
         <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
           {hostedFullScreenOverlay}

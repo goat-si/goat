@@ -13,6 +13,7 @@ import type {
   AddMachinePort,
 } from "./AddMachineDialog.tsx";
 import { machineOnline } from "./machineState.ts";
+import { dispatchToMachine } from "./dispatchToMachine.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 
@@ -102,7 +103,11 @@ export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (no
 
 /** Whether this host can add machines, functions that open the dialog (empty, or with a host filled in), and the dialog
  * to render. fleet: this fleet's machines and how to open one, so a tailnet device already in it is opened. */
-export function useAddMachine(options?: { readonly onJoined?: () => void; readonly fleet?: AddMachineFleet }): {
+export function useAddMachine(options?: {
+  readonly onJoined?: () => void;
+  readonly fleet?: AddMachineFleet;
+  readonly allowDispatch?: boolean;
+}): {
   readonly available: boolean;
   readonly sshAvailable: boolean;
   readonly open: () => void;
@@ -138,11 +143,22 @@ export function useAddMachine(options?: { readonly onJoined?: () => void; readon
         initialTarget={openTarget}
         fleet={options?.fleet}
         identity={identityInfo}
-        onJoined={() => {
-          // The fleet grew: read this machine's identity again (its machine count) and tell the caller.
+        onJoined={(result) => {
+          // The fleet grew: wake the newly joined peer (#5517 Bug 3), refresh identity, and tell the caller.
+          if (result?.machine) void client.openMachine?.(result.machine);
           if (identity.state.status !== "unsupported") void identity.refresh();
           options?.onJoined?.();
         }}
+        onDispatchMachine={
+          options?.allowDispatch === false
+            ? undefined
+            : (machine) => {
+                dispatchToMachine(machine, {
+                  client,
+                  onBeforeOpen: () => setOpenTarget(null),
+                });
+              }
+        }
         onClose={() => setOpenTarget(null)}
       />
     ) : null;

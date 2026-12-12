@@ -33,6 +33,9 @@ impl Shared {
             if turn.turn_id != turn_id || turn.prompt_settled.is_some() {
                 return false;
             }
+            // A permission, elicitation or question still waits for the person: a prompt's clean
+            // end does not settle its steers until the answer is known (a decline cancels them).
+            let no_pending_request = state.pending.is_empty();
             // v1 `deferFinalizeForBackgroundWork`: a finished prompt with background tasks or
             // subagents still running keeps the turn open until they end.
             let finished = match &result {
@@ -67,8 +70,24 @@ impl Shared {
                 // - Error / cancelled / unfinished stop -> cancel its steer batch immediately so a
                 //   later Done on the newer steer can never falsely complete it.
                 if finished && !turn.interrupted {
-                    let completed_steers = turn.take_clean_steers_for_finished_prompt(prompt_seq);
+                    // The superseded prompt's reply ends here: close it (FinalAnswer when finished)
+                    // before its steer completes, unless text arrived after its answer on the wire.
+                    let mut boundary_events = Vec::new();
+                    if turn.superseded_prompt_boundary_is_clean(prompt_seq) {
+                        turn.projector.close_segments_for_prompt_boundary(
+                            &turn.schedule_tool_calls,
+                            &mut boundary_events,
+                        );
+                    }
+                    let completed_steers = if no_pending_request {
+                        turn.take_clean_steers_for_finished_prompt(prompt_seq)
+                    } else {
+                        Vec::new()
+                    };
                     drop(guard);
+                    for event in boundary_events {
+                        emit(self, event);
+                    }
                     if !completed_steers.is_empty() {
                         emit(
                             self,
@@ -134,7 +153,9 @@ impl Shared {
                     let turn = state.turn.as_mut().expect("turn");
                     turn.background_only_deferral = background_only;
                     turn.prompt_settled = Some(result);
-                    let completed_steers = if turn.permission_decline_without_reply().is_some() {
+                    let completed_steers = if turn.permission_decline_without_reply().is_some()
+                        || !no_pending_request
+                    {
                         Vec::new()
                     } else {
                         turn.take_clean_steers_for_finished_prompt(prompt_seq)
@@ -429,7 +450,7 @@ impl Shared {
             if turn_succeeded {
                 turn.note_prompt_finished(prompt_seq, true);
             }
-            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
+            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
@@ -611,7 +632,7 @@ impl Shared {
             if turn_succeeded {
                 turn.note_prompt_finished(prompt_seq, true);
             }
-            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
+            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
@@ -783,7 +804,7 @@ impl Shared {
             turn.abort_prompts();
             state.emit_turn_token_usage(turn_id, None, &mut out);
             let turn = state.turn.as_mut().expect("turn");
-            emit_remaining_steers(turn_id, turn, &outcome, &mut out);
+            emit_remaining_steers(turn_id, turn, &outcome, !state.pending.is_empty(), &mut out);
             let ordinal = turn.projector.next_ordinal();
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
@@ -816,10 +837,15 @@ impl Shared {
     }
 }
 
+/// Settles the steers still pending when the turn ends. On `Done`, a steer whose prompt finished
+/// cleanly completes, unless a permission, elicitation or question was still open
+/// (`open_request`): its answer is unknown, so the steer is cancelled (and the host requeues it)
+/// rather than claimed read.
 pub(super) fn emit_remaining_steers(
     turn_id: &str,
     turn: &mut ActiveTurn,
     outcome: &TurnOutcome,
+    open_request: bool,
     out: &mut Vec<EngineEvent>,
 ) {
     let remaining = std::mem::take(&mut turn.steered_inputs);
@@ -831,11 +857,14 @@ pub(super) fn emit_remaining_steers(
             let mut completed = Vec::new();
             let mut declined = Vec::new();
             let mut unfinished = Vec::new();
+            let mut unanswered = Vec::new();
             for mut steer in remaining {
                 if steer.had_unresolved_decline {
                     declined.append(&mut steer.input_ids);
                 } else if !steer.sent || !turn.succeeded_prompts.contains(&steer.prompt_seq) {
                     unfinished.append(&mut steer.input_ids);
+                } else if open_request {
+                    unanswered.append(&mut steer.input_ids);
                 } else {
                     completed.append(&mut steer.input_ids);
                 }
@@ -864,6 +893,16 @@ pub(super) fn emit_remaining_steers(
                     input_ids: unfinished,
                     status: SteerStatus::Cancelled {
                         reason: "turn ended before steered prompt finished".into(),
+                    },
+                });
+            }
+            if !unanswered.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: unanswered,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn ended while a permission or question request was still open"
+                            .into(),
                     },
                 });
             }

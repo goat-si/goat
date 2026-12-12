@@ -787,6 +787,13 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn steers_with_prompt(&self, _init: &InitializeInfo) -> bool {
         false
     }
+    /// The agent ends every model step with `sessionUpdate: "usage_update"` and sends nothing of
+    /// that step after it, so a `usage_update` is a step boundary: a steer written before it is
+    /// read by the next step, and a step that ended on a finished reply closes it as its answer.
+    /// Other agents may report usage mid-stream, so their `usage_update` is only a usage report.
+    fn reply_ends_with_usage_update(&self) -> bool {
+        false
+    }
     /// v1 `restartRuntimeAfterInterrupt` (Grok keeps `task_already_running` until exit).
     fn restart_after_interrupt(&self) -> bool {
         false

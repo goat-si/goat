@@ -20,6 +20,8 @@ const IGNORED_FAILURE = /\/favicon\.ico(?:$|\?)/;
 function cellProblems(input: {
   readonly theme: MatrixTheme;
   readonly expectText?: string;
+  readonly viewportWidth: number;
+  readonly layoutWidth: number;
   readonly consoleErrors: ReadonlyArray<string>;
   readonly failedRequests: ReadonlyArray<FailedRequest>;
   readonly dom: CellResult["dom"];
@@ -27,6 +29,8 @@ function cellProblems(input: {
   readonly paintedLuminance: number | null;
 }): string[] {
   const problems: string[] = [];
+  // A phone lays out a page without a width=device-width viewport 980px wide and zooms it out.
+  if (input.layoutWidth !== input.viewportWidth) problems.push("laid out " + input.layoutWidth + "px wide in a " + input.viewportWidth + "px viewport");
   if (input.dom.errorBoundary) problems.push("the root error boundary is showing");
   if (input.dom.textChars === 0) problems.push("the page rendered no text");
   if (input.expectText !== undefined && !input.bodyText.includes(input.expectText)) problems.push("missing text " + JSON.stringify(input.expectText));
@@ -99,12 +103,15 @@ for (const cell of matrixCells({ live, scenes })) {
         textChars: text.trim().length,
         errorBoundary: document.querySelector("[data-root-error-boundary]") !== null,
         luminance: color ? 0.2126 * lin(color.r) + 0.7152 * lin(color.g) + 0.0722 * lin(color.b) : null,
+        layoutWidth: window.innerWidth,
       };
     });
     const dom = { title: snapshot.title, elements: snapshot.elements, textChars: snapshot.textChars, errorBoundary: snapshot.errorBoundary };
     const problems = cellProblems({
       theme: cell.theme,
       ...(expectedText(cell) !== undefined ? { expectText: expectedText(cell) as string } : {}),
+      viewportWidth: cell.viewport.width,
+      layoutWidth: snapshot.layoutWidth,
       consoleErrors,
       failedRequests,
       dom,

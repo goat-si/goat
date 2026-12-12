@@ -10,6 +10,8 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { useEffect, useRef, useState } from "react";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { openThreadPatch } from "../notifications/openThreadPatch.ts";
+import { threadKeyNodeId } from "../host/threadIdentity.ts";
+import { markInferredThreadKey } from "../threads/inferredThreadKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
 
@@ -402,6 +404,9 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
         if (bot) {
           setUi({ mode: "bots", botId: bot.botId, panelThreadId: null });
         } else {
+          // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
+          // RemoteThreadPending may move it to the machine locate_thread names, as a link opened in the thread would.
+          if (cards[event.threadId] === undefined && threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
           setUi(openThreadPatch(event.threadId, { cards, bots }));
         }
         revealWindow();

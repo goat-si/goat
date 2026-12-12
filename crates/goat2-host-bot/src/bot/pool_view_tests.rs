@@ -121,9 +121,8 @@ async fn host_start_reads_the_view_from_the_last_run() {
         },
     )
     .unwrap();
-    let host = open_host(dir.path()).await;
-    // Host start ran with the switch off (GOAT2_POOL unset): turn the Pool on here.
-    start_with(&host, true);
+    // Host start with the switch on reads the view the last run left.
+    let host = open_host_switched(dir.path(), Some(true)).await;
     assert_eq!(status_main(&host), Some(founder_main()));
     host.shutdown().await;
 }
@@ -132,7 +131,8 @@ async fn host_start_reads_the_view_from_the_last_run() {
 async fn with_the_switch_off_clients_are_told_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let record = founded_record();
-    let host = open_host(dir.path()).await;
+    // GOAT2_POOL=0 at host start.
+    let host = open_host_switched(dir.path(), Some(false)).await;
     // The journal names a main elsewhere, but the switch is off: no view, no wake.
     reconcile(&host, &*record, &ctx("m-b", "travel"))
         .await
