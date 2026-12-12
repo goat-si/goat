@@ -80,7 +80,7 @@ impl WriteRetryBackoff {
         (failures > 0).then_some(failures)
     }
 
-    /// Records one write of \`file\` and logs it the backoff way; true when it failed (the caller stays dirty).
+    /// Records one write of `file` and logs it the backoff way; true when it failed (the caller stays dirty).
     pub fn settle(&mut self, file: &str, outcome: Result<(), String>) -> bool {
         match outcome {
             Ok(()) => {

@@ -1269,6 +1269,7 @@ impl Phones {
                 Err(_) => {
                     // No path a phone could take. The armed invite replaced the live one at the node, so that one's
                     // waiting pairings end here, and the new one (whose secret dies with this call) is dropped there.
+                    // The live QR ends as "ended", not "replaced": no newer code shows, only this call's error.
                     let live = self
                         .pairing
                         .lock()
@@ -1277,7 +1278,7 @@ impl Phones {
                         .as_ref()
                         .map(|i| i.id.clone());
                     if let Some(live) = live {
-                        self.expire_invite(&live, PhoneInviteEndReason::Replaced);
+                        self.expire_invite(&live, PhoneInviteEndReason::Ended);
                     }
                     if let Err(err) = registration.cancel_invite(&id).await {
                         tracing::warn!(
