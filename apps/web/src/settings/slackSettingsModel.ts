@@ -160,6 +160,7 @@ export const EMPTY_REVEALED: RevealState = {
 };
 
 const SLACK_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{8,31}$/;
+const SLACK_BINDING_SCOPE_ID_PATTERN = /^[CDG][A-Z0-9]{8,31}$/;
 const RAW_TOKEN_PATTERN = /\b(?:xapp|xoxb|xoxp|xoxe|xoxa)-/i;
 
 // Option tables hold catalog keys; the page translates them at render so a language switch re-renders them.
@@ -216,6 +217,10 @@ export function normalizeSlackChannelId(raw: string): string {
 
 export function isValidSlackChannelId(channelId: string): boolean {
   return SLACK_CHANNEL_ID_PATTERN.test(channelId);
+}
+
+export function isValidSlackBindingScopeId(scopeId: string): boolean {
+  return SLACK_BINDING_SCOPE_ID_PATTERN.test(scopeId);
 }
 
 export function isKnownRuntimeMode(value: string): boolean {

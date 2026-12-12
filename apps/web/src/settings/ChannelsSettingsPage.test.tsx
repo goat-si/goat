@@ -361,6 +361,32 @@ describe("ChannelsSettingsMain", () => {
     expect(host.textContent).toContain("Enter a valid Slack channel ID such as C0123456789.");
   });
 
+  it("accepts a Slack direct-message binding ID in unified routing", async () => {
+    setWebLocaleForTest("en");
+    const botChannelPort = botChannelPortMock({
+      kind: "ready",
+      connections: [channelConn({ connectionId: "slack-ws-1", channelScope: "listed" })],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "unavailable" }),
+      botChannelPort,
+      availableBots: [{ id: "goat", name: "GOAT" }],
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = host.querySelector<HTMLElement>('[data-channel-connection="slack-ws-1"]');
+    await act(async () => card?.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
+    const panel = host.querySelector<HTMLElement>('[data-channel-routing-panel="slack-ws-1"]');
+    const input = panel?.querySelector<HTMLInputElement>('[data-binding-scope-input]');
+    await act(async () => setInputValue(input!, "d0123456789"));
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-binding-add]')?.click());
+    expect(panel?.querySelector('[data-channel-binding-row="D0123456789"]')).not.toBeNull();
+    await act(async () => panel?.querySelector<HTMLButtonElement>('[data-channel-save-routing]')?.click());
+
+    expect(botChannelPort.updateRouting).toHaveBeenCalledWith(expect.objectContaining({
+      botBindings: [{ scopeId: "D0123456789", botId: "goat" }],
+    }));
+  });
+
   it("still saves a canonicalizable valid Slack channel ID in unified routing", async () => {
     setWebLocaleForTest("en");
     const botChannelPort = botChannelPortMock({
