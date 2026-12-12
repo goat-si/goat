@@ -54,3 +54,56 @@ async fn a_waiting_pairing_is_shown_on_subscribe_and_pairings_follow_live() {
     assert_eq!(seen[1]["phones"][0]["name"], "iPad");
     feed.abort();
 }
+
+
+/// #5642: the live invite ending reaches the desktop as phone_invite_ended, carrying only its hashed id and why (never the
+/// QR's link).
+#[tokio::test]
+async fn a_cancelled_live_invite_is_sent_as_phone_invite_ended() {
+    let phones = Arc::new(crate::phones::Phones::in_memory());
+    phones.live_invite_for_test(INVITE);
+    let (raw, mut rx) = mpsc::unbounded_channel();
+    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into()));
+    assert_eq!(next(&mut rx).await["type"], "phones");
+
+    phones.cancel_invite(INVITE).await.unwrap();
+    assert_eq!(
+        next(&mut rx).await,
+        json!({ "type": "phone_invite_ended", "subId": "p", "inviteId": INVITE, "reason": "cancelled" })
+    );
+    feed.abort();
+}
+
+/// #5642: a feed that fell behind sends again every invite end the host still keeps, so an end pushed out of the event
+/// channel by later pairing events still drops its QR. 30 invites each start a pairing and end (3 events apiece) while
+/// the feed cannot run; the channel keeps the last 64 events, so the first invites' ends reach the feed only through the
+/// re-send.
+#[tokio::test]
+async fn a_lagged_feed_sends_every_kept_invite_end_again() {
+    let phones = Arc::new(crate::phones::Phones::in_memory());
+    let (raw, mut rx) = mpsc::unbounded_channel();
+    let feed = tokio::spawn(phones_feed(phones.clone(), Tx::new(raw, 1 << 20), "p".into()));
+    assert_eq!(next(&mut rx).await["type"], "phones");
+
+    // no await in this loop: on the current-thread test runtime the feed runs only after it, and has fallen behind
+    let invites: Vec<String> = (0..30).map(|i| format!("{i:0>16}")).collect();
+    for invite in &invites {
+        phones.live_invite_for_test(invite);
+        phones
+            .start_pairing(invite, KEY_A, "123456".into(), "Pixel".into(), "android".into(), None)
+            .unwrap();
+        phones.detach();
+    }
+
+    let mut ended = std::collections::BTreeSet::new();
+    while ended.len() < invites.len() {
+        let frame = next(&mut rx).await;
+        if frame["type"] == "phone_invite_ended" {
+            assert_eq!(frame["reason"], "ended");
+            ended.insert(frame["inviteId"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(ended.into_iter().collect::<Vec<_>>(), invites);
+    feed.abort();
+}
+
