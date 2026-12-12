@@ -4,7 +4,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { MockPenPairingBusyError, failure, harness, setup, type Result } from "./ConnectionsNewRouteScreen.test-harness";
+import { MockPenPairingBusyError, failure, harness, setup, type Result } from "../../../test-support/ConnectionsNewRouteScreen.harness";
 import { penPaths } from "../../connection/penPaths";
 import { setPendingConnectionError } from "../../state/use-remote-environment-registry";
 

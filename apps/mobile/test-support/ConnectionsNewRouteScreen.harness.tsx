@@ -48,6 +48,9 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
       scrollTo: vi.fn(),
       scrollToEnd: vi.fn(),
       clipboardText: "",
+      clipboardRead: null as (() => Promise<string>) | null,
+      clipboardHasText: null as boolean | null,
+      clearConsumedPairingLink: vi.fn(async (_pasted: string) => true),
       isDevice: true,
       appVariant: "production" as string | undefined,
       notificationStatus: "enabled" as "checking" | "enabled" | "disabled" | "unsupported",
@@ -60,7 +63,11 @@ const { Children, MockPenPairingBusyError, harness } = vi.hoisted(() => {
 });
 
 vi.mock("expo-clipboard", () => ({
-  getStringAsync: vi.fn(async () => harness.clipboardText),
+  getStringAsync: vi.fn(() => harness.clipboardRead?.() ?? Promise.resolve(harness.clipboardText)),
+  hasStringAsync: vi.fn(async () => harness.clipboardHasText ?? harness.clipboardText.length > 0),
+}));
+vi.mock("../src/features/connection/consumedPairingClipboard", () => ({
+  clearConsumedPairingLink: (pasted: string) => harness.clearConsumedPairingLink(pasted),
 }));
 vi.mock("expo-constants", () => ({
   default: {
@@ -74,17 +81,17 @@ vi.mock("expo-device", () => ({
     return harness.isDevice;
   },
 }));
-vi.mock("../../lib/useNotificationPermissionStatus", () => ({
+vi.mock("../src/lib/useNotificationPermissionStatus", () => ({
   useNotificationPermissionStatus: () => [harness.notificationStatus, vi.fn()],
 }));
-vi.mock("../agent-awareness/notificationPermissions", () => ({
+vi.mock("../src/features/agent-awareness/notificationPermissions", () => ({
   requestAgentNotificationPermission: {},
 }));
-vi.mock("../../lib/runtime", () => ({
+vi.mock("../src/lib/runtime", () => ({
   runtime: { runPromise: vi.fn(async () => ({ type: "denied", canAskAgain: false })) },
 }));
-vi.mock("../../connection/penRelays", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../connection/penRelays")>()),
+vi.mock("../src/connection/penRelays", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/connection/penRelays")>()),
   loadPenRelays: async () => [],
   decodeMobilePenPairQr: (payload: string) => ({
     nodeId: "machine-fixture",
@@ -177,7 +184,7 @@ vi.mock("@react-navigation/native", () => ({
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
 vi.mock("@effect/atom-react", async () => {
-  const { appAtomRegistry } = await import("../../state/atom-registry");
+  const { appAtomRegistry } = await import("../src/state/atom-registry");
   return {
     useAtomValue: (atom: Parameters<typeof appAtomRegistry.get>[0]) => appAtomRegistry.get(atom),
   };
@@ -201,9 +208,9 @@ vi.mock("expo-haptics", () => ({
   notificationAsync: vi.fn(async () => {}),
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
-vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: harness.alert, confirm: harness.confirm }));
-vi.mock("../../components/ui/ScreenScrollView", async () => {
+vi.mock("../src/components/ui/ListRow", () => ({ ListRow: () => null }));
+vi.mock("../src/components/ui/Dialog", () => ({ alert: harness.alert, confirm: harness.confirm }));
+vi.mock("../src/components/ui/ScreenScrollView", async () => {
   const { useImperativeHandle } = await import("react");
   return {
     ScreenScrollView: ({
@@ -226,7 +233,7 @@ vi.mock("../../components/ui/ScreenScrollView", async () => {
     },
   };
 });
-vi.mock("../../components/ui/AppText", () => ({
+vi.mock("../src/components/ui/AppText", () => ({
   AppText: Children,
   AppTextInput: (props: {
     accessibilityLabel?: string;
@@ -248,13 +255,13 @@ vi.mock("../../components/ui/AppText", () => ({
     />
   ),
 }));
-vi.mock("../../components/ui/FrostedCutout", () => ({ FrostedCutout: () => null }));
-vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
-vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+vi.mock("../src/components/ui/FrostedCutout", () => ({ FrostedCutout: () => null }));
+vi.mock("../src/components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../src/lib/useUniwindTheme", () => ({ useUniwindTheme: () => ({}) }));
+vi.mock("../src/features/settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeAppearance: "dark" }),
 }));
-vi.mock("../settings/components/SettingsScreen", () => ({
+vi.mock("../src/features/settings/components/SettingsScreen", () => ({
   SettingsScreen: ({
     children,
     actions,
@@ -282,15 +289,15 @@ vi.mock("../settings/components/SettingsScreen", () => ({
     </>
   ),
 }));
-vi.mock("../settings/settings-navigation", () => ({ leaveSettingsPage: harness.leave }));
-vi.mock("../workspace/workspace-selection-store", () => ({ workspaceHasColumns: () => false }));
-vi.mock("./useConnectionController", () => ({
+vi.mock("../src/features/settings/settings-navigation", () => ({ leaveSettingsPage: harness.leave }));
+vi.mock("../src/features/workspace/workspace-selection-store", () => ({ workspaceHasColumns: () => false }));
+vi.mock("../src/features/connection/useConnectionController", () => ({
   useConnectionController: () => ({
     connectPairingUrl: harness.connect,
     removeEnvironment: harness.remove,
   }),
 }));
-vi.mock("./useStoredHubEnvironment", () => ({
+vi.mock("../src/features/connection/useStoredHubEnvironment", () => ({
   useStoredHubEnvironment: () => ({
     loaded: true,
     storedHubId: "old-hub",
@@ -298,18 +305,18 @@ vi.mock("./useStoredHubEnvironment", () => ({
     rememberHubEnvironment: harness.remember,
   }),
 }));
-vi.mock("../../state/workspace", () => ({
+vi.mock("../src/state/workspace", () => ({
   useConnectionsReady: () => true,
   useWorkspaceEnvironments: () => [{ environmentId: "old-hub", environmentLabel: "Old hub" }],
   useWorkspaceConnectionState: () => ({ connectionState: "connected", connectionError: null }),
 }));
-vi.mock("../../state/presentation", () => ({ environmentPresentations: {} }));
-vi.mock("../../state/session", () => ({ environmentSession: {} }));
-vi.mock("../../state/server", () => ({ serverEnvironment: {} }));
-vi.mock("../../state/remote-environment-projections", () => ({
+vi.mock("../src/state/presentation", () => ({ environmentPresentations: {} }));
+vi.mock("../src/state/session", () => ({ environmentSession: {} }));
+vi.mock("../src/state/server", () => ({ serverEnvironment: {} }));
+vi.mock("../src/state/remote-environment-projections", () => ({
   createRemoteEnvironmentProjectionAtoms: () => ({}),
 }));
-vi.mock("../../connection/catalog", async () => {
+vi.mock("../src/connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     environmentCatalog: {
@@ -318,23 +325,23 @@ vi.mock("../../connection/catalog", async () => {
     },
   };
 });
-vi.mock("../../connection/penPairingPlatform", () => ({
+vi.mock("../src/connection/penPairingPlatform", () => ({
   PenPairingBusyError: MockPenPairingBusyError,
   createMobilePenPairing: (...args: unknown[]) => harness.createMobilePenPairing(...args),
   getMobilePenMachines: () => harness.getMobilePenMachines(),
   subscribePenNetworkPath: vi.fn(() => () => undefined),
 }));
-vi.mock("../../connection/penHttpTunnel", () => ({
+vi.mock("../src/connection/penHttpTunnel", () => ({
   PEN_HTTP_HOST: "pen.invalid",
   penAwareFetch: vi.fn(),
 }));
 
-import { ConnectionsNewRouteScreen } from "./ConnectionsNewRouteScreen";
+import { ConnectionsNewRouteScreen } from "../src/features/connection/ConnectionsNewRouteScreen";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import {
   setPendingConnectionError,
   useRemoteConnections,
-} from "../../state/use-remote-environment-registry";
+} from "../src/state/use-remote-environment-registry";
 
 type Params = NonNullable<Parameters<typeof ConnectionsNewRouteScreen>[0]["route"]["params"]>;
 type Result = AsyncResult.AsyncResult<EnvironmentId, Error>;
@@ -353,6 +360,8 @@ function setup(params: Params = { intent: "change-hub" }, dev = false, appVarian
   harness.scrollProps = null;
   harness.headerHeight = undefined;
   harness.clipboardText = "";
+  harness.clipboardRead = null;
+  harness.clipboardHasText = null;
   harness.isDevice = true;
   harness.appVariant = appVariant;
   harness.notificationStatus = "enabled";

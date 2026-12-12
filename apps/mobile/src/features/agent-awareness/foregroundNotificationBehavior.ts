@@ -7,6 +7,7 @@ import {
   silentDismissFromNotification,
 } from "./doorbell";
 import type { FatigueDecision, NotificationFatiguePolicy } from "./notificationFatiguePolicy";
+import { isSettingsTestNotification } from "./settingsTestNotification";
 
 const SHOW: NotificationBehavior = {
   shouldShowBanner: true,
@@ -60,6 +61,7 @@ function isSilentDismissPayload(data: unknown): boolean {
 /**
  * Whether an alert stays silent (no banner, list entry or sound):
  * - A silent `dismiss` push always does, whatever the app state.
+ * - The Settings test notification never does: the person asked for it from Settings, inside the app.
  * - Every alert does while the person is in the app (owner 2026-12-12): bot replies, finished or failed turns,
  *   asks and GOAT Bot alerts alike. The app shows them live (thread list, Inbox, chat, badges), and its presence
  *   keeps the computer from pushing the thread in front.
@@ -78,6 +80,7 @@ export function foregroundNotificationBehavior(
   fatigue?: Pick<NotificationFatiguePolicy, "evaluate">,
 ): NotificationBehavior {
   if (silentDismissFromNotification(notification) !== null) return SUPPRESS;
+  if (isSettingsTestNotification(notification)) return SHOW;
   if (appActive) return SUPPRESS;
   const candidates = notificationDataCandidates(notification);
   if (candidates.length === 0) return SHOW;
