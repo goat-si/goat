@@ -1,0 +1,16 @@
+{
+  "title": "Reviews",
+  "projectId": "proj-goat",
+  "members": [
+    {
+      "threadId": "thr_a"
+    },
+    {
+      "machineId": "build-box",
+      "threadId": "thr_b",
+      "role": "member"
+    }
+  ],
+  "rollbackOnEmpty": false,
+  "clientRequestId": "create-1"
+}

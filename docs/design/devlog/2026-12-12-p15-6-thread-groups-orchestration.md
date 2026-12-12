@@ -116,6 +116,14 @@ tracked there.
   (`ThreadSidebarProjectsView` test, RED before). `apps/web/entryIsolation.ts` names this slice's lazy modules
   itself: the `src/features/` pattern it relied on is meant for P15-10's slot features (follow-up for P15-10: point
   that pattern at `src/slot-features/`).
+- After the merge `host-core-src-lines` read 119823 / 119810: origin/goat2 e4d2a513d2 had left 6 lines and this slice
+  needs 19 (the `ForceStop` message, two frame partitions, seven catalog paths). The stop arm a sign-out, an account
+  change and a force stop share now carries one `Option<AuthStopMode>` instead of three flags, and four
+  single-statement actor match arms became one-line arms (no behavior change): 119808 / 119810.
+- `cargo test -p goat2-contracts` found no canonical fixtures for the 12 new schema roots and the three new frames
+  (`roundtrip` `canonical_and_derived_round_trip_and_validate`, `inventory_covers_all_tags`); they are under
+  `crates/goat2-contracts/tests/fixtures/` (a spawn batch, a person's empty section, a rolled-back spawn, a stopped and
+  an already-stopped force stop) and `packages/contracts-rs/test/fixtures.gen.ts` is regenerated.
 
 ## Verification (local, on the branch head before the PR)
 

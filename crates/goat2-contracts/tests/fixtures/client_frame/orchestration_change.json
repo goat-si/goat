@@ -1,0 +1,12 @@
+{
+  "type": "orchestration_change",
+  "reqId": "req-1",
+  "clientRequestId": "ui-stop-1",
+  "request": {
+    "op": "force_stop",
+    "input": {
+      "threadId": "thr_ci",
+      "runId": "run_7"
+    }
+  }
+}
