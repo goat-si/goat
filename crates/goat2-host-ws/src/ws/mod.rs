@@ -407,16 +407,21 @@ pub fn router_with_tickets_and_data_dir(
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
 ) -> Router {
-    router_with_tickets_data_dir_and_options(host, tickets, data_dir, WsOptions::default())
+    router_with_tickets_data_dir_and_orchestration(host, tickets, data_dir, None)
 }
-/// [router_with_tickets_and_data_dir] with its [WsOptions] (the host's MCP tool surface, P15-6).
-pub fn router_with_tickets_data_dir_and_options(
+/// [router_with_tickets_and_data_dir] answering the person's thread group frames through `orchestration` (P15-6,
+/// [WsOptions::orchestration]).
+pub fn router_with_tickets_data_dir_and_orchestration(
     host: Arc<dyn WsHost>,
     tickets: crate::auth::ws_ticket::WsTicketStore,
     data_dir: std::path::PathBuf,
-    options: WsOptions,
+    orchestration: Option<Arc<dyn crate::api::OrchestrationUi>>,
 ) -> Router {
     let sessions = crate::account_http::shared_temp_web_sessions_for_data_dir(&data_dir);
+    let options = WsOptions {
+        orchestration,
+        ..WsOptions::default()
+    };
     router_inner(host, options, Some(tickets), Some(sessions), None)
 }
 #[derive(Deserialize)]

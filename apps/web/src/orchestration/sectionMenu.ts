@@ -2,9 +2,9 @@
 // take it out of the section it is in. The commands are orchestration_change frames (P15-6).
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
-import "../../i18n/groups/orchestration.ts";
-import { webT } from "../../i18n/index.ts";
-import { groupHoldsCard, memberRefOf, type SectionCard } from "./sections.ts";
+import "../i18n/groups/orchestration.ts";
+import { webT } from "../i18n/index.ts";
+import { groupHoldsCard, memberRefOf, type SectionCard } from "../features/orchestration/index.ts";
 
 const PREFIX = "thread-section:";
 export const THREAD_SECTION_MENU_ID = PREFIX + "menu";
@@ -33,7 +33,10 @@ export function threadSectionMenuItem(card: SectionCard, groups: readonly Thread
   return { id: THREAD_SECTION_MENU_ID, label: webT("orchestration.section.moveTo"), icon: "folder", children };
 }
 
-/** Runs a picked section item; false when `picked` is not one. */
+/**
+ * Runs a picked section item; false when `picked` is not one. Moving a thread into a section (an existing one or a new
+ * one) takes it out of the person-made section it was in; an agent's group (a spawn) keeps it.
+ */
 export function runThreadSectionPick(
   picked: string,
   card: SectionCard,
@@ -45,19 +48,30 @@ export function runThreadSectionPick(
   const member = memberRefOf(card);
   const rest = picked.slice(PREFIX.length);
   let request: OrchestrationRequest | null = null;
+  let target: string | null = null;
   if (rest === "new") {
-    request = { op: "create_group", input: { title: webT("orchestration.section.defaultTitle"), members: [member], rollbackOnEmpty: false } };
+    const projectId = card.machine ? null : card.projectId;
+    request = { op: "create_group", input: { title: webT("orchestration.section.defaultTitle"), members: [member], rollbackOnEmpty: false, ...(projectId ? { projectId } : {}) } };
   } else if (rest.startsWith("add:")) {
     const group = groups.find((g) => g.groupId === rest.slice(4));
-    if (group) request = { op: "update_group", input: { groupId: group.groupId, addMembers: [member] } };
+    if (group) {
+      target = group.groupId;
+      request = { op: "update_group", input: { groupId: group.groupId, addMembers: [member] } };
+    }
   } else if (rest.startsWith("remove:")) {
     const group = groups.find((g) => g.groupId === rest.slice(7));
     if (group) request = { op: "update_group", input: { groupId: group.groupId, removeMembers: [member] } };
   }
-  if (request) {
-    void port.changeOrchestration(request).then((answer) => {
-      if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.changeFailed"));
-    });
-  }
+  if (!request) return true;
+  const moving = request.op === "create_group" || target !== null;
+  const left = moving ? groups.filter((g) => g.groupId !== target && g.createdBy === "person" && groupHoldsCard(g, card)) : [];
+  void (async () => {
+    const answer = await port.changeOrchestration(request);
+    if (!answer.ok) return onError(answer.error?.message ?? webT("orchestration.error.changeFailed"));
+    for (const group of left) {
+      const out = await port.changeOrchestration({ op: "update_group", input: { groupId: group.groupId, removeMembers: [member] } });
+      if (!out.ok) onError(out.error?.message ?? webT("orchestration.error.changeFailed"));
+    }
+  })();
   return true;
 }

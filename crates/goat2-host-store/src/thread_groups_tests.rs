@@ -263,17 +263,17 @@ fn a_spawn_cut_short_by_a_restart_leaves_no_empty_group() {
         ..Default::default()
     };
     let cut = store
-        .create_spawn_group("studio", "parent", parent(), NOW)
+        .create_spawn_group("studio", "parent", parent(), NOW, None)
         .unwrap();
     let done = store
-        .create_spawn_group("studio", "parent", parent(), NOW)
+        .create_spawn_group("studio", "parent", parent(), NOW, None)
         .unwrap();
     let mut add = ThreadGroupUpdateInput::new(done.group_id.clone());
     add.add_members = vec![member(Some("mini"), "child", ThreadGroupRoleKnown::Child)];
     store.update("studio", add, LATER, None).unwrap();
     store.finish_spawn(&done.group_id).unwrap();
     let kept = store
-        .create_spawn_group("studio", "parent", parent(), NOW)
+        .create_spawn_group("studio", "parent", parent(), NOW, None)
         .unwrap();
     store.finish_spawn(&kept.group_id).unwrap();
     drop(store);
@@ -350,6 +350,31 @@ fn bad_members_are_refused_and_members_are_unique() {
     assert!(store.list(&ThreadGroupListInput::default()).len() == 1);
 }
 
+#[test]
+fn a_repeated_keyed_spawn_finds_the_group_the_first_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThreadGroupStore::open(dir.path()).unwrap();
+    let parent = || ThreadGroupCreateInput {
+        members: vec![member(None, "parent", ThreadGroupRoleKnown::Parent)],
+        ..Default::default()
+    };
+    let first = store
+        .create_spawn_group("studio", "parent", parent(), NOW, Some("spawn:parent:k1"))
+        .unwrap();
+    let again = store
+        .create_spawn_group("studio", "parent", parent(), LATER, Some("spawn:parent:k1"))
+        .unwrap();
+    assert_eq!(
+        again.group_id, first.group_id,
+        "a retry makes no second group"
+    );
+    let other = store
+        .create_spawn_group("studio", "parent", parent(), LATER, Some("spawn:parent:k2"))
+        .unwrap();
+    assert_ne!(other.group_id, first.group_id);
+    assert_eq!(store.list(&ThreadGroupListInput::default()).len(), 2);
+}
+
 #[tokio::test]
 async fn subscribers_wake_on_changes_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -368,6 +393,16 @@ async fn subscribers_wake_on_changes_only() {
     assert!(
         !rx.has_changed().unwrap(),
         "a refused rollback wakes nobody"
+    );
+    store
+        .remember_outcome(
+            "person:force-stop-1",
+            serde_json::json!({"status": "stopped"}),
+        )
+        .unwrap();
+    assert!(
+        !rx.has_changed().unwrap(),
+        "a remembered answer changes no group and wakes nobody"
     );
 }
 

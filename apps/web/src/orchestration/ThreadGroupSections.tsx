@@ -1,20 +1,23 @@
 // Named, collapsible thread sections inside a sidebar project (issue #5498), backed by the host's thread groups (P15-6).
 // The rows are the sidebar's own (renderRow); a section's header folds it, renames it in place, moves it, deletes it
 // (its threads go back to the project's list) and opens the Live Orchestration Board.
-import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
-import { ChevronRightIcon, Columns2Icon, EllipsisIcon } from "../../components/solar/index.tsx";
-import { showContextMenuFallback } from "../../contextMenuFallback.ts";
-import { confirmWithDialogFallback } from "../../confirmDialog.ts";
-import "../../i18n/groups/orchestration.ts";
-import { useWebT } from "../../i18n/index.ts";
-import { readCollapsedGroups, writeCollapsedGroups } from "./sections.ts";
+import { ChevronRightIcon, Columns2Icon, EllipsisIcon } from "../components/solar/index.tsx";
+import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import "../i18n/groups/orchestration.ts";
+import { useWebT } from "../i18n/index.ts";
+import { readCollapsedGroups, writeCollapsedGroups } from "../features/orchestration/index.ts";
 import { sectionTitle, type SectionCommandPort } from "./sectionMenu.ts";
 
 export interface ThreadGroupSectionsProps {
-  /** The project's sections, each with the sidebar's own rows for the threads it holds. */
-  readonly sections: ReadonlyArray<{ readonly group: ThreadGroup; readonly rows: ReadonlyArray<ReactNode> }>;
+  /**
+   * The project's sections, each with the sidebar's own rows for the threads it holds and, of those, the rows a folded
+   * section keeps showing (running, needs-you and the open thread), as a folded project does.
+   */
+  readonly sections: ReadonlyArray<{ readonly group: ThreadGroup; readonly rows: ReadonlyArray<ReactNode>; readonly urgentRows: ReadonlyArray<ReactNode> }>;
   /** Every group the host keeps, in sidebar order (moves renumber against it). */
   readonly groups: readonly ThreadGroup[];
   readonly port: SectionCommandPort;
@@ -27,8 +30,6 @@ type SectionAction = "rename" | "move-up" | "move-down" | "board" | "delete";
 export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onError }: ThreadGroupSectionsProps) {
   const webT = useWebT();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => readCollapsedGroups());
-  // Persist only what React committed (an updater may run twice).
-  useEffect(() => writeCollapsedGroups(collapsed), [collapsed]);
   const [renaming, setRenaming] = useState<string | null>(null);
   if (sections.length === 0) return null;
 
@@ -36,19 +37,23 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
     void port.changeOrchestration(request).then((answer) => {
       if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.changeFailed"));
     });
-  const toggle = (groupId: string) =>
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (!next.delete(groupId)) next.add(groupId);
-      return next;
-    });
+  // A click folds or opens one section; what this device remembers is written with it.
+  const toggle = (groupId: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(groupId)) next.add(groupId);
+    setCollapsed(next);
+    writeCollapsedGroups(next);
+  };
   const openMenu = (group: ThreadGroup, event: MouseEvent<HTMLButtonElement>) => {
-    const index = groups.findIndex((g) => g.groupId === group.groupId);
+    // Up and down move past this project's neighbouring section (other projects' groups sit between them in the host's
+    // order): the group takes that neighbour's place in the host's order.
+    const at = sections.findIndex((s) => s.group.groupId === group.groupId);
+    const neighbour = (delta: number) => sections[at + delta]?.group ?? null;
     const items: ContextMenuItem<SectionAction>[] = [
       { id: "board", label: webT("orchestration.section.openBoard") },
       { id: "rename", label: webT("orchestration.section.rename") },
-      { id: "move-up", label: webT("orchestration.section.moveUp"), disabled: index <= 0 },
-      { id: "move-down", label: webT("orchestration.section.moveDown"), disabled: index < 0 || index >= groups.length - 1 },
+      { id: "move-up", label: webT("orchestration.section.moveUp"), disabled: neighbour(-1) === null },
+      { id: "move-down", label: webT("orchestration.section.moveDown"), disabled: neighbour(1) === null },
       { id: "delete", label: webT("orchestration.section.delete"), destructive: true, separatorBefore: true },
     ];
     const rect = event.currentTarget.getBoundingClientRect();
@@ -56,7 +61,9 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
       if (picked === "board") onOpenBoard(group.groupId);
       else if (picked === "rename") setRenaming(group.groupId);
       else if (picked === "move-up" || picked === "move-down") {
-        change({ op: "update_group", input: { groupId: group.groupId, position: Math.max(0, index + (picked === "move-up" ? -1 : 1)) } });
+        const target = neighbour(picked === "move-up" ? -1 : 1);
+        const position = target ? groups.findIndex((g) => g.groupId === target.groupId) : -1;
+        if (position >= 0) change({ op: "update_group", input: { groupId: group.groupId, position } });
       } else if (picked === "delete") {
         const ok = await confirmWithDialogFallback(webT("orchestration.section.deleteConfirm", { title: sectionTitle(group) }), { variant: "destructive" });
         if (ok) change({ op: "delete_group", input: { groupId: group.groupId, expectedRevision: group.revision } });
@@ -71,7 +78,7 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
 
   return (
     <ul role="presentation" data-thread-sections="" className="flex flex-col gap-px pl-2">
-      {sections.map(({ group, rows }) => {
+      {sections.map(({ group, rows, urgentRows }) => {
         const open = !collapsed.has(group.groupId);
         const title = sectionTitle(group);
         return (
@@ -136,6 +143,10 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
                   {webT("orchestration.section.empty")}
                 </p>
               )
+            ) : urgentRows.length > 0 ? (
+              <ul role="presentation" data-thread-section-urgent={group.groupId} className="flex flex-col gap-px pl-2">
+                {urgentRows}
+              </ul>
             ) : null}
           </li>
         );

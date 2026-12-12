@@ -6,6 +6,8 @@ import type { ThreadGroup } from "@goat2/contracts-rs";
 export interface SectionCard {
   readonly id: string;
   readonly machine?: { readonly nodeId: string } | null | undefined;
+  /** The card's project on its own machine (a new section made from a local thread belongs to it). */
+  readonly projectId?: string | null | undefined;
 }
 
 export interface ThreadSection<T> {

@@ -263,15 +263,25 @@ impl ThreadGroupStore {
     }
 
     /// [Self::create] for a spawn: the group is marked until [Self::finish_spawn] or
-    /// [Self::rollback_if_empty], and a store opened with the mark still there rolls it back.
+    /// [Self::rollback_if_empty], and a store opened with the mark still there rolls it back. A repeat with the
+    /// same `request_key` answers the group the first call made.
     pub fn create_spawn_group(
         &self,
         owner_machine: &str,
         created_by: &str,
         input: ThreadGroupCreateInput,
         now: &str,
+        request_key: Option<&str>,
     ) -> Result<ThreadGroup, ThreadGroupError> {
-        self.create_inner(owner_machine, created_by, input, true, now, None, true)
+        self.create_inner(
+            owner_machine,
+            created_by,
+            input,
+            true,
+            now,
+            request_key,
+            true,
+        )
     }
 
     /// The spawn of `id` ended (its children are in, or it was kept): drop its mark.
@@ -461,7 +471,8 @@ impl ThreadGroupStore {
         Ok(rolled_back)
     }
 
-    /// Write `next` to disk, then make it the state and wake subscribers. On a write error nothing changes.
+    /// Write `next` to disk, then make it the state, and wake subscribers when a group changed (a remembered
+    /// answer or a spawn mark alone sends nothing). On a write error nothing changes.
     fn commit(&self, state: &mut State, next: State) -> Result<(), ThreadGroupError> {
         let mut groups: Vec<ThreadGroup> = next.groups.values().cloned().collect();
         sort_groups(&mut groups);
@@ -475,8 +486,11 @@ impl ThreadGroupStore {
             .map_err(|e| ThreadGroupError::new("internal", e.to_string()))?;
         write_atomic(&self.dir, &self.dir.join(GROUPS_FILE), &bytes)
             .map_err(|e| ThreadGroupError::io(&e))?;
+        let groups_changed = state.groups != next.groups;
         *state = next;
-        self.changes.send_modify(|n| *n += 1);
+        if groups_changed {
+            self.changes.send_modify(|n| *n += 1);
+        }
         Ok(())
     }
 

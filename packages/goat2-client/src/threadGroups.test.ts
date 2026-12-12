@@ -32,24 +32,29 @@ describe("thread groups", () => {
 
 import { ThreadGroupsFeedController } from "./threadGroups.ts";
 import type { ClientFrame } from "@goat2/contracts-rs";
+import type { HostStatusSource } from "./fleetUsageFeed.ts";
+
+type StatusCallback = Parameters<HostStatusSource["watch"]>[0];
+/** A host status frame that says only whether the host keeps thread groups. */
+const statusWith = (threadGroups: boolean) => ({ threadGroups }) as unknown as Parameters<StatusCallback>[0];
 
 it("shares a capability-gated subscription, reconnects, and releases the last watcher", () => {
   const sent: ClientFrame[] = [];
-  let status: (value: any, event: any) => void = () => {};
+  let status: StatusCallback = () => {};
   let id = 0;
   const feed = new ThreadGroupsFeedController((frame) => sent.push(frame), () => `s${++id}`, { watch: (cb) => { status = cb; return () => {}; } });
   feed.onOpen();
   const a = feed.watch(() => {});
   const b = feed.watch(() => {});
-  status({ threadGroups: false }, "status");
+  status(statusWith(false), "status");
   expect(sent).toEqual([]);
-  status({ threadGroups: true }, "status");
+  status(statusWith(true), "status");
   expect(sent).toEqual([{ type: "subscribe_thread_groups", subId: "s1" }]);
   a();
   expect(sent).toHaveLength(1);
   feed.onClosed();
   feed.onOpen();
-  status({ threadGroups: true }, "status");
+  status(statusWith(true), "status");
   expect(sent[1]).toEqual({ type: "subscribe_thread_groups", subId: "s2" });
   b();
   expect(sent[2]).toEqual({ type: "unsubscribe", subId: "s2" });
@@ -58,7 +63,7 @@ it("shares a capability-gated subscription, reconnects, and releases the last wa
 it("subscribes when capability is known before the connection opens", () => {
   const sent: ClientFrame[] = [];
   const feed = new ThreadGroupsFeedController((frame) => sent.push(frame), () => "s1", {
-    watch: (cb) => { cb({ threadGroups: true } as any, "status"); return () => {}; },
+    watch: (cb) => { cb(statusWith(true), "status"); return () => {}; },
   });
   const stop = feed.watch(() => {});
   expect(sent).toEqual([]);

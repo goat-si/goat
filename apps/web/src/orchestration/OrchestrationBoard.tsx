@@ -4,12 +4,12 @@
 // machine: thread.force_stop's hard teardown) or Stop (another machine: the ordinary stop, relayed to it).
 import { useState } from "react";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
-import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../../components/ui/dialog.tsx";
-import { CircleStopIcon, ExternalLinkIcon, GitPullRequestArrowIcon, LaptopIcon, ServerIcon, TriangleAlertIcon } from "../../components/solar/index.tsx";
-import { confirmWithDialogFallback } from "../../confirmDialog.ts";
-import "../../i18n/groups/orchestration.ts";
-import { useWebT } from "../../i18n/index.ts";
-import { boardView, forceStopRequest, formatCost, statusKey, stoppable, type BoardClient, type BoardMember } from "./boardModel.ts";
+import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
+import { CircleStopIcon, ExternalLinkIcon, GitPullRequestArrowIcon, LaptopIcon, ServerIcon, TriangleAlertIcon } from "../components/solar/index.tsx";
+import { confirmWithDialogFallback } from "../confirmDialog.ts";
+import "../i18n/groups/orchestration.ts";
+import { useWebT } from "../i18n/index.ts";
+import { boardView, forceStopRequest, formatCost, statusKey, stoppable, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
 import { sectionTitle } from "./sectionMenu.ts";
 
 export interface OrchestrationBoardProps {
@@ -37,7 +37,7 @@ export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread
     );
     if (!ok) return;
     setStopping((current) => new Set(current).add(member.key));
-    const answer = member.local
+    const answer: { readonly ok: boolean; readonly error?: { readonly message?: string }; readonly value?: { readonly forceStop?: { readonly status: string } } } = member.local
       ? await client.changeOrchestration(forceStopRequest(member, webT("orchestration.board.forceStopReason")))
       : await client.command({ type: "stop_thread", threadId: member.threadId, ...(member.machine ? { machine: member.machine } : {}) });
     setStopping((current) => {
@@ -46,6 +46,8 @@ export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread
       return next;
     });
     if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.stopFailed"));
+    // The thread has not taken the stop yet (an engine that does not answer): it runs when it does.
+    else if (answer.value?.forceStop?.status === "pending") onError(webT("orchestration.board.stopPending", { title }));
   };
 
   return (
@@ -107,6 +109,7 @@ export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread
 function BoardMemberRow({ member, stopping, onFocus, onStop }: { readonly member: BoardMember; readonly stopping: boolean; readonly onFocus: () => void; readonly onStop: () => void }) {
   const webT = useWebT();
   const card = member.card;
+  const title = card?.title ?? member.threadId;
   const status = statusKey(card?.status);
   const prs = (card?.pullRequests ?? []).filter((pr) => pr.state === "open");
   const role = member.role === "parent" || member.role === "child" ? member.role : "member";
@@ -144,13 +147,14 @@ function BoardMemberRow({ member, stopping, onFocus, onStop }: { readonly member
         </ul>
       ) : null}
       <div className="flex items-center gap-1 pt-1">
-        <button type="button" data-board-focus={member.key} onClick={onFocus} disabled={!card}
+        <button type="button" data-board-focus={member.key} onClick={onFocus} disabled={!card} aria-label={webT("orchestration.board.focusFor", { title })}
           className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-50">
           <ExternalLinkIcon aria-hidden="true" className="size-3" />
           {webT("orchestration.board.focus")}
         </button>
         {stoppable(card) ? (
           <button type="button" data-board-stop={member.key} data-board-stop-kind={member.local ? "force" : "stop"} onClick={onStop} disabled={stopping}
+            aria-label={member.local ? webT("orchestration.board.forceStopFor", { title }) : webT("orchestration.board.stopFor", { title })}
             className="ml-auto inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm px-1.5 text-xs text-destructive hover:bg-destructive/10 disabled:cursor-default disabled:opacity-50">
             <CircleStopIcon aria-hidden="true" className="size-3" />
             {member.local ? webT("orchestration.board.forceStop") : webT("orchestration.board.stop")}

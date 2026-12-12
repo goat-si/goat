@@ -412,7 +412,18 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
             rollback_on_empty: Some(rollback_on_empty),
             client_request_id: None,
         };
-        match store.create_spawn_group(&owner, caller.thread_id.as_str(), create, &now()) {
+        // A repeat of a keyed spawn finds the group the first one made (its children replay by their keys).
+        let key = input
+            .client_request_id
+            .as_deref()
+            .map(|key| format!("spawn:{}:{key}", caller.thread_id));
+        match store.create_spawn_group(
+            &owner,
+            caller.thread_id.as_str(),
+            create,
+            &now(),
+            key.as_deref(),
+        ) {
             Ok(group) => group,
             Err(e) => return store_err(e),
         }
@@ -497,8 +508,12 @@ async fn spawn(surface: &McpSurface, caller: &Caller, args: Value) -> SurfaceRes
         Ok(ThreadGroupUpdated::Changed(group)) => Some(group),
         Ok(ThreadGroupUpdated::RolledBack(_)) => None,
         Err(e) => {
-            // The children started; only the group record could not take them (removed meanwhile).
+            // The children started; only the group record could not take them (removed meanwhile). A group
+            // left with its parent alone goes, as a spawn where nothing started does.
             tracing::warn!(group = %created.group_id, reason = e.code, "spawned children not added to their group");
+            if let Err(e) = store.rollback_if_empty(&created.group_id, created.revision) {
+                tracing::warn!(group = %created.group_id, reason = e.code, "empty spawn group not rolled back");
+            }
             None
         }
     };
@@ -530,17 +545,21 @@ fn live_session(host: &Host, id: &ThreadId) -> Option<Arc<dyn EngineSession>> {
     sessions.get(id).map(|(_, session)| session.clone())
 }
 
-/// Whether the engine may be torn down from outside a busy actor: the card still shows the run the caller
-/// named (any run, when it named none) and `session` is still the thread's live session.
+/// Whether the engine may be torn down from outside a busy actor: `session` is still the thread's live session
+/// and, when the caller named a run, the thread's runtime still runs it and is not ending it. The actor marks a
+/// run as ending, then clears it, before the card shows the end, so a run ending on its own (whose session the
+/// next queued run may take) is never torn down from here.
 fn still_targeted(
     host: &Host,
     id: &ThreadId,
     run: Option<&RunId>,
     session: &Arc<dyn EngineSession>,
 ) -> bool {
-    let card_run = host.store().card(id).and_then(|card| card.active_run_id);
-    run.is_none_or(|run| card_run.as_ref() == Some(run))
-        && live_session(host, id).is_some_and(|now| Arc::ptr_eq(&now, session))
+    let runs_it = |run: &RunId| {
+        host.runtime_of(id)
+            .is_some_and(|rt| !rt.stopping && rt.active_run.as_ref() == Some(run))
+    };
+    run.is_none_or(runs_it) && live_session(host, id).is_some_and(|now| Arc::ptr_eq(&now, session))
 }
 
 /// The engine's hard teardown from outside its actor: `force_shutdown`, then `shutdown` (which stops the
@@ -563,7 +582,7 @@ fn audit(host: &Host, entry: &ThreadForceStopAudit) {
 }
 
 /// Fill in what a stop found: `stopped` the actor's answer (or the teardown from outside it), none while
-/// it has not answered.
+/// it has not answered. `had_session` stays what the thread had when the stop arrived.
 fn settle(entry: &mut ThreadForceStopAudit, stopped: Option<bool>, run: Option<RunId>) {
     entry.at = now();
     entry.status = match stopped {
@@ -571,7 +590,7 @@ fn settle(entry: &mut ThreadForceStopAudit, stopped: Option<bool>, run: Option<R
         Some(false) => ThreadForceStopStatus::AlreadyStopped,
         None => ThreadForceStopStatus::Pending,
     };
-    entry.had_session = stopped.unwrap_or(entry.had_session);
+    entry.had_session |= stopped == Some(true);
     entry.stopped_run_id = (stopped != Some(false)).then_some(run).flatten();
 }
 
@@ -625,6 +644,7 @@ pub(crate) async fn force_stop_local(
             None => "force stopped".to_owned(),
         };
         let live = live_session(host, &thread_id);
+        entry.had_session = live.is_some() || entry.had_run;
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         if !host.send(
             &thread_id,
@@ -650,10 +670,7 @@ pub(crate) async fn force_stop_local(
             // The actor dropped the stop unanswered: the thread was deleted meanwhile.
             Some(Err(_)) => return Err(not_found()),
             Some(Ok(stopped)) => Some(stopped || torn_down),
-            None => {
-                entry.had_session = torn_down || live.is_some() || entry.had_run;
-                None
-            }
+            None => None,
         };
         settle(&mut entry, stopped, before.active_run_id.clone());
         if stopped.is_none() {
@@ -700,11 +717,8 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
     if let Err(e) = host.own_child_or_launch(caller, &input.thread_id) {
         return *e;
     }
-    let _fenced = match host.fence(caller).await {
-        Ok(guard) => guard,
-        Err(e) => return *e,
-    };
-    // A repeat of a keyed call (same caller, same clientRequestId) answers what the first did.
+    // A repeat of a keyed call (same caller, same clientRequestId) answers what the first did; it writes and stops
+    // nothing, so it needs no live caller run (the stop may have ended the caller's wait on that child).
     let keyed = input
         .client_request_id
         .as_ref()
@@ -716,6 +730,10 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
     {
         return ok(&replayed);
     }
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
     match force_stop_local(host, input, caller.thread_id.as_str()).await {
         Ok(result) => {
             if let Some((store, key)) = &keyed {

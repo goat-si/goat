@@ -260,35 +260,7 @@ async fn a_busy_thread_has_its_engine_torn_down_from_outside_and_its_pending_sto
     let fx = fixture(|_| {}).await;
     send_input(&fx.host, &fx.child).await;
     let run = active_run(&fx, &fx.child).await;
-    // The actor steers the run and waits on an engine that never answers the steer.
-    let steer_hold = fx.fake.hold_steers();
-    let host = fx.host.clone();
-    let child = fx.child.clone();
-    let steer = tokio::spawn(async move {
-        crate::api::WsHost::command(
-            &host,
-            ClientFrame::SendInput {
-                machine: None,
-                context_records: None,
-                req_id: "r-steer".into(),
-                client_request_id: "steer-1".into(),
-                thread_id: child,
-                text: "also check the tests".into(),
-                mode: InputMode::Steer,
-                attachments: None,
-                workspace_strategy: None,
-                model_override: None,
-            },
-        )
-        .await
-    });
-    eventually("the actor waits on the steer", || {
-        fx.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &fx.child))
-    })
-    .await;
+    let (steer_hold, steer) = busy_with_a_steer(&fx).await;
 
     let answer = tokio::time::timeout(
         HANG_GUARD,
@@ -609,5 +581,77 @@ async fn only_the_maker_the_parent_or_the_person_changes_a_group() {
     );
     let read = call(&fx, "thread_group.read", json!({"groupId": id})).await;
     assert_eq!(reason(&read), "not_found");
+    fx.host.shutdown().await;
+}
+
+/// Keeps the child's actor busy: it steers the run and waits on an engine that never answers the steer (until the
+/// returned hold is released).
+async fn busy_with_a_steer(
+    fx: &Fixture,
+) -> (
+    crate::engine::fake::ProbeHold,
+    tokio::task::JoinHandle<impl Send + 'static>,
+) {
+    let steer_hold = fx.fake.hold_steers();
+    let host = fx.host.clone();
+    let child = fx.child.clone();
+    let steer = tokio::spawn(async move {
+        crate::api::WsHost::command(
+            &host,
+            ClientFrame::SendInput {
+                machine: None,
+                context_records: None,
+                req_id: "r-steer".into(),
+                client_request_id: "steer-1".into(),
+                thread_id: child,
+                text: "also check the tests".into(),
+                mode: InputMode::Steer,
+                attachments: None,
+                workspace_strategy: None,
+                model_override: None,
+            },
+        )
+        .await
+    });
+    eventually("the actor waits on the steer", || {
+        fx.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &fx.child))
+    })
+    .await;
+    (steer_hold, steer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_already_ending_is_never_torn_down_from_outside() {
+    let fx = fixture(|_| {}).await;
+    send_input(&fx.host, &fx.child).await;
+    let run = active_run(&fx, &fx.child).await;
+    let (steer_hold, steer) = busy_with_a_steer(&fx).await;
+    // The actor has begun to end the run on its own: its runtime says so before the card shows the end, and the
+    // next queued run may take the session.
+    fx.host.runtime_update(&fx.child, |rt| rt.stopping = true);
+    let answer = tokio::time::timeout(
+        HANG_GUARD,
+        force_stop_local(
+            &fx.host,
+            serde_json::from_value(json!({"threadId": fx.child, "runId": run})).unwrap(),
+            "person",
+        ),
+    )
+    .await
+    .expect("a force stop never hangs")
+    .expect("it answers");
+    assert_eq!(answer.status.as_str(), "pending", "{answer:?}");
+    assert_eq!(
+        force_shutdowns(&fx, &fx.child),
+        0,
+        "a run that is ending is not torn down from outside its actor"
+    );
+    fx.host.runtime_update(&fx.child, |rt| rt.stopping = false);
+    steer_hold.release();
+    eventually("the late audit line", || audit_statuses(&fx).len() == 2).await;
+    let _ = steer.await;
     fx.host.shutdown().await;
 }

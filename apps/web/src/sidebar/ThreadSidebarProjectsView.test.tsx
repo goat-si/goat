@@ -10,7 +10,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import type { ThreadGroup } from "@goat2/contracts-rs";
-import { DeferredThreadGroupSections } from "../features/orchestration/index.ts";
+import { DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 
 const mocks = vi.hoisted(() => ({
   showContextMenuFallback: vi.fn<
@@ -884,7 +884,7 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     await DeferredThreadGroupSections.preload();
     const cards = [
       makeCard("a", { title: "Thread a", updatedAt: "2026-12-01T15:00:00.000Z" }),
-      makeCard("b", { title: "Thread b", updatedAt: "2026-12-01T14:00:00.000Z" }),
+      makeCard("b", { title: "Thread b", status: "running", updatedAt: "2026-12-01T14:00:00.000Z" }),
       makeCard("c", { title: "Thread c", updatedAt: "2026-12-01T13:00:00.000Z" }),
     ];
     const { shells, cardByKey } = buildShells(cards);
@@ -923,7 +923,9 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     const toggle = host.querySelector<HTMLButtonElement>("[data-thread-section-toggle='g-writing']");
     act(() => toggle?.click());
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(inSection()).toEqual([]);
+    // Folded, the section keeps its running thread in sight (as a folded project does) and hides the rest.
+    expect(inSection()).toEqual(["b"]);
+    expect(host.querySelector("[data-thread-section-urgent='g-writing']")).not.toBeNull();
     expect(JSON.parse(window.localStorage.getItem("goat2:sidebar:collapsed-thread-groups") ?? "[]")).toEqual(["g-writing"]);
 
     act(() => host.querySelector<HTMLButtonElement>("[data-thread-section-board='g-writing']")?.click());

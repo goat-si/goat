@@ -7,16 +7,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 import { threadKey } from "@goat2/client";
-import { setWebLocaleForTest } from "../../i18n/index.ts";
-import { withOrchestration, ORCHESTRATION_LEAD, ORCHESTRATION_MACHINES } from "../../host/demoOrchestration.ts";
-import type { FakeWorld } from "../../host/fakeHost.ts";
-import { boardView, forceStopRequest } from "./boardModel.ts";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { withOrchestration, ORCHESTRATION_LEAD, ORCHESTRATION_MACHINES } from "../host/demoOrchestration.ts";
+import type { FakeWorld } from "../host/fakeHost.ts";
+import { boardView, forceStopRequest } from "../features/orchestration/index.ts";
 import { OrchestrationBoard } from "./OrchestrationBoard.tsx";
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(async () => true) }));
-vi.mock("../../confirmDialog.ts", () => ({ confirmWithDialogFallback: mocks.confirm }));
+vi.mock("../confirmDialog.ts", () => ({ confirmWithDialogFallback: mocks.confirm }));
 // The dialog shell (base-ui, gt-react) is the kit's and has its own browser tests; here it is plain elements.
-vi.mock("../../components/ui/dialog.tsx", async () => {
+vi.mock("../components/ui/dialog.tsx", async () => {
   const { createElement } = await import("react");
   const plain = (tag: string) => ({ children, ...props }: { children?: React.ReactNode }) => createElement(tag, props, children);
   return { Dialog: ({ children }: { children?: React.ReactNode }) => children, DialogPopup: plain("div"), DialogHeader: plain("div"), DialogTitle: plain("h2"), DialogDescription: plain("p"), DialogPanel: plain("div") };

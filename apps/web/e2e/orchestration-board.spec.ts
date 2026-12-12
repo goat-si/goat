@@ -33,10 +33,11 @@ for (const theme of ["light", "dark"] as const) {
     await expect(rollout).toContainText("Ship thread groups across the fleet");
     const reviews = page.locator('[data-thread-section="tg-reviews"]');
     await expect(reviews).toContainText("Refactor billing webhooks");
-    // Folding a section hides its threads and is remembered.
+    // Folding a section is remembered; its running billing thread stays in sight, as under a folded project.
     await reviews.locator('[data-thread-section-toggle="tg-reviews"]').click();
     await expect(reviews.locator('[data-thread-section-toggle="tg-reviews"]')).toHaveAttribute("aria-expanded", "false");
-    await expect(reviews).not.toContainText("Refactor billing webhooks");
+    await expect(reviews.locator('[data-thread-section-urgent="tg-reviews"]')).toContainText("Refactor billing webhooks");
+    expect(await page.evaluate(() => window.localStorage.getItem("goat2:sidebar:collapsed-thread-groups"))).toBe('["tg-reviews"]');
     await page.screenshot({ path: OUT + `sidebar-sections-${theme}.png`, animations: "disabled" });
     // From here on the board opens and stops a member: it subscribes to nothing new (the dev build's StrictMode
     // already mounted, dropped and remounted the sidebar's feed once before this point).

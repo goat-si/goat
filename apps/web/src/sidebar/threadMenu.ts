@@ -28,7 +28,8 @@ import {
 } from "../components/threadActionMenu.logic.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
-import { loadThreadSectionMenu, type SectionCommandPort } from "../features/orchestration/index.ts";
+import { loadThreadSectionMenu } from "../orchestration/lazy.ts";
+import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost.tsx";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
@@ -646,9 +647,11 @@ export function openSidebarThreadMenu(input: {
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
-  // "Move to section" comes with its own chunk; a chunk that does not load leaves the menu without it.
+  // "Move to section" comes with its own chunk; one that fails or takes longer than 400 ms leaves the menu without it.
   const sections = input.threadSections ?? null;
-  const sectionMenu = sections ? loadThreadSectionMenu().catch(() => null) : Promise.resolve(null);
+  const sectionMenu = sections
+    ? Promise.race([loadThreadSectionMenu().catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), 400))])
+    : Promise.resolve(null);
   void sectionMenu.then(async (menu) => {
     const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
     const picked = await showContextMenuFallback(sectionItem ? withSectionItem(items, sectionItem) : items, position);

@@ -69,6 +69,29 @@ tracked there.
   killed) is the teardown for drivers without a hard one; ACP caps its own wait at 2 s.
 - host-core: 119809 / 119810 production lines after the fence (two lines of the stop arm were tidied to pay for it).
 
+## C-gate round 1 (head 4fb6a4d58e, two independent reviews) and the fixes
+
+- P1 (review 1): the outside teardown trusted the card, which still shows a run the actor has begun to end; the next
+  queued run could take that session. It now asks the thread's runtime: the named run must still be active and not
+  ending (`still_targeted`). Test `a_run_already_ending_is_never_torn_down_from_outside`: RED with the card check
+  (1 teardown), GREEN with the runtime check (0). Engine events reach the actor through its one FIFO mailbox, so an exit
+  the teardown causes is taken after the force stop sent before it.
+- P1 (review 2): a folded section hid its running, needs-you and open threads, which had already left the project's
+  list. A folded section now keeps those rows in sight, as a folded project does (`ThreadSidebarProjectsView` test and
+  the e2e).
+- Fixed forward (P2): a keyed `thread_group.spawn` repeat finds the group the first made; a spawn whose children could
+  not be added rolls an empty group back; `hadSession` records the thread's live session, not the stop's result; the
+  store wakes the groups feed only when a group changes (a remembered answer sends nothing); "Move to section" leaves
+  the person's section the thread was in (never an agent's group); a new section from a local thread belongs to its
+  project; Move up and down move past this project's neighbouring section; the row menu waits at most 400 ms for its
+  chunk; the board says when a stop is pending and names each member's buttons.
+- Open (P2, follow-ups): the groups snapshot is not paged (at the store caps it could pass the host frame limit); an
+  omitted `machineId` resolves against the current owner machine rather than the group's `ownerMachine`; no hard
+  teardown of a remote member's engine; no mobile sections or board (#5498).
+- Layout: the L3 feature `apps/web/src/features/orchestration/` holds the groups feed hook, the section logic, the
+  board model and the open-board state; the shell `apps/web/src/orchestration/` renders the sections, their row menu
+  and the board with the shell's i18n, icons and dialogs (L3 may not import the shell), as lazy chunks.
+
 ## Verification (local, on the branch head before the PR)
 
 - `cargo fmt --all --check`: clean.
@@ -85,6 +108,5 @@ tracked there.
 - `pnpm check:i18n` 0 problems (9 locales), `pnpm check:frontend --changed origin/goat2` ok,
   `node scripts/check-surface-parity.ts` 0 findings (`client:orchestration_change` on mobile tracked in #5498),
   `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
-- Limits: `apps/web` declares no L3 `features` layer in `scripts/frontend-layers.json`, so the checker counts
-  `features/orchestration` as shell code; it keeps the one-barrel shape. Mobile has no sections or board yet.
+- Limits: see Open above.
 

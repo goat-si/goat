@@ -38,7 +38,9 @@ import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
 import type { ThreadGroup } from "@goat2/contracts-rs";
-import { DeferredThreadGroupSections, projectSections, type SectionCommandPort } from "../features/orchestration/index.ts";
+import { projectSections } from "../features/orchestration/index.ts";
+import { DeferredThreadGroupSections } from "../orchestration/lazy.ts";
+import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 
 /** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
 function bucketArtifacts(
@@ -812,7 +814,18 @@ export function ThreadSidebarProjectsView({
 
             {sections.length > 0 && orchestration !== null ? (
               <DeferredThreadGroupSections
-                sections={sections.map(({ group, threads }) => ({ group, rows: threads.map((thread) => renderRow(thread, sectionOf(thread))) }))}
+                sections={sections.map(({ group, threads }) => {
+                  // A folded section keeps its running, needs-you and open threads in sight, as a folded project does.
+                  const kept = threads.filter((thread) => {
+                    const key = keyOf(thread);
+                    return key === activeRootKey || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
+                  });
+                  return {
+                    group,
+                    rows: threads.map((thread) => renderRow(thread, sectionOf(thread))),
+                    urgentRows: kept.map((thread) => renderRow(thread, sectionOf(thread))),
+                  };
+                })}
                 groups={threadGroups ?? []}
                 port={orchestration}
                 onOpenBoard={(groupId) => onOpenBoard?.(groupId)}

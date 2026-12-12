@@ -38,7 +38,8 @@ import { selectProjectGroupingSettings } from "../logicalProject.ts";
 import { useThreadSearch } from "../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
-import { OrchestrationBoardHost, openOrchestrationBoard, useThreadGroups } from "../features/orchestration/index.ts";
+import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
+import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
@@ -208,9 +209,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
-  // P15-6 (#5498): the host's thread groups, one shared feed, as sections in the projects view and in the row menu.
-  const threadGroupsFeed = useThreadGroups(hostClient);
-  const threadGroups = threadGroupsFeed.supported === true ? threadGroupsFeed.groups : null;
+  const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);

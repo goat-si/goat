@@ -745,14 +745,11 @@ async fn start_inner(
             ws_tickets.clone(),
             http_guard.clone(),
         ))
-        .merge(crate::ws::router_with_tickets_data_dir_and_options(
+        .merge(crate::ws::router_with_tickets_data_dir_and_orchestration(
             Arc::new(host.clone()),
             ws_tickets.clone(),
             data_dir.clone(),
-            crate::ws::WsOptions {
-                orchestration: Some(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
-                ..crate::ws::WsOptions::default()
-            },
+            Some(Arc::new(goat2_host_mcp_dispatch::McpSurface(host.clone()))),
         ))
         .merge(crate::speech::router_with_tickets_and_guard(
             speech.clone(),
