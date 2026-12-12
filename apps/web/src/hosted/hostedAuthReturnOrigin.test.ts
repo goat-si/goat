@@ -20,6 +20,7 @@ describe("hosted web sign-in return origin", () => {
       "https://NIGHTLY.app.trygoat.ai:443",
       "https://NIGHTLY.app.trygoat.ai?x=1",
       "https://N\u0130GHTLY.app.trygoat.ai",
+      "https://\u212Aey.example",
       "//NIGHTLY.app.trygoat.ai",
       "javascript:alert(1)",
       "not a url",

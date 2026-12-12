@@ -286,6 +286,8 @@ export interface AccountProfileCardProps {
   readonly hasLocalOnlyControl: boolean;
   readonly canCancelSignIn: boolean;
   readonly onStartSignIn?: (() => void) | undefined;
+  /** "Generate new code" once the device code expired (#5612). */
+  readonly onRestartSignIn?: (() => void) | undefined;
   readonly onCancelSignIn?: (() => void) | undefined;
   readonly onSignOut?: ((displayName: string) => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
@@ -309,6 +311,7 @@ export function AccountProfileCard({
   hasLocalOnlyControl,
   canCancelSignIn,
   onStartSignIn,
+  onRestartSignIn,
   onCancelSignIn,
   onSignOut,
   onRetry,
@@ -461,7 +464,7 @@ export function AccountProfileCard({
           error={actionError}
           onCancel={canCancelSignIn ? onCancelSignIn : undefined}
           onOpenExternalUrl={onOpenExternalUrl}
-          onRestart={onStartSignIn}
+          onRestart={onRestartSignIn}
         />
       )}
 

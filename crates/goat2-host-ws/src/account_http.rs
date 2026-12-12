@@ -398,6 +398,18 @@ impl LoginStartLimiter {
         starts.push_back(now);
         Ok(())
     }
+
+    /// Gives back the start reserved at the given instant: one that never reached the login service (Pen was not
+    /// up yet) must not count, or retries while Pen starts would read as too many sign-in attempts.
+    pub(super) fn release(&self, reserved_at: std::time::Instant) {
+        let mut starts = self
+            .starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(index) = starts.iter().position(|at| *at == reserved_at) {
+            starts.remove(index);
+        }
+    }
 }
 
 /// The account caches every router of one data dir shares (the desktop router and the phone

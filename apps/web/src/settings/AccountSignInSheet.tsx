@@ -20,6 +20,8 @@ export interface AccountSignInFlow {
   readonly message?: string | null;
   /** The code expired before sign-in finished (the account store's loginExpired, #5612). */
   readonly expired?: boolean | undefined;
+  /** Who the code is for, so a new code asks the same provider (the sign-in gate does the same). */
+  readonly provider?: "google" | "github" | undefined;
 }
 
 export interface AccountSignInSheetProps {

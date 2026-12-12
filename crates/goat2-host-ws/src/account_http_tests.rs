@@ -989,3 +989,71 @@ fn the_sign_in_start_window_rolls() {
         "1"
     );
 }
+
+#[tokio::test]
+async fn a_start_pen_could_not_take_spends_no_budget() {
+    // Pen still starting: the start never reached the login service, so it must not count (C-gate P3).
+    let logins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let unavailable_left = Arc::new(std::sync::atomic::AtomicUsize::new(LOGIN_START_LIMIT + 2));
+    let pen = {
+        let (logins, unavailable_left) = (logins.clone(), unavailable_left.clone());
+        Arc::new(MockPenClient {
+            handler: Box::new(move |req| {
+                if req["op"] != "account.login" {
+                    return Ok(json!({}));
+                }
+                if unavailable_left
+                    .fetch_update(
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::SeqCst,
+                        |n| n.checked_sub(1),
+                    )
+                    .is_ok()
+                {
+                    return Err(PenAccountError::Unavailable("pen is starting".into()));
+                }
+                logins.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(json!({
+                    "deviceCode": "dc-5588",
+                    "userCode": "ABCD-EFGH",
+                    "verificationUri": "https://auth.example.com/device",
+                    "expiresIn": 600
+                }))
+            }),
+        })
+    };
+    let (base, handle) = spawn_guarded_app(
+        pen,
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok",
+    )
+    .await;
+    let http = http_client();
+    for _ in 0..LOGIN_START_LIMIT + 2 {
+        assert_eq!(
+            start_login(&http, &base, "/api/account/login")
+                .await
+                .status(),
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    for _ in 0..LOGIN_START_LIMIT {
+        assert_eq!(
+            start_login(&http, &base, "/api/account/login")
+                .await
+                .status(),
+            reqwest::StatusCode::OK
+        );
+    }
+    assert_eq!(
+        start_login(&http, &base, "/api/account/login")
+            .await
+            .status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        logins.load(std::sync::atomic::Ordering::SeqCst),
+        LOGIN_START_LIMIT
+    );
+    handle.abort();
+}

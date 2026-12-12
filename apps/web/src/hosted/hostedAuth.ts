@@ -187,6 +187,8 @@ export function extractAndScrubWebAuthFragment(
  * unchanged, so the service keeps judging it; nothing is rewritten into an allowed origin.
  */
 export function canonicalReturnOrigin(returnOrigin: string): string {
+  // Printable ASCII only: toLowerCase also folds Unicode (the Kelvin sign becomes "k"), which is more than case.
+  if (!/^[\x21-\x7e]+$/.test(returnOrigin)) return returnOrigin;
   try {
     const { origin } = new URL(returnOrigin);
     return origin !== "null" && origin.toLowerCase() === returnOrigin.toLowerCase() ? origin : returnOrigin;

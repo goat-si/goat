@@ -19,7 +19,7 @@ export function WelcomeShell({ children, stage, machineName, onClose }: { readon
     const timer = window.setTimeout(() => setWaking(false), 800);
     return () => window.clearTimeout(timer);
   }, [waking]);
-  // oxlint-disable-next-line goat/react-effect-budget -- Keep DOM focus inside the modal while it is open (a step change removes the focused control, #5616) and restore it when the modal closes.
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep DOM focus inside the modal while it is open (a step change removes the focused control, issue 5616) and restore it when the modal closes.
   useEffect(() => {
     const node = dialog.current;
     node?.focus();

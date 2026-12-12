@@ -16,9 +16,11 @@ describe("toAccountSessionState for a pending sign-in", () => {
     const waiting = toAccountSessionState({ ...base, pendingLogin, loginExpired: false });
     expect(waiting).toEqual({
       status: "signing_in",
-      flow: { mode: "device_code", userCode: "8HZE-9X0V", verificationUrl: "https://auth.example.com/device", expiresAt: "2026-12-12T09:15:00.000Z" },
+      flow: { mode: "device_code", userCode: "8HZE-9X0V", verificationUrl: "https://auth.example.com/device", expiresAt: "2026-12-12T09:15:00.000Z", provider: "google" },
     });
     const expired = toAccountSessionState({ ...base, pendingLogin, loginExpired: true });
     expect(expired?.status === "signing_in" && expired.flow.expired).toBe(true);
+    const github = toAccountSessionState({ ...base, pendingLogin: { ...pendingLogin, provider: "github" }, loginExpired: true });
+    expect(github?.status === "signing_in" && github.flow.provider).toBe("github");
   });
 });

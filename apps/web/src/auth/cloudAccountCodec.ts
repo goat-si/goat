@@ -493,6 +493,7 @@ export function toAccountSessionState(snap: CloudAccountStoreSnapshot): AccountS
       userCode: snap.pendingLogin.userCode,
       verificationUrl: snap.pendingLogin.directOAuthUrl ?? snap.pendingLogin.verificationUri,
       expiresAt: new Date(snap.pendingLogin.expiresAtMs).toISOString(),
+      provider: snap.pendingLogin.provider,
       // The store stops polling at expiry; Settings shows it like the sign-in gate does (#5612).
       ...(snap.loginExpired ? { expired: true } : {}),
     };
