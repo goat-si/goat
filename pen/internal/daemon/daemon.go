@@ -574,6 +574,7 @@ func New(opt Options) (*Daemon, error) {
 	}
 	d.svc.onPhones = opt.PhoneSlots
 	d.svc.maxDeliveries = clampMaxDeliveries(opt.MaxDeliveries)
+	d.loginFlights.loadStarts(st, d.now(), opt.Logf)
 	switch opt.SSHUser {
 	case "":
 		d.sshUser = LoginUser()

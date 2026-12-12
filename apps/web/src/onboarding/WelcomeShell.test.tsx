@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { WelcomeShell } from "./WelcomeShell.tsx";
+import { AddMachineDialog, type AddMachinePort } from "../fleet/AddMachineDialog.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 vi.mock("../surfaces.ts", () => ({ V1BotFaceAt: ({ state }: { state: string }) => <span data-face-state={state} /> }));
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 it("keeps keyboard focus inside the popup and restores it on close", () => {
@@ -46,5 +48,38 @@ it("closes on Escape only for the topmost dialog", () => {
   const button = container.querySelector('button[aria-label="Close"]')!;
   act(() => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   expect(close).toHaveBeenCalledOnce();
+  act(() => root.unmount()); container.remove();
+});
+
+it("leaves an IME composition's Escape to the composition: neither the topmost nor the outer dialog closes (issue 5566)", () => {
+  const close = vi.fn(); const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+  act(() => root.render(<WelcomeShell stage={1} onClose={close}><div role="dialog"><button>Nested</button></div></WelcomeShell>));
+  const nested = container.querySelector('[role="dialog"] [role="dialog"] button')!;
+  const closeButton = container.querySelector('button[aria-label="Close"]')!;
+  for (const shape of IME_ESCAPE_SHAPES) {
+    for (const target of [nested, closeButton]) {
+      const event = imeEscape(shape);
+      act(() => target.dispatchEvent(event));
+      expect(event.defaultPrevented, shape).toBe(false);
+    }
+  }
+  expect(close).not.toHaveBeenCalled();
+  act(() => closeButton.dispatchEvent(plainEscape()));
+  expect(close).toHaveBeenCalledOnce();
+  act(() => root.unmount()); container.remove();
+});
+it("closes neither Add a machine nor the welcome popup under it for an IME composition's Escape (issue 5566)", () => {
+  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+  const closeShell = vi.fn(); const closeAdd = vi.fn();
+  const port: AddMachinePort = { listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }), connect: vi.fn() };
+  const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+  act(() => root.render(<WelcomeShell stage={1} onClose={closeShell}><AddMachineDialog port={port} onClose={closeAdd} /></WelcomeShell>));
+  const inside = [...document.body.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!;
+  for (const shape of IME_ESCAPE_SHAPES) act(() => inside.dispatchEvent(imeEscape(shape)));
+  expect(closeAdd).not.toHaveBeenCalled();
+  expect(closeShell).not.toHaveBeenCalled();
+  act(() => inside.dispatchEvent(plainEscape()));
+  expect(closeAdd).toHaveBeenCalledOnce();
+  expect(closeShell).not.toHaveBeenCalled();
   act(() => root.unmount()); container.remove();
 });

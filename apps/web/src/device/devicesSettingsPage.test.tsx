@@ -356,6 +356,62 @@ describe("Settings > Devices on another machine", () => {
     expect(configureBodies).toHaveLength(0);
   });
 
+  it("names the usbmuxd step for that machine when its physical discovery answers with the recovery (issue 5564)", async () => {
+    scopeOverride = {
+      pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,
+      machines: [], selectedMachineId: "studio", selectMachine: () => {},
+      scope: { kind: "environment", label: "mac-studio", machine: null, isLocal: false, online: true, remoteMachine: { nodeId: "studio", name: "mac-studio" } },
+    };
+    const remote = deviceState({});
+    const frameCbs = new Set<(frame: HostFrame) => void>();
+    const emit = (frame: HostFrame) => { for (const cb of [...frameCbs]) cb(frame); };
+    const transport: Transport = {
+      state: "open",
+      onFrame(cb) { frameCbs.add(cb); return () => frameCbs.delete(cb); },
+      onState() { return () => {}; },
+      close() {},
+      send(frame: ClientFrame) {
+        if (frame.type === "subscribe_host_status") {
+          queueMicrotask(() => emit({
+            type: "host_status", subId: frame.subId,
+            pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
+            disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
+            admission: { running: 0, waiting: 0, maxRuns: null },
+            remoteSettings: true, remoteDevices: true,
+          } as unknown as HostFrame));
+          return;
+        }
+        if (frame.type === "device_settings") {
+          const req = (frame as unknown as { request: { kind: string } }).request;
+          const reqId = (frame as { reqId: string }).reqId;
+          if (req.kind === "physicalIosList") {
+            queueMicrotask(() => emit({
+              type: "command_result", reqId, ok: false,
+              error: { code: "unavailable", reason: "not_available", message: "Device service unavailable", retryable: false, details: { recovery: "usbmuxd_unreachable" } },
+            } as unknown as HostFrame));
+            return;
+          }
+          queueMicrotask(() => emit({ type: "command_result", reqId, ok: true, value: { deviceSettings: remote } } as unknown as HostFrame));
+        }
+      },
+    };
+    client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(<HostProvider value={{ client: client!, now: () => new Date(), desktop: false, build: null }}><DevicesSettingsMain /></HostProvider>));
+    cleanup = () => { act(() => root.unmount()); container.remove(); };
+    const step = await vi.waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-physical-recovery="usbmuxd_unreachable"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(step.textContent).toBe(
+      "mac-studio can’t reach usbmuxd, the Linux service that finds iPhones and iPads connected by USB. Install usbmuxd on mac-studio, check that it’s running and that GOAT can use it, connect the iPhone or iPad to mac-studio by USB, then select Refresh.",
+    );
+    expect(configureBodies).toHaveLength(0);
+  });
+
   it("shows another machine's physical Android control status from its host but offers no toggle", async () => {
     scopeOverride = {
       pathname: SETTINGS_DEVICES_PATH, visible: true, remoteSettingsSupported: true, singleEnvironment: true, deviceOnly: false,

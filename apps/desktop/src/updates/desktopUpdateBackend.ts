@@ -948,13 +948,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       void sweepLeftovers().catch((error: unknown) => {
         options.log?.(`updates: cleaning update leftovers failed: ${String(error)}`);
       });
-      if (platform === "linux" && options.isPackaged) {
-        void import("../app/linuxDesktopEntry.ts")
-          .then(({ refreshLinuxDesktopEntries }) =>
-            refreshLinuxDesktopEntries({ execPath: options.execPath, ...(options.log !== undefined ? { log: options.log } : {}) }),
-          )
-          .catch(() => undefined);
-      }
       // GOAT 2 (Nightly) has no update feed yet: it never checks or downloads in the background, where
       // each check would only fail with "Update feed URL is not configured".
       if (channelLocked && feedBaseUrl === null) {

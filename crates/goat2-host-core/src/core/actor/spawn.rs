@@ -21,6 +21,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::CancelTask { .. }
         | Msg::StopIdleForWorkspace(..)
         | Msg::StopForProviderLogout(..)
+        | Msg::ForceStop(..)
         | Msg::StopForProviderAuthChange { .. }
         | Msg::StopForCapabilityChange(..)
         | Msg::RestartIfStale(..)

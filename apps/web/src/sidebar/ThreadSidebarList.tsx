@@ -39,6 +39,8 @@ import { selectProjectGroupingSettings } from "../logicalProject.ts";
 import { useThreadSearch } from "../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
+import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
+import { OrchestrationBoardHost } from "../orchestration/OrchestrationBoardHost.tsx";
 import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, setThreadSidebarScopeKeys, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
 import { environmentProjectsOf, remoteCardGroupOf, remoteScopedProjectKeysOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
@@ -209,6 +211,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
+  const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
@@ -525,6 +528,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     openSidebarThreadMenu({
       card, position, fromSearch, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
+      threadSections: threadGroups && hostClient ? { groups: threadGroups, port: hostClient } : null,
       onOpenThread: props.onOpenThread,
       pinOrderKey: () => topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)),
       onPin: props.onPin, onUnpin: props.onUnpin, onSettle: props.onSettle, onUnsettle: props.onUnsettle,
@@ -854,6 +858,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onError={props.onError}
             artifactFeed={artifactFeed.known && artifactFeed.available ? artifactFeed : null}
             activeThreadId={activeThreadId}
+            threadGroups={threadGroups}
+            orchestration={hostClient}
+            onOpenBoard={openOrchestrationBoard}
           />
         ) : effectiveGroupMode === "status" ? (
           <ThreadSidebarStatusView
@@ -987,6 +994,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     {isSearching || isGroupedNonActivity || archivedOnly ? <SidebarThreadUndoNotice className="mx-0.5 mt-1 shrink-0 bg-sidebar surface-grain" /> : null}
     {/* v1's Custom snooze dialog, mounted once for every sidebar row's context menu. */}
     <CustomSnoozeDialogHost />
+    <OrchestrationBoardHost client={hostClient} onOpenThread={props.onOpenThread} onError={props.onError} />
     </InThreadSidebar>
     </SidebarOrganizeUiScope>
     </TooltipProvider>

@@ -1,1 +1,1 @@
-export { RailDestinationTooltip } from "../surfaces.ts";
+export { RailDestinationTooltip } from "../surfaces.shell.ts";

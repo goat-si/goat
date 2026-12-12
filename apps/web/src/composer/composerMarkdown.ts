@@ -15,10 +15,10 @@ import {
 } from "../../../../packages/shared/src/markdownLinks.ts";
 import {
   createCapabilityChipAttrs,
-  unescapeReadableLinkLabel,
   type SkillChipAttrs,
   type TabChipAttrs,
 } from "./composerChipNodes.tsx";
+import { unescapeReadableLinkLabel } from "./composerChipLinks.ts";
 import { matchTabRecordForMarkdownLink } from "./composerContextRecords.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 

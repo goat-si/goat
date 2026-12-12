@@ -7,6 +7,7 @@ mod attachments;
 mod catalog;
 mod config;
 mod goat_mcp;
+mod models_cache;
 mod permissions;
 mod probe;
 mod project;

@@ -25,9 +25,10 @@ pub(super) fn resolve_login_url(
         .filter(|s| !s.is_empty())
         .or_else(|| env_url.map(str::trim).filter(|s| !s.is_empty()));
     let Some(raw) = raw else {
+        // A missing setting of this command, not a missing service (#5537): the GOAT login service answers.
         return Err(CliOutcome::error(
             "login_service_unavailable",
-            "No Pen 2 login service yet (Part 10); pass --login-url <https://...> or set GOAT2_LOGIN_URL.",
+            "No sign-in URL is configured for this command. Pass --login-url https://auth.trygoat.ai (the GOAT sign-in service), or set GOAT2_PEN_LOGIN or GOAT2_LOGIN_URL.",
         ));
     };
     validate_login_url(raw).map_err(|msg| CliOutcome::error("invalid_login_url", msg))

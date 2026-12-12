@@ -8501,6 +8501,7 @@ fn test_fleet_machine(
             counters: None,
         }),
         live_heads: None,
+        pen_node_id: None,
     }
 }
 

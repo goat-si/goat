@@ -6,7 +6,7 @@ describe("MCP OAuth browser return", () => {
   it("refreshes pending status when the window regains focus", async () => {
     let state = "pending";
     const fetch = vi.fn(async () => new Response(JSON.stringify({ connections: [{ server: "example", state, scopes: [] }] }), { status: 200 }));
-    const store = createMcpOAuthStore({ config: () => ({ baseUrl: "http://localhost", token: "" }), fetch, openUrl: () => {} });
+    const store = createMcpOAuthStore({ config: () => ({ baseUrl: "http://localhost", token: "" }), fetch, browser: () => ({ open: () => true, cancel: () => {} }) });
     const unsubscribe = store.subscribe(() => {});
     await store.refresh();
     expect(store.getSnapshot().connections.example?.state).toBe("pending");
@@ -28,7 +28,7 @@ describe("MCP OAuth browser return", () => {
       if (hold) await hold;
       return new Response(body, { status: 200 });
     });
-    const store = createMcpOAuthStore({ config: () => ({ baseUrl: "http://localhost", token: "" }), fetch, openUrl: () => {} });
+    const store = createMcpOAuthStore({ config: () => ({ baseUrl: "http://localhost", token: "" }), fetch, browser: () => ({ open: () => true, cancel: () => {} }) });
     const first = store.subscribe(() => {});
     await vi.waitFor(() => expect(store.getSnapshot().phase).toBe("ready"));
     hold = new Promise<void>((resolve) => { release = resolve; });

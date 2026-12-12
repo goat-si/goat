@@ -113,6 +113,7 @@ impl PenLinks {
                 cached,
                 work,
                 live_heads,
+                pen_node_id: Some(node_id.clone()),
             });
         }
         machines.sort_by(|a, b| a.status.machine.node_id.cmp(&b.status.machine.node_id));

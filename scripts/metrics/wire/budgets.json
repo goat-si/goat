@@ -304,6 +304,16 @@
       "ceilingDecoded": 9232,
       "floorRatio": 0.109,
       "targetWire": 2032
+    },
+    {
+      "id": 31,
+      "name": "thread-groups-progress-60s-panel-closed",
+      "bucket": "B5",
+      "ring": "B",
+      "ceilingWire": 3000,
+      "ceilingDecoded": 3000,
+      "floorRatio": 0.5,
+      "targetWire": 3000
     }
   ]
 }

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { createMcpOAuthStore, safeAuthorizationUrl } from "./mcpOAuthClient.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMcpOAuthStore, safeAuthorizationUrl, systemBrowser } from "./mcpOAuthClient.ts";
 
 type Call = { url: string; init: RequestInit | undefined };
 
@@ -7,24 +7,40 @@ function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-function harness(routes: Record<string, (init?: RequestInit) => Response>, machine?: string) {
+function harness(
+  routes: Record<string, (init?: RequestInit) => Response | Promise<Response>>,
+  machine?: string,
+  opens: () => boolean | Promise<boolean> = () => true,
+) {
   const calls: Call[] = [];
   const opened: string[] = [];
+  const events: string[] = [];
   const store = createMcpOAuthStore({
     config: () => ({ baseUrl: "http://127.0.0.1:4100", token: "ui-token" }),
     fetch: async (input, init) => {
       const url = String(input);
       calls.push({ url, init });
       const path = new URL(url).pathname;
+      events.push(`fetch ${path}`);
       const route = routes[path];
       if (!route) return new Response("", { status: 404 });
       return route(init);
     },
-    openUrl: (url) => opened.push(url),
+    browser: () => {
+      events.push("browser");
+      return {
+        open: (url) => {
+          opened.push(url);
+          events.push("open");
+          return opens();
+        },
+        cancel: () => events.push("cancel"),
+      };
+    },
     pollMs: 5,
     ...(machine ? { machine } : {}),
   });
-  return { store, calls, opened };
+  return { store, calls, opened, events };
 }
 
 describe("MCP OAuth client store", () => {
@@ -222,3 +238,116 @@ describe("MCP OAuth client store for another machine", () => {
   });
 });
 
+
+// #5572: a sign-in whose authorization page did not open keeps that page, so the row can say so and offer its link.
+describe("MCP OAuth sign-in when the browser does not open the page", () => {
+  const AUTH = "https://auth.example/authorize?state=s";
+
+  function signInRoutes(state: { value: string }) {
+    return {
+      "/api/mcp/oauth/status": () => jsonResponse(200, { connections: [{ server: "linear", state: state.value, scopes: [] }] }),
+      "/api/mcp/oauth/login": () => {
+        state.value = "pending";
+        return jsonResponse(200, { server: "linear", authorizationUrl: AUTH, expiresAtMs: Date.now() + 60_000 });
+      },
+    };
+  }
+
+  it("keeps the page and says it did not open", async () => {
+    const h = harness(signInRoutes({ value: "signed_out" }), undefined, () => false);
+    const unsubscribe = h.store.subscribe(() => {});
+    expect(await h.store.signIn("linear")).toBe(true);
+    expect(h.store.getSnapshot().authorization).toEqual({ server: "linear", url: AUTH, opened: false });
+    expect(h.store.getSnapshot().connections.linear?.state).toBe("pending");
+    expect(h.store.getSnapshot().failure).toBeNull();
+    unsubscribe();
+  });
+
+  it("an opener that throws counts as not opened; one that opened says so", async () => {
+    const thrown = harness(signInRoutes({ value: "signed_out" }), undefined, () => {
+      throw new Error("no browser");
+    });
+    expect(await thrown.store.signIn("linear")).toBe(true);
+    expect(thrown.store.getSnapshot().authorization?.opened).toBe(false);
+    const opened = harness(signInRoutes({ value: "signed_out" }), undefined, async () => true);
+    expect(await opened.store.signIn("linear")).toBe(true);
+    expect(opened.store.getSnapshot().authorization).toEqual({ server: "linear", url: AUTH, opened: true });
+  });
+
+  it("prepares the browser before the login request and drops it when the sign-in does not start", async () => {
+    const ok = harness(signInRoutes({ value: "signed_out" }));
+    await ok.store.signIn("linear");
+    expect(ok.events.slice(0, 3)).toEqual(["browser", "fetch /api/mcp/oauth/login", "open"]);
+    const refused = harness({ "/api/mcp/oauth/login": () => jsonResponse(500, { error: "discovery" }) });
+    expect(await refused.store.signIn("linear")).toBe(false);
+    expect(refused.events).toEqual(["browser", "fetch /api/mcp/oauth/login", "cancel"]);
+    expect(refused.store.getSnapshot().authorization).toBeNull();
+  });
+
+  it("keeps the page until a status read made after the login shows the sign-in ended", async () => {
+    const state = { value: "signed_out" };
+    let release: (() => void) | null = null;
+    const routes = signInRoutes(state);
+    const h = harness({
+      ...routes,
+      "/api/mcp/oauth/status": async () => {
+        const body = { connections: [{ server: "linear", state: state.value, scopes: [] }] };
+        if (release === null) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return jsonResponse(200, body);
+      },
+    }, undefined, () => false);
+    const unsubscribe = h.store.subscribe(() => {});
+    // A read from before the login (it saw "signed_out") answers only after the login.
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    const signIn = h.store.signIn("linear");
+    await vi.waitFor(() => expect(h.store.getSnapshot().authorization).not.toBeNull());
+    (release as unknown as () => void)();
+    expect(await signIn).toBe(true);
+    expect(h.store.getSnapshot().connections.linear?.state).toBe("pending");
+    expect(h.store.getSnapshot().authorization?.url).toBe(AUTH);
+    state.value = "connected";
+    await h.store.refresh();
+    expect(h.store.getSnapshot().authorization).toBeNull();
+    unsubscribe();
+  });
+});
+
+describe("systemBrowser", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("a plain browser reserves its tab in the click and points it at the page without an opener", () => {
+    const tab = { closed: false, opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+    const open = vi.fn(() => tab);
+    vi.stubGlobal("window", { open });
+    const browser = systemBrowser();
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(browser.open("https://auth.example/authorize")).toBe(true);
+    expect(tab.opener).toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith("https://auth.example/authorize");
+  });
+
+  it("a blocked tab reports not opened, and an unused one is closed", () => {
+    vi.stubGlobal("window", { open: vi.fn(() => null) });
+    expect(systemBrowser().open("https://auth.example/authorize")).toBe(false);
+    const tab = { closed: false, opener: null, location: { replace: vi.fn() }, close: vi.fn() };
+    vi.stubGlobal("window", { open: vi.fn(() => tab) });
+    systemBrowser().cancel();
+    expect(tab.close).toHaveBeenCalled();
+  });
+
+  it("the desktop app asks the OS browser and reports its refusal without a scripted tab", async () => {
+    const open = vi.fn();
+    const openExternal = vi.fn(async () => false);
+    vi.stubGlobal("window", { open, goat2Desktop: { openExternal } });
+    const browser = systemBrowser();
+    expect(await browser.open("https://auth.example/authorize")).toBe(false);
+    expect(openExternal).toHaveBeenCalledWith("https://auth.example/authorize");
+    expect(open).not.toHaveBeenCalled();
+  });
+});

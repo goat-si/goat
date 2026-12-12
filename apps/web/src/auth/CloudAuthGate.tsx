@@ -12,7 +12,7 @@ import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
-import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { onlineFleetMachineForPenNode } from "../fleet/joinedMachine.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   ALERT_BOX,
@@ -174,7 +174,7 @@ export function CloudAuthGate({
 }: CloudAuthGateProps) {
   const tr = useWebT();
   const hostClient = useOptionalHostClient();
-  useOptionalFleetFeed();
+  const fleetFeed = useOptionalFleetFeed();
   const liveSnap = useCloudAccountStore(snapshotOverride === undefined);
   const snap = snapshotOverride ?? liveSnap;
   const hostedQrPhase = useHostedQrLoginStore((snapshot) => snapshot.phase);
@@ -297,11 +297,10 @@ export function CloudAuthGate({
   const railStep = isMeshJoinReady || inviteSuccess ? 3 : activeMeshJoin !== null || isWaitlistState ? 2 : 1;
   const preferredRetryProvider: CloudAuthProvider =
     data?.account?.provider === "github" && githubEnabled ? "github" : "google";
+  // The machine that approved this join, by the Pen node id Pen keeps on the joined status (qrApproverNodeId). Never by
+  // its name (queuedBy): with the approver offline another online machine may share it (issue 5551).
   const readyRemoteMachine = isMeshJoinReady
-    ? matchUniqueRemoteMachine(onlineFleetRemoteMachines(), {
-        nodeId: data?.meshJoin?.approverNodeId ?? data?.meshJoin?.qrApproverNodeId ?? null,
-        name: data?.meshJoin?.queuedBy ?? null,
-      })
+    ? onlineFleetMachineForPenNode(fleetFeed, data?.meshJoin?.approverNodeId ?? data?.meshJoin?.qrApproverNodeId ?? null)
     : null;
   const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
   const hostedQrActive = hostedQrEligible && hostedQrPhase !== "idle";

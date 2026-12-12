@@ -56,6 +56,12 @@ impl SettingsStore {
         self.current.subscribe()
     }
 
+    /// Whether these settings are the settings file's own. False while the file cannot be read or was written by a
+    /// newer GOAT: the defaults then in use list no MCP servers, so nothing may be concluded from what they lack.
+    pub fn is_authoritative(&self) -> bool {
+        self.frozen.is_none()
+    }
+
     /// This host's remote live access fence (follows [HostSettings::remote_live_access]).
     pub fn live_access(&self) -> crate::live_access::LiveAccessFence {
         self.live_access.clone()

@@ -4,10 +4,11 @@
 // hands the answer to that machine, which keeps the tokens. Too many such sign-ins waiting at once are refused.
 import type { MachineRef, McpOAuthConnection } from "@goat2/contracts-rs";
 import { useState } from "react";
+import { hasDesktopOpener, openInDesktopBrowser } from "./auth/browserTab.ts";
 import { useWebT, type WebTranslationKey } from "./i18n/index.ts";
 import {
-  safeAuthorizationUrl,
   sharedMcpOAuthStore,
+  systemBrowser,
   useMcpOAuth,
   type McpOAuthFailure,
   type McpOAuthStore,
@@ -15,7 +16,6 @@ import {
 import { SettingsRow } from "./components/settings/settingsLayout";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { openExternalUrl } from "./surfaces";
 
 function failureKey(code: McpOAuthFailure): WebTranslationKey {
   switch (code) {
@@ -43,14 +43,46 @@ function issuerHost(conn: McpOAuthConnection | undefined): string {
   }
 }
 
-function openSafely(url: string): void {
-  const safe = safeAuthorizationUrl(url);
-  if (safe) void openExternalUrl(safe).catch(() => window.open(safe, "_blank", "noopener,noreferrer"));
-}
-
 function storeOrDefault(store: McpOAuthStore | undefined, machine: MachineRef | null | undefined): McpOAuthStore {
   if (store) return store;
-  return sharedMcpOAuthStore(openSafely, machine?.nodeId);
+  return sharedMcpOAuthStore(systemBrowser, machine?.nodeId);
+}
+
+/**
+ * The browser did not open the sign-in page (#5572): a real link to it (a link the person clicks opens even where
+ * scripted tabs are blocked; the desktop app hands it to the OS browser) and a copy of its address.
+ */
+function BrowserDidNotOpen({ url }: { readonly url: string }) {
+  const t = useWebT();
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard
+      ?.writeText(url)
+      .then(() => setCopied(true))
+      .catch(() => setCopied(false));
+  };
+  return (
+    <span role="alert" data-mcp-oauth-browser-failed="" className="mt-1.5 block">
+      <span className="block text-destructive">{t("settings.skillsMcp.oauth.browserFailed")}</span>
+      <span className="mt-1.5 flex items-center gap-2">
+        <Button
+          size="xs"
+          variant="outline"
+          render={<a href={url} target="_blank" rel="noopener noreferrer" />}
+          onClick={(event) => {
+            if (!hasDesktopOpener()) return;
+            event.preventDefault();
+            void openInDesktopBrowser(url);
+          }}
+        >
+          {t("settings.skillsMcp.oauth.openPage")}
+        </Button>
+        <Button size="xs" variant="outline" onClick={copy}>
+          {copied ? t("settings.skillsMcp.copied") : t("settings.skillsMcp.oauth.copyLink")}
+        </Button>
+      </span>
+    </span>
+  );
 }
 
 export function McpOAuthRow({
@@ -73,6 +105,7 @@ export function McpOAuthRow({
   const failure = snap.failure?.server === server ? snap.failure.code : null;
   const askClientId = failure === "registration_unavailable" || conn?.client === "static";
   const busy = snap.busy !== null;
+  const page = state === "pending" && snap.authorization?.server === server ? snap.authorization : null;
 
   const description =
     state === "connected"
@@ -108,6 +141,7 @@ export function McpOAuthRow({
               {t(failureKey(failure))}
             </span>
           ) : null}
+          {page && !page.opened ? <BrowserDidNotOpen url={page.url} /> : null}
         </span>
       }
       control={

@@ -314,12 +314,8 @@ impl Fake {
                 .to_string()
         } else if program == "busctl" {
             let body = std::fs::read_to_string(self.fragment.lock().unwrap().as_str()).unwrap();
-            let (exe, _) = unquote_first(
-                body.lines()
-                    .find_map(|l| l.strip_prefix("ExecStart="))
-                    .unwrap(),
-            )
-            .unwrap();
+            let (exec, no_env_expand) = unit_exec_start(&body).unwrap();
+            let (exe, _) = unquote_first(exec).unwrap();
             let dir = body
                 .lines()
                 .find_map(|l| l.strip_prefix("# goat2-host service: data-dir="))
@@ -335,7 +331,12 @@ impl Fake {
             } else if self.loaded_exec.lock().unwrap().is_some() {
                 json!({"type":"a(sasbttttuii)", "data": [["/bin/foreign", ["/bin/foreign"], false, 0, 0, 0, 0, 0, 0, 0]]}).to_string()
             } else if args.contains(&"ExecStartEx") {
-                json!({"type":"a(sasasttttuii)", "data": [[exe, argv, self.exec_flags.lock().unwrap().clone(), 0, 0, 0, 0, 0, 0, 0]]}).to_string()
+                let mut flags = self.exec_flags.lock().unwrap().clone();
+                if no_env_expand {
+                    flags.push("no-env-expand".into());
+                }
+                json!({"type":"a(sasasttttuii)", "data": [[exe, argv, flags, 0, 0, 0, 0, 0, 0, 0]]})
+                    .to_string()
             } else {
                 json!({"type":"a(sasbttttuii)", "data": [[exe, argv, false, 0, 0, 0, 0, 0, 0, 0]]})
                     .to_string()
@@ -368,12 +369,8 @@ impl Fake {
                 value
             } else {
                 let body = std::fs::read_to_string(self.fragment.lock().unwrap().as_str()).unwrap();
-                let (exe, _) = unquote_first(
-                    body.lines()
-                        .find_map(|l| l.strip_prefix("ExecStart="))
-                        .unwrap(),
-                )
-                .unwrap();
+                let (exec, _) = unit_exec_start(&body).unwrap();
+                let (exe, _) = unquote_first(exec).unwrap();
                 let dir = body
                     .lines()
                     .find_map(|l| l.strip_prefix("# goat2-host service: data-dir="))
@@ -1433,6 +1430,27 @@ fn review4_foreign_process_properties_and_start_flags_are_refused() {
     r.exec_flags.lock().unwrap().push("fully-privileged".into());
     assert!(c.verify_loaded().unwrap_err().contains("execution flags"));
 }
+#[test]
+fn verify_loaded_unit_accepts_literal_dollar_paths() {
+    let f = fixture();
+    let dir = f.path().join("data ${HOME}");
+    let r = fake(0, true);
+    let c = ctx(&r, f.path(), &dir);
+    let spec = Spec {
+        exe: f.path().join("bin $USER/goat2-host"),
+        ..spec(&dir)
+    };
+    let unit = render_unit(&spec).unwrap();
+    std::fs::write(&c.unit_path, &unit).unwrap();
+    c.verify_loaded().unwrap();
+    assert!(!validate_definition(
+        &unit.replace("ExecStart=:", "ExecStart="),
+        &dir
+    ));
+    r.exec_flags.lock().unwrap().push("fully-privileged".into());
+    assert!(c.verify_loaded().unwrap_err().contains("execution flags"));
+}
+
 #[test]
 fn review4_status_reports_disabled_and_linger_off() {
     let f = fixture();

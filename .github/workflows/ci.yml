@@ -294,7 +294,9 @@ jobs:
           cache-on-failure: true
 
       - name: Lint Windows workspace targets (Clippy)
-        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings
+        # --keep-going: one run reports every crate that fails, instead of stopping at the first (ci:full 49001974276 showed
+        # goat2-host-terminal only; goat2-engine-codex and goat2-host-secrets surfaced one run each after it).
+        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked --keep-going -- -D warnings
 
   # Native Windows unit tests (--lib) for the engine crates that carry Windows process, path and shell handling; green
   # once #4476 lands (native probe on 62d0c3e69f99, two identical runs). Integration test binaries are left out: many
