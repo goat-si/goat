@@ -2,7 +2,7 @@
 // moved unchanged from the former web copy of packages/client-runtime (src/device/phoneViewer.ts) except its relative imports,
 // which now name packages/client-runtime (the web uses that package in place) or a sibling seam module.
 // Web only: GPU snapshot upload through the web frame renderer (presentCanvasRgbaSnapshot), which packages/client-runtime has no counterpart for.
-// Lifted files import this file by path (~/runtime-overrides/client-runtime/device/phoneViewer.ts); packages/client-runtime keeps no copy.
+// Lifted files load it through the phone feature barrel (~/features/phone, loadPhoneViewer); packages/client-runtime keeps no copy.
 import {
   AmbientLight,
   Box3,
@@ -30,12 +30,12 @@ import {
   DEFAULT_FOLD_INNER_ASPECT,
   isFoldInnerAspect,
 } from "./androidFoldScene.ts";
-import { presentCanvasRgbaSnapshot } from "./frame.ts";
+import { presentCanvasRgbaSnapshot } from "~/runtime-overrides/client-runtime/device/frame.ts";
 import { createRenderScheduler } from "./renderScheduler.ts";
 import { createDeviceMotion } from "./deviceMotion.ts";
 import { createDeviceFraming } from "./deviceFraming.ts";
 import { nearestDeviceView } from "./deviceViewSnap.ts";
-import type { DeviceScreenSize } from "./stream.ts";
+import type { DeviceScreenSize } from "~/runtime-overrides/client-runtime/device/stream.ts";
 import { IOS_PHONE_SHAPE, type DeviceShapeProfile } from "./shapeProfile.ts";
 
 export interface PhoneViewer {

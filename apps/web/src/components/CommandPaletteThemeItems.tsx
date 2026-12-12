@@ -1,4 +1,4 @@
-import { BUILT_IN_THEMES } from "~/runtime-overrides/shared/themePalettes.ts";
+import { BUILT_IN_THEMES } from "~/lib/themePalettes.ts";
 import { MonitorIcon, PaletteIcon } from "~/components/solar";
 
 import { useCustomThemes } from "../hooks/useCustomThemes";

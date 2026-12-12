@@ -1,7 +1,7 @@
 // themeCssErrors.ts: the resource refusal check against GOAT 1's isThemeCssResourceError, over the errors the v1
 // sanitizer really throws and look-alike values.
 import { ThemeCssResourceError, isThemeCssResourceError as v1IsThemeCssResourceError } from "@goat2/client/theme-css-errors";
-import { sanitizeThemeCss } from "./runtime-overrides/shared/themeCssSanitizer.ts";
+import { sanitizeThemeCss } from "./lib/themeCssSanitizer.ts";
 import { describe, expect, it } from "vitest";
 import { isThemeCssResourceError } from "./themeCssErrors";
 

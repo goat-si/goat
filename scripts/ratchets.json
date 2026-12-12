@@ -182,7 +182,7 @@
       "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
     },
     "web-runtime-overrides": {
-      "max": 58,
+      "max": 40,
       "description": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "web-components-dir-files": {
@@ -194,7 +194,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 65,
+      "max": 62,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {

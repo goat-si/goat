@@ -811,7 +811,7 @@
     "layer apps/web/src/hooks/useEnvironmentTheme.ts -> web:shell": 2,
     "layer apps/web/src/hooks/useForkPaletteItems.tsx -> web:shell": 12,
     "layer apps/web/src/hooks/useHandleNewThread.ts -> web:shell": 5,
-    "layer apps/web/src/hooks/useHtmlRenderTheme.ts -> web:shell": 3,
+    "layer apps/web/src/hooks/useHtmlRenderTheme.ts -> web:shell": 2,
     "layer apps/web/src/hooks/useIncrementalTimelineEntries.ts -> web:shell": 1,
     "layer apps/web/src/hooks/useNowMinute.ts -> web:shell": 1,
     "layer apps/web/src/hooks/useOpenPanelPullRequestUrl.ts -> web:shell": 4,

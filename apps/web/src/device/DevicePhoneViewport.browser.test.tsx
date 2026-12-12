@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveDeviceShape } from "~/runtime-overrides/client-runtime/device/shapeProfile.ts";
+import { resolveDeviceShape } from "~/features/phone/viewer/shapeProfile.ts";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
 import { DevicePhoneViewport } from "../components/device/DevicePhoneViewport";
 import { deviceKeyboard, deviceModel } from "../components/device/deviceModels";
@@ -183,7 +183,7 @@ describe("DevicePhoneViewport 3D GLB rendering", () => {
   });
 
   it("rotates 3D phoneViewer without calling texImage2D on Three.js immutable CanvasTexture (zero WebGL2 errors)", async () => {
-    const { createPhoneViewer } = await import("~/runtime-overrides/client-runtime/device/phoneViewer.ts");
+    const { createPhoneViewer } = await import("~/features/phone/viewer/phoneViewer.ts");
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "width:360px;height:640px";
     document.body.append(canvas);
