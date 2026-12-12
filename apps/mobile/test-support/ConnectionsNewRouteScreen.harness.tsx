@@ -250,6 +250,7 @@ vi.mock("../src/components/ui/AppText", () => ({
       maxLength={props.maxLength}
       onInput={(event) => props.onChangeText?.(event.currentTarget.value)}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === "Enter") props.onSubmitEditing?.();
       }}
     />
