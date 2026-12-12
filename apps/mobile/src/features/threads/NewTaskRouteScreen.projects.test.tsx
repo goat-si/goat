@@ -191,6 +191,8 @@ vi.mock("./new-task-flow-provider", () => ({
     projectScopes: harness.scopes,
     selectedEnvironmentId: harness.selectedEnvironmentId,
     setProject: () => {},
+    environments: [],
+    fleetTarget: null,
   }),
 }));
 vi.mock("../connection/useConnectHubEntryLabel", () => ({
