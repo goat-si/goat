@@ -1,0 +1,143 @@
+# P14-5: web entry bundle diet, PR 3
+
+## Goal
+Cut what the web app parses before `main.tsx` runs, on top of P14-4b (#5520): from about 8.05 MB raw toward
+**<= 5,000,000 B raw**, without a larger or slower first frame, without render flicker and without a missing-key flash
+in any of the 9 languages, then lower the entry guard's budgets to the new sizes. TS-only, `apps/web` (plus the
+OS side-effect allowlist entry that follows `openExternalUrl`). Class C3: module boundaries across the web app's seam
+barrel and the Fast CI guard; no wire contract, persisted state, permission or dependency changes.
+
+## Baseline & Audit Evidence
+- Pinned base `origin/goat2` @ `a99696f0cc` (lane start), observed with
+  `node apps/web/scripts/check-entry-bundle.mjs --report`: entry closure **8,059,638 B raw / 2,442,268 B gzip**
+  (`index` + `rolldown-runtime`, 2,750 modules, 14.55 MB rendered before minify).
+- Dominator tree of the entry's static import graph (rendered bytes each module alone holds in the entry):
+  `apps/web/src/surfaces.ts` held 8.84 of 14.55 MB. Only 15 entry modules import it (`main.tsx`, `app/AppRoot.tsx`,
+  `app/Workspace.tsx`, `app/rail.tsx`, `shell/TopBar.tsx`, `ui-state/v1ShortcutsDispatch.ts`, `bot-home/Face.tsx`,
+  `inbox/InboxBridge.tsx`, `notifications/ThreadNotifications.tsx`, ...) for about 100 of its exports: appearance,
+  keybindings, i18n and tooltip providers, rail controls, right panel toggles, deferred dialogs, root coordinators.
+  The conversation code that only route chunks draw (timeline 1.37 MB, Markdown pipeline with `rehype-raw`/`parse5`,
+  composer with TipTap and ProseMirror, `@legendapp/list`, model picker, chart, live visual and MCP app frames) was in
+  the entry only because the barrel was.
+- After the barrel split three chains still pulled heavy code in (observed with `--why`):
+  `composer/composerDraftStore.ts` -> `composerContextRecords.ts` -> `composerChipNodes.tsx` -> `@tiptap/core` and
+  ProseMirror; `sidebar/threadMenu.ts` (for the copy-thread shortcut) -> `packages/shared/src/threadLinks.ts`, whose
+  module builds its remark parsers at load (`unified().use(remarkParse).use(remarkGfm)`), so remark, micromark and
+  mdast came along.
+- Merged base for the final numbers: `origin/goat2` @ `e4d2a513d2` (P15-10 feature slots, P15-2 pasted text and others
+  landed meanwhile): entry **8,050,796 / 2,439,296 B**.
+
+## Plan and audit
+Plan (devlog plan unit, A-gate by Codex `gpt-6.1-terra` xhigh): (1) a shell seam for what entry modules use;
+(2) entry chain cuts found with `--why`; (3) a start-route preload only if timing showed a regression; (4) lazy
+English domains under strict rules; (5) per-state guard budgets. Round 1 FAIL (P1: seam identity and init order, route
+placeholders outside the routes, an unconditional HTML preload, blind spots of the lazy English proof, one shared
+first-frame ceiling), round 2 FAIL (P1: controlled delayed and failed chunk sequences, computed translation keys),
+round 3 PASS. The folds are the proofs listed below.
+
+## Decisions
+- **Shell seam** `apps/web/src/surfaces.shell.ts` (new seam file, `v1-lift-manifest.json`): every export an entry
+  module uses is defined there once, moved from `surfaces.ts` with its imports and comments, including
+  `DEFERRED_SURFACES` / `preloadDeferredSurfaces`, each deferred surface and dialog, `Goat2BrowserHost`, and the shared
+  V1 location behind `setV1Location` / `setV1Navigator`. `surfaces.ts` re-exports those names explicitly, so its ~90
+  lazy importers are unchanged and get the same objects. The 15 entry importers import the shell. `entryIsolation.ts`
+  forbids `src/surfaces.ts`, the timeline, `ChatMarkdown`, the composer and chip nodes, `sidebar/threadMenu.ts`,
+  `packages/shared`'s Markdown pipeline and thread links, TipTap, ProseMirror, `@legendapp/list`, `parse5`,
+  `rehype-raw`, `remark-gfm` and `micromark` in the entry; the build (`vite-plugin-entry-isolation.ts`) and
+  `src/test/entryIsolation.test.ts` both enforce it. Nothing outside the routes became lazy: what moved was only reached
+  through route or lazy chunks already.
+- **Chain cuts**: `composer/composerChipLinks.ts` holds the chip link string helpers (no TipTap) that the draft store's
+  context records need; `sidebar/threadLinkMarkdown.ts` holds `threadLinkMarkdown` for the copy-thread shortcut and
+  writes a local thread's link itself, which `sidebar/threadLinkMarkdown.test.ts` keeps equal to packages/shared
+  `formatThreadLink` (brackets, backslashes, line breaks, empty titles, parentheses in ids).
+- **One real first-frame cut**: the project script editor dialog that a thread's details card mounts closed is a
+  `deferredDialog` (`deferredProjectScriptEditorDialog.ts`, idle preload in the shell, P14-4a's pattern), with its
+  model and action icon split into `projectScriptEditorModel.tsx`. It takes about 58 KB rendered out of every threads
+  first frame.
+- **No start-route preload**: timing on prototype builds shows the head reaching its first commit, first contentful
+  paint and route content sooner than the base in every start state (below), so no `modulepreload` was added.
+- **No English domain moved** (plan step 4 measured, not built): the core English catalog stays in the entry. With the
+  conversation code gone, 52 core domain files (129 KB of JSON) are named by no entry module, but 42 of them are drawn
+  by the first-frame routes (timeline, mux, composer details, rollback, ...) and the brief keeps those core; the rest
+  that only non-first-frame screens name add up to about 6 KB (`botFace`, `newBot`, `routines`, `relay`, `shortcuts`,
+  `terminal`, ...). The large non-critical domains (`desktop` 35 KB, `fleet` 32 KB, `settings.memory` 28 KB,
+  `providers` 25 KB, `settings.slack` 25 KB, `settings.general` 22 KB, `pullRequestPanel` 21 KB, ...) are each named
+  by a few entry keys (desktop update banners, the memory dream review, `i18n/hostErrors.ts`, snooze presets, rail
+  labels), and a key's domain file is fixed by its dotted prefix (`scripts/lib/web-i18n-layout.ts`), so they cannot
+  move without moving that entry code first. New groups for 6 KB were not worth the proof surface. The guard still
+  reports 0 lazy English keys in the entry.
+- **Guard** (`apps/web/scripts/check-entry-bundle.mjs`): `ENTRY_BUDGET` 4,877,000 / 1,428,000 B (was 8,118,000 /
+  2,460,000 B); `FIRST_FRAME_BUDGETS` gives each start state its own ceiling at its head plus about 1%, never above
+  P14-4b's single 9,636,000 / 2,960,000 B ceiling (`threads with a terminal drawer` keeps exactly that one); a state
+  without a ceiling fails (`firstFrameBudgetProblems`, node test). `SERIES_TARGET` is P14-5's goal, 5,000,000 B.
+- **Known cost: gzip of the first frame +0.39% to +0.63%.** Raw first-frame JS is lower than the base in every state, but
+  splitting what used to be one entry file into the entry plus route-shared chunks costs per-file compression context
+  (each chunk gzips alone; the route chunks now import a few hundred bindings from the entry). This was measured against
+  the timing that matters for the first frame (below), which improves; the per-state ceilings lock the new numbers.
+  A rolldown `codeSplitting` group that merged the route-shared modules into one chunk was tried and dropped: it grew
+  every first frame by about 800 KB (it captured modules tree-shaking had dropped).
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/c7dbc1c6` | P14-5 lane | web entry diet PR 3, TS-only | from `a99696f0cc`, merged `origin/goat2` @ `e4d2a513d2`, tip `9aeef64dd3` (2026-12-13) |
+
+## Verification Proofs
+Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine; base = `e4d2a513d2` sources, head =
+`9aeef64dd3`; raw / gzip B):
+
+| Metric | Base | Head | Change |
+|---|---|---|---|
+| Entry JS | 8,050,796 / 2,439,296 | 4,832,843 / 1,414,589 | -40.0% / -42.0% |
+| First frame, bots | 8,360,110 / 2,544,992 | 8,357,046 / 2,561,086 | -0.04% / +0.63% |
+| First frame, bots with a split thread | 9,368,865 / 2,874,976 | 9,353,345 / 2,886,385 | -0.17% / +0.40% |
+| First frame, bots with a worker panel | 8,385,959 / 2,553,868 | 8,382,963 / 2,569,940 | -0.04% / +0.63% |
+| First frame, threads | 9,413,320 / 2,890,096 | 9,398,101 / 2,901,491 | -0.16% / +0.39% |
+| First frame, threads with a terminal drawer | 9,557,877 / 2,935,623 | 9,542,873 / 2,947,048 | -0.16% / +0.39% |
+
+Timing, `~/.cache`-free scratch harness (Playwright Chromium headless, prototype builds of base `e4d2a513d2` and head
+served by one local static server, new browser context per run so caches are cold, 4x CPU throttle through CDP, 21 runs
+per build and state, base and head interleaved; ms from navigation start, median / p90). Head = `a6552fd439` (same
+chunks as the tip; the tip only moved two files).
+
+| Start | Mark | Base | Head | Change |
+|---|---|---|---|---|
+| bots (`?fake=2R-1`) | route content | 1,833 / 1,966 | 1,735 / 1,780 | -5.3% |
+| bots | first `#root` commit | 1,365 | 1,259 | -7.8% |
+| bots | first contentful paint | 1,644 | 1,556 | -5.4% |
+| threads (`?fake=1NEM-1`) | route content | 1,611 / 1,646 | 1,515 / 1,581 | -6.0% |
+| threads | first contentful paint | 2,148 | 2,032 | -5.4% |
+| hosted build (`VITE_GOAT2_HOSTED=1`) | sign-in gate | 1,202 | 904 | -24.8% |
+
+No head median is above base median + max(3%, 2 x MAD) (the plan's regression rule). Load sequences were the same in all
+126 runs: bots `root+bot panel skeleton > route content` with the route chunk loaded before the first commit (the bot
+panel skeleton is the panel's data placeholder, on both builds), threads `root+route content` in the first commit,
+hosted `root+gate`. No console errors.
+
+- RED before GREEN, on the pinned base's sources with this branch's guard, isolation list and budgets
+  (`git checkout a99696f0cc -- apps/web/src`, keeping the new `src/test/entryIsolation.test.ts`, then back to HEAD):
+  `entryIsolation.test.ts` fails 2 of 2 (`main.tsx -> surfaces.ts`, `... -> timeline/V1ThreadTimeline.tsx`,
+  `... -> composer/V1ThreadComposer.tsx`, ...; no `surfaces.shell.ts`), and the guard fails with 67 forbidden module
+  ids in the entry closure (TipTap, ProseMirror, `composerChipNodes.tsx`, `remark-gfm`, `threadLinks.ts`,
+  `threadMenu.ts`, `@legendapp/list`, `rehype-raw`, the Markdown pipeline, `ChatMarkdown`, the timeline, the
+  composer) and an 8,055,195 B entry over the 4,877,000 B budget. On the head both pass (2/2; "entry bundle check passed").
+- `node --test apps/web/scripts/check-entry-bundle.test.mjs`: 14/14 (new: per-state ceilings, a state without one fails,
+  every start state has a ceiling).
+- Seam identity: `src/surfaces.shell.test.ts` 2/2 (every one of the shell's 100+ exports is the barrel's same object; a
+  V1 location set through the shell is the one a navigator installed through the barrel resolves a hash-only
+  navigation against). `src/sidebar/threadLinkMarkdown.test.ts` 2/2.
+- Init order: of the 1,106 modules that left the entry (657 app and package sources), the ones with top-level statements
+  that are not declarations register syntax highlighter extensions (`lib/syntaxHighlighting.ts`,
+  `lib/readableSyntaxTheme.ts`, `packages/client-runtime/src/assemblyHighlighting.ts`), inject the Pierre icon sprite
+  (`components/chat/PierreEntryIcon.tsx`) or clear their own cache on hosted sign-out
+  (`assets/longLivedAssetUrls.ts`); each serves only code that now loads with it, so nothing the entry runs before a
+  route depends on them (observed with a script over the two build reports, inferred from reading each module).
+- English: `pnpm check:i18n` exit 0; `src/i18n/catalogGroups.test.ts` 4/4; the guard names 0 lazy English keys in the
+  entry. Nine languages (Playwright `locale` = en-US, de-DE, es-ES, fr-FR, ja-JP, ko-KR, pt-BR, ru-RU, zh-CN) x {bots
+  start, threads start, Settings > General} on the head prototype build, cold contexts, scanned at 300 ms, 1.5 s and
+  settled: 27/27 with no "no English text" console error and no visible text, `aria-label`, placeholder or title equal
+  to a catalog key; again 27/27 with every language catalog chunk delayed 2 s (English fallback while it loads); the
+  base build 27/27 as well.
+- Captures: Light and Dark, 1440x900, reduced motion, fixed clock, base and head prototype builds: bots start, a threads
+  start with its open thread, Settings > General and a restored Space with a terminal pane: all 8 pairs are pixel
+  identical (0 differing pixels), no console errors.
