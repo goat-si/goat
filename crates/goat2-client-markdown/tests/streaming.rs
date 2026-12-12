@@ -382,3 +382,56 @@ fn revisions_count_non_empty_batches() {
     let r3 = stream.append("b").revision;
     assert_eq!((r1, r2, r3), (1, 1, 2));
 }
+
+const FUZZ_PIECES: [&str; 34] = [
+    "\n",
+    "\n",
+    "\n\n",
+    "\r\n",
+    "\r",
+    "- ",
+    "* ",
+    "1. ",
+    "2) ",
+    "> ",
+    "BTBTBT",
+    "~~~",
+    "    ",
+    "\t",
+    "---",
+    "===",
+    "| a | b |",
+    "|---|---|",
+    "# ",
+    "*",
+    "**",
+    "_",
+    "[",
+    "](x)",
+    "BT",
+    "text",
+    "가나",
+    "😀",
+    " ",
+    "  ",
+    "-",
+    "[ ] ",
+    "https://a.b",
+    "&amp;",
+];
+
+#[test]
+fn random_documents_stream_like_one_shot() {
+    let mut rng = Rng(42);
+    for _ in 0..600 {
+        let doc: String = (0..rng.below(40))
+            .map(|_| {
+                FUZZ_PIECES[rng.below(FUZZ_PIECES.len() as u64) as usize].replace("BT", "\x60")
+            })
+            .collect();
+        let max = 1 + rng.below(8);
+        let pieces = chunks(&doc, &mut rng, max);
+        let drain_every = 1 + rng.below(3) as usize;
+        stream_in(&doc, &pieces, drain_every);
+    }
+}
