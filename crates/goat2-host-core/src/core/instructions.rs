@@ -616,10 +616,7 @@ pub fn compose_session_instructions(
             }
         }
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let home = goat2_host_service::config::home_dir();
     let (skill_roots, compressed_entries) =
         crate::skills::compress_skill_file_paths(&active_paths, home.as_deref());
     let compressed_paths: std::collections::HashMap<String, String> =

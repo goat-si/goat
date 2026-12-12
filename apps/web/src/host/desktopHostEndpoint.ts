@@ -10,6 +10,10 @@ export interface DesktopHostEndpoint {
   readonly status?: "pending" | "ready" | "down";
   readonly serviceVersion?: string;
   readonly reason?: string;
+  /** A down host's cause the page names in the person's language (#5624; apps/desktop/src/app/hostEndpoint.ts). */
+  readonly reasonKind?: "port_busy";
+  /** The port another server holds, with reasonKind "port_busy". */
+  readonly port?: number;
 }
 
 /** The part of `window.goat2Host` this module reads. */
@@ -28,13 +32,16 @@ function bridgeOf(bridge?: DesktopHostEndpointBridge | null): DesktopHostEndpoin
   return typeof window !== "undefined" ? (window.goat2Host as DesktopHostEndpointBridge | undefined) : undefined;
 }
 
-function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown; readonly serviceVersion?: unknown; readonly reason?: unknown } | null | undefined): DesktopHostEndpoint {
+function normalize(value: { readonly wsUrl?: unknown; readonly token?: unknown; readonly status?: unknown; readonly serviceVersion?: unknown; readonly reason?: unknown; readonly reasonKind?: unknown; readonly port?: unknown } | null | undefined): DesktopHostEndpoint {
   const wsUrl = value?.wsUrl;
   const token = value?.token;
   if (typeof wsUrl !== "string" || wsUrl.length === 0) {
     if (value?.status === "down") {
       const reason = typeof value.reason === "string" && value.reason.trim().length > 0 ? value.reason.trim() : undefined;
-      return reason ? { wsUrl: null, token: null, status: "down", reason } : DOWN;
+      if (!reason) return DOWN;
+      const port = value.port;
+      const portBusy = value.reasonKind === "port_busy" && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
+      return { wsUrl: null, token: null, status: "down", reason, ...(portBusy ? { reasonKind: "port_busy" as const, port } : {}) };
     }
     return PENDING;
   }

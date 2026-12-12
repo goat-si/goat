@@ -2,8 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { withAndroidManifest, withDangerousMod } = require("expo/config-plugins");
 
-// Environments behind a private CA installed in the user store must work like they do in Chrome.
-// Android ignores usesCleartextTraffic once a network security config exists, so permit it here.
+// Android domain rules take hostnames, so private addresses and user-configured names need the
+// compatibility defaults until those connections have a separate transport policy.
 const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
   <base-config cleartextTrafficPermitted="true">
@@ -12,6 +12,17 @@ const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
       <certificates src="user" />
     </trust-anchors>
   </base-config>
+  <domain-config cleartextTrafficPermitted="false">
+    <domain includeSubdomains="true">trygoat.ai</domain>
+    <domain>158-180-76-7.sslip.io</domain>
+    <domain>goat2-pen-relay.pos090001.workers.dev</domain>
+    <domain>pen-relay.pos090001.workers.dev</domain>
+    <domain>api.axiom.co</domain>
+    <domain>u.expo.dev</domain>
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </domain-config>
 </network-security-config>
 `;
 

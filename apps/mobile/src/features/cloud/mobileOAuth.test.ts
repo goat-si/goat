@@ -21,6 +21,8 @@ import {
   constantTimeEqual,
   createMobilePkceSession,
   isAllowedMobileOAuthRedirectUri,
+  isMobileOAuthCallbackLink,
+  isNoBrowserAvailableError,
   MOBILE_APPROVAL_MAX_WAIT_MS,
   mobileApprovalPollDeadlineMs,
   openSystemAuthBrowser,
@@ -263,5 +265,37 @@ describe("mobileOAuth security invariants", () => {
       nativePoll: async () => ({ pending: true, slowDown: true }),
     });
     expect(slowOutcome).toEqual({ pending: true, slowDown: true });
+  });
+});
+
+// #5608: Expo's rejection when Android has no browser for the sign-in page.
+describe("isNoBrowserAvailableError", () => {
+  it("recognises Expo's no-browser rejection by code or message, and nothing else", () => {
+    expect(isNoBrowserAvailableError(Object.assign(new Error("x"), { code: "ERR_NO_MATCHING_ACTIVITY" }))).toBe(true);
+    expect(
+      isNoBrowserAvailableError(
+        new Error(
+          "Call to function 'ExpoWebBrowser.openBrowserAsync' has been rejected.\n→ Caused by: No matching browser activity found",
+        ),
+      ),
+    ).toBe(true);
+    expect(isNoBrowserAvailableError(new Error("Authentication URL must use HTTPS."))).toBe(false);
+    expect(isNoBrowserAvailableError(undefined)).toBe(false);
+  });
+});
+
+// #5593: a paused Android attempt takes only its own OAuth return; the whole callback is verified afterwards.
+describe("isMobileOAuthCallbackLink", () => {
+  it("matches the redirect URI's scheme, host and path with this attempt's state only", () => {
+    const redirect = "goat2://oauth/callback";
+    const state = "state-0123456789abcdef";
+    expect(isMobileOAuthCallbackLink(`goat2://oauth/callback?state=${state}&handoff=h`, redirect, state)).toBe(true);
+    expect(isMobileOAuthCallbackLink(`GOAT2://OAUTH/callback?state=${state}`, redirect, state)).toBe(true);
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?state=other-attempt-state00", redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?handoff=h", redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2-dev://oauth/callback?state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2://pair?pen=x&state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink(`goat2://oauth/callback/extra?state=${state}`, redirect, state)).toBe(false);
+    expect(isMobileOAuthCallbackLink("not a url", redirect, state)).toBe(false);
   });
 });

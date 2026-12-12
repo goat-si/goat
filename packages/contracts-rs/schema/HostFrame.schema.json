@@ -3983,6 +3983,10 @@
           "$ref": "#/$defs/GoalControlResult",
           "description": "Result of `goal_control`: updated native thread goal and clear flag."
         },
+        "goat1Import": {
+          "$ref": "#/$defs/Goat1ImportReport",
+          "description": "Result of `import_goat1_threads` (local UI only). Absent-only."
+        },
         "handoffTakeOver": {
           "$ref": "#/$defs/HandoffTakeOverResult",
           "description": "Result of `handoff_take_over`. Absent-only; null is invalid."
@@ -9726,6 +9730,140 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Goat1ImportProblem": {
+      "additionalProperties": false,
+      "description": "One GOAT 1 thread, or part of one, the import could not bring over.",
+      "properties": {
+        "detail": {
+          "description": "What went wrong, without message text or paths.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The GOAT 1 thread id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "Goat1ImportReport": {
+      "additionalProperties": false,
+      "description": "Summary of an import from a GOAT 1 data folder (`command_result.value.goat1Import`).",
+      "properties": {
+        "attachmentsCopied": {
+          "description": "Attachment files copied into the imported threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attachmentsSkipped": {
+          "description": "Attachments left out: the file was missing, not a plain file, or over the size limit.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dryRun": {
+          "description": "Nothing was written: the counts say what an import would do.",
+          "type": "boolean"
+        },
+        "itemsImported": {
+          "description": "Finished items written into the imported threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "itemsSkipped": {
+          "description": "Items left out: kinds GOAT 2 has no item for, items outside any run, and items that did\nnot convert.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "problems": {
+          "description": "At most [GOAT1_IMPORT_MAX_PROBLEMS] entries.",
+          "items": {
+            "$ref": "#/$defs/Goat1ImportProblem"
+          },
+          "type": "array"
+        },
+        "problemsTruncated": {
+          "description": "More problems happened than `problems` lists.",
+          "type": "boolean"
+        },
+        "projectsCreated": {
+          "description": "GOAT 2 projects created for GOAT 1 projects whose folder still exists.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectsMatched": {
+          "description": "GOAT 1 projects matched to an existing GOAT 2 project with the same folder.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runsImported": {
+          "description": "Runs written into the imported threads.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsAlreadyPresent": {
+          "description": "Threads left alone because GOAT 2 already has a thread with their id (an earlier import).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsFailed": {
+          "description": "Threads that could not be imported; each is named in `problems`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsFound": {
+          "description": "GOAT 1 threads in the source database that were not deleted there.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadsImported": {
+          "description": "Threads imported (on a dry run: that would be).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dryRun",
+        "threadsFound",
+        "threadsImported",
+        "threadsAlreadyPresent",
+        "threadsFailed",
+        "runsImported",
+        "itemsImported",
+        "itemsSkipped",
+        "projectsMatched",
+        "projectsCreated",
+        "attachmentsCopied",
+        "attachmentsSkipped",
+        "problems",
+        "problemsTruncated"
+      ],
       "type": "object"
     },
     "GoatBotAlerts": {
@@ -16555,6 +16693,23 @@
       ],
       "type": "object"
     },
+    "PhoneInviteEndReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "replaced",
+            "expired",
+            "cancelled",
+            "used",
+            "ended"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "PhonePairingOutcome": {
       "anyOf": [
         {
@@ -23237,15 +23392,22 @@
           "description": "What this run's reply runs on, written by a host with the bot model policy on."
         },
         "engineTurnRef": {
-          "$ref": "#/$defs/EngineTurnRef"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EngineTurnRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The engine's own id for the turn. Absent when the run has no engine turn: history imported\nfrom GOAT 1 is engine-less (#5518). A line that spells it `null` reads as absent, the same\nas `run.started`'s `engineRef`, so one such line never makes a whole thread unreadable."
         },
         "runId": {
           "$ref": "#/$defs/RunId"
         }
       },
       "required": [
-        "runId",
-        "engineTurnRef"
+        "runId"
       ],
       "type": "object"
     },
@@ -35761,6 +35923,33 @@
         "subId",
         "pairingId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "This machine's live phone invite stopped pairing (#5642): a QR that shows `inviteId` can no longer pair a\nphone, so the pairing panel drops it (and says so when it was `replaced`). Sent after the\nphone_pairing_ended of every pairing still waiting on it. A feed that fell behind sends again the ends the host\nstill keeps (the last 64, none older than an invite's lifetime), so a client ignores an inviteId it already has.\nNever carries the QR text. Local UI only; older clients drop the unknown frame type. Closed: an unknown\nmember is refused.",
+      "properties": {
+        "inviteId": {
+          "pattern": "^[A-Za-z0-9_-]{16}$",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/PhoneInviteEndReason"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "phone_invite_ended",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "inviteId",
+        "reason"
       ],
       "type": "object"
     },

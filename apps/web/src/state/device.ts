@@ -25,6 +25,7 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { useSyncExternalStore } from "react";
 
+import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -177,7 +178,9 @@ class DeviceStateStore {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = SSE_INITIAL_BACKOFF_MS;
   private connectGen = 0;
+  private fetchSeq = 0;
   private abortController: AbortController | null = null;
+  private stopEndpointWatch: (() => void) | null = null;
 
   getSnapshot = (): DeviceStateSnapshot => this.snapshot;
 
@@ -229,12 +232,18 @@ class DeviceStateStore {
   private start(): void {
     const gen = ++this.connectGen;
     this.backoffMs = SSE_INITIAL_BACKOFF_MS;
+    this.stopEndpointWatch?.();
+    this.stopEndpointWatch = subscribeDesktopHostEndpoint((endpoint) => {
+      if (endpoint.wsUrl && this.listeners.size > 0) this.refresh();
+    });
     void this.fetchState();
     void this.connectEvents(gen);
   }
 
   private stop(): void {
     this.connectGen++;
+    this.stopEndpointWatch?.();
+    this.stopEndpointWatch = null;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -250,13 +259,16 @@ class DeviceStateStore {
   }
 
   async fetchState(): Promise<DeviceServiceState | null> {
+    const seq = ++this.fetchSeq;
     try {
       const state = await deviceHttpRequest<DeviceServiceState>("/api/device/state", {
         method: "GET",
       });
+      if (seq !== this.fetchSeq) return null;
       this.applyState(state);
       return state;
     } catch (cause) {
+      if (seq !== this.fetchSeq) return null;
       const message = cause instanceof Error ? cause.message : "Failed to load device state.";
       this.setSnapshot({ ...this.snapshot, error: message });
       return null;

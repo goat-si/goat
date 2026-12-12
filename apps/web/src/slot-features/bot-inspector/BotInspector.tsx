@@ -35,7 +35,7 @@ import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
 import { useChannelsHubState, useSlackHubState } from "../../bot-home/connectStatus.ts";
-import { fillCopy } from "../../bot-home/copy.ts";
+import { displayBotPurpose, fillCopy } from "../../bot-home/copy.ts";
 import { Face } from "../../bot-home/Face.tsx";
 import { BotFacePicker } from "../../bot-home/BotFacePicker.tsx";
 import { openMediaStudio } from "../../media-gen/studio.ts";
@@ -228,7 +228,7 @@ export function BotInspector({
     "connect-slack": onOpenChannels,
     "create-routine": onOpenRoutines,
   };
-  const role = bot.purpose.trim() || (bot.role === "main" ? copy.roleMain : copy.roleMember);
+  const role = displayBotPurpose(bot, webT) || (bot.role === "main" ? copy.roleMain : copy.roleMember);
 
   const selectTab = (next: InspectorTab) => {
     setTab(next);

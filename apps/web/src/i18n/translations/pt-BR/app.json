@@ -19,6 +19,8 @@
   "app.errorBoundary.reload": "Recarregar aplicativo",
   "app.errorBoundary.title": "Algo deu errado",
   "app.errorBoundary.tryAgain": "Tentar novamente",
+  "app.hostPortBusy.guidance": "Outro GOAT ou outro app está usando a porta. Feche esse app e escolha Arquivo › Iniciar host. Para executar os dois, inicie o GOAT com GOAT2_HOST_PORT definido para uma porta livre.",
+  "app.hostPortBusy.title": "A porta {port} do GOAT já está em uso",
   "app.hostRefused": "O host não aceitou isso.",
   "app.hostStartMenuHint": "Resolva o problema e tente novamente em {menu} na barra de menus.",
   "app.hostStartRelaunchHint": "Resolva o problema, saia do GOAT e abra-o novamente para tentar de novo.",

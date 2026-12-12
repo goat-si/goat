@@ -42,6 +42,8 @@ pub enum RebuildReason {
     /// The store is read-only (coordinator decision 1): cards.sqlite is never opened, and the
     /// rows are always built in memory from the thread folders.
     ReadOnly(String),
+    /// Asked for (`Store::open_reindexing`, `goat2 doctor --reindex-threads`).
+    Requested,
 }
 
 impl std::fmt::Display for RebuildReason {
@@ -54,6 +56,7 @@ impl std::fmt::Display for RebuildReason {
             RebuildReason::ReadOnly(detail) => {
                 write!(f, "read-only, rows built in memory: {detail}")
             }
+            RebuildReason::Requested => f.write_str("requested"),
         }
     }
 }

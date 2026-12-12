@@ -419,7 +419,7 @@ pub(super) fn emit_thread_created_item(
     }
 }
 
-pub(super) fn resolve_outside_client_model_selection(
+pub(crate) fn resolve_outside_client_model_selection(
     host: &Host,
     project_id: Option<&ProjectId>,
 ) -> Option<ModelSelection> {

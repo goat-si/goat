@@ -400,6 +400,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DevImportStatus>(&cfg)?;
         export::<DevImportSectionStatus>(&cfg)?;
         export::<DevImportReport>(&cfg)?;
+        export::<Goat1ImportProblem>(&cfg)?;
+        export::<Goat1ImportReport>(&cfg)?;
         export::<GitPullRequest>(&cfg)?;
         export::<GitPullResult>(&cfg)?;
         export::<WidgetDisplayMode>(&cfg)?;

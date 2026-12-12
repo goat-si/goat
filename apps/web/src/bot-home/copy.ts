@@ -143,3 +143,18 @@ export function useBotHomeCopy(): BotHomeCopy {
 export function fillCopy(template: string, vars: Readonly<Record<string, string | number>>): string {
   return template.replace(/\{(\w+)\}/g, (slot, name: string) => (name in vars ? String(vars[name]) : slot));
 }
+
+// The main bot's purpose as the person reads it (#5620). The host writes a new main bot's purpose in English ("Your main
+// bot", crates/goat2-host-core/src/bot/registry.rs, pinned by koreanShell.test.tsx) and stores it with the bot, so every
+// language saw that English line. Read-only views show the localized default for exactly that stored text on the main
+// bot; edit forms and saved data keep the stored string, so no profile is rewritten. A person who typed exactly the same
+// English line also sees the localized default.
+export const HOST_DEFAULT_MAIN_BOT_PURPOSE = "Your main bot";
+
+export function displayBotPurpose(
+  bot: { readonly purpose: string; readonly role?: string | null | undefined },
+  translate: (key: "botHome.mainBotPurpose") => string,
+): string {
+  const purpose = bot.purpose.trim();
+  return bot.role === "main" && purpose === HOST_DEFAULT_MAIN_BOT_PURPOSE ? translate("botHome.mainBotPurpose") : purpose;
+}

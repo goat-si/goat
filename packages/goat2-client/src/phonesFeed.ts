@@ -5,7 +5,7 @@
 //
 // Platform-neutral core (Part 3 slice 5A): the platform passes its machine noun ("Mac", "PC", ...) into the copy that
 // names this machine, so no i18n module is imported here.
-import type { ClientFrame, HostFrame, PhoneCapacity, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
+import type { ClientFrame, HostFrame, PhoneCapacity, PhoneInviteEndReason, PhonePairingOutcome, PhoneRow } from "@goat2/contracts-rs";
 import type { HostStatusFeedSource } from "./artifactsFeed.ts";
 import type { CommandResult } from "./wire.ts";
 
@@ -62,6 +62,8 @@ export interface PhonePairing {
   readonly expiresAt: string;
 }
 export interface PhonePairingEnd { readonly pairingId: string; readonly inviteId: string | null; readonly outcome: PhonePairingOutcome }
+/** An invite of this machine that stopped pairing (phone_invite_ended, #5642): a QR showing it can no longer pair. */
+export interface PhoneInviteEnd { readonly inviteId: string; readonly reason: PhoneInviteEndReason }
 
 export interface PhonesFeed {
   /** host_status has answered: until then the capability is unknown. */
@@ -74,12 +76,19 @@ export interface PhonesFeed {
   readonly pairings: readonly PhonePairing[];
   /** The last few endings (newest last), so a view can say how a pairing it showed ended. */
   readonly ended: readonly PhonePairingEnd[];
+  /** Invites the host said stopped pairing (newest last, at most 64), so a view drops a QR whose invite ended, also
+   * when the end arrived before the answer to its own create_phone_invite. */
+  readonly endedInvites: readonly PhoneInviteEnd[];
+  /** Bumped by every connection to the host: a QR made under an older connection may have ended unseen meanwhile. */
+  readonly connection: number;
   /** The host refused the phones feed (its reason). */
   readonly unavailable: string | null;
 }
 
-const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], unavailable: null };
+const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, unavailable: null };
 const ENDED_KEPT = 8;
+// As many as the host keeps for a feed that fell behind (phones.rs INVITE_ENDS_KEPT).
+const INVITE_ENDS_KEPT = 64;
 
 export class PhonesFeedController {
   private feed: PhonesFeed = EMPTY;
@@ -138,7 +147,7 @@ export class PhonesFeedController {
     this.statusSubId = null;
     this.phonesSubId = null;
     // The host replays every waiting pairing on subscribe: drop ours so a reconnect neither loses nor doubles one.
-    if (this.feed.pairings.length > 0) this.publish({ ...this.feed, pairings: [] });
+    this.publish({ ...this.feed, pairings: [], connection: this.feed.connection + 1 });
     if (this.watchers.size > 0 && this.statusFeed === null) this.subscribeStatus();
   }
 
@@ -174,6 +183,12 @@ export class PhonesFeedController {
           ended: [...this.feed.ended, { pairingId: frame.pairingId, inviteId, outcome: frame.outcome }].slice(-ENDED_KEPT) });
         break;
       }
+      case "phone_invite_ended":
+        // A lagged host feed sends the ends it keeps again: one already known changes nothing.
+        if (!this.feed.endedInvites.some((e) => e.inviteId === frame.inviteId)) {
+          this.publish({ ...this.feed, endedInvites: [...this.feed.endedInvites, { inviteId: frame.inviteId, reason: frame.reason }].slice(-INVITE_ENDS_KEPT) });
+        }
+        break;
       case "error":
         this.publish({ ...this.feed, pairings: [], unavailable: frame.message || frame.code });
         break;

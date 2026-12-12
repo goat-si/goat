@@ -292,13 +292,6 @@ impl Actor {
                         Ok(None)
                     } else {
                         self.usage_limited_retryable_run(expected_run_id.as_ref())
-                            .map(|run| {
-                                run.filter(|run| {
-                                    expected_run_id
-                                        .as_ref()
-                                        .is_none_or(|expected| expected == run)
-                                })
-                            })
                     };
                     let stalled = self.exhausted_run().filter(|run| {
                         !skip_setup

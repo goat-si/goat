@@ -105,8 +105,10 @@ function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingE
     return "camera_denied";
   }
 
-  // 2. Disk / storage full
-  if (/(?:\bENOSPC\b|\bEDQUOT\b|QuotaExceededError|SQLITE_FULL|no space left on device|disk full|insufficient storage|os error 28\b)/i.test(text)) {
+  // 2. Disk / storage full. Rust io::Error text names it on every platform ("There is not enough space on the disk." on
+  // Windows, "Dis[ck] quota exceeded" for EDQUOT); only ENOSPC's errno 28 is matched by number, because Windows' 112
+  // and 39 are EHOSTDOWN and ENOTEMPTY on Linux.
+  if (/(?:\bENOSPC\b|\bEDQUOT\b|QuotaExceededError|SQLITE_FULL|no space left on device|disk full|insufficient storage|not enough space on the disk|dis[ck] quota exceeded|os error 28\b)/i.test(text)) {
     return "disk_full";
   }
 

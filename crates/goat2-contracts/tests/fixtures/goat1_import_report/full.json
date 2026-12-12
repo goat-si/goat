@@ -1,0 +1,18 @@
+{
+  "attachmentsCopied": 3,
+  "attachmentsSkipped": 1,
+  "dryRun": false,
+  "itemsImported": 42,
+  "itemsSkipped": 2,
+  "problems": [
+    { "detail": "run.started refused: the run has no user message", "threadId": "thread-7" }
+  ],
+  "problemsTruncated": false,
+  "projectsCreated": 1,
+  "projectsMatched": 1,
+  "runsImported": 9,
+  "threadsAlreadyPresent": 2,
+  "threadsFailed": 1,
+  "threadsFound": 6,
+  "threadsImported": 3
+}

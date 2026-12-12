@@ -19,6 +19,8 @@
   "app.errorBoundary.reload": "앱 새로고침",
   "app.errorBoundary.title": "문제가 생겼어요",
   "app.errorBoundary.tryAgain": "다시 시도",
+  "app.hostPortBusy.guidance": "다른 GOAT나 다른 앱이 쓰고 있어요. 그 앱을 종료한 뒤 파일 › 호스트 시작을 선택하세요. 둘 다 실행하려면 GOAT2_HOST_PORT를 비어 있는 포트로 지정해 GOAT를 시작하세요.",
+  "app.hostPortBusy.title": "GOAT 포트 {port}을(를) 이미 다른 앱이 쓰고 있어요",
   "app.hostRefused": "호스트가 이 요청을 처리하지 못했어요.",
   "app.hostStartMenuHint": "문제를 해결한 뒤 메뉴 막대의 {menu}에서 다시 시도하세요.",
   "app.hostStartRelaunchHint": "문제를 해결한 뒤 GOAT를 종료하고 다시 열어 다시 시도하세요.",

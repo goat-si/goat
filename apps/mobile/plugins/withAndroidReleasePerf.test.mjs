@@ -200,6 +200,17 @@ describe("Android release performance plugin", () => {
     expect(out.startupProfile).toBeUndefined();
   });
 
+  it("desugars the NIO types Expo Modules v2 needs on Android API 24 and 25", async () => {
+    const { appBuildGradle } = await runAndroidBuildMods();
+    const android = block(appBuildGradle, "\nandroid {");
+    const options = block(android, "compileOptions {");
+    const dependencies = block(appBuildGradle, "\ndependencies {");
+    expect(options).toMatch(/^\s*coreLibraryDesugaringEnabled true$/m);
+    expect(dependencies).toContain(
+      'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")',
+    );
+  });
+
   it("keeps the existing R8 rules and adds keeps for the Go bindings and the terminal JNI bridge", () => {
     const { exp } = getConfig(MOBILE_ROOT, { skipSDKVersionRequirement: true });
     const entry = exp.plugins.find((plugin) => Array.isArray(plugin) && plugin[0] === "expo-build-properties");
