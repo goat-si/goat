@@ -69,6 +69,7 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         pull_requests: None,
         background_wake: false,
         can_promote_to_steer: None,
+        active_background_processes: None,
         title_regeneration: None,
         last_title_regeneration: None,
         machine: None,

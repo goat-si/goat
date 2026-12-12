@@ -586,6 +586,7 @@ fn strip_wire_only(card: &mut ThreadCard) {
     card.pull_requests = None;
     card.background_wake = false;
     card.can_promote_to_steer = None;
+    card.active_background_processes = None;
 }
 
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {

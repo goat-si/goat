@@ -100,6 +100,8 @@ fn handle_host_boxed<'a>(
         "queue.cancel" => Some(Box::pin(handle_queue_cancel(host, caller, args))),
         "queue.reorder" => Some(Box::pin(handle_queue_reorder(host, caller, args))),
         "queue.resume" => Some(Box::pin(handle_queue_resume(host, caller, args))),
+        "process.run" => Some(Box::pin(handle_process_run(host, caller, args))),
+        "process.stop" => Some(Box::pin(handle_process_stop(host, caller, args))),
         "ssh.thread_launch" => Some(Box::pin(handle_ssh_thread_launch(host, caller, args))),
         "ssh.host_list" => Some(Box::pin(handle_ssh_host_list(host, caller, args))),
         "ssh.host_status" => Some(Box::pin(handle_ssh_host_status(host, caller, args))),
@@ -133,6 +135,8 @@ pub(crate) async fn handle_host(
     match path {
         "queue.list" => Some(handle_queue_list(host, caller, args)),
         "queue.read" => Some(handle_queue_read(host, caller, args)),
+        "process.list" => Some(handle_process_list(host, caller, args)),
+        "process.read" => Some(handle_process_read(host, caller, args)),
         _ => match handle_host_boxed(host, caller, path, args) {
             Some(fut) => Some(fut.await),
             None => None,
@@ -393,6 +397,9 @@ use crate::core::queue_ops::{
 pub(crate) use queue::queue_with_host;
 use queue::*;
 
+mod process;
+use process::*;
+
 mod ssh;
 pub(crate) use ssh::*;
 
@@ -406,6 +413,9 @@ pub mod test_support;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod process_and_async_ask_tests;
 
 #[cfg(test)]
 #[path = "extra_dispatch_pr_action_tests.rs"]

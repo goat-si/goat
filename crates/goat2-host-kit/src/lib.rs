@@ -41,6 +41,7 @@ pub mod pressure_events;
 #[cfg(target_os = "macos")]
 #[path = "pressure_events_macos.rs"]
 pub mod pressure_events;
+pub mod process_bg;
 // Next-prompt suggestions: the silence filter, the background prompt and its run context.
 pub mod prompt_suggestion;
 pub mod push;

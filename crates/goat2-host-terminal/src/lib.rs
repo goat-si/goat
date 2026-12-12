@@ -5,6 +5,7 @@
 //!
 //! The module keeps its folder (`src/terminal/`) so every moved file is a git rename.
 
+pub mod bg_process;
 mod terminal;
 
 pub use terminal::*;

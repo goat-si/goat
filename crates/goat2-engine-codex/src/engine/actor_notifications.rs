@@ -327,8 +327,13 @@ impl Actor {
                     return;
                 };
                 if let crate::protocol::server::ThreadItem::AgentMessage {
-                    id, text, phase, ..
+                    id,
+                    text,
+                    phase,
+                    delivery,
+                    ..
                 } = &n.item
+                    && delivery.as_deref() != Some("async")
                     && matches!(phase.as_deref(), None | Some("final_answer"))
                 {
                     if text.trim().is_empty() {
@@ -817,10 +822,16 @@ impl Actor {
                 match &n.item {
                     // v1 :4825-4840: the child's final answer is the subagent's result; record
                     // commentary and final assistant messages as bounded model steps.
-                    ThreadItem::AgentMessage { text, phase, .. } => {
+                    ThreadItem::AgentMessage {
+                        text,
+                        phase,
+                        delivery,
+                        ..
+                    } => {
                         self.subagents
                             .record_model_message(&n.thread_id, text, None, at_ms);
-                        if matches!(phase.as_deref(), None | Some("final_answer"))
+                        if delivery.as_deref() != Some("async")
+                            && matches!(phase.as_deref(), None | Some("final_answer"))
                             && let Some(emit) = self.subagents.result(&n.thread_id, text)
                         {
                             self.emit_subagent(emit);

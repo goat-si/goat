@@ -383,7 +383,28 @@ export function derivePendingBackgroundWorkTasks(input: {
     }
   }
 
+  if (input.parentCard?.activeBackgroundProcesses) {
+    for (const proc of input.parentCard.activeBackgroundProcesses) {
+      tasks.push({
+        taskId: proc.processId,
+        kind: proc.mode === "monitor" ? "monitor" : "command",
+        description: proc.label,
+        startedAt: proc.startedAt,
+        awaited: true,
+      });
+    }
+  }
+
   return tasks;
+}
+
+/** Whether open requests include a blocking ask that pauses the thread (excludes usage_limit and non-blocking async asks). */
+export function hasBlockingOpenRequest(
+  openRequests: ReadonlyArray<{ readonly kind: string; readonly responseMode?: string | null | undefined }>,
+): boolean {
+  return openRequests.some(
+    (request) => request.kind !== "usage_limit" && request.responseMode !== "async",
+  );
 }
 
 /** Whether provider work an idle turn left running still holds the turn open: GOAT 1 lists such a thread as waiting
@@ -458,6 +479,7 @@ export async function stopParentBackgroundWork(input: {
   const parentKey = threadKey(input.parentCard.id, input.parentCard.machine);
   const sameMachineTargets = deriveStopAgentsTargetsForChildren(parentKey, input.cards, input.parentCard);
   const otherChildren = deriveRemoteBackgroundStopCards(parentKey, input.cards, input.parentCard, input.localNodeId);
+  const hasParentProcesses = (input.parentCard.activeBackgroundProcesses?.length ?? 0) > 0;
   if (sameMachineTargets.length === 0 && otherChildren.length === 0) {
     await input.run({
       type: "stop_thread",
@@ -479,6 +501,13 @@ export async function stopParentBackgroundWork(input: {
       type: "stop_thread",
       threadId: child.id,
       ...(child.machine ? { machine: child.machine } : {}),
+    });
+  }
+  if (hasParentProcesses) {
+    await input.run({
+      type: "stop_thread",
+      threadId: input.parentCard.id,
+      ...(input.parentCard.machine ? { machine: input.parentCard.machine } : {}),
     });
   }
 }
