@@ -4319,3 +4319,130 @@ async fn a_relayed_cold_peer_is_read_within_the_per_peer_and_fleet_budgets() {
     );
     pen.stop();
 }
+
+#[tokio::test]
+async fn pen_hub_state_tracks_local_pending_bound_and_revoked_founder() {
+    let bindings = Arc::new(Bindings::in_memory());
+    let alerts = Arc::new(IdentityAlerts::default());
+    let pen = PenLinks::with_transport(
+        Arc::new(NeverConnectTransport),
+        "self-node".into(),
+        RemoteLinks::new(),
+        bindings.clone(),
+        alerts.clone(),
+        None,
+    );
+
+    // 1. No founder configured -> Unknown.
+    assert_eq!(pen.pen_hub_state(), PenHubState::Unknown);
+
+    // 2. Founder matches self_id -> LocalHub.
+    pen.set_founder_node_id(Some("self-node".into()));
+    assert_eq!(pen.pen_hub_state(), PenHubState::LocalHub);
+
+    // 3. Remote founder active in snapshot but not yet bound -> RemoteHubPendingBinding.
+    pen.set_founder_node_id(Some(A.into()));
+    pen.sync(&[member(A)]);
+    assert_eq!(
+        pen.pen_hub_state(),
+        PenHubState::RemoteHubPendingBinding {
+            pen_node_id: A.into(),
+        }
+    );
+
+    // 4. Once TOFU-bound -> RemoteHubBound with exact device_id.
+    bindings.check_and_bind("hub-device-1", A, T).unwrap();
+    assert_eq!(
+        pen.pen_hub_state(),
+        PenHubState::RemoteHubBound {
+            pen_node_id: A.into(),
+            device_id: "hub-device-1".into(),
+        }
+    );
+    assert_eq!(
+        pen.remote_pen_hub_device_id().as_deref(),
+        Some("hub-device-1")
+    );
+
+    // 5. If founder leaves/is revoked from mesh snapshot -> Unknown (allows deterministic fallback).
+    pen.sync(&[member(B)]);
+    assert_eq!(pen.pen_hub_state(), PenHubState::Unknown);
+    pen.stop();
+}
+
+#[tokio::test]
+async fn sync_memory_all_records_offline_and_dial_errors_without_swallowing() {
+    struct FailingDialTransport;
+    impl PeerTransport for FailingDialTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            Box::pin(async { Err(LinkError::Refused) })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let memory =
+        crate::memory::MemoryService::open(dir.path().to_path_buf(), "local-device", true, true)
+            .unwrap();
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("peer-offline", A, T).unwrap();
+    bindings.check_and_bind("peer-dial-err", B, T).unwrap();
+
+    let access = crate::ws::peer::PeerAccess::new("self-node");
+    access.set_members([A.to_owned(), B.to_owned()].into_iter().collect());
+    access.set_member_role(A, crate::ws::peer::PeerRole::Peer);
+    access.set_member_role(B, crate::ws::peer::PeerRole::Peer);
+
+    let pen = PenLinks::with_transport(
+        Arc::new(FailingDialTransport),
+        "self-node".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.set_peer_access(access);
+    let mut offline_member = member(A);
+    offline_member.online = false;
+    let mut online_member = member(B);
+    online_member.online = true;
+    pen.sync(&[offline_member, online_member]);
+
+    let outcomes = pen.sync_memory_all(&memory, None).await;
+    assert_eq!(outcomes.len(), 2);
+
+    let status = memory.refresh_status_now().await.unwrap();
+    let offline_peer = status
+        .sync
+        .peers
+        .iter()
+        .find(|p| p.device_id == "peer-offline")
+        .expect("offline peer must be recorded in sync.peers");
+    assert_eq!(
+        offline_peer.state,
+        goat2_contracts::MemorySyncPeerState::Idle
+    );
+    assert_eq!(offline_peer.last_error.as_deref(), Some("peer is offline"));
+
+    let error_peer = status
+        .sync
+        .peers
+        .iter()
+        .find(|p| p.device_id == "peer-dial-err")
+        .expect("dial error peer must be recorded in sync.peers");
+    assert_eq!(
+        error_peer.state,
+        goat2_contracts::MemorySyncPeerState::Error
+    );
+    assert!(
+        error_peer
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("refused the connection")),
+        "expected dial error recorded on peer, got {:?}",
+        error_peer.last_error
+    );
+
+    pen.stop();
+    memory.shutdown();
+}

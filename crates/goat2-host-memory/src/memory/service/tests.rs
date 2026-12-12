@@ -2694,3 +2694,65 @@ async fn watcher_notifications_and_tracked_state_never_precede_durable_io_or_pol
 
     svc.shutdown();
 }
+
+#[tokio::test]
+async fn memory_edit_automatically_clears_semantic_stale_files_via_debounced_vector_sync() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (manifest, files) = build_mock_bekko_fixture();
+    let (_gate_tx, gate_rx) = watch::channel(true);
+    let (source, _entered_rx) = GatedMockByteSource::new(files, gate_rx);
+
+    let mgr = BekkoModelManager::with_manifest_and_source(
+        dir.path().to_path_buf(),
+        true,
+        manifest,
+        source,
+        Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
+    );
+    mgr.download().await.expect("install mock bekko artifacts");
+    mgr.set_inference_backend(Arc::new(FakeSemanticBackend::default()));
+
+    let svc = MemoryService::open_with_model_manager(
+        dir.path().to_path_buf(),
+        "home-mac",
+        true,
+        false,
+        mgr,
+    )
+    .expect("open service");
+    svc.set_vector_sync_debounce_ms_for_test(25);
+    svc.start_background();
+
+    // Write 3 files in a rapid burst (simulating `memory.edit` batch).
+    for i in 0..3 {
+        svc.write_file(EditRequest {
+            path: format!("projects/auto-vec-{i}.md"),
+            content: format!("# Auto Vec {i}\n\n## Current\n- Semantic refresh note {i}.\n"),
+            base_revision: None,
+            require_base_if_exists: false,
+            allow_shrink: false,
+            actor: "mcp".to_owned(),
+            source: None,
+        })
+        .await
+        .expect("write file");
+    }
+
+    // Wait boundedly for debounced background vector sync to clear `semantic.staleFiles` to 0.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let sem = svc.semantic_status();
+        if sem.stale_files == 0 && sem.indexed_chunks >= 3 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "semantic.staleFiles stayed {} (indexed_chunks={}) after memory.edit burst",
+            sem.stale_files,
+            sem.indexed_chunks
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    svc.shutdown();
+}

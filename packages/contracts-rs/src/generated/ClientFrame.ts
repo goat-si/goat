@@ -379,6 +379,10 @@ memoryDreamEnabled?: boolean,
  */
 memoryDreamRequireL1Approval?: boolean,
 /**
+ * Sets [crate::HostSettings::memory_dream_authorized_providers]. Absent leaves it; null is invalid.
+ */
+memoryDreamAuthorizedProviders?: Array<string>,
+/**
  * Sets [crate::HostSettings::memory_semantic_enabled]. Absent leaves it; null is invalid.
  */
 memorySemanticEnabled?: boolean,

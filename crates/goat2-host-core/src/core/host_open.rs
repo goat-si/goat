@@ -115,6 +115,14 @@ impl Host {
             initial_settings.memory_dream_require_l1_approval,
             initial_settings.memory_semantic_enabled,
         );
+        if !initial_settings
+            .memory_dream_authorized_providers
+            .is_empty()
+        {
+            memory.sync_dream_authorized_providers(
+                &initial_settings.memory_dream_authorized_providers,
+            );
+        }
         let scheduled_tasks = crate::scheduled_tasks::ScheduledTaskService::open(
             &opts.data_dir,
             opts.schedule_clock.clone(),

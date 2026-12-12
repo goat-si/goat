@@ -43,7 +43,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 30] = [
+pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -68,6 +68,7 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamAuthorizedProviders",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
     "cliProxyEnabled",
@@ -76,7 +77,7 @@ pub const PERSON_ONLY_KEYS: [&str; 30] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 50] = [
+pub const ALL_KNOWN_KEYS: [&str; 51] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -119,6 +120,7 @@ pub const ALL_KNOWN_KEYS: [&str; 50] = [
     "memoryEpisodicRetention",
     "memoryDreamEnabled",
     "memoryDreamRequireL1Approval",
+    "memoryDreamAuthorizedProviders",
     "memorySemanticEnabled",
     "tailscaleProxyRouting",
     "cliProxyEnabled",
@@ -139,7 +141,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -387,6 +389,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 50] = [
         description: "Require user approval before memory dreaming modifies L1 memory.",
     },
     SettingDescriptor {
+        key: "memoryDreamAuthorizedProviders",
+        value_type: "array",
+        agent_writable: false,
+        description: "Provider instance ids explicitly authorized by a person for Tier 1/2 LLM dreaming consolidation ([] = Tier 0 deterministic only).",
+    },
+    SettingDescriptor {
         key: "memorySemanticEnabled",
         value_type: "boolean",
         agent_writable: false,
@@ -489,6 +497,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "memoryEpisodicRetention" => "Episodic memory retention policy is person-only.",
         "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
         "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
+        "memoryDreamAuthorizedProviders" => {
+            "Authorizing providers to receive memory for LLM dreaming is person-only."
+        }
         "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
         "providerOrder" => "The order of providers is chosen by a person in Settings > Providers.",
         "remoteLiveAccess" => {
@@ -1114,6 +1125,7 @@ pub fn build_update_frame(
         memory_episodic_retention: None,
         memory_dream_enabled: None,
         memory_dream_require_l1_approval: None,
+        memory_dream_authorized_providers: None,
         memory_semantic_enabled: None,
         automatic_git_fetch_interval,
         provider_order: None,
@@ -1250,7 +1262,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Value::String(s) if s.trim().len() <= 256 && !s.chars().any(char::is_control) => Ok(()),
             _ => Err(invalid_value_error(key)),
         },
-        "providerOrder" => {
+        "providerOrder" | "memoryDreamAuthorizedProviders" => {
             parse_provider_order(key, value)?;
             Ok(())
         }
@@ -1383,6 +1395,7 @@ pub fn build_human_update_frame(
     let mut memory_episodic_retention = None;
     let mut memory_dream_enabled = None;
     let mut memory_dream_require_l1_approval = None;
+    let mut memory_dream_authorized_providers = None;
     let mut memory_semantic_enabled = None;
     let mut automatic_git_fetch_interval = None;
     let mut new_worktrees_start_from_origin = None;
@@ -1481,6 +1494,10 @@ pub fn build_human_update_frame(
             }
             "memoryDreamRequireL1Approval" => {
                 memory_dream_require_l1_approval = Some(parse_bool_value(key, value)?);
+            }
+            "memoryDreamAuthorizedProviders" => {
+                memory_dream_authorized_providers =
+                    Some(Box::new(parse_provider_order(key, value)?));
             }
             "memorySemanticEnabled" => {
                 memory_semantic_enabled = Some(parse_bool_value(key, value)?);
@@ -1598,6 +1615,7 @@ pub fn build_human_update_frame(
         memory_episodic_retention,
         memory_dream_enabled,
         memory_dream_require_l1_approval,
+        memory_dream_authorized_providers,
         memory_semantic_enabled,
         automatic_git_fetch_interval,
         new_worktrees_start_from_origin,
@@ -1815,6 +1833,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "worktreeCleanup"
             | "snoozePresets"
             | "providerOrder"
+            | "memoryDreamAuthorizedProviders"
             | "blockedBrowserHosts"
             | "mcpServers"
             | "notifications"

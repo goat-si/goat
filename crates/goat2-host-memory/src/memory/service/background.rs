@@ -260,6 +260,74 @@ impl MemoryService {
             }
         });
 
+        // Debounced background semantic vector sync (coalesces rapid `memory.edit` / `remember`
+        // bursts into one incremental vector refresh so `semantic.staleFiles` clears automatically).
+        let weak_vec = Arc::downgrade(self);
+        let vec_dirty = self.vector_sync_dirty.clone();
+        tokio::spawn(async move {
+            loop {
+                vec_dirty.notified().await;
+                let debounce_ms = match weak_vec.upgrade() {
+                    Some(svc) => svc.vector_sync_debounce_ms.load(Ordering::Relaxed),
+                    None => return,
+                };
+                if debounce_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+                }
+                let Some(svc) = weak_vec.upgrade() else {
+                    return;
+                };
+                if !svc.is_enabled()
+                    || !svc.is_semantic_enabled()
+                    || svc.rebuild_cancel.load(Ordering::Relaxed)
+                    || !svc.model_manager.is_installed_on_disk()
+                    || svc.model_manager.status().stale_files == 0
+                {
+                    continue;
+                }
+                let mm = Arc::clone(&svc.model_manager);
+                let store = Arc::clone(&svc.store);
+                let cancel = Arc::clone(&svc.rebuild_cancel);
+                if !mm.is_vector_ready() {
+                    let mm_prewarm = Arc::clone(&mm);
+                    let _ = tokio::task::spawn_blocking(move || mm_prewarm.prewarm()).await;
+                }
+                if !mm.is_vector_ready() || cancel.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let mm_vec = Arc::clone(&mm);
+                let vec_res = tokio::task::spawn_blocking(move || {
+                    rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
+                })
+                .await;
+                match vec_res {
+                    Ok(Ok(VectorRebuildOutcome::Committed {
+                        chunks,
+                        cleared_stale,
+                    })) => {
+                        mm.record_vector_rebuild_complete(chunks, cleared_stale);
+                    }
+                    Ok(Ok(VectorRebuildOutcome::UpToDate { chunks })) => {
+                        let stale = mm.status().stale_files;
+                        mm.update_index_counts(chunks, stale);
+                    }
+                    Ok(Ok(VectorRebuildOutcome::Superseded)) => {
+                        // Another edit landed while embedding; schedule one follow-up pass.
+                        vec_dirty.notify_one();
+                    }
+                    Ok(Ok(VectorRebuildOutcome::Skipped)) => {}
+                    Ok(Err(err)) => {
+                        mm.record_semantic_failure(&err);
+                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");
+                    }
+                    Err(err) => {
+                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync task failed");
+                    }
+                }
+                svc.mark_status_dirty();
+            }
+        });
+
         // Periodic GC + incremental vacuum task; skips the work while the store is idle.
         let weak_gc = Arc::downgrade(self);
         tokio::spawn(async move {
