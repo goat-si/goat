@@ -346,7 +346,8 @@ impl McpOAuthBroker {
             return Err(McpOAuthErrorCode::AccessDenied);
         }
         match cb.iss.as_deref() {
-            Some(iss) if iss.trim_end_matches('/') != p.discovered.issuer.trim_end_matches('/') => {
+            // RFC 9207 section 2.4: simple string comparison, so a trailing slash is another issuer (#5561).
+            Some(iss) if iss != p.discovered.issuer => {
                 return Err(McpOAuthErrorCode::IssuerMismatch);
             }
             None if p.discovered.iss_parameter_supported => {

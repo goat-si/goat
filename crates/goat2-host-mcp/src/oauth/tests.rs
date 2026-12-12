@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use super::flow::pkce_challenge;
 use super::{GatewaySession, McpOAuthBroker, McpOAuthScope, NetGuard, gateway_router};
 
+mod issuer;
 mod lifecycle;
 
 const REDIRECT: &str = "http://127.0.0.1:4999/api/mcp/oauth/callback";
@@ -40,6 +41,10 @@ struct Fake {
     token_endpoint: Mutex<Option<String>>,
     /// Overrides the authorization server advertised by the protected resource (SSRF cases).
     prm_issuer: Mutex<Option<String>>,
+    /// Overrides the issuer the authorization server states in its metadata and callbacks.
+    as_issuer: Mutex<Option<String>>,
+    /// The server predates RFC 9728: no protected-resource document and no resource_metadata hint.
+    no_prm: AtomicBool,
     registrations: AtomicUsize,
     code_exchanges: AtomicUsize,
     refreshes: AtomicUsize,
@@ -65,6 +70,15 @@ fn base(s: &S) -> String {
     s.base.lock().unwrap().clone()
 }
 
+/// The issuer the fake authorization server states: its origin unless a test overrides it.
+fn as_issuer(s: &S) -> String {
+    s.as_issuer
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| base(s))
+}
+
 async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     let auth = headers
         .get(header::AUTHORIZATION)
@@ -74,10 +88,14 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     s.upstream_auth_seen.lock().unwrap().push(auth.clone());
     let valid = format!("Bearer {}", s.valid_access.lock().unwrap());
     if auth != valid || valid == "Bearer " || s.mcp_always_unauthorized.load(Ordering::SeqCst) {
-        let challenge = format!(
-            "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
-            base(&s)
-        );
+        let challenge = if s.no_prm.load(Ordering::SeqCst) {
+            "Bearer scope=\"mcp:read\"".to_owned()
+        } else {
+            format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",
+                base(&s)
+            )
+        };
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, challenge)],
@@ -97,6 +115,9 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
 }
 
 async fn prm(State(s): State<S>) -> Response {
+    if s.no_prm.load(Ordering::SeqCst) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let issuer = s
         .prm_issuer
         .lock()
@@ -114,7 +135,7 @@ async fn prm(State(s): State<S>) -> Response {
 async fn as_meta(State(s): State<S>) -> Response {
     let b = base(&s);
     let mut meta = json!({
-        "issuer": b,
+        "issuer": as_issuer(&s),
         "authorization_endpoint": format!("{b}/authorize"),
         "token_endpoint": s.token_endpoint.lock().unwrap().clone().unwrap_or(format!("{b}/token")),
         "revocation_endpoint": format!("{b}/revoke"),
@@ -160,7 +181,7 @@ async fn authorize(State(s): State<S>, Query(q): Query<HashMap<String, String>>)
         .query_pairs_mut()
         .append_pair("code", &code)
         .append_pair("state", &q["state"])
-        .append_pair("iss", &base(&s));
+        .append_pair("iss", &as_issuer(&s));
     (
         StatusCode::FOUND,
         [(header::LOCATION, location.to_string())],
