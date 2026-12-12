@@ -7,7 +7,6 @@ import { confirmDialog } from "../surfaces.ts";
 import { LaptopIcon, SmartphoneIcon } from "../solarEntry.ts";
 import { AccountMeshJoinPanel } from "../auth/AccountMeshJoinPanel.tsx";
 import {
-  beginCloudSignIn,
   cancelCloudMeshJoin,
   cancelCloudSignIn,
   isBlockingMeshJoinState,
@@ -27,6 +26,7 @@ import {
   type CloudAccountDeleteResult,
   type DeleteAccountStep,
 } from "../auth/cloudAccountManage.ts";
+import { startSignInFromTap } from "../auth/signInTab.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
@@ -326,7 +326,13 @@ export function AccountSettingsMain({
           startHostedProviderSignIn("google");
         }
       : useLiveCloudAccount
-        ? () => beginCloudSignIn("google")
+        ? // Same path as the sign-in gate: a plain browser's tab is reserved inside the tap (phones drop a later
+          // window.open); the account store's pending login then draws the code sheet and its Open browser button.
+          async () => {
+            if ((await startSignInFromTap("google", onOpenExternalUrl)) === "unavailable") {
+              throw new Error(webT("authGate.signInUnavailable"));
+            }
+          }
         : undefined);
   const effectiveOnCancelSignIn = onCancelSignIn ?? (useLiveCloudAccount ? () => cancelCloudSignIn() : undefined);
   const effectiveOnSignOut =
@@ -737,7 +743,7 @@ export function AccountSettingsMain({
             nowMs={cloudAccount.nowMs}
             onRetryStatus={() => void refreshCloudAccountStatus({ silent: false })}
             onRefreshQr={() => void refreshCloudMeshJoinQr()}
-            onRetrySignIn={(provider) => void beginCloudSignIn(provider)}
+            onRetrySignIn={(provider) => void startSignInFromTap(provider, onOpenExternalUrl)}
             onCancel={() => void cancelCloudMeshJoin()}
           />
         ) : null}
