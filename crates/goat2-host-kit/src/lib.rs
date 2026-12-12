@@ -22,6 +22,8 @@ pub mod http_guard;
 pub mod idle_reclaim;
 pub mod keep_awake;
 pub mod lan_switch;
+// The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
+pub mod lightweight_model;
 pub mod live_access;
 pub mod net;
 pub mod owner_log;

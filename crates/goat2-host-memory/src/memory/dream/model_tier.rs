@@ -12,6 +12,7 @@
 //!   requiring the same auth, readiness, tool-isolation, and egress consent checks.
 
 use super::*;
+use goat2_host_kit::lightweight_model::{AutoChoice, pick_auto};
 
 const DREAM_MODEL_POLICY_REL_PATH: &str = ".dream/model_policy.json";
 const MODEL_POLICY_SCHEMA_VERSION: u32 = 1;
@@ -545,12 +546,13 @@ pub fn resolve_dream_model(
 /// - `Pinned { provider_instance_id, model_id }`: uses the person's explicit pick from the
 ///   Memory tab model picker whenever that provider is authenticated, ready, and supports the
 ///   sandboxed Agentic Dreaming session.
-/// - `Auto` (default): resolves in strict priority order:
+/// - `Auto` (default): resolves in strict priority order, by the Auto ranker background text
+///   generation shares (goat2-host-kit `lightweight_model`):
 ///   1. `codex` / `gpt-6-luna`
 ///   2. `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
 ///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
-///   4. T3-style lowest-tier lightweight eligible chat sub-model across any ready/authenticated
-///      sandbox-capable provider (lowest input price -> lightweight keyword -> cost rank -> id)
+///   4. The lowest-tier eligible chat model across any ready/authenticated sandbox-capable
+///      provider (lowest input price -> lightweight keyword -> cost rank -> id)
 ///   5. Clean fallback to `Tier0Deterministic` with an explicit `fallback_reason`.
 pub fn resolve_agentic_dream_model(
     policy: &DreamModelPolicy,
@@ -626,67 +628,32 @@ pub fn resolve_agentic_dream_model(
                 };
             }
 
-            // Priority 1..3: gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen.
-            let mut best_priority: Option<(
-                u8,
-                usize,
-                &DreamProviderCandidate,
-                &DreamModelDescriptor,
-                &'static str,
-            )> = None;
-            for (order, cand) in sandboxed.iter().enumerate() {
-                for model in &cand.models {
-                    if !is_tier1_eligible_model(model) {
-                        continue;
-                    }
-                    if let Some((rank, reason)) = priority_auto_dream_rank(
-                        &cand.driver_kind,
-                        &cand.provider_instance_id,
-                        &model.id,
-                    ) {
-                        let replace = match best_priority {
-                            None => true,
-                            Some((best_rank, best_order, _, _, _)) => {
-                                (rank, order) < (best_rank, best_order)
-                            }
-                        };
-                        if replace {
-                            best_priority = Some((rank, order, *cand, model, reason));
-                        }
-                    }
-                }
-            }
-            if let Some((_, _, cand, model, reason)) = best_priority {
-                return DreamModelResolution {
-                    tier: DreamExecutionTier::Tier1AutoProvider {
-                        provider_instance_id: cand.provider_instance_id.clone(),
-                        driver_kind: cand.driver_kind.clone(),
-                        model_id: model.id.clone(),
-                        selection_reason: reason.to_owned(),
-                    },
-                    fallback_reason: None,
-                };
-            }
-
-            // Priority 4: T3-style lowest-tier lightweight sub-model across all ready providers.
-            let best_t3 = sandboxed
+            // The shared Auto ranker (goat2-host-kit lightweight_model) over every eligible model:
+            // the chain (gpt-6-luna -> claude-haiku-5-5 -> gemini-4-hydrogen), then the lowest-tier
+            // model (lowest input price -> lightweight -> cost rank -> id); ties keep the pool order.
+            let pool: Vec<(&DreamProviderCandidate, &DreamModelDescriptor)> = sandboxed
                 .iter()
-                .enumerate()
-                .filter_map(|(order, cand)| {
-                    pick_best_model(&cand.models).map(|m| (order, *cand, m))
+                .flat_map(|cand| {
+                    cand.models
+                        .iter()
+                        .filter(|m| is_tier1_eligible_model(m))
+                        .map(move |m| (*cand, m))
                 })
-                .min_by(|a, b| {
-                    model_rank_key(a.2)
-                        .cmp(&model_rank_key(b.2))
-                        .then(a.0.cmp(&b.0))
-                });
-            if let Some((_, cand, model)) = best_t3 {
+                .collect();
+            let ranked: Vec<_> = pool.iter().map(|(c, m)| auto_candidate(c, m)).collect();
+            if let Some((at, choice)) = pick_auto(&ranked)
+                && let Some((cand, model)) = pool.get(at)
+            {
+                let selection_reason = match choice {
+                    AutoChoice::Chain { index, step } => step.reason(index),
+                    AutoChoice::LowestTier => ranked_reason("t3_submodel", model),
+                };
                 return DreamModelResolution {
                     tier: DreamExecutionTier::Tier1AutoProvider {
                         provider_instance_id: cand.provider_instance_id.clone(),
                         driver_kind: cand.driver_kind.clone(),
                         model_id: model.id.clone(),
-                        selection_reason: ranked_reason("t3_submodel", model),
+                        selection_reason,
                     },
                     fallback_reason: None,
                 };
