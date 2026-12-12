@@ -105,7 +105,7 @@ class LiveWorkspaceTests(unittest.TestCase):
 
 class FixtureTests(unittest.TestCase):
     def test_a_new_crate_lands_in_a_shard_by_itself(self) -> None:
-        names = FIXTURE_CORE + ["goat2-client-foo", "goat2-engine-x", "goat2-host-kit", "goat2-pen-rs"]
+        names = FIXTURE_CORE + ["goat2-client-foo", "goat2-engine-x", "goat2-host-kit", "goat2-pen-rs", "goat2-parity"]
         with Fixture(names) as fx:
             core = run("core", "--print", env=fx.env)
             self.assertEqual(core.returncode, 0, core.stderr)
@@ -118,6 +118,21 @@ class FixtureTests(unittest.TestCase):
             host_crates = run("host-crates", "--print", env=fx.env)
             self.assertEqual(tested_packages(host_crates.stdout), {"goat2-host-kit"})
             self.assertEqual(run("coverage", env=fx.env).returncode, 0)
+
+    def test_crates_that_run_the_host_binary_follow_the_host_build(self) -> None:
+        with Fixture(FIXTURE_CORE + ["goat2-engine-x", "goat2-host-kit", "goat2-parity"]) as fx:
+            first = run("host-it-1-of-2", "--print", env=fx.env)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            lines = [l.removeprefix("+ ") for l in first.stdout.splitlines()]
+            build = lines.index("cargo build --locked -p goat2-host --bins")
+            self.assertEqual(lines[build + 1], "cargo test --locked --no-fail-fast -p goat2-parity")
+            self.assertNotIn("goat2-parity", run("core", "--print", env=fx.env).stdout)
+            self.assertNotIn("goat2-parity", run("host-it-2-of-2", "--print", env=fx.env).stdout)
+        with Fixture(FIXTURE_CORE + ["goat2-engine-x", "goat2-host-kit"]) as fx:
+            # A renamed or removed goat2-parity fails the coverage check instead of silently dropping its tests.
+            proc = run("coverage", env=fx.env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("goat2-parity", proc.stdout + proc.stderr)
 
     def test_coverage_fails_when_the_matrix_drops_a_shard(self) -> None:
         with Fixture(FIXTURE_CORE + ["goat2-engine-x", "goat2-host-kit"], "core, host-crates, host-lib, host-it-1-of-2, host-it-2-of-2") as fx:

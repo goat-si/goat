@@ -179,6 +179,11 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["touched"], ["goat2-pen-rs"])
         self.assertIn("goat2-pen-rs", data["crates"])
         self.assertNotIn("unmapped", data["reason"])
+        manifest = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="apps/mobile/modules/goat-pen-rs/Cargo.toml\n").stdout
+        )
+        self.assertEqual(manifest["touched"], ["goat2-pen-rs"])
+        self.assertTrue(manifest["rust_deps_changed"])
 
     def test_nested_crate_readme_is_not_treated_as_docs_only(self) -> None:
         # crates/goat2-parity/tests/compare.rs uses include_str!("../README.md")

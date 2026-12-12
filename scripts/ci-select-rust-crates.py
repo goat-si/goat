@@ -48,7 +48,7 @@ WORKSPACE_FALLBACK_RE = re.compile(
 # on `push` to `goat2` so contributor fork PRs restore warm dependencies.
 RUST_DEPS_CHANGED_RE = re.compile(
     r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
-    r"\.cargo/.*|crates/[^/]+/Cargo\.toml)$"
+    r"\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$"
 )
 
 # Non-crate paths embedded or consumed by specific workspace crates (`include_str!`

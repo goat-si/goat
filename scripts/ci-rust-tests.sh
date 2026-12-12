@@ -5,13 +5,14 @@
 #
 # usage: scripts/ci-rust-tests.sh <shard> [--print]
 #   core              goat2-contracts, goat2-memory, goat2-mesh, goat2-control, goat2-thread-store, then every other
-#                     workspace crate that is not goat2-host, goat2-host-* or goat2-engine-* (goat2-client-*, the
-#                     mobile goat2-pen-rs bridge, ...; all their targets, doc tests included)
+#                     workspace crate that is not goat2-host, goat2-host-*, goat2-engine-* or in HOST_BIN_CRATES
+#                     (goat2-client-*, the mobile goat2-pen-rs bridge, ...; all their targets, doc tests included)
 #   engines           every goat2-engine-* crate (all targets, doc tests included)
 #   host-crates       every goat2-host-* crate split out of goat2-host (all targets, doc tests included)
 #   host-lib          goat2-host library unit tests
 #   host-it-<i>-of-<n> goat2-host integration test targets, round robin over their sorted names (i = 1..n); shard 1
-#                     also runs goat2-host's bin targets and doc tests
+#                     also runs goat2-host's bin targets and doc tests, then HOST_BIN_CRATES (goat2-parity), whose
+#                     tests run the goat2-host binary that shard has built
 #   coverage          check that the rust-tests matrix in ci.yml runs every shard above (host-it-1..n for one n) and
 #                     that every workspace crate is in exactly one shard (or in PLATFORM_ONLY with its reason)
 #   --print           print the cargo commands instead of running them
@@ -42,9 +43,12 @@ names = {p["name"] for p in meta["packages"]}
 CORE = ["goat2-contracts", "goat2-memory", "goat2-mesh", "goat2-control", "goat2-thread-store"]
 # Workspace crates no Linux shard can test, each with the reason. Empty: every crate builds and tests on Linux.
 PLATFORM_ONLY = {}
+# Crates whose tests run target/debug/goat2-host (goat2-parity: tests/goat2_runner.rs, tests/provider_matrix.rs); they
+# run in host-it-1, after it built goat2-host, instead of rebuilding the host inside core.
+HOST_BIN_CRATES = ["goat2-parity"]
 
 def family(name):
-    if name == "goat2-host":
+    if name == "goat2-host" or name in HOST_BIN_CRATES:
         return "goat2-host"
     if name.startswith("goat2-host-"):
         return "host-crates"
@@ -68,6 +72,11 @@ def shard(which):
 which = sys.argv[1]
 if which in ("core", "engines", "host-crates"):
     print("\n".join(shard(which)))
+elif which == "host-bin-crates":
+    missing = [c for c in HOST_BIN_CRATES if c not in names]
+    if missing:
+        sys.exit("HOST_BIN_CRATES crate(s) missing from the workspace: " + " ".join(missing))
+    print("\n".join(HOST_BIN_CRATES))
 elif which == "host-tests":
     host = [p for p in meta["packages"] if p["name"] == "goat2-host"][0]
     print("\n".join(sorted(t["name"] for t in host["targets"] if "test" in t["kind"])))
@@ -94,6 +103,9 @@ elif which == "coverage":
         problems.append("core crate(s) missing from the workspace: " + " ".join(missing))
     if "goat2-host" not in names:
         problems.append("goat2-host is missing from the workspace")
+    for name in HOST_BIN_CRATES:
+        if name not in names:
+            problems.append("HOST_BIN_CRATES names " + name + ", which is not in the workspace")
     for name, reason in PLATFORM_ONLY.items():
         if name not in names:
             problems.append("PLATFORM_ONLY names " + name + ", which is not in the workspace")
@@ -141,6 +153,12 @@ case "$SHARD" in
     if [ "$i" -eq 1 ]; then
       CMDS+=("cargo test --locked --no-fail-fast -p goat2-host --bins")
       CMDS+=("cargo test --locked --no-fail-fast -p goat2-host --doc")
+      bin_crates=$(meta host-bin-crates)
+      args=()
+      while IFS= read -r c; do args+=(-p "$c"); done <<<"$bin_crates"
+      # Their tests run target/debug/goat2-host; build it explicitly so they never depend on what ran before.
+      CMDS+=("cargo build --locked -p goat2-host --bins")
+      CMDS+=("cargo test --locked --no-fail-fast ${args[*]}")
     fi
     ;;
   coverage)
