@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { buildWindowsUninstallCloseScript } from "./windows-nsis-script.ts";
 
 const windowsPowerShell =
@@ -56,10 +57,14 @@ describe("goat2-uninstall-close.ps1", () => {
         start(appExe);
         start(hostExe);
         start(independentExe);
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
 
+        // Bounded readiness poll: the scan proof is the child's own start proof, so no fixed sleep races it.
         const scanProof = join(dir, "scan proof");
-        runPowerShell(helper, [install, scanProof, "scan", scheme, join(dir, "helper copy.ps1")]);
+        const scanDeadline = Date.now() + 10_000;
+        while (!existsSync(scanProof) && Date.now() < scanDeadline) {
+          runPowerShell(helper, [install, scanProof, "scan", scheme, join(dir, "helper copy.ps1")]);
+          if (!existsSync(scanProof)) await delay(100);
+        }
         assert.equal(existsSync(scanProof), true, "scan did not see install-owned processes");
 
         const closeProof = join(dir, "close proof");
