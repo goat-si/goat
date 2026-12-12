@@ -54,6 +54,13 @@ Baseline: `origin/goat2` at `c8b181537517` (2026-12-12).
 - A read that reached a connected machine and timed out is `timeout` ("<name> is reachable but did not answer
   within Ns"); a dropped stream stays `remote_unreachable`.
 - `build_peer_host_status` starts the initial provider checks on a host that has none yet.
+- Pre-PR reviews (Opus 5.5 via Aside on a second Mac; grok-4.7 xhigh), both "No P0/P1" on `f0263a35e610`. Follow-ups
+  taken: stable copies and swap journals behind a replaced `current` link move into the real folder in one swap
+  (a registered `current/<label>/goat2-host` keeps resolving) and a link that does not resolve is refused; the
+  install check accepts only `~/.local/bin/goat2-host`; `providers_ready` waits within its bound for a list whose
+  checks are all in (a slow check still lands for agent callers) and the remote providers read waits 20 s, under
+  the caller's 30 s RPC bound; the initial probe falls back to an unbounded refresh when the state stays busy; the
+  unanswered-read test proves its request reached the peer.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
