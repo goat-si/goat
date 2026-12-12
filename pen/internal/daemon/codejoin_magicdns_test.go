@@ -119,7 +119,7 @@ func TestCodeJoinRefusesAMagicDNSRebinding(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	a, b := relayJoinPair(t, ctx, rs, nil)
-	openRendezvous(t, a, testRendezvous)
+	openRendezvous(t, rs, a, testRendezvous)
 	for _, answer := range []string{"127.0.0.1", "192.168.1.20", "8.8.8.8", "::1"} {
 		hook := &magicDNSHook{answer: answer}
 		b.d.magicDNS = hook.dialer()
@@ -144,7 +144,7 @@ func TestCodeJoinMagicDNSUnreachableUsesTheRendezvous(t *testing.T) {
 	rs := relaytest.New()
 	defer rs.Close()
 	a, b := relayJoinPair(t, ctx, rs, nil)
-	openRendezvous(t, a, testRendezvous)
+	openRendezvous(t, rs, a, testRendezvous)
 	hook := &magicDNSHook{answer: "100.101.1.2"}
 	b.d.magicDNS = hook.dialer()
 	join, err := Dial(b.st)

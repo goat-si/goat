@@ -3,8 +3,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
+import { captureLocationAuthToken, resetCapturedHostAuthTokenForTest } from "../host/hostHttpBase.ts";
 import {
   VoiceSettingsMain,
+  fetchSpeechStatus,
   readVoicePreferences,
   resetSpeechStatusForTest,
   type SpeechCapabilityStatusPayload,
@@ -50,6 +52,35 @@ afterEach(() => {
   delete (window as { goat2Host?: unknown }).goat2Host;
   resetSpeechStatusForTest();
   vi.restoreAllMocks();
+});
+
+describe("fetchSpeechStatus host bearer (#5538)", () => {
+  afterEach(() => {
+    resetCapturedHostAuthTokenForTest();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("sends the bearer captured from #token= after bootstrap scrubbed the URL", async () => {
+    window.history.replaceState(null, "", "/?host=ws://127.0.0.1:3873/ws#token=frag-voice");
+    expect(captureLocationAuthToken()).toBe("frag-voice");
+    expect(window.location.hash).toBe("");
+    const payload: SpeechCapabilityStatusPayload = {
+      backendAttached: true,
+      state: "ready",
+      accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
+      activeSessions: 0,
+      modelsDir: "speech/models",
+      models: [],
+    };
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const result = await fetchSpeechStatus(fetchMock as unknown as typeof fetch);
+    expect(result.kind).toBe("ok");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:3873/api/speech/status");
+    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer frag-voice");
+  });
 });
 
 describe("VoiceSettingsMain", () => {

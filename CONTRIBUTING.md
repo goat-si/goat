@@ -72,6 +72,10 @@ pnpm --filter @goat2/web test
 
 When touching `pen/`, also run `(cd pen && go vet ./... && go test -count=1 ./...)`.
 
+On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), add `--features goat2-host/semantic-onnx-dynamic` to the
+cargo commands above that build goat2-host (`cargo check --workspace`, `cargo test -p goat2-host`); the README's
+"Build & test" section explains why and how to run the ONNX inference tests there.
+
 If running the full workspace suite (`cargo test --workspace --locked`) is impractical locally due to resource constraints, run at least the focused regression tests exercising your change plus `cargo check`, `pnpm -r typecheck`, `python3 scripts/check-layers.py --manifests`, and `pnpm check:ratchets`, and record the exact commands, results, and unrun coverage in the PR's `Verification` section.
 
 UI changes under `apps/web/`, `apps/desktop/`, `apps/mobile/`, `packages/bot-face/`, `packages/provider-icons/`, or `packages/agent-cursor/` require a screenshot or short video in the PR description. Drag it into the description; never commit screenshots to the branch. Test files (`*.test.ts(x)`), e2e specs and snapshot directories alone are exempt. A maintainer can add `ui-screenshot-waived` or comment “no UI change” (then re-run the check); a PR author cannot waive their own PR by comment.

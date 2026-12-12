@@ -92,4 +92,16 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   // thread's stage is open (preview-sessions/stageModeSurfaces.ts deferredSurface).
   /[\\/]src[\\/]features[\\/]stage[\\/]/,
   /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|cuaYield\.ts)$/,
+  // P14-5 (devlog 2026-12-13-p14-5-web-entry-bundle-diet). The surfaces barrel: entry modules import the shell seam
+  // (surfaces.shell.ts), so what only route and lazy chunks draw stays out of the entry: the timeline, Markdown (with
+  // rehype-raw and parse5, and packages/shared's thread link parsers), the composer with TipTap and ProseMirror, and the
+  // virtual list. The thread menu stays out too (sidebar/threadLinkMarkdown.ts is what the copy shortcut needs).
+  /[\\/]src[\\/]surfaces\.ts$/,
+  /[\\/]src[\\/]timeline[\\/]V1ThreadTimeline\.tsx$/,
+  /[\\/]src[\\/]components[\\/]chat[\\/]MessagesTimeline\.tsx$/,
+  /[\\/]src[\\/]components[\\/]ChatMarkdown\.tsx$/,
+  /[\\/]src[\\/]composer[\\/](V1ThreadComposer|ComposerPromptEditor|composerChipNodes)\.tsx$/,
+  /[\\/]src[\\/]sidebar[\\/]threadMenu\.ts$/,
+  /[\\/]packages[\\/]shared[\\/]src[\\/](markdownPipeline|threadLinks)\.ts$/,
+  /[\\/]node_modules[\\/](@tiptap|prosemirror-[a-z-]+|@legendapp[\\/]list|parse5|rehype-raw|remark-gfm|micromark)[\\/]/,
 ];
