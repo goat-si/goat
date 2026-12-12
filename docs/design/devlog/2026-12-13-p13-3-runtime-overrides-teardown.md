@@ -33,7 +33,9 @@ behaves as before.
   packages and each other.
 - Observed: `@goat2/client` depends only on `@goat2/contracts-rs` (no `effect`, no `@goat2/contracts`, no DOM;
   `packages/goat2-client/README.md`), so the effect atoms and Schema settings cannot move there. "Zone A/B" is not defined
-  in the repository; this slice reads it as "pure, platform-neutral L1 code".
+  in the repository; this slice reads it as "pure, platform-neutral L1 code". (#5577, P13-M1/M2, landed during this lane
+  and defined it: Zone A is `src/`, contracts-rs only; Zone B is `runtime/` (`@goat2/client/runtime/*`), which may also
+  import `effect` and `@goat2/contracts`. See "Merge with goat2" below.)
 - Observed: `client-runtime` `goatBot/faceHead.ts`, `faceMotion.ts` and `pullRequestChips.ts` already re-export
   `@goat2/client/bot-face-head`, `bot-face-motion` and `bot-pull-request-chips` (Cut 2B); only `face.ts` (the face state
   engine: `goatBotFace`, `advanceGoatBotFace`, `goatBotFaceKey`, `goatBotRowReadingUntil`, the input types) is
@@ -166,9 +168,24 @@ Decisions made in the build:
   192-line diff another lane can take.
 - Only this slice's four ceilings change; `--lower` would also lower Rust and prompt ceilings other lanes improved.
 
+### Merge with goat2 (#5577 and seven more)
+
+Before publishing, `origin/goat2` had moved from `a99696f0cc` to `e4d2a513d2`; merged in `739555c78e` (a merge, no
+rebase). #5577 (P13-M1/M2) had moved three modules this slice uses into `@goat2/client`, each with a `client-runtime`
+forwarder: `providerWorkspaceRefreshKey` (Zone B, `@goat2/client/runtime/providerWorkspaceRefreshKey`), `device/homeButton`
+(`@goat2/client/device-home-button`) and `state/projectPaths` (`@goat2/client/project-paths`). Two conflicts:
+`client-runtime/src/providerWorkspaceRefreshKey.ts` (took #5577's forwarder) and the `client-runtime-nonshim-prod-files`
+ceiling (took #5577's 415, which already counts that forwarder). `5c77759b1d` then adopted #5577's homes: batch 2's own
+move of the refresh key (`ae3f0e4c8d`, its `@goat2/client` subpath and both tests) is dropped as superseded, as is the
+`./device/home-button` `client-runtime` subpath from batch 1; `lib/providerSkills.ts`, `lib/filesystemBrowse.ts` and
+`device/stream.ts` import the L1 homes directly (the same functions the forwarders re-export). Against `e4d2a513d2` the
+only package change left is the additive `./goatBot/face` entry in `packages/client-runtime/package.json`. With
+`filesystemBrowse` off `client-runtime`, `v1-seam-pkg-v1-imports` drops to 105 (ceiling lowered); the batch 2
+RED -> GREEN above no longer applies, since the move it proved is #5577's.
+
 ## C: check
 
-Fresh on the code head `47b9f1a8d7` (later commits change docs only):
+Fresh on the pre-merge code head `47b9f1a8d7` (re-run after the merge below):
 
 - `node scripts/check-ratchets.ts` exit 0: `web-runtime-overrides` 0/0, `deep-relative-package` 46/46,
   `frontend-layer-allowlist` 1935/1935, `frontend-layer-violations` 0/0, `client-runtime-nonshim-prod-files` 463/463,
@@ -206,6 +223,24 @@ Fresh on the code head `47b9f1a8d7` (later commits change docs only):
   GOAT 1 parity; no round 2 (no P0/P1).
 - NOT RUN: the browser-perf project (`perf/*.performance.browser.test.tsx`), Windows runs of the web suites, the
   `apps/mobile` suites (mobile is untouched; `ci:mobile` runs them on the PR head for the two package export maps).
+
+Re-run after the merge with goat2, on the merged code (`5c77759b1d` plus the 105 ceiling):
+
+- `node scripts/check-ratchets.ts` exit 0: `web-runtime-overrides` 0/0, `deep-relative-package` 46/46,
+  `frontend-layer-allowlist` 1935/1935, `frontend-layer-violations` 0/0, `client-runtime-nonshim-prod-files` 415/415
+  (#5577's ceiling), `v1-seam-pkg-v1-imports` 105/105 (lowered from 106), `goat2-client-impure-imports` and
+  `goat2-client-runtime-zone-impure-imports` 0/0. Against `e4d2a513d2` only `web-runtime-overrides`,
+  `deep-relative-package`, `frontend-layer-allowlist` and `v1-seam-pkg-v1-imports` change in `scripts/ratchets.json`.
+- `pnpm check:frontend --changed origin/goat2`: ok, 0 new, 0 added, 0 loosened. `pnpm -r typecheck` exit 0 (20
+  packages). Oxlint on the 181 changed TS/MJS files exit 0. `check-discipline` 0, surface parity 0, unwired seams pass.
+- Web `unit` + `unit-compiled` `--changed origin/goat2`: 1167 files, 7913 passed, 1 skipped (the same `planMode` skip).
+  Web `browser` `--changed origin/goat2`: 187 files, 933 of 934 passed; the one failure,
+  `rightPanel/V1ThreadRightPanel.browser.test.tsx` "shrinks seven tabs to one equal width", passed 3 of 3 runs alone
+  (14/14) and passed in the pre-merge run.
+- `@goat2/client` full suite: 224 files, 2175 passed. `client-runtime` `providerSkills` and `state/server*`: 11 files, 110
+  passed. `check-web-flat`: the same four Tailwind gaps, nothing else.
+- Bundle, full builds of `e4d2a513d2` (a scratch export of the tree) and the merged head: entry 8,050,796 B raw on both,
+  every first-frame state the same raw size, gzip 61-77 B smaller on the head; `check-entry-bundle` passed on both.
 
 ## Open Gaps
 
