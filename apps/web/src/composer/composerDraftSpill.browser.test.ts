@@ -38,6 +38,23 @@ async function blobKeys(): Promise<string[]> {
   }
 }
 
+async function deleteBlob(name: string): Promise<void> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction("drafts", "readwrite");
+      tx.objectStore("drafts").delete(name);
+      tx.oncomplete = () => resolve();
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /** Body text whose draft JSON is over the spill line. */
 const bigText = (label: string) => (label + " ").repeat(Math.ceil((COMPOSER_DRAFT_SPILL_MIN_BYTES * 2.5) / (label.length + 1)));
 
@@ -98,6 +115,23 @@ it("writes an uncommitted big draft inline on pagehide, then moves it to Indexed
   await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
   __resetComposerDraftStoreForTests();
   await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+});
+
+it("trusts none of its blobs after another tab rewrote the index, so it never writes a reference to a deleted blob", async () => {
+  const big = bigText("two tabs");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  // Another tab wrote the index and swept this tab's blob.
+  await deleteBlob(key);
+  window.dispatchEvent(new StorageEvent("storage", { key: COMPOSER_DRAFTS_STORAGE_KEY }));
+  // A change to another draft writes the index again; the big draft is unchanged.
+  setComposerDraftText(key + "-other", "other draft");
+  await expect.poll(() => stored().byKey[key + "-other"]?.text, { timeout: 5_000 }).toBe("other draft");
+  await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(true);
+  expect(stored().byKey[key]?.spill).toBeDefined();
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  clearComposerDraft(key + "-other");
 });
 
 it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {

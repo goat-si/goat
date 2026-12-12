@@ -14,6 +14,8 @@
 //   the person has not typed into that draft meanwhile. Blobs no written reference names any more are deleted.
 // - Each entry's JSON is computed once per entry object (entries are immutable), so a write re-serializes only the
 //   drafts that changed.
+// - Another tab writing the index (a storage event) may have deleted blobs this tab wrote: this tab then forgets which
+//   blobs it trusts, so its next idle write puts its big drafts again and a lifecycle write keeps them inline.
 import type { DraftBlobStore } from "./composerDraftBlobs.ts";
 import type { ComposerDraftEntry } from "./composerDraftStore.ts";
 import { utf8ByteLength } from "./largePaste.ts";
@@ -98,6 +100,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
   let idleHandle: number | null = null;
   let lifecycleBound = false;
+  let storageEventsBound = false;
   let blobsUsable = typeof indexedDB !== "undefined";
   let blobs: Promise<DraftBlobStore | null> | null = null;
   /** Spilled references in storage whose draft was not read back yet. */
@@ -274,6 +277,16 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     }
   };
 
+  const bindStorageEvents = (): void => {
+    if (storageEventsBound || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+    storageEventsBound = true;
+    window.addEventListener("storage", (event) => {
+      if (event.key !== options.storageKey && event.key !== null) return;
+      committed.clear();
+      written = new Map();
+    });
+  };
+
   function flush(): boolean {
     cancelScheduled();
     if (!dirty) return true;
@@ -340,6 +353,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
 
   return {
     load() {
+      bindStorageEvents();
       const storage = options.storage();
       if (!storage) return {};
       let parsed: unknown;
