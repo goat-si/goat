@@ -82,6 +82,8 @@ import {
   buildLiveStreamingScript,
   makeLongThreadHostDouble,
 } from "../../../../../packages/client-runtime/src/goat2/testing/longThreadFixture.ts";
+import { getGoat2ChildCards } from "../../../../../packages/client-runtime/src/goat2/threadRegistry.ts";
+import type { ThreadCard } from "@goat2/contracts-rs";
 import { applyOrchestrationV2ProjectionEvent } from "../../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
 import { createEnvironmentThreadDetailAtoms } from "../../../../../packages/client-runtime/src/state/threadDetail.ts";
 import {
@@ -112,6 +114,8 @@ import { splitCodexArtifactTemplateMarkdown } from "@goat2/shared/codexMarkdownD
 import { splitLiveVisualBlocks } from "./AssistantMarkdownBlocks";
 
 const ENV = EnvironmentId.make("env-long-perf");
+/** Child lanes under the coordinator: a 47-lane fan-out, every one ticking in the same host push window. */
+const CHILD_LANES = 47;
 
 interface LongThreadPerfMetrics {
   readonly logLinesTotal: number;
@@ -136,6 +140,16 @@ interface LongThreadPerfMetrics {
   readonly turnThreadTargetsMapChanges: number;
   readonly markdown100ChunksMs: number;
   readonly markdownMaxChunkMs: number;
+  readonly childLanes: number;
+  readonly childStatusRoundSnapshots: ReadonlyArray<number>;
+  readonly childExcerptRoundSnapshots: number;
+  readonly unrelatedChildRoundSnapshots: number;
+  readonly coordinatorChildListReused: boolean;
+  readonly childTickTargetsMapChanges: number;
+  readonly bottomItemBeforeChildTicks: string | null;
+  readonly bottomItemAfterChildTicks: string | null;
+  readonly visibleItemsBeforeChildTicks: number;
+  readonly visibleItemsAfterChildTicks: number;
 }
 
 function median(values: ReadonlyArray<number>): number {
@@ -188,11 +202,12 @@ async function runSingleLongThreadMeasure(options: {
 }): Promise<LongThreadPerfMetrics> {
   const fixture = makeLongThreadHostDouble({
     totalTurns: options.totalTurns,
-    childCount: 20,
+    childCount: CHILD_LANES,
     toolsPerTurn: 3,
     honorCompactWindow: true,
   });
   const threadId = ThreadId.make(fixture.log.threadId);
+  const coordinatorThreadId = fixture.log.threadId;
   const kv = createMemoryKvBackend();
   const persistence = createMobileGoat2CursorPersistence(kv);
 
@@ -305,6 +320,15 @@ async function runSingleLongThreadMeasure(options: {
   let liveStreamMs = 0;
   let loadedLinesAfterPages = 0;
   let loadedTurnItems = 0;
+  const childStatusRoundSnapshots: Array<number> = [];
+  let childExcerptRoundSnapshots = 0;
+  let unrelatedChildRoundSnapshots = 0;
+  let coordinatorChildListReused = false;
+  let childTickTargetsMapChanges = 0;
+  let bottomItemBeforeChildTicks: string | null = null;
+  let bottomItemAfterChildTicks: string | null = null;
+  let visibleItemsBeforeChildTicks = 0;
+  let visibleItemsAfterChildTicks = 0;
 
   const program = Effect.scoped(
     Effect.gen(function* () {
@@ -420,6 +444,87 @@ async function runSingleLongThreadMeasure(options: {
       liveStreamMs = performance.now() - tLive0;
 
       countingAtoms = false;
+
+      // Every child lane ticks in one push/1 cards_changed window, after the live burst. Counts only: each round
+      // settles past the 150 ms child snapshot window before it is counted, and nothing here asserts a duration.
+      const bottomItem = () => {
+        const items = Option.getOrNull(state.data)?.visibleTurnItems ?? [];
+        return { id: items.length > 0 ? String(items[items.length - 1]!.id) : null, count: items.length };
+      };
+      const settleRound = Effect.gen(function* () {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+        yield* Effect.promise(() => flushMicrotasks(4));
+        yield* drainAvailable;
+      });
+      const pushChildRound = (cards: ReadonlyArray<ThreadCard>) =>
+        Effect.gen(function* () {
+          const before = snapshotsDuringLive;
+          expect(fixture.pushStep({ atMs: 0, kind: "child_card_changed", target: "cards", frame: { type: "cards_changed", cards } })).toBe(true);
+          yield* settleRound;
+          return snapshotsDuringLive - before;
+        });
+      const lanes = fixture.log.childCards;
+      expect(lanes.length).toBe(CHILD_LANES);
+      let laneSeq = 10_000;
+      const laneRound = (patch: (card: ThreadCard, index: number) => Partial<ThreadCard>) => {
+        laneSeq += 1;
+        const at = new Date(Date.UTC(2026, 11, 6) + laneSeq * 1_000).toISOString();
+        return lanes.map(
+          (card, index) =>
+            ({ ...card, appliedSeq: laneSeq, cardSeq: laneSeq, updatedAt: at, ...patch(card, index) }) as ThreadCard,
+        );
+      };
+      yield* settleRound;
+      const liveSnapshots = snapshotsDuringLive;
+      const targetsBefore = turnThreadTargetsMapChanges;
+      const bottomBefore = bottomItem();
+      bottomItemBeforeChildTicks = bottomBefore.id;
+      visibleItemsBeforeChildTicks = bottomBefore.count;
+      // Round 1: every lane starts a run.
+      childStatusRoundSnapshots.push(
+        yield* pushChildRound(
+          laneRound((_, index) => ({ status: "running", activeRunId: `run_tick_${index + 1}`, latestRunOutcome: null })),
+        ),
+      );
+      // Rounds 2-6: running lanes only stream excerpts; the coordinator's projection does not change.
+      for (let round = 0; round < 5; round++) {
+        childExcerptRoundSnapshots += yield* pushChildRound(
+          laneRound((_, index) => ({
+            status: "running",
+            activeRunId: `run_tick_${index + 1}`,
+            latestRunOutcome: null,
+            latestAnswerExcerpt: `Lane ${index + 1} streaming excerpt ${round + 1}`,
+          })),
+        );
+      }
+      expect(getGoat2ChildCards(wire, coordinatorThreadId)[0]?.latestAnswerExcerpt).toBe("Lane 1 streaming excerpt 5");
+      // Another coordinator's 47 lanes tick: this coordinator's child list stays the same array.
+      const coordinatorLanes = getGoat2ChildCards(wire, coordinatorThreadId);
+      unrelatedChildRoundSnapshots = yield* pushChildRound(
+        lanes.map(
+          (card, index) =>
+            ({
+              ...card,
+              id: `thr_other_lane_${index + 1}`,
+              parent: { ...card.parent!, threadId: "thr_other_coordinator" },
+              appliedSeq: laneSeq,
+              cardSeq: laneSeq,
+            }) as ThreadCard,
+        ),
+      );
+      coordinatorChildListReused = getGoat2ChildCards(wire, coordinatorThreadId) === coordinatorLanes;
+      // Last round: every lane completes.
+      childStatusRoundSnapshots.push(
+        yield* pushChildRound(
+          laneRound(() => ({ status: "idle", activeRunId: undefined, latestRunOutcome: "completed" })),
+        ),
+      );
+      childTickTargetsMapChanges = turnThreadTargetsMapChanges - targetsBefore;
+      const bottomAfter = bottomItem();
+      bottomItemAfterChildTicks = bottomAfter.id;
+      visibleItemsAfterChildTicks = bottomAfter.count;
+      snapshotsDuringLive = liveSnapshots;
+
       yield* Fiber.interrupt(threadFiber);
       yield* Fiber.interrupt(shellFiber);
     }),
@@ -497,6 +602,16 @@ async function runSingleLongThreadMeasure(options: {
     turnThreadTargetsMapChanges,
     markdown100ChunksMs,
     markdownMaxChunkMs,
+    childLanes: CHILD_LANES,
+    childStatusRoundSnapshots,
+    childExcerptRoundSnapshots,
+    unrelatedChildRoundSnapshots,
+    coordinatorChildListReused,
+    childTickTargetsMapChanges,
+    bottomItemBeforeChildTicks,
+    bottomItemAfterChildTicks,
+    visibleItemsBeforeChildTicks,
+    visibleItemsAfterChildTicks,
   };
 }
 
@@ -540,6 +655,11 @@ describe("mobile long-thread performance baseline & regressions", () => {
       turnThreadTargetsMapChanges: median(runs.map((r) => r.turnThreadTargetsMapChanges)),
       markdown100ChunksMs: Number(median(runs.map((r) => r.markdown100ChunksMs)).toFixed(2)),
       markdownMaxChunkMs: Number(median(runs.map((r) => r.markdownMaxChunkMs)).toFixed(2)),
+      childLanes: runs[0]!.childLanes,
+      childStatusRoundSnapshots: runs[0]!.childStatusRoundSnapshots,
+      childExcerptRoundSnapshots: median(runs.map((r) => r.childExcerptRoundSnapshots)),
+      unrelatedChildRoundSnapshots: median(runs.map((r) => r.unrelatedChildRoundSnapshots)),
+      childTickTargetsMapChanges: median(runs.map((r) => r.childTickTargetsMapChanges)),
     };
 
     if (process.env.GOAT2_LONG_THREAD_PERF === "1") {
@@ -548,5 +668,18 @@ describe("mobile long-thread performance baseline & regressions", () => {
 
     expect(summary.logLinesTotal).toBeGreaterThanOrEqual(18_000);
     expect(summary.loadedLinesAfterPages).toBeGreaterThanOrEqual(1_500);
+    // 47 child lanes ticking together: one coordinator snapshot per status round, none for excerpt-only rounds of
+    // running lanes or for another coordinator's lanes, the same child list array, and the bottom of the thread as it was.
+    for (const run of runs) {
+      expect(run.childLanes).toBe(47);
+      expect(run.childStatusRoundSnapshots).toEqual([1, 1]);
+      expect(run.childExcerptRoundSnapshots).toBe(0);
+      expect(run.unrelatedChildRoundSnapshots).toBe(0);
+      expect(run.coordinatorChildListReused).toBe(true);
+      expect(run.childTickTargetsMapChanges).toBe(0);
+      expect(run.bottomItemBeforeChildTicks).not.toBeNull();
+      expect(run.bottomItemAfterChildTicks).toBe(run.bottomItemBeforeChildTicks);
+      expect(run.visibleItemsAfterChildTicks).toBe(run.visibleItemsBeforeChildTicks);
+    }
   }, 60_000);
 });
