@@ -150,6 +150,9 @@ func testNativeFrameIngress() {
 
   let a = RecordingSink { _ in NativeFrameDecision(deliverToJS: false, reply: "resync") }
   let b = RecordingSink { _ in .passthrough }
+  check(!ingress.register(socketId: "a", sink: a), "a socket that never opened takes no sink")
+  ingress.opened(socketId: "a")
+  ingress.opened(socketId: "b")
   check(ingress.register(socketId: "a", sink: a) && ingress.register(socketId: "b", sink: b), "two sockets register")
   check(ingress.register(socketId: "a", sink: a), "the same sink again is fine")
   check(!ingress.register(socketId: "a", sink: b), "another sink for a held socket is refused")
@@ -162,6 +165,7 @@ func testNativeFrameIngress() {
   ingress.closed(socketId: "a")
   check(a.closed == ["a"], "close tells the sink once: \(a.closed)")
   check(ingress.route(socketId: "a", text: "late") == .passthrough && a.seen == ["a:1"], "a closed socket's sink is gone")
+  check(!ingress.register(socketId: "a", sink: a), "a closed socket takes no sink (nothing would release it)")
   check(ingress.unregister(socketId: "b") && !ingress.unregister(socketId: "b") && ingress.count == 0, "unregister")
 }
 

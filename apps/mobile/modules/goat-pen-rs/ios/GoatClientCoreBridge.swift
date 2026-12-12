@@ -78,7 +78,8 @@ public final class GoatClientCoreBridge: ChangeListener, ActivityListener, @unch
   }
 
   /// Flush, then close, on the bridge queue: the heartbeat not yet signalled and every queued change reach their
-  /// handlers first (a socket that closed hands over what it read before its engine goes).
+  /// handlers first (a socket that closed hands over what it read before its engine goes). The change listener is
+  /// unsubscribed before the last drain, so the engine takes no frame that drain would miss.
   public func finish() {
     queue.async {
       if !self.isClosed {
@@ -86,6 +87,13 @@ public final class GoatClientCoreBridge: ChangeListener, ActivityListener, @unch
           if let tail = try self.engine.takeTransportActivity() { self.onActivity(tail) }
         } catch {
           self.onError(error)
+        }
+        self.stateLock.lock()
+        let change = self.changeId
+        self.changeId = nil
+        self.stateLock.unlock()
+        if let change {
+          do { _ = try self.engine.unsubscribe(id: change) } catch { self.onError(error) }
         }
         self.drain()
       }

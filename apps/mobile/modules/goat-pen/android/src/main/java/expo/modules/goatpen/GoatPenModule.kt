@@ -413,6 +413,7 @@ class GoatPenModule : Module() {
             destroyed
           }
           if (dead) { runCatching { socket.close(1000, "destroyed") }; error("module destroyed") }
+          NativeFrameIngress.shared.opened(id)
           readers.execute { read(socket, id) }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(id)

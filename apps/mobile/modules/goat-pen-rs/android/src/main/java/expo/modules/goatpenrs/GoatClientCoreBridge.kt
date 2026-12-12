@@ -82,7 +82,8 @@ class GoatClientCoreBridge(
 
   /**
    * Flush, then close, on the worker: the heartbeat not yet signalled and every queued change reach their handlers first
-   * (a socket that closed hands over what it read before its engine goes). Returns at once.
+   * (a socket that closed hands over what it read before its engine goes). The change listener is unsubscribed before the
+   * last drain, so the engine takes no frame that drain would miss. Returns at once.
    */
   fun finish() {
     val flush = Runnable {
@@ -91,6 +92,14 @@ class GoatClientCoreBridge(
           engine.takeTransportActivity()?.let(onActivity)
         } catch (error: Throwable) {
           onError(error)
+        }
+        val change = synchronized(lock) { changeId.also { changeId = null } }
+        if (change != null) {
+          try {
+            engine.unsubscribe(change)
+          } catch (error: Throwable) {
+            onError(error)
+          }
         }
         drain()
       }

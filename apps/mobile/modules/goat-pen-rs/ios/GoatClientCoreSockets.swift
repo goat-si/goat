@@ -117,9 +117,12 @@ public final class GoatClientCoreSockets: NativeFrameSink, @unchecked Sendable {
       let decision = try engine.classifyAndIngestRaw(rawUtf8: text)
       return NativeFrameDecision(deliverToJS: decision.action != .consumed, reply: decision.resyncNeeded?.frame)
     } catch {
-      // The engine is gone (a panic poisoned it): this frame and every later one go to JavaScript.
-      onError(socketId, error)
-      detach(socketId: socketId)
+      // The engine is gone (a panic poisoned it): this frame and every later one go to JavaScript. A socket detached or
+      // attached again while this call ran is not this engine's failure.
+      if self.engine(socketId: socketId) === engine {
+        onError(socketId, error)
+        detach(socketId: socketId)
+      }
       return .passthrough
     }
   }

@@ -34,14 +34,25 @@ public final class NativeFrameIngress: @unchecked Sendable {
 
   private let lock = NSLock()
   private var sinks: [String: any NativeFrameSink] = [:]
+  /// Sockets between `opened` and `closed`: only these take a sink, so a sink never waits on a socket that is gone.
+  private var open: Set<String> = []
 
   public init() {}
 
-  /// Hands `socketId`'s frames to `sink` from its next frame on. False when another sink holds the socket.
+  /// GoatPenModule's call when a socket opened, before its reader starts.
+  public func opened(socketId: String) {
+    lock.lock()
+    open.insert(socketId)
+    lock.unlock()
+  }
+
+  /// Hands `socketId`'s frames to `sink` from its next frame on. False when the socket is not open (never opened,
+  /// already closed, or released after a failed reply) or another sink holds it.
   @discardableResult
   public func register(socketId: String, sink: any NativeFrameSink) -> Bool {
     lock.lock()
     defer { lock.unlock() }
+    guard open.contains(socketId) else { return false }
     if let held = sinks[socketId] { return held === sink }
     sinks[socketId] = sink
     return true
@@ -74,9 +85,10 @@ public final class NativeFrameIngress: @unchecked Sendable {
   }
 
   /// The reader thread's call after the socket's last frame, or the send queue's after a failed reply: forgets the
-  /// socket's sink, then tells it (once).
+  /// socket and its sink, then tells the sink (once).
   public func closed(socketId: String) {
     lock.lock()
+    open.remove(socketId)
     let sink = sinks.removeValue(forKey: socketId)
     lock.unlock()
     sink?.socketClosed(socketId: socketId)

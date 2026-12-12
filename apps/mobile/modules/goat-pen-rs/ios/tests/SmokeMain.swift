@@ -162,7 +162,11 @@ struct SmokeMain {
       onError: { socketId, error in beats.fail(socketId, error) }
     )
     let drainedA = Beats()
-    expect(try sockets.attach(socketId: "A", onBatch: { _ in drainedA.batch() }), "socket A attaches with its drainer")
+    let textA = Collected()
+    expect(try !sockets.attach(socketId: "A"), "a socket goat-pen never opened takes no engine")
+    expect(ingress.count == 0 && sockets.engine(socketId: "A") == nil, "the refused attach left nothing behind")
+    for id in ["A", "B", "C"] { ingress.opened(socketId: id) }
+    expect(try sockets.attach(socketId: "A", onBatch: { batch in textA.apply(batch); drainedA.batch() }), "socket A attaches with its drainer")
     expect(try sockets.attach(socketId: "B", onBatch: { _ in }), "socket B attaches with its drainer")
     expect(try sockets.attach(socketId: "C"), "socket C attaches heartbeat-only")
     expect(try !sockets.attach(socketId: "A"), "a socket attaches once")
@@ -208,7 +212,9 @@ struct SmokeMain {
     // A closes: its sink unregisters, its engine flushes and goes; B is untouched.
     ingress.closed(socketId: "A")
     expect(sockets.engine(socketId: "A") == nil && ingress.count == 2, "A released: \(ingress.count) sinks left")
+    expect(drainedA.wait { _, _ in textA.text("a")?.count == 200 }, "A's last flush handed over every delta it took: \(textA.text("a")?.count ?? 0)")
     expect(ingress.route(socketId: "A", text: append("sub-a", 200, "late")) == .passthrough, "a closed socket delivers to JS")
+    expect(try !sockets.attach(socketId: "A"), "a closed socket takes no new engine")
     expect(sockets.engine(socketId: "B") != nil, "B still attached")
     sockets.detachAll()
     expect(ingress.count == 0, "detachAll unregisters every socket")

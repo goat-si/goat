@@ -35,6 +35,9 @@ struct CoreState {
     /// True until a wake-up is sent; every `drain_changes` arms it again (under this lock, so a change queued
     /// right after a drain always finds it armed).
     wake_armed: bool,
+    /// A change listener (the drainer) is subscribed. Raw frames are taken only while it is, checked under this lock
+    /// so a frame taken before `unsubscribe` is always queued before the drainer's last drain.
+    drainer: bool,
     /// Subscription id -> the scope its raw frames apply to (`route_subscription`).
     routes: BTreeMap<String, StreamScope>,
     /// Scopes a route opened: the last route to such a scope removes it.
@@ -130,6 +133,7 @@ impl ClientCoreEngine {
             state: Mutex::new(CoreState {
                 core: ClientCore::with_line_window(config.line_window),
                 wake_armed: true,
+                drainer: false,
                 routes: BTreeMap::new(),
                 route_opened: BTreeSet::new(),
                 owners: ItemOwners::default(),
@@ -474,8 +478,9 @@ impl ClientCoreEngine {
     /// Decide what happens to one raw host frame, as the socket read it, and apply it when Rust takes it (see
     /// `raw_ingress` for the rules). Call it from the socket's reader thread, in frame order, before the frame is
     /// queued for JavaScript. Nothing is taken while no change listener is subscribed: the drainer is the surface that
-    /// draws what Rust keeps from JavaScript (a frame racing the drainer's `unsubscribe` may still be taken, as if it had
-    /// arrived just before; its change waits for the next drainer). `Consumed` frames count as transport activity; the others reach
+    /// draws what Rust keeps from JavaScript. The check is made again under the core lock, so a frame is either taken
+    /// before the drainer's `unsubscribe` (and is queued for a drain after it) or passed on. `Consumed` frames count as
+    /// transport activity; the others reach
     /// JavaScript, which counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and
     /// every later one to JavaScript.
     pub fn classify_and_ingest_raw(
@@ -502,8 +507,8 @@ impl ClientCoreEngine {
             return Ok(RawIngestDecision::passthrough());
         };
         let applied = self.mutate_state(|state| {
-            // Unrouted (or moved) while the frame was decoded: it is no longer this scope's.
-            if state.routes.get(sub_id) != Some(&scope) {
+            // Unrouted (or moved) while the frame was decoded, or the drainer left: it is no longer this scope's.
+            if !state.drainer || state.routes.get(sub_id) != Some(&scope) {
                 return Applied::pass();
             }
             raw_ingress::apply(&mut state.core, &mut state.owners, &scope, sub_id, frame)
@@ -552,8 +557,11 @@ impl ClientCoreEngine {
             listeners.change = Some((id, listener.clone()));
             id
         };
-        let pending = match self.read(|core| (core.revision(), core.pending_changes())) {
-            Ok(pending) => pending,
+        let pending = match locked(&self.state) {
+            Ok(mut state) => {
+                state.drainer = true;
+                (state.core.revision(), state.core.pending_changes())
+            }
             Err(error) => {
                 let removed = plain(&self.listeners).change.take();
                 drop(removed);
@@ -610,7 +618,11 @@ impl ClientCoreEngine {
         let found = was_change || activity.is_some();
         drop((change, activity));
         if was_change {
-            self.rearm()?;
+            // Re-arm for the next drainer, and stop taking raw frames: from here on they go to JavaScript, and every
+            // frame taken before this point is already queued for the old drainer's last drain.
+            let mut state = locked(&self.state)?;
+            state.wake_armed = true;
+            state.drainer = false;
         }
         Ok(found)
     }

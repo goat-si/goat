@@ -31,6 +31,9 @@ class NativeFrameIngressTest {
     val ingress = NativeFrameIngress()
     val a = Sink { NativeFrameDecision(deliverToJs = false, reply = "resync") }
     val b = Sink { NativeFrameDecision.PASSTHROUGH }
+    assertFalse("a socket that never opened takes no sink", ingress.register("a", a))
+    ingress.opened("a")
+    ingress.opened("b")
     assertTrue(ingress.register("a", a))
     assertTrue(ingress.register("b", b))
     assertTrue(ingress.register("a", a))
@@ -46,12 +49,15 @@ class NativeFrameIngressTest {
   fun closeForgetsTheSinkThenTellsItOnce() {
     val ingress = NativeFrameIngress()
     val sink = Sink { NativeFrameDecision(deliverToJs = false) }
+    ingress.opened("s")
     ingress.register("s", sink)
     ingress.closed("s")
     ingress.closed("s")
     assertEquals(listOf("s"), sink.closed)
     assertEquals(NativeFrameDecision.PASSTHROUGH, ingress.route("s", "after"))
     assertTrue(sink.seen.isEmpty())
+    assertFalse("a closed socket takes no sink", ingress.register("s", sink))
+    ingress.opened("s")
     assertTrue(ingress.register("s", sink))
     assertTrue(ingress.unregister("s"))
     assertFalse(ingress.unregister("s"))

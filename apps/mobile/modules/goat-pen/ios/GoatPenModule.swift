@@ -437,6 +437,7 @@ public class GoatPenModule: Module {
           }
           self.lock.unlock()
           if dead { try? socket.close(1000, reason: "destroyed"); throw failed() }
+          NativeFrameIngress.shared.opened(socketId: id)
           // Dedicated OS thread so blocking recvText loops never park GCD cooperative pool threads.
           let reader = Thread { [weak self] in
             self?.read(socket, id: id)
