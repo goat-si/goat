@@ -411,4 +411,54 @@ describe("Wave 19: evaluate guard container flow and nesting cost", () => {
     expect(P15_R3_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
     expect(P15_R3_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
   });
+
+  // P15-1 Opus review round 2: a regular expression the tokenizer takes is checked as code too (V8 may read division
+  // there: after `x++`, `of`, `await`, `yield`, a non-ASCII name, `1.` or another regular expression); `extends` starts
+  // an operand; braces and `<!--` join the hidden text; only a `)` that closes an `if` / `while` / `for` / `with` head
+  // is ambiguous; a block's `{` is not a pattern. Mirrors cookie_guard/tests.rs P15_R4_BLOCKED / P15_R4_ALLOWED.
+  const P15_R4_BLOCKED = [
+    "x = 0; x++ /(c = document.cookie)/ 1; c",
+    "x = 0; x-- /(c = document.cookie)/ 1; c",
+    "/a/ /(c = document.cookie)/ 1; c",
+    "var of = 1; of /(c = document.cookie)/ 1; c",
+    "var await = 1; await /(c = document.cookie)/ 1; c",
+    "var yield = 1; yield /(c = document.cookie)/ 1; c",
+    "var \u00e9 = 1; \u00e9 /(c = document.cookie)/ 1; c",
+    "1./(c = document.cookie)/1; c",
+    "class A extends /'/.constructor {}; c = document.body.getRootNode().cookie //'",
+    "\u0060${(() => { if (1) /{/; return 0 })()}\u0060 + document.body.getRootNode().cookie + \u0060\u0060",
+    "x = 0; x++ /* c */ /(c = document.cookie)/ 1; c",
+    "var \u2118 = 1; \u2118 /(c = document.cookie)/ 1; c",
+    "var x = 1; if (x) /a|/; c = document.cookie; /x/; c",
+    "var x = 1; if (x) /<!--/; c = document.cookie; c",
+    "for await (const x of []) /'/; c = document.body.getRootNode().cookie //'",
+  ];
+  const P15_R4_ALLOWED = [
+    "const page = Math.ceil((120) / 20); location.href = '/search?page=' + page",
+    "\u0060${(w) / 2}px\u0060 + ' ' + \u0060${(h) / 2}px\u0060",
+    "const avg = (a + b) / 2; console.log('avg: ' + avg + ' / ' + n)",
+    "let cookie = null; if (x) { cookie = 'present' }",
+    "if (ok) /done/.test(document.title)",
+    "const n = 1.5 / 3; n",
+    "s.replace(/[/'\"]/g, '')",
+    "/^https?:\\/\\//.test(location.href)",
+    "for (const m of /\\d+/g.exec(s) || []) n += m",
+    "const total = count++ / pages; total",
+    "function f() { cookie = 1 } f()",
+    "try { cookie = read() } finally { done = true }",
+  ];
+
+  it("checks regular expression bodies as code and treats only control heads as ambiguous", () => {
+    expect(P15_R4_BLOCKED.filter((expr) => !checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+    expect(P15_R4_ALLOWED.filter((expr) => checkBlockedEvaluateExpression(expr).blocked)).toEqual([]);
+  });
+
+  it("bounds unterminated regular expression scans", () => {
+    for (const expr of ["/[".repeat(32_768), ")/[".repeat(21_845), "/a[/]b[/]c/;".repeat(5_461), "'/[\"/[/]/\"]/'+".repeat(4_681)]) {
+      const started = performance.now();
+      checkBlockedEvaluateExpression(expr);
+      const took = performance.now() - started;
+      expect(took, expr.length + " chars took " + Math.round(took) + "ms").toBeLessThan(1000);
+    }
+  });
 });

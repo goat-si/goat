@@ -38,12 +38,19 @@ function decodeJsEscapes(raw: string): string {
 
 function isIdentStart(ch: string): boolean {
   const code = ch.charCodeAt(0);
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === "_" || ch === "$";
+  // Any non-ASCII character that is not white space (`é`, `℘`): V8 has no non-ASCII punctuators, so outside strings,
+  // comments and regular expressions such a character is a name or a syntax error.
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === "_" || ch === "$" || (code > 0x7f && !isJsSpace(ch));
 }
 
 function isIdentPart(ch: string): boolean {
   const code = ch.charCodeAt(0);
   return isIdentStart(ch) || (code >= 48 && code <= 57);
+}
+
+/** Regular expression flags and number parts: ASCII letters, digits, `_` and `$` (as cookie_guard/tokenizer.rs). */
+function isAsciiWordPart(ch: string | undefined): boolean {
+  return ch !== undefined && /^[A-Za-z0-9_$]$/.test(ch);
 }
 
 function collapseStringConcat(input: EvalTok[]): { readonly tokens: EvalTok[]; readonly changed: boolean } {
@@ -130,13 +137,17 @@ function foldConstantTemplates(input: EvalTok[]): { readonly tokens: EvalTok[]; 
 }
 
 /**
- * The tokens of an expression, and whether a `/` after `)` or `}` (division or a regular expression, depending on
- * the statement V8 parses) would, read as a regular expression, hide a quote, a backtick or a comment opener from this
- * tokenizer: such an expression is refused. Mirrors cookie_guard/tokenizer.rs.
+ * The tokens of an expression, and whether a `/` V8 may read as division or as a regular expression (after `}`, an `if`
+ * head's `)`, a postfix `++`, `of`, ...) would, read as a regular expression, hide a quote, a backtick, a brace or a
+ * comment opener from this tokenizer, or the regular-expression scans ran out of budget: such an expression is refused.
+ * `regexBodies` are the bodies of the regular expressions read in operand position: should V8 read a division there
+ * (a token this tokenizer misreads), the body is code, so the guard judges it as code too. Mirrors
+ * cookie_guard/tokenizer.rs.
  */
 export interface Tokenized {
   readonly tokens: EvalTok[];
   readonly ambiguousRegex: boolean;
+  readonly regexBodies: string[];
 }
 
 /** JS line terminators (ECMA-262 LineTerminator). */
@@ -153,30 +164,45 @@ const REGEX_AFTER_WORDS: ReadonlySet<string> = new Set([
   "void",
   "delete",
   "in",
-  "of",
   "instanceof",
   "new",
   "case",
   "do",
   "else",
   "throw",
-  "yield",
-  "await",
+  "extends",
 ]);
+/** Words that are keywords or plain names depending on context (`var of = 1; of / 2`): a `/` after one is ambiguous. */
+const AMBIGUOUS_WORDS: ReadonlySet<string> = new Set(["of", "await", "yield"]);
+/** Words whose `(...)` head may be followed by a regular expression statement (`if (x) /re/`). */
+const CONTROL_HEAD_WORDS: ReadonlySet<string> = new Set(["if", "while", "for", "with"]);
+/**
+ * ASCII characters lexed as operators (the `other` tokens after which a `/` starts an operand). Any other character left
+ * over (`#`, `@`, a lone backslash, a control character) makes a `/` after it ambiguous.
+ */
+const OPERATOR_CHARS = ";!&|?*%^~<>-";
 
-/** The end (past its flags) and body of a regular expression literal whose `/` is at `start`, or null when a line ends first. */
-function scanRegex(expression: string, start: number): { readonly end: number; readonly body: string } | null {
+/** What a regular-expression read from a `/` found: a literal (the index past its flags, and its body), not one (a line ended first), or the scan budget ran out. */
+type RegexScan =
+  | { readonly kind: "literal"; readonly end: number; readonly body: string }
+  | { readonly kind: "notRegex" }
+  | { readonly kind: "exhausted" };
+
+/** Reads a regular expression literal whose `/` is at `start`, spending `budget` per character so the scans of one expression stay linear. */
+function scanRegex(expression: string, start: number, budget: { left: number }): RegexScan {
   let j = start + 1;
   let inClass = false;
   let body = "";
   while (j < expression.length) {
+    if (budget.left === 0) return { kind: "exhausted" };
+    budget.left -= 1;
     const c = expression[j] as string;
-    if (isLineTerminator(c)) return null;
+    if (isLineTerminator(c)) return { kind: "notRegex" };
     if (c === "\\") {
       body += c;
       const next = expression[j + 1];
       if (next !== undefined) {
-        if (isLineTerminator(next)) return null;
+        if (isLineTerminator(next)) return { kind: "notRegex" };
         body += next;
       }
       j += 2;
@@ -186,13 +212,13 @@ function scanRegex(expression: string, start: number): { readonly end: number; r
     else if (c === "]") inClass = false;
     else if (c === "/" && !inClass) {
       j += 1;
-      while (j < expression.length && isIdentPart(expression[j] as string)) j += 1;
-      return { end: j, body };
+      while (j < expression.length && isAsciiWordPart(expression[j])) j += 1;
+      return { kind: "literal", end: j, body };
     }
     body += c;
     j += 1;
   }
-  return null;
+  return { kind: "notRegex" };
 }
 
 export function tokenizeJsForCookieGuard(expression: string): Tokenized {
@@ -202,6 +228,17 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
   let braceDepth = 0;
   let i = 0;
   let ambiguousRegex = false;
+  const regexBodies: string[] = [];
+  const budget = { left: len * 4 + 4096 };
+  // The raw token index of the last regular expression literal (a `/` after one is a division).
+  let lastRegex: number | null = null;
+  // The raw token index of the last `++` / `--` (postfix: division; prefix before `/`: invalid).
+  let lastIncdec: number | null = null;
+  // The raw token index of the last character this tokenizer does not know (`#`, `@`, ...).
+  let lastUnknown: number | null = null;
+  // Per open `(`: whether it opens an `if` / `while` / `for` / `with` head; and for the last `)`.
+  const parenHeads: boolean[] = [];
+  let lastRparenHead = false;
   // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
   let lineStart = true;
 
@@ -260,30 +297,75 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     }
     lineStart = false;
     if (ch === "/") {
-      const last = raw[raw.length - 1];
-      const beforeLast = raw[raw.length - 2];
-      const valueBefore =
-        (last?.kind === "ident" &&
-          (!REGEX_AFTER_WORDS.has(last.value) || beforeLast?.kind === "dot" || beforeLast?.kind === "optDot")) ||
-        last?.kind === "num" ||
-        last?.kind === "str" ||
-        last?.kind === "rBracket" ||
-        last?.kind === "tmplEnd";
-      const ambiguous = last?.kind === "rParen" || last?.kind === "rBrace";
-      if (!valueBefore) {
-        const regex = scanRegex(expression, i);
-        if (ambiguous) {
-          // Read here as a division; a regular expression reading would hide text.
-          if (regex !== null && (/['"`]/.test(regex.body) || regex.body.includes("/*") || regex.body.includes("//"))) {
-            ambiguousRegex = true;
-          }
-        } else if (regex !== null) {
+      const lastIndex = raw.length - 1;
+      const last = raw[lastIndex];
+      const beforeLast = raw[lastIndex - 1];
+      const dotted = beforeLast?.kind === "dot" || beforeLast?.kind === "optDot";
+      // Division, regular expression, or either (V8 decides by a grammar this tokenizer lacks).
+      let operand = false;
+      let ambiguous = false;
+      if (lastRegex === lastIndex) {
+        // A division after a regular expression literal.
+      } else if (lastIncdec === lastIndex || lastUnknown === lastIndex) {
+        ambiguous = true;
+      } else if (last?.kind === "ident" && !dotted) {
+        if (AMBIGUOUS_WORDS.has(last.value)) ambiguous = true;
+        else operand = REGEX_AFTER_WORDS.has(last.value);
+      } else if (last?.kind === "rParen") {
+        ambiguous = lastRparenHead;
+      } else if (last?.kind === "rBrace") {
+        ambiguous = true;
+      } else if (
+        last?.kind !== "ident" &&
+        last?.kind !== "num" &&
+        last?.kind !== "str" &&
+        last?.kind !== "rBracket" &&
+        last?.kind !== "tmplEnd"
+      ) {
+        operand = true;
+      }
+      if (operand || ambiguous) {
+        const scan = scanRegex(expression, i, budget);
+        if (scan.kind === "exhausted") {
+          ambiguousRegex = true;
+        } else if (scan.kind === "literal" && operand) {
           raw.push({ kind: "other" });
-          i = regex.end;
+          lastRegex = raw.length - 1;
+          regexBodies.push(scan.body);
+          i = scan.end;
           continue;
+        } else if (
+          scan.kind === "literal" &&
+          (/['"`{}]/.test(scan.body) || scan.body.includes("/*") || scan.body.includes("//") || scan.body.includes("<!--"))
+        ) {
+          // Read here as a division; a regular expression reading would hide text.
+          ambiguousRegex = true;
         }
+        // An operand `/` with no closing `/` on its line: V8 refuses it, unless the `/` is in fact a division, so the
+        // rest is read as code.
       }
       raw.push({ kind: "other" });
+      i += 1;
+      continue;
+    }
+    if (ch === "(") {
+      // A keyword read as a word (not a member such as `a.if`); `for await (` is a head too.
+      const wordAt = (back: number): string | null => {
+        const at = raw.length - back;
+        const tok = raw[at];
+        const dotted = raw[at - 1]?.kind === "dot" || raw[at - 1]?.kind === "optDot";
+        return tok?.kind === "ident" && !dotted ? tok.value : null;
+      };
+      const word = wordAt(1);
+      parenHeads.push((word !== null && CONTROL_HEAD_WORDS.has(word)) || (word === "await" && wordAt(2) === "for"));
+      raw.push({ kind: "lParen" });
+      i += 1;
+      continue;
+    }
+    if (ch === ")") {
+      // An unbalanced `)` may close anything: ambiguous.
+      lastRparenHead = parenHeads.pop() ?? true;
+      raw.push({ kind: "rParen" });
       i += 1;
       continue;
     }
@@ -366,14 +448,16 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
       } else {
         i += 1;
         raw.push({ kind: "other" });
+        lastUnknown = raw.length - 1;
       }
       continue;
     }
     if (ch >= "0" && ch <= "9") {
-      while (i < len) {
-        const d = expression[i] ?? "";
-        if ((d >= "0" && d <= "9") || d === "_") i += 1;
-        else break;
+      // One number: digits, hex, exponents, a BigInt `n`, and one fraction dot (`1.` too).
+      while (i < len && isAsciiWordPart(expression[i]) && expression[i] !== "$") i += 1;
+      if (expression[i] === "." && expression[i + 1] !== ".") {
+        i += 1;
+        while (i < len && isAsciiWordPart(expression[i]) && expression[i] !== "$") i += 1;
       }
       raw.push({ kind: "num" });
       continue;
@@ -385,6 +469,13 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     }
     if (ch === "=" && next === ">") {
       raw.push({ kind: "arrow" });
+      i += 2;
+      continue;
+    }
+    // `++` / `--` as one token, so a postfix one is known even with a comment before a `/`.
+    if ((ch === "+" || ch === "-") && next === ch) {
+      raw.push({ kind: "other" });
+      lastIncdec = raw.length - 1;
       i += 2;
       continue;
     }
@@ -403,12 +494,6 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
       case "]":
         raw.push({ kind: "rBracket" });
         break;
-      case "(":
-        raw.push({ kind: "lParen" });
-        break;
-      case ")":
-        raw.push({ kind: "rParen" });
-        break;
       case "=":
         raw.push({ kind: "eq" });
         break;
@@ -422,6 +507,7 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
         raw.push({ kind: "colon" });
         break;
       default:
+        if (!OPERATOR_CHARS.includes(ch)) lastUnknown = raw.length;
         raw.push({ kind: "other" });
         break;
     }
@@ -435,5 +521,5 @@ export function tokenizeJsForCookieGuard(expression: string): Tokenized {
     tokens = c2.tokens;
     if (!c1.changed && !c2.changed) break;
   }
-  return { tokens: collapseStringConcat(tokens).tokens, ambiguousRegex };
+  return { tokens: collapseStringConcat(tokens).tokens, ambiguousRegex, regexBodies };
 }

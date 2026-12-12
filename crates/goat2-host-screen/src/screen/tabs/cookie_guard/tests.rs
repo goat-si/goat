@@ -394,3 +394,82 @@ fn the_guard_reads_js_as_v8_does_and_destructuring_reads_like_a_member() {
         "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
     );
 }
+
+/// P15-1 Opus review round 2: a regular expression the tokenizer takes is checked as code too (V8
+/// may read division there: after `x++`, `of`, `await`, `yield`, a non-ASCII name, `1.` or another
+/// regular expression); `extends` starts an operand; braces join the hidden text; only a `)` that
+/// closes an `if` / `while` / `for` / `with` head is ambiguous. Mirrored in evaluateGuard.test.ts.
+const P15_R4_BLOCKED: &[&str] = &[
+    "x = 0; x++ /(c = document.cookie)/ 1; c",
+    "x = 0; x-- /(c = document.cookie)/ 1; c",
+    "/a/ /(c = document.cookie)/ 1; c",
+    "var of = 1; of /(c = document.cookie)/ 1; c",
+    "var await = 1; await /(c = document.cookie)/ 1; c",
+    "var yield = 1; yield /(c = document.cookie)/ 1; c",
+    "var \u{e9} = 1; \u{e9} /(c = document.cookie)/ 1; c",
+    "1./(c = document.cookie)/1; c",
+    "class A extends /'/.constructor {}; c = document.body.getRootNode().cookie //'",
+    "\u{60}${(() => { if (1) /{/; return 0 })()}\u{60} + document.body.getRootNode().cookie + \u{60}\u{60}",
+    // A comment between a postfix `++` and the `/`; `℘` is a name to V8.
+    "x = 0; x++ /* c */ /(c = document.cookie)/ 1; c",
+    "var \u{2118} = 1; \u{2118} /(c = document.cookie)/ 1; c",
+    // Read as a division, `/a|/` makes the next `/` open a regular expression that runs to `/x/`.
+    "var x = 1; if (x) /a|/; c = document.cookie; /x/; c",
+    // Read as a division, `<!--` would start a comment.
+    "var x = 1; if (x) /<!--/; c = document.cookie; c",
+    "for await (const x of []) /'/; c = document.body.getRootNode().cookie //'",
+];
+
+const P15_R4_ALLOWED: &[&str] = &[
+    "const page = Math.ceil((120) / 20); location.href = '/search?page=' + page",
+    "\u{60}${(w) / 2}px\u{60} + ' ' + \u{60}${(h) / 2}px\u{60}",
+    "const avg = (a + b) / 2; console.log('avg: ' + avg + ' / ' + n)",
+    "let cookie = null; if (x) { cookie = 'present' }",
+    "if (ok) /done/.test(document.title)",
+    "const n = 1.5 / 3; n",
+    "s.replace(/[/'\"]/g, '')",
+    "/^https?:\\/\\//.test(location.href)",
+    "for (const m of /\\d+/g.exec(s) || []) n += m",
+    "const total = count++ / pages; total",
+    "function f() { cookie = 1 } f()",
+    "try { cookie = read() } finally { done = true }",
+];
+
+#[test]
+fn regex_bodies_are_checked_as_code_and_only_control_heads_are_ambiguous() {
+    let missed: Vec<&str> = P15_R4_BLOCKED
+        .iter()
+        .copied()
+        .filter(|expr| !blocked(expr))
+        .collect();
+    let refused: Vec<&str> = P15_R4_ALLOWED
+        .iter()
+        .copied()
+        .filter(|expr| blocked(expr))
+        .collect();
+    assert!(
+        missed.is_empty() && refused.is_empty(),
+        "not blocked: {missed:#?}\nwrongly blocked: {refused:#?}"
+    );
+}
+
+/// An unterminated regular expression scan is bounded: a long line of `/[` is answered fast; so
+/// are regular expressions inside character classes and strings, whose bodies are read again.
+#[test]
+fn repeated_unterminated_regex_scans_stay_linear() {
+    for expr in [
+        "/[".repeat(32_768),
+        ")/[".repeat(21_845),
+        "/a[/]b[/]c/;".repeat(5_461),
+        "'/[\"/[/]/\"]/'+".repeat(4_681),
+    ] {
+        let started = Instant::now();
+        let _ = blocked(&expr);
+        let took = started.elapsed();
+        assert!(
+            took < Duration::from_millis(500),
+            "{} chars took {took:?}",
+            expr.len()
+        );
+    }
+}

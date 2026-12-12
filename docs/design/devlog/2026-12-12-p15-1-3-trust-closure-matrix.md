@@ -93,12 +93,12 @@ file on volumes without hard links.
 
 Second reviewer (Codex `anthropic/claude-opus-5-5` xhigh, per the owner's review policy while `aside`
 is unavailable on lidge; REQUEST_CHANGES, 2 P1, both bypasses that also pass the base):
-- The tokenizer now reads JS as V8 does: every JS space (NBSP, BOM, U+202F, ...), line comments ending at
-  U+2028/U+2029, HTML-like `<!--` and line-start `-->` comments, and regular expression literals in
-  operand position. A `/` after `)` or `}` (division or regular expression depending on the statement) is
-  read as division, and the expression is refused when its regular-expression reading would hide a
-  quote, backtick or comment opener. Every string is judged as code (the keyword prefilter is gone), so
-  text a tokenizer mistake swallows into a string is still checked.
+- The tokenizer reads more JS the way V8 does: every JS space (NBSP, BOM, U+202F, ...), line comments
+  ending at U+2028/U+2029, HTML-like `<!--` and line-start `-->` comments, and regular expression
+  literals in operand position. A `/` after `)` or `}` (division or regular expression depending on the
+  statement) is read as division, and the expression is refused when its regular-expression reading
+  would hide a quote, backtick or comment opener. Every string is judged as code (the keyword prefilter
+  is gone), so text a tokenizer mistake swallows into a string is still checked.
 - Destructuring a store key (shorthand, `key:`, constant computed key) from any non-data object is
   refused: parameters, `catch`, `for...of`, nested patterns.
 - P2/P3 taken: a timer callback must be bound exactly once (a shadowing parameter disqualifies it);
@@ -109,6 +109,28 @@ is unavailable on lidge; REQUEST_CHANGES, 2 P1, both bypasses that also pass the
   text could not be retrieved on lidge (this thread may not read remote history, and the wrapper's copy
   was cut at 27K tokens). Its one reported P1 was in the auto-memory rollback on the pre-round-2 head,
   matching the failed-restore data loss fixed in round 2.
+
+Opus review round 2 on `077907136c` (REQUEST_CHANGES, 1 P1; both round-1 P1s confirmed closed in both
+twins): the regular-expression lexing of round 1 dropped a regex body as one opaque token, so where V8
+reads a division instead (`x++ /(c = document.cookie)/ 1`, a binding named `of` / `await` / `yield`, a
+non-ASCII name, `1./…/`, a regex followed by `/`) a plain `document.cookie` passed both twins; eight
+such forms were refused by the base. Fixed in both twins:
+- Every regex body the tokenizer takes is also judged as code at the same string depth (two levels of
+  bodies inside bodies; deeper is refused), so a misread `/` can no longer hide code.
+- Lexing: `++` / `--` are one token and a `/` after one is ambiguous (a comment in between no longer
+  hides the postfix); `of`, `await` and `yield` are ambiguous; `extends` starts an operand; any
+  non-ASCII non-space character is part of a name (`é`, `℘`); `1.` is one number; a `/` after a
+  character the tokenizer does not know (`#`, `@`, a lone backslash) is ambiguous; a regex after a
+  regex is a division.
+- Only a `)` that closes an `if` / `while` / `for` / `with` / `for await` head is ambiguous, so ordinary
+  division after parentheses (`Math.ceil((120) / 20)`, `(a + b) / 2`) is allowed again; an ambiguous body
+  holding a brace or `<!--` is refused too (template brace tracking, HTML comment).
+- Regex scans share one budget per expression (four times its length plus 4096 characters) and refuse
+  when it runs out: a 64K line of `/[` took about 6 s in Rust and 3.4 s in TS before, and is now refused
+  in milliseconds. An operand `/` with no closing `/` on its line is read on as code (V8 rejects it unless
+  it is in fact a division).
+- A `{` after `)`, `=>`, `else`, `do`, `try` or `finally` opens a block, so `if (x) { cookie = 'present' }`
+  is no longer taken for a destructuring pattern.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -125,6 +147,13 @@ Observed on lidge (Linux), working tree on base `9091d282f22d`:
   result when the `rewind_files` hook was removed. The end-to-end test also caught a bug in the first
   draft (the first init cleared the turn it arrived in), fixed with a unit test.
 - GREEN: see the PR body for the final command list and counts on the PR head.
+- Evaluate guard, Opus round 2 fix (scratch harness, deleted after the run): 40,000 random expressions
+  built from tokenizer edge fragments got the same verdict from the Rust and TS twins (0 mismatches); of
+  the 26,674 allowed, the 3,976 that parse in V8 (node `vm`, stubbed `document.cookie`, `localStorage`,
+  timers) never returned or stored the cookie. A structured set (63 value-ending prefixes x 15 regex
+  bodies x 10 tails, 9,450 expressions, each run as a script and inside an async function) leaked the
+  cookie in V8 for 160 expressions the pushed `077907136c` guard allowed, and for 0 after the fix. The
+  slowest 64K adversarial shape (regexes in character classes and strings) takes 42 ms in TS.
 
 NOT RUN: the Windows-only matrix test `windows_junctions_and_verbatim_spellings_close_like_links` and the
 Windows branch of `open_thread_media_file` (no Windows target on lidge; the pure spelling helper it now
@@ -146,7 +175,8 @@ here either way.
    (`document.body.getRootNode()[atob(...)]`, `Object.values(window).find(...)`) stay open to static
    analysis; refusals use one generic message even when a timer or code rule fired (next step: name the
    rule in the refusal); a few benign forms are refused (`setTimeout(cb)` with `cb` a parameter,
-   `calc.eval(...)`, `.cookie` on a parsed JSON object, strings that quote code).
+   `calc.eval(...)`, `.cookie` on a parsed JSON object, strings that quote code, and regular expressions
+   whose body read as code is a refused form, such as `/eval/` or `/document.cookie/`).
 6. AX: the child `StaticText` of a one-character password field still shows one bullet (length 1).
 7. The PRD texts for RC-DOC-1..4 / RC-IMG-1..8 were not available on lidge; the case definitions above are
    the lane's and need a check against `part15/01` by someone with PRD access.

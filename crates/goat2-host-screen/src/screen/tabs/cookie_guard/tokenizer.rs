@@ -161,12 +161,16 @@ fn fold_constant_templates(mut input: Vec<EvalTok>) -> (Vec<EvalTok>, bool) {
     (out, changed)
 }
 
-/// The tokens of an expression, and whether a `/` after `)` or `}` (division or a regular
-/// expression, depending on the statement V8 parses) would, read as a regular expression, hide a
-/// quote, a backtick or a comment opener from this tokenizer: such an expression is refused.
+/// The tokens of an expression, and whether a `/` V8 may read as division or as a regular
+/// expression (after `}`, an `if` head's `)`, a postfix `++`, `of`, ...) would, read as a regular
+/// expression, hide a quote, a backtick, a brace or a comment opener from this tokenizer, or the
+/// regular-expression scans ran out of budget: such an expression is refused.
 pub(super) struct Tokenized {
     pub(super) tokens: Vec<EvalTok>,
     pub(super) ambiguous_regex: bool,
+    /// The bodies of the regular expressions read in operand position. Should V8 read a division
+    /// there (a token this tokenizer misreads), the body is code, so the guard judges it as code too.
+    pub(super) regex_bodies: Vec<String>,
 }
 
 /// JS line terminators (ECMA-262 LineTerminator).
@@ -186,33 +190,61 @@ const REGEX_AFTER_WORDS: &[&str] = &[
     "void",
     "delete",
     "in",
-    "of",
     "instanceof",
     "new",
     "case",
     "do",
     "else",
     "throw",
-    "yield",
-    "await",
+    "extends",
 ];
+/// Words that are keywords or plain names depending on context (`var of = 1; of / 2`): a `/` after
+/// one is ambiguous.
+const AMBIGUOUS_WORDS: &[&str] = &["of", "await", "yield"];
+/// Words whose `(...)` head may be followed by a regular expression statement (`if (x) /re/`).
+const CONTROL_HEAD_WORDS: &[&str] = &["if", "while", "for", "with"];
+/// ASCII characters lexed as operators (the `Other` tokens after which a `/` starts an operand).
+/// Any other character left over (`#`, `@`, a lone backslash, a control character) makes a `/` after it
+/// ambiguous.
+const OPERATOR_CHARS: &[char] = &[';', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>', '-'];
 
-/// The end (past its flags) and body of a regular expression literal whose `/` is at `start`, or
-/// None when a line ends first (not a regular expression).
-fn scan_regex(chars: &[char], start: usize) -> Option<(usize, String)> {
+/// Whether a character continues an identifier: ASCII letters, digits, `_` and `$`, and every
+/// non-ASCII character that is not white space (V8 has no non-ASCII punctuators, so outside strings,
+/// comments and regular expressions such a character is a name or a syntax error).
+fn is_ident_part(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$' || (!c.is_ascii() && !is_js_space(c))
+}
+
+/// What a regular-expression read from a `/` found.
+enum RegexScan {
+    /// A literal: the index past its flags, and its body.
+    Literal(usize, String),
+    /// A line ended first: not a regular expression.
+    NotRegex,
+    /// The scan budget ran out (a long line of unterminated scans): refused.
+    Exhausted,
+}
+
+/// Reads a regular expression literal whose `/` is at `start`, spending `budget` per character so
+/// the scans of one expression stay linear.
+fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
     let mut j = start + 1;
     let mut in_class = false;
     let mut body = String::new();
     while j < chars.len() {
+        if *budget == 0 {
+            return RegexScan::Exhausted;
+        }
+        *budget -= 1;
         let c = chars[j];
         if is_line_terminator(c) {
-            return None;
+            return RegexScan::NotRegex;
         }
         if c == '\\' {
             body.push(c);
             if let Some(&next) = chars.get(j + 1) {
                 if is_line_terminator(next) {
-                    return None;
+                    return RegexScan::NotRegex;
                 }
                 body.push(next);
             }
@@ -229,14 +261,14 @@ fn scan_regex(chars: &[char], start: usize) -> Option<(usize, String)> {
                 {
                     j += 1;
                 }
-                return Some((j, body));
+                return RegexScan::Literal(j, body);
             }
             _ => {}
         }
         body.push(c);
         j += 1;
     }
-    None
+    RegexScan::NotRegex
 }
 
 pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
@@ -247,6 +279,17 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     let mut brace_depth: usize = 0;
     let mut i = 0;
     let mut ambiguous_regex = false;
+    let mut regex_bodies: Vec<String> = Vec::new();
+    let mut regex_budget = len.saturating_mul(4).saturating_add(4096);
+    // The raw token index of the last regular expression literal (a `/` after one is a division).
+    let mut last_regex: Option<usize> = None;
+    // The raw token index of the last `++` / `--` (postfix: division; prefix before `/`: invalid).
+    let mut last_incdec: Option<usize> = None;
+    // The raw token index of the last character this tokenizer does not know (`#`, `@`, ...).
+    let mut last_unknown: Option<usize> = None;
+    // Per open `(`: whether it opens an `if` / `while` / `for` / `with` head; and for the last `)`.
+    let mut paren_heads: Vec<bool> = Vec::new();
+    let mut last_rparen_head = false;
     // Only white space and comments since the last line terminator (an HTML-like `-->` comment).
     let mut line_start = true;
 
@@ -316,39 +359,91 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         }
         line_start = false;
         if ch == '/' {
-            let value_before = match raw_tokens.last() {
-                Some(EvalTok::Ident(word)) => {
-                    !REGEX_AFTER_WORDS.contains(&word.as_str())
-                        || matches!(
-                            raw_tokens
-                                .len()
-                                .checked_sub(2)
-                                .and_then(|p| raw_tokens.get(p)),
-                            Some(EvalTok::Dot | EvalTok::OptDot)
-                        )
+            let dotted = matches!(
+                raw_tokens
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|p| raw_tokens.get(p)),
+                Some(EvalTok::Dot | EvalTok::OptDot)
+            );
+            let last_index = raw_tokens.len().checked_sub(1);
+            let just_after = |marker: Option<usize>| marker.is_some() && marker == last_index;
+            // Division, regular expression, or either (V8 decides by a grammar this tokenizer lacks).
+            let (operand, ambiguous) = if just_after(last_regex) {
+                (false, false)
+            } else if just_after(last_incdec) || just_after(last_unknown) {
+                (false, true)
+            } else {
+                match raw_tokens.last() {
+                    Some(EvalTok::Ident(word)) if !dotted => {
+                        if AMBIGUOUS_WORDS.contains(&word.as_str()) {
+                            (false, true)
+                        } else {
+                            (REGEX_AFTER_WORDS.contains(&word.as_str()), false)
+                        }
+                    }
+                    Some(
+                        EvalTok::Ident(_)
+                        | EvalTok::Num
+                        | EvalTok::Str(_)
+                        | EvalTok::RBracket
+                        | EvalTok::TmplEnd,
+                    ) => (false, false),
+                    Some(EvalTok::RParen) => (false, last_rparen_head),
+                    Some(EvalTok::RBrace) => (false, true),
+                    _ => (true, false),
                 }
-                Some(EvalTok::Num | EvalTok::Str(_) | EvalTok::RBracket | EvalTok::TmplEnd) => true,
-                _ => false,
             };
-            let ambiguous = matches!(raw_tokens.last(), Some(EvalTok::RParen | EvalTok::RBrace));
-            if !value_before {
-                let regex = scan_regex(&chars, i);
-                if ambiguous {
+            if operand || ambiguous {
+                match scan_regex(&chars, i, &mut regex_budget) {
+                    RegexScan::Exhausted => ambiguous_regex = true,
+                    RegexScan::Literal(end, body) if operand => {
+                        raw_tokens.push(EvalTok::Other);
+                        last_regex = Some(raw_tokens.len() - 1);
+                        regex_bodies.push(body);
+                        i = end;
+                        continue;
+                    }
                     // Read here as a division; a regular expression reading would hide text.
-                    if let Some((_, body)) = &regex
-                        && (body.contains(['\'', '"', '`'])
+                    RegexScan::Literal(_, body)
+                        if body.contains(['\'', '"', '`', '{', '}'])
                             || body.contains("/*")
-                            || body.contains("//"))
+                            || body.contains("//")
+                            || body.contains("<!--") =>
                     {
                         ambiguous_regex = true;
                     }
-                } else if let Some((end, _)) = regex {
-                    raw_tokens.push(EvalTok::Other);
-                    i = end;
-                    continue;
+                    // An operand `/` with no closing `/` on its line: V8 refuses it, unless the
+                    // `/` is in fact a division, so the rest is read as code.
+                    RegexScan::Literal(..) | RegexScan::NotRegex => {}
                 }
             }
             raw_tokens.push(EvalTok::Other);
+            i += 1;
+            continue;
+        }
+        if ch == '(' {
+            // A keyword read as a word (not a member such as `a.if`); `for await (` is a head too.
+            let word_at = |back: usize| {
+                let at = raw_tokens.len().checked_sub(back)?;
+                let dotted = at > 0
+                    && matches!(raw_tokens.get(at - 1), Some(EvalTok::Dot | EvalTok::OptDot));
+                match raw_tokens.get(at) {
+                    Some(EvalTok::Ident(word)) if !dotted => Some(word.as_str()),
+                    _ => None,
+                }
+            };
+            let head = word_at(1).is_some_and(|word| CONTROL_HEAD_WORDS.contains(&word))
+                || (word_at(1) == Some("await") && word_at(2) == Some("for"));
+            paren_heads.push(head);
+            raw_tokens.push(EvalTok::LParen);
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            // An unbalanced `)` may close anything: ambiguous.
+            last_rparen_head = paren_heads.pop().unwrap_or(true);
+            raw_tokens.push(EvalTok::RParen);
             i += 1;
             continue;
         }
@@ -409,7 +504,8 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             i += 1;
             continue;
         }
-        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' || ch == '\\' {
+        // Identifiers may use any non-ASCII character (`var é = 1`, `℘`), as V8 reads them.
+        if (is_ident_part(ch) && !ch.is_ascii_digit()) || ch == '\\' {
             let mut buf = String::new();
             while i < len {
                 let c = chars[i];
@@ -429,7 +525,7 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
                     }
                     continue;
                 }
-                if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+                if is_ident_part(c) {
                     buf.push(c);
                     i += 1;
                 } else {
@@ -441,12 +537,21 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             } else {
                 i += 1;
                 raw_tokens.push(EvalTok::Other);
+                last_unknown = Some(raw_tokens.len() - 1);
             }
             continue;
         }
         if ch.is_ascii_digit() {
-            while i < len && (chars[i].is_ascii_digit() || chars[i] == '_') {
+            // One number: digits, hex, exponents, a BigInt `n`, and one fraction dot (`1.` too).
+            let number_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            while i < len && number_part(chars[i]) {
                 i += 1;
+            }
+            if i < len && chars[i] == '.' && chars.get(i + 1) != Some(&'.') {
+                i += 1;
+                while i < len && number_part(chars[i]) {
+                    i += 1;
+                }
             }
             raw_tokens.push(EvalTok::Num);
             continue;
@@ -458,6 +563,13 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
         }
         if ch == '=' && i + 1 < len && chars[i + 1] == '>' {
             raw_tokens.push(EvalTok::Arrow);
+            i += 2;
+            continue;
+        }
+        // `++` / `--` as one token, so a postfix one is known even with a comment before a `/`.
+        if (ch == '+' || ch == '-') && chars.get(i + 1) == Some(&ch) {
+            raw_tokens.push(EvalTok::Other);
+            last_incdec = Some(raw_tokens.len() - 1);
             i += 2;
             continue;
         }
@@ -474,14 +586,15 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
             '.' => EvalTok::Dot,
             '[' => EvalTok::LBracket,
             ']' => EvalTok::RBracket,
-            '(' => EvalTok::LParen,
-            ')' => EvalTok::RParen,
             '=' => EvalTok::Eq,
             '+' => EvalTok::Plus,
             ',' => EvalTok::Comma,
             ':' => EvalTok::Colon,
             _ => EvalTok::Other,
         };
+        if tok == EvalTok::Other && !OPERATOR_CHARS.contains(&ch) {
+            last_unknown = Some(raw_tokens.len());
+        }
         raw_tokens.push(tok);
         i += 1;
     }
@@ -498,5 +611,6 @@ pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     Tokenized {
         tokens: collapse_string_concat(tokens).0,
         ambiguous_regex,
+        regex_bodies,
     }
 }

@@ -56,6 +56,9 @@ const CODE_SINK_KEYS: &[&str] = &[
 /// String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every
 /// string whatever it holds: text a tokenizer mistake swallowed into a string is judged too.
 const MAX_STRING_DEPTH: u8 = 2;
+/// How many levels of regular-expression bodies the guard reads as code (a body's own regular
+/// expressions are the second level); an expression nested deeper is refused.
+const MAX_REGEX_DEPTH: u8 = 2;
 
 /// Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest.
 fn build_str_prefix(tokens: &Toks, targets: &[&str]) -> Vec<u32> {
@@ -242,6 +245,23 @@ fn names_store_key(tokens: &Toks, open: usize) -> bool {
         }
     }
     false
+}
+
+/// Whether the `{` at `open` opens a block: after a `)` (a function, `if` or `catch` body), `=>`,
+/// `else`, `do`, `try` or `finally`. A pattern or object literal never follows those, and each
+/// `{` inside the block is judged on its own, so `if (x) { cookie = 'present' }` assigns a local.
+fn opens_block(tokens: &Toks, open: usize) -> bool {
+    let Some(before) = open.checked_sub(1) else {
+        return false;
+    };
+    match tokens.get(before) {
+        Some(EvalTok::RParen | EvalTok::Arrow) => true,
+        Some(EvalTok::Ident(word)) => {
+            matches!(word.as_str(), "else" | "do" | "try" | "finally")
+                && !(before > 0 && is_dot(tokens.get(before - 1)))
+        }
+        _ => false,
+    }
 }
 
 /// Whether a string is a `javascript:` URL as a URL parser reads it: leading C0 controls and
@@ -469,7 +489,7 @@ fn timer_runs_text(tokens: &Toks, at: usize, callbacks: &HashSet<&str>, in_strin
 /// Everywhere: `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with
 /// text, and every string literal that names a blocked API is read as code itself
 /// ([MAX_STRING_DEPTH] levels).
-fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
+fn blocks_without_aliases(tokens: &Toks, depth: u8, regex_depth: u8) -> bool {
     let in_string = depth > 0;
     let plain = plain_const_objects(tokens);
     let callbacks = timer_callbacks(tokens);
@@ -548,7 +568,10 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
             // `const [{cookie}] = [document]`, `catch ({cookie})`. A data-only object literal
             // (`{ cookie: 'accepted' }`) holds no value to read from.
             EvalTok::LBrace
-                if !in_string && names_store_key(tokens, i) && !is_data_literal(tokens, i) =>
+                if !in_string
+                    && !opens_block(tokens, i)
+                    && names_store_key(tokens, i)
+                    && !is_data_literal(tokens, i) =>
             {
                 return true;
             }
@@ -568,7 +591,7 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
                 if !in_string && is_javascript_url(text) {
                     return true;
                 }
-                if depth < MAX_STRING_DEPTH && is_blocked_at_depth(text, depth + 1) {
+                if depth < MAX_STRING_DEPTH && is_blocked_at_depth(text, depth + 1, regex_depth) {
                     return true;
                 }
             }
@@ -579,13 +602,18 @@ fn blocks_without_aliases(tokens: &Toks, depth: u8) -> bool {
 }
 
 pub(crate) fn is_blocked_cookie_evaluate_expression(expression: &str) -> bool {
-    is_blocked_at_depth(expression, 0)
+    is_blocked_at_depth(expression, 0, 0)
 }
 
 /// [is_blocked_cookie_evaluate_expression] for code (`depth` 0) or a string literal's text read as
 /// code (`depth` 1 or more). In a string a bare blocked global counts only when it is used as a
 /// value (`localStorage.getItem`), so prose such as "No caches found" stays allowed.
-fn is_blocked_at_depth(expression: &str, depth: u8) -> bool {
+///
+/// `regex_depth` counts the regular-expression bodies the text sits in: each body the tokenizer
+/// reads is judged as code at the same `depth` too, because should V8 read a division where the
+/// tokenizer read a regular expression (a token it misreads), that body runs
+/// (`x++ /(c = document.cookie)/ 1`).
+fn is_blocked_at_depth(expression: &str, depth: u8, regex_depth: u8) -> bool {
     if expression.is_empty() {
         return false;
     }
@@ -594,8 +622,13 @@ fn is_blocked_at_depth(expression: &str, depth: u8) -> bool {
     if tokenized.ambiguous_regex {
         return true;
     }
+    for body in &tokenized.regex_bodies {
+        if regex_depth >= MAX_REGEX_DEPTH || is_blocked_at_depth(body, depth, regex_depth + 1) {
+            return true;
+        }
+    }
     let tokens = Toks::new(tokenized.tokens);
-    if blocks_without_aliases(&tokens, depth) {
+    if blocks_without_aliases(&tokens, depth, regex_depth) {
         return true;
     }
     let in_string = depth > 0;

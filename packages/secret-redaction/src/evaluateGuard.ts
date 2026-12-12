@@ -74,6 +74,8 @@ const GET_OWN_PROP_DESCS_METHODS: ReadonlySet<string> = new Set(["getOwnProperty
 const CODE_SINK_KEYS: ReadonlySet<string> = new Set(["eval", "Function", "setTimeout", "setInterval", "execScript"]);
 /** String literals are read as code this many levels deep (`eval("eval('document.cookie')")`), every string whatever it holds. */
 const MAX_STRING_DEPTH = 2;
+/** How many levels of regular-expression bodies are read as code (a body's own regular expressions are the second); deeper is refused. */
+const MAX_REGEX_DEPTH = 2;
 
 /** Prefix counts of string tokens in targets, so range checks cost O(1) however deeply calls nest. */
 function buildStrPrefix(tokens: ReadonlyArray<EvalTok>, targets: ReadonlySet<string>): Int32Array {
@@ -173,7 +175,7 @@ export function checkBlockedEvaluateExpression(expression: string): EvaluateGuar
   if (typeof expression !== "string") {
     return { blocked: false };
   }
-  return isBlockedAtDepth(expression, 0) ? { blocked: true, reason: COOKIE_BLOCK_REASON } : { blocked: false };
+  return isBlockedAtDepth(expression, 0, 0) ? { blocked: true, reason: COOKIE_BLOCK_REASON } : { blocked: false };
 }
 
 /** The constant string a "[" at open indexes with (the tokenizer folds `'ev' + 'al'`), else null. */
@@ -392,6 +394,20 @@ function namesStoreKey(tokens: ReadonlyArray<EvalTok>, open: number): boolean {
   return false;
 }
 
+/**
+ * Whether the `{` at `open` opens a block: after a `)` (a function, `if` or `catch` body), `=>`, `else`, `do`, `try` or
+ * `finally`. A pattern or object literal never follows those, and each `{` inside the block is judged on its own, so
+ * `if (x) { cookie = 'present' }` assigns a local. Mirrors cookie_guard.rs `opens_block`.
+ */
+function opensBlock(tokens: ReadonlyArray<EvalTok>, open: number): boolean {
+  const before = tokens[open - 1];
+  if (before === undefined) return false;
+  if (before.kind === "rParen" || before.kind === "arrow") return true;
+  if (before.kind !== "ident") return false;
+  const dotted = tokens[open - 2]?.kind === "dot" || tokens[open - 2]?.kind === "optDot";
+  return !dotted && (before.value === "else" || before.value === "do" || before.value === "try" || before.value === "finally");
+}
+
 /** Whether a string is a `javascript:` URL as a URL parser reads it: leading C0 controls and spaces dropped, tabs and line breaks removed. */
 function isJavascriptUrl(text: string): boolean {
   let start = 0;
@@ -426,7 +442,7 @@ function timerRunsText(tokens: ReadonlyArray<EvalTok>, at: number, callbacks: Re
  * `__lookupGetter__` / `__lookupSetter__` with a blocked name, a timer called with text, and every string literal that
  * names a blocked API is read as code itself (MAX_STRING_DEPTH levels).
  */
-function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): boolean {
+function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): boolean {
   const inString = depth > 0;
   const plain = plainConstObjects(tokens);
   const callbacks = timerCallbacks(tokens);
@@ -469,7 +485,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
       if (tok.value === "__lookupGetter__" || tok.value === "__lookupSetter__") lookup = true;
     } else if (tok.kind === "lBrace" && !inString) {
       // Destructuring reads a store as surely as a member; a data-only object literal holds no value to read from.
-      if (namesStoreKey(tokens, i) && !isDataLiteral(tokens, i)) return true;
+      if (!opensBlock(tokens, i) && namesStoreKey(tokens, i) && !isDataLiteral(tokens, i)) return true;
     } else if (tok.kind === "lBracket" && !inString) {
       const access = tokens[i - 1]?.kind === "optDot" ? i - 1 : i;
       if (!endsValue(tokens, access)) continue;
@@ -486,7 +502,7 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
     } else if (tok.kind === "str") {
       if (BLOCKED_REFLECT_PROPS.has(tok.value)) reflectName = true;
       if (!inString && isJavascriptUrl(tok.value)) return true;
-      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1)) return true;
+      if (depth < MAX_STRING_DEPTH && isBlockedAtDepth(tok.value, depth + 1, regexDepth)) return true;
     }
   }
   return lookup && reflectName;
@@ -496,18 +512,25 @@ function blocksWithoutAliases(tokens: ReadonlyArray<EvalTok>, depth: number): bo
  * The guard for code (depth 0) or a string literal's text read as code (depth 1 or more). In a string a bare
  * blocked global counts only when it is used as a value (`localStorage.getItem`), so prose such as
  * "No caches found" stays allowed.
+ *
+ * `regexDepth` counts the regular-expression bodies the text sits in: each body the tokenizer reads is judged as code
+ * at the same depth too, because should V8 read a division where the tokenizer read a regular expression (a token it
+ * misreads), that body runs (`x++ /(c = document.cookie)/ 1`).
  */
-function isBlockedAtDepth(expression: string, depth: number): boolean {
+function isBlockedAtDepth(expression: string, depth: number, regexDepth: number): boolean {
   if (expression.length === 0) return false;
   const tokenized = tokenizeJsForCookieGuard(expression);
   // A `/` V8 may read as a regular expression that would hide text from this tokenizer.
   if (tokenized.ambiguousRegex) return true;
-  const verdict = checkTokens(tokenized.tokens, depth);
+  for (const body of tokenized.regexBodies) {
+    if (regexDepth >= MAX_REGEX_DEPTH || isBlockedAtDepth(body, depth, regexDepth + 1)) return true;
+  }
+  const verdict = checkTokens(tokenized.tokens, depth, regexDepth);
   return verdict.blocked;
 }
 
-function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number): EvaluateGuardVerdict {
-  if (blocksWithoutAliases(tokens, depth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
+function checkTokens(tokens: ReadonlyArray<EvalTok>, depth: number, regexDepth: number): EvaluateGuardVerdict {
+  if (blocksWithoutAliases(tokens, depth, regexDepth)) return { blocked: true, reason: COOKIE_BLOCK_REASON };
   const inString = depth > 0;
   const aliases = collectSensitiveAliases(tokens);
   const sensitive = buildSensitiveTargetPrefix(tokens, aliases);
