@@ -161,6 +161,12 @@ export function nativeThreadFeedBlocker(
         const only = entry.activities.length === 1 ? entry.activities[0] : undefined;
         const itemType = only?.projectedItem?.item?.type;
         if (itemType !== undefined && SPECIAL_ACTIVITY_ITEMS.has(itemType)) return "activity:" + itemType;
+        // Groups the RN work log draws as their own cards: child threads (live status, open), a proposed plan
+        // (Markdown, copy, save), prominent items (forks, created threads, notices) and answered questions.
+        const firstType = entry.activities[0]?.projectedItem?.item?.type;
+        if (firstType === "subagent" || firstType === "proposed_plan") return "activity:" + firstType;
+        if (entry.activities.some((activity) => activity.prominent === true)) return "activity:prominent";
+        if (entry.activities.some((activity) => activity.workEntry?.questionAnswer !== undefined)) return "activity:question";
         // A failed error row draws its usage-limit reset or failure text.
         if (entry.activities.some((activity) => activity.projectedItem?.item?.type === "error" && activity.projectedItem.item.status === "failed")) {
           return "activity:error";
