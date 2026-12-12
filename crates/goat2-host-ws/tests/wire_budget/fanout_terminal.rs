@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use goat2_contracts::ThreadId;
 use goat2_host_store::ThreadStore;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::boot_shell::cards_of;
 use crate::data;
@@ -240,8 +240,8 @@ pub async fn terminal(rows: &mut Vec<Row>) {
         .await;
         echoes.extend(until(&mut ws, |v| v["type"] == "terminal_output").await);
     }
-    let echoed: Vec<Value> = echoes.iter().map(|f| f.value["data"].clone()).collect();
-    let want: Vec<Value> = keys.iter().map(|k| json!(format!("echo:{k}"))).collect();
+    let echoed: Vec<serde_json::Value> = echoes.iter().map(|f| f.value["data"].clone()).collect();
+    let want: Vec<serde_json::Value> = keys.iter().map(|k| json!(format!("echo:{k}"))).collect();
     let integrity = lossless(
         echoed == want,
         "100 keys echoed in order (the fake core echoes \"echo:<key>\")",
