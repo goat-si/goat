@@ -109,6 +109,7 @@ const refsOf = (record: StoredRecord | undefined) =>
 interface PairingKeys {
   store: PairingStore;
   ids(): Promise<string[]>;
+  pendingNodeIds(): Promise<string[]>;
   /** Deletes those key items no pairing record and no machine refers to. */
   sweep(candidates: Iterable<string>): Promise<void>;
 }
@@ -180,7 +181,18 @@ function createPairingKeys(storage: SecureItems, phoneKeys: SecureItems, machine
       await sweep(before);
     }),
   };
-  return { store, ids: () => items.ids(), sweep: (candidates) => write(() => sweep(candidates)) };
+  return {
+    store,
+    ids: () => items.ids(),
+    pendingNodeIds: async () => {
+      const pending: string[] = [];
+      for (const nodeId of await items.ids()) {
+        if ((await readStored(nodeId))?.pending?.stage === "post-202") pending.push(nodeId);
+      }
+      return pending;
+    },
+    sweep: (candidates) => write(() => sweep(candidates)),
+  };
 }
 
 export interface PenIdentityTarget { nodeId: string; noisePub: string; relays: readonly string[]; direct?: readonly string[]; phoneKeyRef: string }
@@ -235,7 +247,7 @@ export function createPenPairing(options: PenPairingOptions) {
   let activeNodeId: string | null = null;
   let lastNodeId: string | null = null;
   let activePairingId: string | null = null;
-  let activePairPromise: Promise<PairingView> | null = null;
+  let activePairPromise: Promise<PairingView | undefined> | null = null;
   // Tracked timers from checking()'s sleep/deadline so cancelActivePairing wakes checking() immediately after discard.
   const activeTimers = new Set<{ readonly cancel: () => void; readonly fire: () => void }>();
   const wrappedClock: Clock = {
@@ -264,6 +276,7 @@ export function createPenPairing(options: PenPairingOptions) {
         fn();
       });
       activeTimers.add(entry);
+      if (cancelled) queueMicrotask(entry.fire);
       return { cancel: entry.cancel };
     },
   };
@@ -523,19 +536,31 @@ export function createPenPairing(options: PenPairingOptions) {
       if (target === null || !validNodeId(target)) return undefined;
       return await discardPairing(deps, target);
     },
+    listPendingNodeIds: pairingKeys.pendingNodeIds,
     async resume(nodeId: string): Promise<PairingView | undefined> {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");
       if (pairingBusy.has(options.storage)) throw new PenPairingBusyError();
       pairingBusy.add(options.storage);
-      try {
-        identity = undefined;
-        probedKey = undefined;
-        refusedAtDial = false;
-        dialAnswered = false;
-        unreachableReason = undefined;
-        const view = await resumePairing(deps, nodeId);
-        return view === undefined ? undefined : await persistPaired(nodeId, explain(view));
-      } catch { throw new Error("Pen pairing recovery failed"); } finally { pairingBusy.delete(options.storage); }
+      cancelled = false;
+      activeNodeId = lastNodeId = nodeId;
+      identity = undefined;
+      probedKey = undefined;
+      refusedAtDial = false;
+      dialAnswered = false;
+      unreachableReason = undefined;
+      const run = (async () => {
+        try {
+          const view = await resumePairing(deps, nodeId);
+          return view === undefined ? undefined : await persistPaired(nodeId, explain(view));
+        } catch { throw new Error("Pen pairing recovery failed"); }
+        finally {
+          activeNodeId = null;
+          activePairPromise = null;
+          pairingBusy.delete(options.storage);
+        }
+      })();
+      activePairPromise = run;
+      return run;
     },
     async completeMachineIdentity(nodeId: string, value: { environmentId: string; label: string }) {
       if (!validNodeId(nodeId)) throw new Error("invalid Pen node id");

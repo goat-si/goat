@@ -55,6 +55,39 @@ function checkManualDirect(routes: readonly string[]): void {
 export const MACHINE_INDEX_KEY = "goat.pen.machines";
 export const MACHINE_KEY_PREFIX = "goat.pen.machine.";
 
+export function penMachineRecords(storage: PenMachineStorage) {
+  const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
+  const read = async (nodeId: string): Promise<PenMachine | undefined> => {
+    const raw = await items.get(nodeId);
+    if (raw === null) return undefined;
+    const machine = JSON.parse(raw) as PenMachine;
+    if (machine.nodeId !== nodeId) throw new Error("Pen machine record is damaged");
+    return machine;
+  };
+  return {
+    ...items,
+    read,
+    async list(): Promise<PenMachine[]> {
+      const machines: PenMachine[] = [];
+      for (const nodeId of await items.ids()) {
+        const machine = await read(nodeId);
+        if (!machine) throw new Error("Pen machine record is missing");
+        machines.push(machine);
+      }
+      return machines;
+    },
+  };
+}
+
+export function penMachineTarget(machine: PenMachine, environmentId: string, label: string) {
+  const direct = penMachineDirect(machine);
+  return new Goat2PenConnectionTarget({
+    environmentId: Schema.decodeUnknownSync(EnvironmentId)(environmentId), label, connectionId: `pen:${machine.nodeId}`, nodeId: machine.nodeId,
+    noisePub: machine.noisePub, relays: machine.relays, phoneKeyRef: machine.phoneKeyRef,
+    ...(direct.length > 0 ? { direct } : {}),
+  });
+}
+
 /** A machine's answer about a phone key the record no longer holds (a re-pairing replaced it): discarded. */
 export class StalePenMachineAnswerError extends Error {
   constructor() {
@@ -73,24 +106,9 @@ export function createPenMachines(
   filter: (relays: readonly string[], direct?: readonly string[]) => Promise<string[]>,
   offline: Pick<OfflineRevocation, "refused" | "admitted"> = appOfflineRevocation,
 ) {
-  const items = nodeItems(storage, MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, "Pen machine record");
+  const items = penMachineRecords(storage);
   const write = <T>(operation: () => Promise<T>) => serialized(storage, "pen-machines", operation);
-  const read = async (nodeId: string): Promise<PenMachine | undefined> => {
-    const raw = await items.get(nodeId);
-    if (raw === null) return undefined;
-    const machine = JSON.parse(raw) as PenMachine;
-    if (machine.nodeId !== nodeId) throw new Error("Pen machine record is damaged");
-    return machine;
-  };
-  const list = async (): Promise<PenMachine[]> => {
-    const machines: PenMachine[] = [];
-    for (const nodeId of await items.ids()) {
-      const machine = await read(nodeId);
-      if (!machine) throw new Error("Pen machine record is missing");
-      machines.push(machine);
-    }
-    return machines;
-  };
+  const { read, list } = items;
   const put = async (machine: PenMachine) => {
     const safe = { ...machine, relays: await filter(machine.relays, penMachineDirect(machine)) };
     await write(() => items.set(safe.nodeId, JSON.stringify(safe)));
@@ -117,7 +135,7 @@ export function createPenMachines(
       return next;
     });
     await offline.admitted(environmentId, completed.phoneKeyRef);
-    await register(targetOf(completed, environmentId, identity.label));
+    await register(penMachineTarget(completed, environmentId, identity.label));
     return completed;
   };
   /**
@@ -173,16 +191,8 @@ export function createPenMachines(
       return undefined;
     }
     await offline.admitted(environmentId, completed.phoneKeyRef);
-    await register(targetOf(completed, environmentId, identity.label));
+    await register(penMachineTarget(completed, environmentId, identity.label));
     return completed;
-  };
-  const targetOf = (machine: PenMachine, environmentId: string, label: string) => {
-    const direct = penMachineDirect(machine);
-    return new Goat2PenConnectionTarget({
-      environmentId: Schema.decodeUnknownSync(EnvironmentId)(environmentId), label, connectionId: `pen:${machine.nodeId}`, nodeId: machine.nodeId,
-      noisePub: machine.noisePub, relays: machine.relays, phoneKeyRef: machine.phoneKeyRef,
-      ...(direct.length > 0 ? { direct } : {}),
-    });
   };
   /**
    * Replaces the routes the person added for this machine (Part 8 TS-4) and registers the machine again when it is
@@ -199,7 +209,7 @@ export function createPenMachines(
       await items.set(nodeId, JSON.stringify(safe));
       return safe;
     });
-    if (saved.environmentId && saved.label) await register(targetOf(saved, saved.environmentId, saved.label));
+    if (saved.environmentId && saved.label) await register(penMachineTarget(saved, saved.environmentId, saved.label));
     return saved;
   };
   /**
@@ -245,7 +255,7 @@ export function createPenMachines(
       return { removed, restored };
     });
     for (const machine of outcome.restored) {
-      if (machine.environmentId && machine.label) await register(targetOf(machine, machine.environmentId, machine.label));
+      if (machine.environmentId && machine.label) await register(penMachineTarget(machine, machine.environmentId, machine.label));
     }
     return outcome;
   };

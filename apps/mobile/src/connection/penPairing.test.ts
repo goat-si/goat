@@ -48,12 +48,32 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
   return { client, native, keys, targets, views, values, random };
 }
 
-const pendingRecord = (publicKey: string) => JSON.stringify({ pending: { key: { publicKey, privateKeyRef: `goat.pen.key.${publicKey}` },
-  stage: "pre-202", server: { nodeId, noisePub: toBase64Url(new Uint8Array(32).fill(1)), relays: [relay] }, startedAt: 1 } });
+const pendingRecord = (publicKey: string, stage = "pre-202") => JSON.stringify({ pending: { key: { publicKey, privateKeyRef: `goat.pen.key.${publicKey}` },
+  stage, server: { nodeId, noisePub: toBase64Url(new Uint8Array(32).fill(1)), relays: [relay] }, startedAt: 1 } });
 
 afterEach(() => vi.useRealTimers());
 
 describe("Pen mobile pairing", () => {
+  it("resumes a stored post-202 key accepted while the app was closed", async () => {
+    const s = setup([], undefined, {
+      readIdentity: async () => ({ ...answer, phoneId: answer.deviceId }),
+    });
+    const publicKey = toBase64Url(new Uint8Array(32).fill(3));
+    const privateKey = toBase64Url(new Uint8Array(32).fill(4));
+    const phoneKeyRef = `goat.pen.key.${publicKey}`;
+    s.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
+    s.values.set(`goat.pen.pairing.${nodeId}`, pendingRecord(publicKey, "post-202"));
+    s.keys.set(phoneKeyRef, privateKey);
+
+    expect(await s.client.listPendingNodeIds()).toEqual([nodeId]);
+    expect(await s.client.resume(nodeId)).toMatchObject({ tag: "paired" });
+    expect(await s.client.identified()).toBe("completed");
+    expect(s.native.pairRequest).not.toHaveBeenCalled();
+    expect(s.native.openSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ noiseKey: privateKey }));
+    expect(s.targets).toEqual([expect.objectContaining({ nodeId, environmentId: answer.environmentId, phoneKeyRef })]);
+    expect(await s.client.listPendingNodeIds()).toEqual([]);
+  });
+
   it("names the invite and channel causes when native rejects the dial with ERR_PEN_REFUSED", async () => {
     const s = setup([]);
     s.native.pair.mockRejectedValueOnce(refused());

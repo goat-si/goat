@@ -26,6 +26,7 @@ export interface PairingViewCardProps {
   readonly onScanAgain?: () => void;
   readonly onCancelPairing?: () => void;
   readonly onDiscardPending?: () => void;
+  readonly onResume?: () => void;
   readonly onOpenSettings?: () => void;
   readonly onEnableNotifications?: () => void;
   readonly onDone?: () => void;
@@ -127,6 +128,7 @@ export function PairingViewCard(props: PairingViewCardProps) {
     onScanAgain,
     onCancelPairing,
     onDiscardPending,
+    onResume,
     onOpenSettings,
     onEnableNotifications,
     onDone,
@@ -499,9 +501,12 @@ export function PairingViewCard(props: PairingViewCardProps) {
               {gt("An earlier pairing attempt is still pending for this machine.")}
             </Text>
           </View>
-          {onDiscardPending ? (
-            <ActionButton label={gt("Discard and scan again")} onPress={onDiscardPending} />
-          ) : null}
+          <View className="flex-row flex-wrap gap-2">
+            {onResume ? <ActionButton label={gt("Resume pairing")} onPress={onResume} tone="primary" /> : null}
+            {onDiscardPending ? (
+              <ActionButton label={gt("Discard and scan again")} onPress={onDiscardPending} />
+            ) : null}
+          </View>
         </View>
       );
       break;

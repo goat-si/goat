@@ -24,6 +24,7 @@ import {
 } from "../persistence/hot-shell-store";
 import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 import { migrateLegacyConnectionCatalog } from "./migration";
+import { penMachineRecords, penMachineTarget } from "./penMachines";
 
 export { CATALOG_METADATA_KEY, readStoredHubEnvironmentIdSync };
 export const CONNECTION_CATALOG_KEY = "goat.connection-catalog.v1";
@@ -376,6 +377,40 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     },
   );
 
+  const restorePenTargets = Effect.fn("mobile.connectionStorage.restorePenTargets")(function* (
+    catalog: ConnectionCatalogDocumentType,
+  ) {
+    const records = penMachineRecords({
+      getItem: (key) => Effect.runPromise(getItem(key)),
+      setItem: (key, value) => Effect.runPromise(setItem(key, value)),
+      removeItem: (key) => Effect.runPromise(deleteItem(key)),
+    });
+    const targets = yield* Effect.tryPromise({
+      try: async () =>
+        (await records.list()).flatMap((machine) => {
+          if (!machine.environmentId || !machine.label?.trim() || machine.refusedAt !== undefined) {
+            return [];
+          }
+          const target = penMachineTarget(machine, machine.environmentId, machine.label);
+          const alreadyRegistered = catalog.targets.some(
+            (entry) => entry._tag === "Goat2PenConnectionTarget" && entry.nodeId === target.nodeId,
+          );
+          return alreadyRegistered ? [] : [target];
+        }),
+      catch: () => catalogError("restore Pen machines in", "Could not read paired machines."),
+    }).pipe(
+      Effect.catch(() =>
+        Effect.logWarning("Could not restore paired machines into the mobile catalog.").pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+    if (targets.length === 0) return catalog;
+    const recovered = { ...catalog, targets: [...catalog.targets, ...targets] };
+    yield* persistLocalMetadata(recovered);
+    return recovered;
+  });
+
   const loadUnlocked = Effect.fn("mobile.connectionStorage.loadCatalog")(function* () {
     yield* requireDurableLocalStore();
     const cached = yield* Ref.get(state);
@@ -441,6 +476,9 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
       catalog = yield* loadLegacyConnections();
     }
 
+    // On iOS the Keychain can survive the loss of app-local catalog metadata.
+    // Once a local catalog exists it is authoritative, including deliberate removals.
+    catalog = yield* restorePenTargets(catalog);
     yield* Ref.set(state, Option.some(catalog));
     return catalog;
   });
