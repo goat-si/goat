@@ -142,6 +142,23 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           .then((res) => answer({ accept: res.response === 0, promptText: info.defaultPromptText }))
           .catch(() => answer({ accept: false }));
       },
+      // #5783: a person-owned tab's beforeunload. Electron wants the answer before will-prevent-unload returns, so
+      // the prompt is synchronous (Electron's documented pattern); Cancel is the default and the Esc answer, so a
+      // stray Enter keeps unsaved work.
+      onBeforeUnload: () => {
+        const win = mainWindow();
+        const parent = win && !win.isDestroyed() ? win : undefined;
+        const opts = {
+          type: "question" as const,
+          buttons: [desktopText("beforeUnloadLeave"), desktopText("cancel")],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          message: desktopText("beforeUnloadTitle"),
+          detail: desktopText("beforeUnloadDetail"),
+        };
+        return (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
+      },
       // Screenshots: <userData>/browser-artifacts.
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),

@@ -363,6 +363,9 @@ impl CuaAppEngine {
             None
         };
         let filter = match (only_pid, &bundle_id) {
+            // #5789: the pinned Linux driver refuses a pid-filtered listing of an app its manifest does not admit
+            // yet, and a Linux app is admitted only after its window names the program: list every window.
+            (Some(_), _) if cfg!(target_os = "linux") && app_bundle.is_none() => None,
             (Some(pid), _) => Some(json!({"pid": pid})),
             (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
                 Some(json!({"app": b}))
@@ -485,7 +488,7 @@ impl CuaAppEngine {
             }
             Err(error) => return Err(app_error(&error)),
         };
-        let row_bundle = app_row
+        let row_identity = app_row
             .as_ref()
             .and_then(|r| {
                 r.get("bundle_id")
@@ -497,8 +500,29 @@ impl CuaAppEngine {
                             .filter(|s| !s.is_empty())
                     })
             })
-            .map(str::to_owned)
-            .or(bundle_id.clone());
+            .map(str::to_owned);
+        // #5789: the pinned Linux driver's rows name no program, and its manifest admits a Linux app only by its
+        // executable, so the bound process's own executable is the app (never the cell's bundle id or name).
+        #[cfg(target_os = "linux")]
+        let row_identity = match row_identity {
+            Some(identity) => Some(identity),
+            None => {
+                let names: Vec<&str> = [
+                    app_row.as_ref().and_then(|r| r.get("name")),
+                    value.get("app_name"),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+                Some(super::linux_identity::bound_executable(
+                    pid,
+                    value.get("process_instance").and_then(Value::as_str),
+                    &names,
+                )?)
+            }
+        };
+        let row_bundle = row_identity.or(bundle_id.clone());
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
             return Err(app_error(&error));
         }
@@ -517,7 +541,8 @@ impl CuaAppEngine {
                 "Wait until the person gives back control, then observe and continue.",
             ));
         }
-        if app_bundle.is_none() {
+        // The identity the manifest admits is always the one approved (#5789).
+        if app_bundle.as_deref() != Some(app_id.as_str()) {
             self.approved(inner, ctx, &app_id).await?;
         }
         let app_name = app_row

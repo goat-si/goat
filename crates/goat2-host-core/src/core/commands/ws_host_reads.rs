@@ -127,9 +127,9 @@ impl Host {
     }
 
     pub(super) fn fleet_snapshot(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
-        let machine = match self.inner.mesh.machine().get()? {
-            Ok(machine) => machine.clone(),
-            Err(reason) => return Some(Err(reason.clone())),
+        let machine = match self.fleet_machine()? {
+            Ok(machine) => machine,
+            Err(reason) => return Some(Err(reason)),
         };
         let status = crate::api::WsHost::host_status(self)?;
         let folders_not_responding = status.folders_not_responding;
@@ -177,9 +177,9 @@ impl Host {
     pub(super) fn fleet_usage_rows(
         &self,
     ) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
-        let machine = match self.inner.mesh.machine().get()? {
-            Ok(machine) => machine.clone(),
-            Err(reason) => return Some(Err(reason.clone())),
+        let machine = match self.fleet_machine()? {
+            Ok(machine) => machine,
+            Err(reason) => return Some(Err(reason)),
         };
         // This machine from its own providers list (account keys filled by the providers
         // module), the others from their last mesh status (no new connection).
@@ -215,5 +215,37 @@ impl Host {
         }
         machines.sort_by(|a, b| a.machine.node_id.cmp(&b.machine.node_id));
         Some(Ok(machines))
+    }
+
+    /// This machine as the fleet feeds show it (#5795): its once-read MachineRef, named by the machine name the
+    /// person chose in Pen once they confirmed one (the OS label until then). The node id never changes.
+    fn fleet_machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
+        let machine = match self.inner.mesh.machine().get()? {
+            Ok(machine) => machine.clone(),
+            Err(reason) => return Some(Err(reason.clone())),
+        };
+        let chosen = self
+            .inner
+            .mesh
+            .machine_name()
+            .and_then(|name| goat2_fleet::machine_ref(&machine.node_id, &name));
+        Some(Ok(chosen.unwrap_or(machine)))
+    }
+
+    /// A ticket to take before a Pen identity read whose answer goes to [Self::note_machine_identity].
+    pub(crate) fn machine_name_ticket(&self) -> u64 {
+        self.inner.mesh.machine_name_ticket()
+    }
+
+    /// Shows the machine name a Pen read confirmed (`identity::chosen_machine_name`) on this machine's fleet rows,
+    /// or the OS label again when the name is not confirmed; a Pen that did not answer changes nothing. Open fleet
+    /// feeds wake when the name changes.
+    pub(crate) fn note_machine_identity(&self, ticket: u64, chosen: Option<Option<String>>) {
+        let Some(name) = chosen else {
+            return;
+        };
+        if self.inner.mesh.apply_machine_name(ticket, name) {
+            self.inner.sched.touch();
+        }
     }
 }

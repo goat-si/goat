@@ -124,6 +124,8 @@ mod idle_reclaim;
 mod input;
 mod input_reply;
 mod launch;
+#[cfg(target_os = "linux")]
+mod linux_identity;
 mod live_providers;
 mod live_targets;
 mod menu_select_wait;

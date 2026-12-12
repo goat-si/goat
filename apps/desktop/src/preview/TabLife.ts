@@ -2,7 +2,7 @@
 // Synchronous Map swaps replace v1 SynchronizedRef; AsyncLock guards per-tab lifecycle transitions.
 import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
-import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
+import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -121,6 +121,8 @@ export const createTabLife = (deps: {
   readonly isExplicitAgentLoopbackNav?: (tabId: string, url: string) => boolean;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void; readonly onGuestPromptReset?: (webContentsId: number) => void;
+  /** #5783: the person's Leave/Cancel answer to a person-owned tab's (or its popup's) beforeunload. */
+  readonly onBeforeUnload?: BeforeUnloadPrompt;
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
@@ -131,7 +133,7 @@ export const createTabLife = (deps: {
           return new BrowserWindow(windowOptions);
         }
       : undefined);
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onBeforeUnload ? { onBeforeUnload: deps.onBeforeUnload } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
     const tab = store.get().get(tabId);
     if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;

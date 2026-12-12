@@ -5,7 +5,7 @@
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
-import type { JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
+import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
 import { dispatchGuestDirectInput, scrollAtPointViaCdp, scrollOffsetsAtPointViaCdp } from "./GuestDirectKeyInput.ts";
 import { createGuestInput } from "./Input.ts";
@@ -95,6 +95,8 @@ export const createPreviewManager = (
     readonly artifacts?: PreviewArtifactPort;
     readonly backgroundThrottling?: BackgroundThrottlingController;
     readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+    /** #5783: the person's Leave/Cancel answer to a person-owned tab's beforeunload. */
+    readonly onBeforeUnload?: BeforeUnloadPrompt;
     readonly onGuestPromptReset?: (webContentsId: number) => void;
     readonly egress?: AgentEgressOptions;
     /** Browser 4.1: registered browser partitions (agent profile readback) and the download records. */
@@ -238,6 +240,7 @@ export const createPreviewManager = (
     isExplicitAgentLoopbackNav: (tabId, url) => automation.isExplicitAgentLoopbackNav(tabId, url),
     egress,
     ...(options?.onPersonDialog ? { onPersonDialog: options.onPersonDialog } : {}),
+    ...(options?.onBeforeUnload ? { onBeforeUnload: options.onBeforeUnload } : {}),
     ...(options?.onGuestPromptReset ? { onGuestPromptReset: options.onGuestPromptReset } : {}),
   });
   const annotation = createAnnotationCapture({

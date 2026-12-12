@@ -185,3 +185,93 @@ async fn first_run_names_run_on_the_host_command_path() {
         );
     }
 }
+
+/// This machine's row in the fleet feed (Settings > Account title, Settings > Machines, Bot Home > Computers).
+fn local_row_name(host: &Host, node_id: &str) -> Option<String> {
+    let snapshot = WsHost::fleet(host)?.ok()?;
+    snapshot
+        .machines
+        .iter()
+        .find(|m| m.status.machine.node_id == node_id)
+        .map(|m| m.status.machine.name.clone())
+}
+
+/// #5795: the machine name chosen in Welcome and changed with Edit names names this machine's fleet row (the
+/// OS label only until a name is confirmed), wakes open fleet feeds, keeps the node id and survives a restart.
+#[tokio::test]
+async fn fleet_row_takes_the_machine_name_chosen_in_welcome() {
+    // A Unix socket path is short (SUN_LEN): the data folder is under /tmp (the AGENTS.md exception for sockets).
+    let dir = tempfile::Builder::new()
+        .prefix("p5795")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let data = std::fs::canonicalize(dir.path()).unwrap();
+    let _ops = scripted_pen(&data);
+    let host = open_test_host(&data);
+    host.set_identity_probes(Arc::new(NoTailscale));
+    host.set_machine(goat2_contracts::MachineRef {
+        node_id: "dev-1".into(),
+        name: "devin-box".into(),
+    });
+    let read = |id: &str| ClientFrame::IdentityRead {
+        req_id: id.into(),
+        client_request_id: format!("read-{id}"),
+    };
+
+    // Pen names the machine "cursor" but nobody confirmed it: the OS label stays.
+    let first = host.command(read("r1")).await.unwrap().identity.unwrap();
+    assert!(first.needs_confirmation);
+    assert_eq!(local_row_name(&host, "dev-1").as_deref(), Some("devin-box"));
+
+    let mut status = WsHost::watch_host_status(&host).expect("host status watch");
+    status.borrow_and_update();
+    host.command(ClientFrame::IdentitySet {
+        req_id: "s1".into(),
+        client_request_id: "set-1".into(),
+        owner_name: Some("Jun Kim".into()),
+        machine_name: Some("nightly-cedar-qa".into()),
+    })
+    .await
+    .expect("identity_set");
+    assert!(
+        status.has_changed().unwrap(),
+        "a new name wakes the fleet feeds"
+    );
+    assert_eq!(
+        local_row_name(&host, "dev-1").as_deref(),
+        Some("nightly-cedar-qa")
+    );
+
+    // Account > Edit names.
+    host.command(ClientFrame::IdentitySet {
+        req_id: "s2".into(),
+        client_request_id: "set-2".into(),
+        owner_name: None,
+        machine_name: Some("nightly-maple-qa".into()),
+    })
+    .await
+    .expect("rename");
+    assert_eq!(
+        local_row_name(&host, "dev-1").as_deref(),
+        Some("nightly-maple-qa")
+    );
+    drop(host);
+
+    // A restart on the same data folder: the startup read names the row before any client asks.
+    let restarted = open_test_host(&data);
+    restarted.set_identity_probes(Arc::new(NoTailscale));
+    restarted.start(&[]).await.expect("host start");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let name = loop {
+        let name = WsHost::fleet(&restarted)
+            .and_then(Result::ok)
+            .and_then(|s| s.machines.first().map(|m| m.status.machine.name.clone()));
+        if name.as_deref() == Some("nightly-maple-qa") || tokio::time::Instant::now() >= deadline {
+            break name;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll for the host's startup label task (no child process)
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    restarted.shutdown().await;
+    assert_eq!(name.as_deref(), Some("nightly-maple-qa"));
+}

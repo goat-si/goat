@@ -15,7 +15,7 @@ use super::bound::{
     build_desktop_read_args, build_observe_timing, kept_elements, kept_screenshot_observation_id,
     model_diff_rows, read_receipt, retain_pairing_titles, structural_diff, with_timing,
 };
-use super::driver_replies::{WarningSource, driver_value, driver_warnings};
+use super::driver_replies::{WarningSource, driver_error, driver_value, driver_warnings};
 use super::frames::{bounds_of, element_frames, same_rect, window_origin};
 use super::guards::inspect_tree_elements;
 use super::observations::{Mode, RenderInput, ScreenObservations};
@@ -395,8 +395,14 @@ fn verify(
         Err(checked) => {
             reader.retired = true;
             retire(bound, observations);
+            // A read the driver refused or failed says so (#5789): only an answer that names no window at all is
+            // a shape failure.
+            let error = match driver_error(&reply.envelope, Some("get_window_state"), None) {
+                Some(driver) if checked.error.code == "downstream_failure" => driver,
+                _ => checked.error,
+            };
             Err(ObserveError {
-                error: Box::new(checked.error),
+                error: Box::new(error),
                 evict_target: checked.evict_target,
             })
         }

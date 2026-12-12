@@ -121,6 +121,27 @@ fn confirmed(data_dir: &Path) -> bool {
     data_dir.join(CONFIRMED_FILE).is_file()
 }
 
+/// The machine name a person chose for this machine, as an identity answer tells it (#5795): `Some(Some(name))`
+/// once it is confirmed (an owner name and identity_set's marker), `Some(None)` while Pen names the machine but
+/// nobody confirmed the name, `None` when Pen did not answer (whatever was known stays).
+pub fn chosen_machine_name(identity: &MachineIdentity) -> Option<Option<String>> {
+    let name = identity.machine_name.clone()?;
+    Some((!identity.needs_confirmation).then_some(name))
+}
+
+/// [chosen_machine_name] read straight from Pen with one status call and no probes, for the host's start.
+pub async fn confirmed_machine_name(data_dir: &Path) -> Option<Option<String>> {
+    let status = pen_call(data_dir, json!({"op": "status"}), PEN_READ_TIMEOUT)
+        .await
+        .ok()?;
+    let name = status
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| naming::valid_machine_name(n))?
+        .to_owned();
+    Some((owner_of(&status).is_some() && confirmed(data_dir)).then_some(name))
+}
+
 /// "identity_read": Pen's status and member list plus the probes. Pen not running reads as no machine name and
 /// nothing to confirm (first run cannot save without it, so it never blocks the app).
 pub async fn read(data_dir: &Path, probes: Arc<dyn IdentityProbes>) -> MachineIdentity {

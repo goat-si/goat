@@ -21,6 +21,11 @@ pub struct MeshState {
     live_heads: Mutex<Option<goat2_mesh::live_heads::LiveHeadTracker>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
+    /// The machine name the person chose in Pen (#5795), shown on this machine's fleet rows instead of the OS label
+    /// in `machine`, and the ticket of the Pen read that set it.
+    machine_name: std::sync::Mutex<(u64, Option<String>)>,
+    /// Tickets for Pen reads that may set `machine_name`, taken before each read.
+    machine_name_tickets: std::sync::atomic::AtomicU64,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
     remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
@@ -83,6 +88,8 @@ impl MeshState {
             phones: OnceLock::new(),
             identity_alerts: Arc::default(),
             machine: OnceLock::new(),
+            machine_name: std::sync::Mutex::new((0, None)),
+            machine_name_tickets: std::sync::atomic::AtomicU64::new(0),
             lan: Default::default(),
         }
     }
@@ -108,6 +115,35 @@ impl MeshState {
     /// This machine for the fleet feed, once read.
     pub(super) fn machine(&self) -> &OnceLock<Result<goat2_contracts::MachineRef, String>> {
         &self.machine
+    }
+
+    /// A ticket taken before a Pen read whose answer goes to [Self::apply_machine_name].
+    pub(super) fn machine_name_ticket(&self) -> u64 {
+        self.machine_name_tickets
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Keeps the chosen machine name a Pen read under `ticket` found, unless a read that started later was applied
+    /// first. True when the name changed.
+    pub(super) fn apply_machine_name(&self, ticket: u64, name: Option<String>) -> bool {
+        let mut held = self.machine_name.lock().unwrap_or_else(|p| p.into_inner());
+        if ticket <= held.0 {
+            return false;
+        }
+        held.0 = ticket;
+        let changed = held.1 != name;
+        held.1 = name;
+        changed
+    }
+
+    /// The chosen machine name, when one is confirmed.
+    pub(super) fn machine_name(&self) -> Option<String> {
+        self.machine_name
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .1
+            .clone()
     }
 
     /// Remote machines' card links, when this host holds remote cards.
@@ -254,5 +290,29 @@ impl PenServiceTask {
             task.abort();
             let _ = task.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use super::*;
+
+    /// #5795: a Pen read that started before another one never overwrites the later answer, and only a change
+    /// reports a change (each change wakes the fleet feeds).
+    #[test]
+    fn a_later_pen_read_wins_over_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mesh = MeshState::new(dir.path(), Arc::new(std::sync::Mutex::new(None)));
+        assert_eq!(mesh.machine_name(), None);
+        let startup = mesh.machine_name_ticket();
+        let set = mesh.machine_name_ticket();
+        assert!(mesh.apply_machine_name(set, Some("nightly-maple-qa".into())));
+        assert!(!mesh.apply_machine_name(startup, Some("nightly-cedar-qa".into())));
+        assert_eq!(mesh.machine_name().as_deref(), Some("nightly-maple-qa"));
+        let read = mesh.machine_name_ticket();
+        assert!(!mesh.apply_machine_name(read, Some("nightly-maple-qa".into())));
+        let unconfirmed = mesh.machine_name_ticket();
+        assert!(mesh.apply_machine_name(unconfirmed, None));
+        assert_eq!(mesh.machine_name(), None);
     }
 }

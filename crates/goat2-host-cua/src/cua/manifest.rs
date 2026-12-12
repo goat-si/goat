@@ -279,6 +279,17 @@ pub const GOAT_EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.nightly.computer-use",
 ];
 
+/// GOAT's own and driver executables by file name — excluded even when `include_protected` is true. The Linux
+/// desktop names (scripts/release/package-platform-release.ts linuxDesktopExeName) matter once a Linux bind names
+/// an app by its executable (#5789).
+pub const GOAT_EXCLUDED_EXECUTABLES: &[&str] = &[
+    "cua-driver",
+    "cua-driver.exe",
+    "goat computer use.exe",
+    "goat2-desktop",
+    "goat2-desktop-nightly",
+];
+
 /// Protected OS security/authentication prompts, credential vaults, and password managers.
 /// Synchronized with `private_mode::DEFAULT_EXCLUDED_MASK_BUNDLES` and Swift `HelperSafety.swift`.
 pub const PROTECTED_BUNDLE_IDS: &[&str] = &[
@@ -484,7 +495,7 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     let basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
     if host.contains(&app_key(id))
         || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
-        || ["cua-driver", "cua-driver.exe", "goat computer use.exe"].contains(&basename)
+        || GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
     {
         return true;
     }

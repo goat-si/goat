@@ -605,8 +605,10 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             })
         }
         Command::IdentityRead { .. } => {
+            let ticket = host.machine_name_ticket();
             let identity =
                 crate::identity::read(&host.inner.opts.data_dir, host.identity_probes()).await;
+            host.note_machine_identity(ticket, crate::identity::chosen_machine_name(&identity));
             Ok(CommandValue {
                 identity: Some(Box::new(identity)),
                 ..CommandValue::default()
@@ -617,6 +619,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
             machine_name,
             ..
         } => {
+            let ticket = host.machine_name_ticket();
             let identity = crate::identity::set(
                 &host.inner.opts.data_dir,
                 host.identity_probes(),
@@ -632,6 +635,7 @@ pub(super) async fn execute_13(host: &Host, frame: Command) -> Executed {
                     command_error(Reason::NotAvailable, m)
                 }
             })?;
+            host.note_machine_identity(ticket, crate::identity::chosen_machine_name(&identity));
             Ok(CommandValue {
                 identity: Some(Box::new(identity)),
                 ..CommandValue::default()

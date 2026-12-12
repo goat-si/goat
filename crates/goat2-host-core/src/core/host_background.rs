@@ -611,6 +611,7 @@ impl Host {
         let named = self.clone();
         let data_dir = self.inner.opts.data_dir.clone();
         let label = tokio::spawn(async move {
+            let pen_dir = data_dir.clone();
             let read = tokio::task::spawn_blocking(move || {
                 let id = goat2_fleet::identity::device_id(&data_dir, || {
                     uuid::Uuid::new_v4().to_string()
@@ -628,6 +629,11 @@ impl Host {
             }
             let _ = named.inner.mesh.machine().set(machine);
             named.inner.sched.touch();
+            // The machine name the person chose in Pen names the fleet row from the start (#5795); a later
+            // identity_read or identity_set wins over this read.
+            let ticket = named.machine_name_ticket();
+            let chosen = crate::identity::confirmed_machine_name(&pen_dir).await;
+            named.note_machine_identity(ticket, chosen);
         });
         self.track(&label);
         let host = self.clone();
