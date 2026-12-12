@@ -80,6 +80,8 @@ import {
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/VideoPreviewModal";
 import { ComposerSurface } from "./ComposerSurface";
 import { ComposerEditor, type ComposerEditorHandle } from "../../components/ComposerEditor";
+import { ThreadPromptSuggestionChip } from "./ThreadPromptSuggestionChip";
+import { dismissGoat2PromptSuggestion } from "@goat2/client-runtime/goat2/prompt-suggestions";
 import { fileRoutePathSegments } from "../files/filePath";
 import { ComposerActionButton, ComposerToolbarRow } from "../../components/ComposerToolbar";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
@@ -761,6 +763,20 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           }
         />
 
+        {props.isDraft || queuedEdit !== null ? null : (
+          <ThreadPromptSuggestionChip
+            environmentId={props.environmentId}
+            threadId={props.selectedThread.id}
+            idle={!props.selectedThread.runtime?.activeRunId && !isSubmissionLocked}
+            needsYou={
+              props.selectedThread.hasPendingApprovals || props.selectedThread.hasPendingUserInput
+            }
+            planMode={props.selectedThread.interactionMode === "plan"}
+            draftEmpty={draftMessage.length === 0}
+            onFill={(text) => setComposerDraftText(composerDraftKey, text)}
+          />
+        )}
+
         <ComposerSurface
           animateLayout={false}
           style={{
@@ -851,7 +867,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   skills={composerMenu.skills}
                   selection={composerMenu.selection}
                   onChangeText={(text) => {
-                    if (!isSubmissionLocked) props.onChangeDraftMessage(text);
+                    if (isSubmissionLocked) return;
+                    // Typing over the next-prompt suggestion dismisses it for its run.
+                    if (text.length > 0 && !props.isDraft) {
+                      dismissGoat2PromptSuggestion(
+                        String(props.environmentId),
+                        String(props.selectedThread.id),
+                      );
+                    }
+                    props.onChangeDraftMessage(text);
                   }}
                   onSelectionChange={composerMenu.onSelectionChange}
                   onPasteImages={(uris) => {

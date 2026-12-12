@@ -317,6 +317,7 @@ fn default_selection_update_frame(
         computer_use_enabled: None,
         cua_strict_input_guards: None,
         final_confirm: None,
+        prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
         show_agent_cursor: None,

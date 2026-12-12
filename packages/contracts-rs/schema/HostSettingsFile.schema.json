@@ -337,6 +337,11 @@
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
         },
+        "promptSuggestions": {
+          "default": true,
+          "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",
+          "type": "boolean"
+        },
         "providerOrder": {
           "default": [],
           "description": "Provider instance ids in the order the person put them in Settings > Providers\n(goat-si/goat#4257); the model picker's provider rail follows the same order. An instance\nnot listed (a new one) comes after the listed ones in the built-in order; a listed id the\nhost no longer reports is skipped. Default empty (the built-in order). A person's setting:\nonly the local UI's `update_settings` changes it. `update_settings` takes at most\n[MAX_PROVIDER_ORDER] distinct instance ids ([provider_order::clean]).",

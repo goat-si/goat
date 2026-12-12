@@ -20,8 +20,9 @@ use crate::api::{ErrorCode, SurfaceError};
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 20] = [
+pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "computerUseEnabled",
+    "promptSuggestions",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
     "sourceControlWritingStyle",
@@ -83,6 +84,7 @@ pub const ALL_KNOWN_KEYS: [&str; 51] = [
     "computerUseEnabled",
     "cuaStrictInputGuards",
     "finalConfirm",
+    "promptSuggestions",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
     "newWorktreesStartFromOrigin",
@@ -327,6 +329,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Pause once before externally visible sends, posts, purchases, deletions, or final submits in normal threads (default false).",
+    },
+    SettingDescriptor {
+        key: "promptSuggestions",
+        value_type: "boolean",
+        agent_writable: true,
+        description: "Offer a predicted next prompt in the composer after a run completes (default true).",
     },
     SettingDescriptor {
         key: "enableAgentBrowserAccess",
@@ -852,6 +860,7 @@ fn parse_automatic_git_fetch_interval(key: &str, value: &Value) -> Result<u32, B
 pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
         "computerUseEnabled"
+        | "promptSuggestions"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
@@ -986,6 +995,7 @@ pub fn build_update_frame(
     validate_patch(patch)?;
 
     let mut computer_use_enabled = None;
+    let mut prompt_suggestions = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut source_control_writing_style = None;
@@ -1077,6 +1087,9 @@ pub fn build_update_frame(
             "sidebarAutoSettleKeepPullRequests" => {
                 sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
             }
+            "promptSuggestions" => {
+                prompt_suggestions = Some(parse_bool_value(key, value)?);
+            }
             _ => unreachable!("validate_patch enforces agent-writable allowlist"),
         }
     }
@@ -1100,6 +1113,7 @@ pub fn build_update_frame(
         computer_use_enabled,
         cua_strict_input_guards: None,
         final_confirm: None,
+        prompt_suggestions,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
         show_agent_cursor: None,
@@ -1162,6 +1176,7 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
 
     let parsed = match key {
         "computerUseEnabled"
+        | "promptSuggestions"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
@@ -1214,6 +1229,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             Ok(())
         }
         "computerUseEnabled"
+        | "promptSuggestions"
         | "newWorktreesStartFromOrigin"
         | "snoozeLimitedThreads"
         | "autoResumeLimitedThreads"
@@ -1385,6 +1401,7 @@ pub fn build_human_update_frame(
     let mut computer_use_enabled = None;
     let mut cua_strict_input_guards = None;
     let mut final_confirm = None;
+    let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
@@ -1464,6 +1481,9 @@ pub fn build_human_update_frame(
             }
             "finalConfirm" => {
                 final_confirm = Some(parse_bool_value(key, value)?);
+            }
+            "promptSuggestions" => {
+                prompt_suggestions = Some(parse_bool_value(key, value)?);
             }
             "enableAgentBrowserAccess" => {
                 enable_agent_browser_access = Some(parse_bool_value(key, value)?);
@@ -1605,6 +1625,7 @@ pub fn build_human_update_frame(
         computer_use_enabled,
         cua_strict_input_guards,
         final_confirm,
+        prompt_suggestions,
         enable_agent_browser_access,
         blocked_browser_hosts,
         show_agent_cursor,
@@ -1779,6 +1800,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
     } else {
         match key {
             "computerUseEnabled"
+            | "promptSuggestions"
             | "newWorktreesStartFromOrigin"
             | "snoozeLimitedThreads"
             | "autoResumeLimitedThreads"
@@ -1851,6 +1873,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
 pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> {
     match key {
         "computerUseEnabled" => Some(json!(settings.computer_use_enabled)),
+        "promptSuggestions" => Some(json!(settings.prompt_suggestions)),
         "newWorktreesStartFromOrigin" => Some(json!(settings.new_worktrees_start_from_origin)),
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
         "sourceControlWritingStyle" => Some(json!(settings.source_control_writing_style)),

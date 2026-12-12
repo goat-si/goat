@@ -90,6 +90,11 @@ pub(super) async fn thread(
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
     let mut drawn = Drawn::default();
     drawn.replay(&full, &sub, &id, cursors);
+    // The thread's next-prompt suggestion, for the person's own UI only: a peer relaying this
+    // thread would take an unknown frame for a lost one (remote_thread.rs).
+    if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
+        send_suggestion(&full, &sub, &id, Some(suggestion));
+    }
     let owner_relay = local_ui.then(|| host.screen_relay()).flatten();
     let owner_key = owner_relay
         .as_ref()
@@ -226,6 +231,12 @@ pub(super) async fn thread(
                             updated_at,
                         });
                     }
+                    Ok(ThreadLive::PromptSuggestion(suggestion)) => {
+                        if local_ui {
+                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                            send_suggestion(&tx, &sub, &id, suggestion.map(|s| *s));
+                        }
+                    }
                     Ok(ThreadLive::TextDone { item_id }) => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
                         streams.texts.remove(&item_id);
@@ -290,6 +301,9 @@ pub(super) async fn thread(
             cursor_rx = new_cursor_rx;
             cursor_open = true;
             drawn.replay(&full, &sub, &id, cursors);
+            if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
+                send_suggestion(&full, &sub, &id, Some(suggestion));
+            }
             if let (Some(relay), Some(_)) = (&owner_relay, &owner_key) {
                 let (owners, rx) = relay.watch_owners(&id);
                 owner_rx = Some(rx);
@@ -298,6 +312,24 @@ pub(super) async fn thread(
             tx.burst_done();
         }
     }
+}
+
+/// The thread's next-prompt suggestion frame (None clears it).
+pub(super) fn send_suggestion(
+    tx: &Tx,
+    sub: &str,
+    thread: &ThreadId,
+    suggestion: Option<goat2_contracts::PromptSuggestion>,
+) {
+    send(
+        tx,
+        HostFrame::PromptSuggestion {
+            machine: None,
+            sub_id: sub.to_owned(),
+            thread_id: thread.clone(),
+            suggestion,
+        },
+    );
 }
 
 pub(super) fn send_owner(
