@@ -437,6 +437,18 @@ const loadGoatBotRouteScreen = () =>
   require("./features/goat-bot/GoatBotRouteScreen") as typeof import("./features/goat-bot/GoatBotRouteScreen");
 export const GoatBotRouteScreen = deferredScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
 
+/** The routes a workspace list row opens, which run their modules ahead of the first tap. */
+export type ConversationRouteName = "Thread" | "GoatBot";
+
+/**
+ * Runs a conversation route's module now, so its first tap renders without evaluating it.
+ * Metro runs each module once; a later call, or the route's own first render, reuses it.
+ */
+export function preloadConversationRouteScreen(name: ConversationRouteName): void {
+  if (name === "Thread") loadThreadRouteScreen();
+  else loadGoatBotRouteScreen();
+}
+
 const loadSettingsRouteScreen = () =>
   require("./features/settings/SettingsRouteScreen") as typeof import("./features/settings/SettingsRouteScreen");
 export const SettingsRouteScreen = deferredScreen(

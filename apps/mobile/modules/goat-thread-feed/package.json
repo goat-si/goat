@@ -1,0 +1,18 @@
+{
+  "name": "@goat/mobile-thread-feed-native",
+  "version": "0.0.0",
+  "private": true,
+  "main": "index.ts",
+  "expo-module": {
+    "ios": {
+      "modules": [
+        "GoatThreadFeedModule"
+      ]
+    },
+    "android": {
+      "modules": [
+        "expo.modules.goatthreadfeed.GoatThreadFeedModule"
+      ]
+    }
+  }
+}

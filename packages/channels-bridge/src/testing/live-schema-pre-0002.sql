@@ -1,0 +1,135 @@
+-- Schema of the live goat2-channels-db before migration 0002 (captured 2026-12-12 from sqlite_master).
+-- 0001_init.sql was edited after it had been applied there; 0002 must repair this shape.
+
+CREATE TABLE active_host_sessions (
+  node_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  jti TEXT NOT NULL,
+  connected_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE channel_bindings (
+  platform TEXT NOT NULL,            -- 'slack' | 'discord' | 'telegram'
+  external_scope_id TEXT NOT NULL,   -- provider-verified team_id | guild_id | chat_id
+  account_id TEXT NOT NULL,
+  host_node_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  status TEXT NOT NULL,              -- 'active' | 'revoked'
+  version INTEGER NOT NULL DEFAULT 1,
+  bound_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (platform, external_scope_id)
+);
+
+CREATE TABLE discord_channel_guilds (
+  channel_id TEXT PRIMARY KEY,
+  guild_id TEXT NOT NULL,
+  channel_type INTEGER NOT NULL DEFAULT 0,
+  verified_at INTEGER NOT NULL
+);
+
+CREATE TABLE pending_deeplinks (
+  nonce TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  host_node_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  bot_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE pending_oauth (
+  handoff_code TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                -- 'pkce' | 'handoff'
+  platform TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  host_node_id TEXT NOT NULL,
+  connection_id TEXT NOT NULL,
+  host_state_hash TEXT NOT NULL,
+  external_scope_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE pending_terminations (
+  node_id TEXT NOT NULL,
+  revocation_id TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (node_id, revocation_id)
+);
+
+CREATE TABLE revocation_sync_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  epoch TEXT NOT NULL DEFAULT '',
+  last_event_id INTEGER NOT NULL DEFAULT 0,
+  last_synced_at INTEGER,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE revocations (
+  revocation_id TEXT PRIMARY KEY,
+  event_id INTEGER NOT NULL DEFAULT 0,
+  epoch TEXT NOT NULL DEFAULT '',
+  jti TEXT NOT NULL DEFAULT '',
+  sub TEXT NOT NULL DEFAULT '',
+  node_id TEXT NOT NULL DEFAULT '',
+  revoked_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  reason TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE spent_nonces (
+  nonce TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  spent_at INTEGER NOT NULL
+);
+
+CREATE TABLE webhook_dedup (
+  dedup_key TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX idx_active_host_sessions_account
+  ON active_host_sessions (account_id);
+
+CREATE INDEX idx_active_host_sessions_jti
+  ON active_host_sessions (jti);
+
+CREATE INDEX idx_channel_bindings_owner
+  ON channel_bindings (account_id, host_node_id, platform, status);
+
+CREATE INDEX idx_discord_channel_guilds_guild
+  ON discord_channel_guilds (guild_id);
+
+CREATE INDEX idx_pending_deeplinks_expires
+  ON pending_deeplinks (expires_at);
+
+CREATE INDEX idx_pending_oauth_expires
+  ON pending_oauth (expires_at);
+
+CREATE INDEX idx_pending_terminations_created
+  ON pending_terminations (created_at);
+
+CREATE INDEX idx_revocations_expires
+  ON revocations (expires_at);
+
+CREATE INDEX idx_revocations_jti
+  ON revocations (jti, expires_at);
+
+CREATE INDEX idx_revocations_node
+  ON revocations (node_id, expires_at);
+
+CREATE INDEX idx_revocations_sub
+  ON revocations (sub, expires_at);
+
+CREATE INDEX idx_spent_nonces_expires
+  ON spent_nonces (expires_at);
+
+CREATE INDEX idx_webhook_dedup_expires
+  ON webhook_dedup (expires_at);
