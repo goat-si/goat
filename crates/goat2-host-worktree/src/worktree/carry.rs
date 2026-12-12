@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod materialize;
+pub mod pack_handoff;
 
 use std::path::Path;
 
