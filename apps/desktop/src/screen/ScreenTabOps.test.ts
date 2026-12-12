@@ -192,21 +192,9 @@ test("golden end-to-end: open -> observe -> type_text -> press_key(Enter) -> wai
   const rendererDone = () => Promise.all(spawned.splice(0));
   const offAgent = manager.subscribeAgentTabRequests((request) => {
     const rt = runtimeTabIdFor(request.threadKey, request.tabId)!;
-    if (request.action === "open") {
-      spawned.push(
-        (async () => {
-          await manager.createTab(rt);
-          await manager.registerWebview(rt, 42);
-        })(),
-      );
-    } else {
-      spawned.push(manager.closeTab(rt));
-    }
+    spawned.push(request.action === "open" ? manager.createTab(rt).then(() => manager.registerWebview(rt, 42)) : manager.closeTab(rt));
   });
-  t.after(async () => {
-    offAgent();
-    await manager.destroy();
-  });
+  t.after(async () => { offAgent(); await manager.destroy(); });
 
   const automationPort = manager.automation.portFor(THREAD);
   const now = deadlineClock;

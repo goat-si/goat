@@ -145,7 +145,10 @@ describe("the route's chunk reload guard (P14-5 Gap 1)", () => {
 
   /** Lets React and the rejected loads settle (a few macrotask turns, inside act). */
   async function until(done: () => boolean) {
-    for (let turn = 0; turn < 50 && !done(); turn++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    for (let turn = 0; turn < 50 && !done(); turn++) {
+      // discipline-allow: test-fixed-sleep one macrotask turn per poll of a bounded wait (50 turns), not a fixed wait
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    }
   }
 
   /**

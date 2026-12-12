@@ -256,6 +256,7 @@ test("stop() during the restart wait does not start another host", async (t) => 
   h.supervisor.start();
   await h.reached("restarting");
   await h.supervisor.stop();
+  // discipline-allow: test-fixed-sleep observation window: a restart timer stop() left running (1 s) would start a host in it
   await new Promise((resolve) => setTimeout(resolve, 1_500));
   assert.equal(h.pids("host").length, 1);
   assert.equal(h.supervisor.state.phase, "stopped");
@@ -272,11 +273,13 @@ test("start() while a crashed host's group is being cleaned does not start a sec
   await until(() => h.supervisor.state.lastExit === "code=1" && held.calls() >= 1);
   h.supervisor.start();
   h.supervisor.start();
+  // discipline-allow: test-fixed-sleep observation window while held kills keep the cleanup running; no deadline races it
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(h.pids("host").length, 1, "a host started while the crashed group was still being cleaned");
   held.release();
   await until(() => h.pids("host").length === 2);
   // Outlast the 50 ms restart delay: a manual start that raced recovery would add a host now.
+  // discipline-allow: test-fixed-sleep observation window for an extra host; nothing the test waits for comes in it
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.equal(h.pids("host").length, 2, "manual start raced recovery into an extra host");
   await h.supervisor.stop();

@@ -104,6 +104,7 @@ async function loadPage(ui: Partial<UiState>, settled: (container: HTMLDivElemen
     if (reloads > before) return "reloaded";
     if (settled(container)) return "settled";
     if (Date.now() > deadline) throw new Error("the page neither reloaded nor settled within 5 s");
+    // discipline-allow: test-fixed-sleep poll interval of the bounded wait above (5 s deadline), not a fixed wait
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   }
 }
@@ -128,7 +129,8 @@ describe("a route chunk that keeps failing", () => {
     expect(loads).toBe(2);
     expect(showsFailure(page!.container)).toBe(true);
     expect([...page!.container.querySelectorAll("button")].some((button) => button.textContent === "Reload")).toBe(true);
-    // Settled: nothing reloads it later either.
+    // Settled: nothing reloads it later either (a reload loop reloads within milliseconds of the failure).
+    // discipline-allow: test-fixed-sleep observation window after the page settled; nothing the test waits for comes in it
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
     expect(reloads).toBe(1);
   });
@@ -140,9 +142,10 @@ describe("a route chunk that keeps failing", () => {
     const reloadButton = [...page!.container.querySelectorAll("button")].find((button) => button.textContent === "Reload")!;
     act(() => reloadButton.click());
     expect(reloads).toBe(2);
-    expect(await loadPage({ mode: "bots", botId: "main" }, (container) => container.querySelector("[data-bot-timeline]") !== null)).toBe("settled");
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
-    expect(Object.keys({ ...sessionStorage }).filter((key) => key.startsWith("goat2:chunk-reload:"))).toEqual([]);
+    const guards = () => Object.keys({ ...sessionStorage }).filter((key) => key.startsWith("goat2:chunk-reload:"));
+    // Settled once the bot chat rendered and, in the effect after that commit, its guard cleared.
+    expect(await loadPage({ mode: "bots", botId: "main" }, (container) => container.querySelector("[data-bot-timeline]") !== null && guards().length === 0)).toBe("settled");
+    expect(guards()).toEqual([]);
     expect(showsFailure(page!.container)).toBe(false);
   });
 });
