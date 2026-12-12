@@ -466,6 +466,20 @@ fn auth_guard_linked_default_workspace_ceiling_scope_and_bindings() {
         resolve_bot_binding(&lowercase_binding, "C1"),
         Some(BotId::from("bot-a"))
     );
+    let legacy_then_canonical_bindings = vec![
+        SlackBotBinding {
+            channel_id: "c1".into(),
+            bot_id: BotId::from("bot-legacy"),
+        },
+        SlackBotBinding {
+            channel_id: "C1".into(),
+            bot_id: BotId::from("bot-canonical"),
+        },
+    ];
+    assert_eq!(
+        resolve_bot_binding(&legacy_then_canonical_bindings, "C1"),
+        Some(BotId::from("bot-canonical"))
+    );
     assert_eq!(resolve_bot_binding(&valid_bindings, "C2"), None);
 
     // Linked-default config denies unlinked users.

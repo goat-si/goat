@@ -177,7 +177,12 @@ pub fn resolve_bot_binding(bindings: &[SlackBotBinding], channel_id: &str) -> Op
     let channel_id = canonical_slack_channel_id(channel_id);
     bindings
         .iter()
-        .find(|b| canonical_slack_channel_id(&b.channel_id) == channel_id)
+        .find(|b| b.channel_id.trim() == channel_id)
+        .or_else(|| {
+            bindings
+                .iter()
+                .find(|b| canonical_slack_channel_id(&b.channel_id) == channel_id)
+        })
         .map(|b| b.bot_id.clone())
 }
 
