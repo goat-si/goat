@@ -187,7 +187,7 @@ export function importedThemeFromDefinition(theme: ThemeDefinition): ThemeImport
 async function themeCssFailure(css: string | undefined): Promise<ThemeImportFailure | null> {
   if (css === undefined) return null;
   try {
-    const { sanitizeThemeCss } = await import("./runtime-overrides/shared/themeCssSanitizer.ts");
+    const { sanitizeThemeCss } = await import("./lib/themeCssSanitizer.ts");
     sanitizeThemeCss(css);
     return null;
   } catch (error) {

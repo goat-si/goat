@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { resolveThreadReferenceCopyTarget } from "@goat2/client-runtime/thread-reference";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";

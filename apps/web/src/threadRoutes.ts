@@ -1,9 +1,13 @@
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
-import type { EnvironmentShellStatus } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadState } from "~/runtime-overrides/client-runtime/state/threads.ts";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import type { DraftId } from "./composerDraftStore";
+
+// v1 packages/client-runtime/src/state/shell.ts:49 @ 916b5ccc1b2 (line 59 of the lifted copy), verbatim. That module is the
+// environment shell runtime (connections and the v1 rpc stream), outside the web's type graph, so the web keeps the one
+// status type it reads here.
+type EnvironmentShellStatus = "empty" | "cached" | "synchronizing" | "live";
 
 export type ThreadRouteTarget =
   | {

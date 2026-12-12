@@ -23,7 +23,7 @@
 // - Saving a script uses the project update command in projectScriptActions.ts.
 import type { KeybindingCommand, ProjectScript, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
 import type { HostClient } from "../host/client.ts";

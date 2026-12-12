@@ -1,4 +1,4 @@
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { LaunchFold } from "@goat2/client-runtime/state/launch-fold";
 import type { ThreadListSection } from "@goat2/client-runtime/state/thread-list-priority";

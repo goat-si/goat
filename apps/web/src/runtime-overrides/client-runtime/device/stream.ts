@@ -10,28 +10,17 @@ import {
   createDuoControl,
   type DuoCommand,
   type DuoControlState,
-  type DuoPose,
 } from "../../../../../../packages/client-runtime/src/device/duoControl.ts";
 import { doubleTapHome } from "../../../../../../packages/client-runtime/src/device/homeButton.ts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
-import { type DeviceHubAccess, withDeviceHubQuery } from "../../../../../../packages/client-runtime/src/device/hubAccess.ts";
-import type { DevicePlatform } from "@goat2/contracts";
-export type DeviceStreamStatus = "connecting" | "streaming" | "error";
+import { withDeviceHubQuery } from "../../../../../../packages/client-runtime/src/device/hubAccess.ts";
+import type { DeviceScreenSize, DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
 
-export interface DeviceScreenSize {
-  readonly width: number;
-  readonly height: number;
-  readonly orientation: "portrait" | "portrait_upside_down" | "landscape_left" | "landscape_right";
-  readonly screenId?: number;
-  readonly supportsHingeAngle?: boolean;
-  readonly supportsPhysicalOrientation?: boolean;
-  readonly hingeAngle?: number;
-  readonly hingePose?: DuoPose | null;
-  readonly tableMode?: boolean;
-  readonly tableModeAvailable?: boolean;
-}
+// Part 13 P13-2: the screen and target shapes live in the kit, where the phone viewer feature reads them too.
+export type { DeviceScreenSize, DeviceStreamTarget };
+export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
 const screenConfigSchema = Schema.Struct({
   width: Schema.Finite.check(Schema.isGreaterThan(0)),
@@ -115,16 +104,6 @@ export interface DeviceStreamEvents {
    */
   readonly onCanvasVideo?: () => void;
   readonly onInputConnected: (connected: boolean, detail?: string) => void;
-}
-
-export interface DeviceStreamTarget {
-  readonly platform: DevicePlatform;
-  readonly deviceId: string;
-  readonly access: DeviceHubAccess;
-  /** Native iOS WebViews can use MJPEG without cross-origin fetch or secure-context support. */
-  readonly preferMjpeg?: boolean;
-  readonly panelId?: 1 | 3;
-  readonly videoOnly?: boolean;
 }
 
 // volumeUp/volumeDown/controlCenter/notificationCenter reach physical iOS devices

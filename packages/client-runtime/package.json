@@ -187,6 +187,10 @@
       "types": "./src/environment/index.ts",
       "default": "./src/environment/index.ts"
     },
+    "./environment/scoped": {
+      "types": "./src/environment/scoped.ts",
+      "default": "./src/environment/scoped.ts"
+    },
     "./markdown-images": {
       "types": "./src/markdownImages.ts",
       "default": "./src/markdownImages.ts"
@@ -434,6 +438,10 @@
     "./state/terminal": {
       "types": "./src/state/terminal.ts",
       "default": "./src/state/terminal.ts"
+    },
+    "./state/terminal-session": {
+      "types": "./src/state/terminalSession.ts",
+      "default": "./src/state/terminalSession.ts"
     },
     "./state/threads": {
       "types": "./src/state/threads.ts",

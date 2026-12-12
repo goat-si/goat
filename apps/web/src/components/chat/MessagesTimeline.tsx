@@ -37,7 +37,7 @@ import {
   type RunId,
   ThreadId,
 } from "@goat2/contracts";
-import { parseScopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
 import { resolveWorkGroupScrollAnchor } from "@goat2/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@goat2/client-runtime/state/subagentRuntime";
 import { observeResize } from "~/lib/observeResize";

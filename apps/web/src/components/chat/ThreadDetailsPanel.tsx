@@ -1,5 +1,5 @@
 import { ThreadDetailsLimits } from "./ThreadDetailsLimits";
-import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { isScratchProject } from "@goat2/client-runtime/state/project-paths";
 import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { ThreadDetailsThreadPrRows, threadShellHasPullRequest } from "./ThreadDetailsThreadPrRows";

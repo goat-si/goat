@@ -10,7 +10,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { OfflineTransport } from "../host/transport.ts";
 import { setGoat2Navigator, type NavigateOptions } from "../npm-shims/tanstack-react-router";
 import { closeThreadFind, useThreadFindStore } from "../components/chat/threadFindStore.ts";
-import { scopedThreadKey, scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";

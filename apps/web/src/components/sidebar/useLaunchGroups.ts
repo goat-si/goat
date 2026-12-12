@@ -1,4 +1,4 @@
-import { scopeThreadRef, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 

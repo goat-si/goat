@@ -134,7 +134,8 @@
         "src/lib/",
         "src/hooks/",
         "src/components/ui/"
-      ]
+      ],
+      "features": "src/features/"
     },
     "mobile": {
       "dir": "apps/mobile",

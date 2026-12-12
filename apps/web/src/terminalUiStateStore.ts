@@ -1,4 +1,5 @@
-import { parseScopedThreadKey, scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { parseScopedThreadKey } from "@goat2/client-runtime/environment/scoped";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { type ScopedThreadRef } from "@goat2/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";

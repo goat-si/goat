@@ -1,5 +1,5 @@
-import type { DeviceHubAccess } from "~/runtime-overrides/client-runtime/state/deviceHubAccess.ts";
-import { withDeviceHubQuery } from "~/runtime-overrides/client-runtime/state/deviceHubAccess.ts";
+import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
+import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
 
 export type AndroidFoldPosture = "closed" | "opened";
 

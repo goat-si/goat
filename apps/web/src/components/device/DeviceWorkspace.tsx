@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
-} from "~/runtime-overrides/client-runtime/device/screenshot.ts";
+} from "~/features/phone";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { useWebT } from "~/device/webI18n";

@@ -1,6 +1,6 @@
 // Seam (lane F, wp8 / thread sidebar): replaces v1 apps/web/src/components/sidebar/launchingThreads.ts @916b5cc. rowThreadWithLaunch is copied verbatim (launchingThreads.ts:35-41); useLaunchingSidebarThreads reads v1's composer drafts (a draft being promoted into a thread), which GOAT 2 does not have: a new thread exists only once start_thread answers, so the list is returned as is.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentThreadShell } from "~/runtime-overrides/client-runtime/state/shell.ts";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { asLaunchingThread } from "@goat2/client-runtime/state/thread-inbox";
 
 export function useLaunchingSidebarThreads<T extends EnvironmentThreadShell>(
