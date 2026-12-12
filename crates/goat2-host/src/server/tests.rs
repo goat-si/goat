@@ -1,4 +1,3 @@
-use goat2_host_kit::data_dir::prepare_data_dir;
 #[test]
 fn service_environment_configuration_errors_never_echo_values() {
     let secret = "config-secret-canary";
@@ -30,6 +29,7 @@ fn host_json_debug_redacts_the_token_and_the_relay_credential() {
 }
 use super::test_support::fake_cfg;
 use super::*;
+use goat2_host_kit::data_dir::prepare_data_dir;
 use goat2_host_service::host_process::{local_request, private_staging_dir};
 
 /// G36 H3 part 2: with no capable desktop attached the relay sends no guide, so the

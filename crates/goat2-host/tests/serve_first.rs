@@ -86,6 +86,45 @@ async fn windows_host_reopens_databases_in_long_data_dirs() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_service_keeps_its_registered_long_junction_path() {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    use goat2_host::config::HostOwner;
+    use goat2_host_service::host_process::service_host;
+    use std::os::windows::ffi::OsStrExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = goat2_engine_api::verbatim::plain_path(dir.path());
+    let target = root.join("target");
+    let junction = root.join("junction");
+    std::fs::create_dir(&target).unwrap();
+    let linked = std::process::Command::new("cmd")
+        .no_console_window()
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "mklink /J failed");
+
+    let tail = std::path::PathBuf::from("a".repeat(116)).join("b".repeat(130));
+    let registered = junction.join(&tail);
+    assert!(registered.as_os_str().encode_wide().count() > 260);
+    let mut config = cfg(&registered);
+    config.owner = HostOwner::Service;
+    let running = goat2_host::server::start(config).await.unwrap();
+    assert!(target.join(tail).join("cards.sqlite").is_file());
+    let status =
+        tokio::task::spawn_blocking(move || service_host(&registered, Duration::from_secs(3)))
+            .await
+            .unwrap();
+    assert_eq!(status["owner"], "service", "{status}");
+    assert_eq!(status["running"], true, "{status}");
+    running.shutdown().await;
+}
+
 /// P4-B (a) and (b): recovery fails (the bot profiles folder is a file, so the main bot cannot be
 /// made), yet the server is up: `/health` answers with the failure, the cards read, and a write is
 /// refused with the recovery error instead of running before recovery.

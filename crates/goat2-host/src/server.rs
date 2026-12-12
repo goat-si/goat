@@ -320,7 +320,7 @@ async fn start_inner(
         Ok(opened) => opened,
         Err(crate::store::StoreError::Locked) => {
             return Err(StartError::AlreadyRunning {
-                data_dir,
+                data_dir: cfg.data_dir,
                 holder: read_host_json(&host_json).map(Box::new),
             });
         }
@@ -575,7 +575,8 @@ async fn start_inner(
         engine_groups: Vec::new(),
         owner_id: owner_id.clone(),
         started_at_ms,
-        data_dir: data_dir.display().to_string(),
+        // The service verifies this against its registered path, which may traverse a junction.
+        data_dir: cfg.data_dir.display().to_string(),
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
@@ -681,7 +682,7 @@ async fn start_inner(
         "version": version(),
         "ownerId": owner_id,
         "startedAtMs": started_at_ms,
-        "dataDir": data_dir.display().to_string(),
+        "dataDir": cfg.data_dir.display().to_string(),
     });
     let http_guard = crate::http_guard::HttpGuard::for_server(port);
     let ws_tickets = crate::auth::ws_ticket::WsTicketStore::default();
@@ -856,7 +857,7 @@ async fn start_inner(
             generation,
         },
         ui_token,
-        data_dir,
+        data_dir: cfg.data_dir,
         instance,
         server,
         recovery,
