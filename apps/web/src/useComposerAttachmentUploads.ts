@@ -32,7 +32,9 @@ import { isHeicImageFile, prepareImageForAttachment } from "./lib/imageCompressi
 import type { ComposerImageAttachment } from "./composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "./state/attachments";
 import {
+  beginComposerAttachmentSend,
   composerAttachmentDraftKey,
+  composerAttachmentSendInFlight,
   readComposerAttachmentDraft,
   subscribeComposerAttachmentDrafts,
   writeComposerAttachmentDraft,
@@ -79,6 +81,13 @@ export type ComposerUploads = {
   pending: boolean;
   /** A failure that blocks sending. A failed pasted-text upload does not: its chip is sent inline (largePaste.ts). */
   hasFailed: boolean;
+  /**
+   * True while a send from this draft is in flight, started here or by a composer that unmounted meanwhile: its message
+   * may already name a staged upload, so none is let go and no second send starts until it settles (#5628).
+   */
+  sendInFlight?: boolean;
+  /** Starts a send from this draft: the function that ends it, or null while another send from the draft is in flight. */
+  beginSend?: () => (() => void) | null;
 };
 
 const imageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -184,6 +193,8 @@ export function useComposerAttachmentUploads({
   const read = () => readComposerAttachmentDraft(client, key);
   const write = (next: ReadonlyArray<FileEntry>) => writeComposerAttachmentDraft(client, key, next);
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
+  const readSending = () => composerAttachmentSendInFlight(client, key);
+  const sendInFlight = useSyncExternalStore(subscribeComposerAttachmentDrafts, readSending, readSending);
   const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
 
   useEffect(() => installTimelineHost(client), [client]);
@@ -553,5 +564,7 @@ export function useComposerAttachmentUploads({
     attachments,
     pending: items.some((item) => item.status === "uploading"),
     hasFailed: items.some((item) => item.status === "failed" && item.pasteChipId === undefined),
+    sendInFlight,
+    beginSend: () => beginComposerAttachmentSend(client, key),
   };
 }

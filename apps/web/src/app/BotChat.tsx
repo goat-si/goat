@@ -45,7 +45,6 @@ import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
-import { useSendInFlight } from "../composer/sendInFlight.ts";
 import { hasBlockingOpenRequest } from "../composer/threadComposerBanners.ts";
 import { ContextUsageRing } from "../threads/ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../threads/contextWindowCatalog.ts";
@@ -212,8 +211,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   // A chat tab (#4246) keeps its own draft; the session thread keeps the bot's draft key from before tabs.
   const botDraftKey = bot.tabThreadId ? `bot:${bot.botId}:${bot.tabThreadId}` : `bot:${bot.botId}`;
   const uploads = useComposerAttachmentUploads({ threadId: bot.threadId, machine: bot.card?.machine ?? null, draftKey: botDraftKey });
-  // #5628: one send waits on the dock at a time; its message may already name a staged pasted-text upload.
-  const sendHold = useSendInFlight();
   const composer = useV1ThreadComposerState({
     threadId: bot.threadId,
     draftKey: botDraftKey,
@@ -230,7 +227,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     onReleasePasteUpload: uploads.removeByPasteChipId,
     pasteUploadsAvailable: uploads.available,
     pasteUploadChipIds: uploads.items.flatMap((item) => (item.pasteChipId ? [item.pasteChipId] : [])),
-    pasteUploadsHeld: sendHold.inFlight,
+    pasteUploadsHeld: uploads.sendInFlight === true,
   });
   const draft = composer.draft;
   const setDraft = composer.setDraft;
@@ -501,30 +498,34 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     // While a model change is pending the message stays in the composer (sending would race the change); an open
     // approval is declined only when the message really goes out.
     if ((!outgoingText && sentAttachments.length === 0) || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    // A second Enter while this send waits neither waits again nor ends this one's hold (null).
-    const admitted = await sendHold.run(() => dock.beforeSend(outgoingText));
-    if (!admitted) return;
-    if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
-    setError(null);
-    // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
-    const quotedReply = polish.reply;
-    const sendText = polish.quoteOutgoing(outgoingText, expanded);
-    client.sendMessage(
-      bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
-      sendText,
-      followUpModeOf(bot.card, {
-        followUpBehavior,
-        running,
-        alternateModifier: options?.alternateModifier,
-      }),
-      sentAttachments.length > 0 ? sentAttachments : undefined,
-      snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
-    );
-    polish.afterSend(sendText !== outgoingText ? quotedReply : null);
-    // Text typed while the approval was being declined stays.
-    if (expanded) composer.recordSent(expanded);
-    composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-    if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+    // #5628: one send from this draft at a time, also across a remount (another chat opened and this one again). Its
+    // message names the staged uploads, held until it has gone out or been refused; a second Enter meanwhile does nothing.
+    const endSend = uploads.beginSend?.();
+    if (endSend === null) return;
+    await (async () => {
+      if (!(await dock.beforeSend(outgoingText))) return;
+      if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) return;
+      setError(null);
+      // The reply chosen when Enter was pressed (this render's), even if the person picks another during the await.
+      const quotedReply = polish.reply;
+      const sendText = polish.quoteOutgoing(outgoingText, expanded);
+      client.sendMessage(
+        bot.threadId ? { threadId: bot.threadId, botId: bot.botId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}) } : { botId: bot.botId },
+        sendText,
+        followUpModeOf(bot.card, {
+          followUpBehavior,
+          running,
+          alternateModifier: options?.alternateModifier,
+        }),
+        sentAttachments.length > 0 ? sentAttachments : undefined,
+        snapshot.contextRecords.length > 0 ? snapshot.contextRecords : undefined,
+      );
+      polish.afterSend(sendText !== outgoingText ? quotedReply : null);
+      // Text typed while the approval was being declined stays.
+      if (expanded) composer.recordSent(expanded);
+      composer.clearAfterSend(snapshot.text, snapshot.largePastes);
+      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+    })().finally(() => endSend?.());
   };
   // A live-html visual's follow-up button (goat-viz followUp) sends its prompt to the bot, as the mobile bot chat does
   // (GoatBotScreen.tsx onVisualFollowUp). While the bot cannot take a plain message (no model chosen, a model change
@@ -726,7 +727,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     ) : null;
 
   const activeDraft = editing !== null ? editingDraft : draft;
-  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !modelDock.holdsDraft) && !fenced;
+  const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight && !modelDock.holdsDraft) && !fenced;
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);
   const sendLabels = followUpSendButtonLabels({
     editing: editing !== null,
