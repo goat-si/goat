@@ -1,6 +1,7 @@
 import { LEGACY_MOBILE_DATABASE_NAME } from "@goat2/contracts/legacyT3Names";
 
 import { localFileUri } from "../lib/fileUri";
+import { loadFileSystem, loadSqlite } from "../native/lazyNativeModules";
 
 const DATABASE_NAME = "goat-client.db";
 const PUBLISHING_NAME = `${DATABASE_NAME}.publishing`;
@@ -10,8 +11,8 @@ const PUBLISHING_NAME = `${DATABASE_NAME}.publishing`;
  * fall back to copying (Android), so a record marks a publication until it has finished.
  */
 export async function openMigratedMobileDatabase() {
-  const SQLite = await import("expo-sqlite");
-  const { Directory, File } = await import("expo-file-system");
+  const SQLite = await loadSqlite();
+  const { Directory, File } = await loadFileSystem();
   const directory = new Directory(localFileUri(SQLite.defaultDatabaseDirectory));
   const target = new File(directory, DATABASE_NAME);
   const legacy = new File(directory, LEGACY_MOBILE_DATABASE_NAME);

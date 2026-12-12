@@ -198,6 +198,16 @@ impl TurnProjector {
         self.end_background_tasks_with(BackgroundStatus::Completed, out);
     }
 
+    /// Registered background tasks that have not ended: their commands may still run.
+    pub fn unended_background_tasks(&self) -> Vec<String> {
+        self.background_tasks
+            .iter()
+            .map(|(task, _)| task)
+            .filter(|task| !self.ended_tasks.contains(*task))
+            .cloned()
+            .collect()
+    }
+
     /// Clear deferred background tracking state without altering already-emitted items (used on
     /// settled-turn Stop before `finish(TurnItemStatus::Interrupted)`).
     pub fn clear_background_tracking(&mut self) {

@@ -34,6 +34,7 @@
   "ux.runtime.goat.channel-task-report": "GOAT 작업 장부에 보고: {count}",
   "ux.runtime.goat.cloud-machine-change": "클라우드 기기 변경: {count}",
   "ux.runtime.goat.cloud-machine-list": "클라우드 기기 목록 확인: {count}",
+  "ux.runtime.goat.code-run": "코드 모드 실행: {count}",
   "ux.runtime.goat.connection-add": "SSH 연결 저장: {count}",
   "ux.runtime.goat.connection-list": "저장된 연결 목록 확인: {count}",
   "ux.runtime.goat.connection-remove": "저장된 연결 제거: {count}",

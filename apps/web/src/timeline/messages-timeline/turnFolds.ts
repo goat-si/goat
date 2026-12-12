@@ -1,6 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { isLiveSubagentTurnItem } from "@goat2/client-runtime/state/subagentRuntime";
 import { RunId, type RunAttemptId } from "@goat2/contracts";
+import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
 import {
   formatDuration,
   timelineEntryIsPersistentResourceCard,
@@ -83,17 +84,24 @@ export interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
-// Only an explicit final phase proves a reply cut short by steering was an answer.
+// Replies a fold never hides: every reply marked final, and every finished substantive reply without a phase (an
+// engine that sends no phase, a reply written before a steer or a wakeup). Thin unphased narration and explicit
+// commentary still fold; only an explicit final phase proves a short reply cut short by steering was an answer.
 export function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
 ): ReadonlySet<string> {
   const replyEntryIds = new Set<string>();
   const lastOutputByAttemptId = new Map<RunAttemptId, TimelineEntry>();
   for (const entry of timelineEntries) {
+    const reply = entry.kind === "message" ? entry.projectedItem?.item : undefined;
     if (
       entry.kind === "message" &&
-      entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
+      reply?.type === "assistant_message" &&
+      (reply.phase === "final_answer" ||
+        (reply.phase === undefined &&
+          !entry.message.streaming &&
+          reply.status === "completed" &&
+          isSubstantiveAssistantReplyText(reply.text)))
     )
       replyEntryIds.add(entry.id);
 

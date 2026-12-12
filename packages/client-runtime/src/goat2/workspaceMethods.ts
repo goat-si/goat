@@ -25,6 +25,15 @@ import type {
   ProjectEntry as Goat2ProjectEntry,
   WorkspaceTextFormat,
 } from "@goat2/contracts-rs";
+import {
+  GOAT2_NEW_FOLDER_METHODS,
+  createDirectoryFrame,
+  directoryCreated,
+  workspaceCreateDirectoryFrame,
+  workspaceDirectoryCreated,
+  type CreateDirectoryInput,
+  type WorkspaceCreateDirectoryInput,
+} from "@goat2/client/new-folder";
 import * as Effect from "effect/Effect";
 import {
   Goat2CommandError,
@@ -386,4 +395,31 @@ export const registerGoat2WorkspaceMethods = () => ({
     searchGoat2WorkspaceContents(wire, input as ProjectSearchContentsInput),
   [WS_METHODS.filesystemBrowse]: (wire: Wire, input: unknown) =>
     browseGoat2Directory(wire, input as FilesystemBrowseInput),
+  [GOAT2_NEW_FOLDER_METHODS.workspaceCreateDirectory]: (wire: Wire, input: unknown) =>
+    createGoat2WorkspaceDirectory(wire, input as WorkspaceCreateDirectoryInput),
+  [GOAT2_NEW_FOLDER_METHODS.createDirectory]: (wire: Wire, input: unknown) =>
+    createGoat2Directory(wire, input as CreateDirectoryInput),
 });
+
+/**
+ * New folder in a thread's workspace (#5382): `workspace_create_directory`. A refusal passes through as the host's
+ * Goat2CommandError (reason invalid_name, already_exists, workspace_path_outside_root, ...).
+ */
+export function createGoat2WorkspaceDirectory(wire: Wire, input: WorkspaceCreateDirectoryInput) {
+  return wire.command(workspaceCreateDirectoryFrame(input)).pipe(
+    Effect.flatMap((value) => {
+      const made = workspaceDirectoryCreated(value);
+      return made ? Effect.succeed(made) : Effect.fail(new Error("Host did not return workspaceDirectoryCreated"));
+    }),
+  );
+}
+
+/** New folder in Add project's browsed folder on the paired host (#5382): `create_directory`, never another machine. */
+export function createGoat2Directory(wire: Wire, input: CreateDirectoryInput) {
+  return wire.command(createDirectoryFrame(input)).pipe(
+    Effect.flatMap((value) => {
+      const made = directoryCreated(value);
+      return made ? Effect.succeed(made) : Effect.fail(new Error("Host did not return directoryCreated"));
+    }),
+  );
+}

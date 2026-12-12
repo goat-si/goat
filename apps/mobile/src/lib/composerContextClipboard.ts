@@ -37,6 +37,7 @@ import {
   waitForComposerDraftsLoaded,
 } from "../state/use-composer-drafts";
 import { loadLocalAttachmentPreview } from "./localAttachmentPreview";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 export interface NativeContextClipboard {
   readonly text: string;
@@ -226,7 +227,7 @@ async function persistImportedAttachment(
     await removePersistedComposerAttachmentFile(fileUri);
     checkAborted(signal);
   }
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   const common = {
     id: uuidv4(),
     fileUri,

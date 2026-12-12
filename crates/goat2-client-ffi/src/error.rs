@@ -12,6 +12,9 @@ pub enum ClientCoreError {
     /// `subscribe_activity` with `EngineConfig::max_listeners` heartbeat listeners already held.
     #[error("{max} listeners are already subscribed")]
     TooManyListeners { max: u64 },
+    /// `route_subscription` with `MAX_ROUTES` subscriptions already routed.
+    #[error("{max} subscriptions are already routed")]
+    TooManyRoutes { max: u64 },
     /// An `EngineConfig` value is out of range.
     #[error("invalid engine config: {reason}")]
     InvalidConfig { reason: String },

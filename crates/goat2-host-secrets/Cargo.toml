@@ -21,6 +21,7 @@ goat2-secret-redaction.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+futures-util.workspace = true
 hmac.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -40,6 +41,5 @@ libc.workspace = true
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true
-futures-util.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

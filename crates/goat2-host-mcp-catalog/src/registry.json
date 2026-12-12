@@ -1691,6 +1691,10 @@
         "clientRequestId": {
           "type": "string"
         },
+        "nonBlocking": {
+          "type": "boolean",
+          "description": "When true (question or decision only; refused for approval), post the ask asynchronously and return immediately so you can keep working while waiting for the reply (delivered via steer if still active, or followup wake when idle)."
+        },
         "recommended": {
           "type": "string"
         },

@@ -14,6 +14,8 @@ pub const MAX_BUDGET_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_ACTIVITY_INTERVAL_MS: u64 = 15_000;
 /// Upper bound for `max_listeners`.
 pub const MAX_LISTENERS: u32 = 64;
+/// Subscriptions one engine routes at once (`route_subscription`); a phone socket holds a few dozen.
+pub const MAX_ROUTES: u32 = 4096;
 
 /// Limits of one engine. `default_engine_config()` gives the values below.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -238,4 +240,59 @@ pub struct EngineStats {
     pub activity_listeners: u64,
     /// Listener calls that panicked or threw (each is caught and skipped).
     pub listener_failures: u64,
+    /// Subscriptions routed to a scope (`route_subscription`).
+    pub routes: u64,
+    /// Items of routed subscriptions whose text stays with JavaScript (they started before the route).
+    pub js_items: u64,
+    /// Raw frames `classify_and_ingest_raw` kept from JavaScript (`Consumed`).
+    pub raw_consumed: u64,
+    /// Raw frames of a routed subscription that were malformed (passed on to JavaScript untouched).
+    pub raw_rejected: u64,
+}
+
+/// Where a raw frame goes after `classify_and_ingest_raw`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RawIngestAction {
+    /// Rust applied it; do not pass it to JavaScript (a routed `text_append`).
+    Consumed,
+    /// Rust did not take it; pass it to JavaScript as today.
+    Passthrough,
+    /// Rust applied it and JavaScript needs it too (routed log lines, resets and cursors).
+    ConsumedAndPassthrough,
+}
+
+impl RawIngestAction {
+    /// True when the frame still goes to JavaScript.
+    pub fn delivers_to_js(self) -> bool {
+        !matches!(self, Self::Consumed)
+    }
+}
+
+/// What `classify_and_ingest_raw` decided for one frame.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RawIngestDecision {
+    pub action: RawIngestAction,
+    /// A consumed `text_append` the reducer could not place (a gap or a mismatch): send `resync_needed.frame` on the
+    /// same socket, since JavaScript never saw the frame and will not ask.
+    pub resync_needed: Option<ResyncRequest>,
+}
+
+impl RawIngestDecision {
+    /// Pass the frame on untouched.
+    pub fn passthrough() -> Self {
+        Self {
+            action: RawIngestAction::Passthrough,
+            resync_needed: None,
+        }
+    }
+}
+
+/// The item a consumed `text_append` needs again from the host.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ResyncRequest {
+    pub sub_id: String,
+    pub thread_id: String,
+    pub item_id: String,
+    /// The `resync_item` client frame to send, as JSON text.
+    pub frame: String,
 }

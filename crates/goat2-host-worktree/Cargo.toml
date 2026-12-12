@@ -22,6 +22,8 @@ test-support = ["goat2-engine-api/test-support"]
 [dependencies]
 goat2-contracts.workspace = true
 goat2-engine-api.workspace = true
+# The shared lightweight model catalog and Auto ranker (text_generation_route).
+goat2-host-kit.workspace = true
 goat2-secret-redaction.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

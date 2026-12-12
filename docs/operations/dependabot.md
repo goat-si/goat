@@ -2,8 +2,14 @@
 
 `.github/dependabot.yml` keeps the Rust (`/`), pnpm (`/`), Go (`/pen`, `/apps/mobile/modules/goat-pen/go`) and
 GitHub Actions dependencies current on `goat2`. It runs once a week (Monday 09:00 KST), opens grouped PRs only (at most
-2 open per ecosystem, 3 for npm) and waits 7 days after a release before proposing it. Dependabot PRs get the fast CI
-subset like any other PR, always on GitHub-hosted runners; full CI stays manual (`scripts/ci-full.sh`).
+2 open per ecosystem, 3 for npm) and waits 7 days after a release before proposing it.
+
+CI on a Dependabot PR is opt-in. When it opens or is rebased, every job in `ci.yml`, `client-packages.yml`,
+`wire-budget.yml`, `pr-evidence.yml` and `workflow-lint.yml` is skipped in 0s, so no runner starts. To check one,
+a maintainer adds the label `ci:run` (the fast subset any Ready PR gets) or `ci:full` (every PR slice); adding the
+label starts the runs, and later pushes run again while the label stays. These runs always use GitHub-hosted runners,
+never lidge or mac-studio, and full CI stays manual (`scripts/ci-full.sh`). A skipped check shows as passed, so add
+`ci:run` and wait for it before landing a Dependabot PR.
 
 | Action | How | Commit? |
 |---|---|---|
@@ -12,8 +18,8 @@ subset like any other PR, always on GitHub-hosted runners; full CI stays manual 
 | Hard stop | `open-pull-requests-limit: 0` on every block of `.github/dependabot.yml` | yes |
 
 While paused, `.github/workflows/dependabot-policy.yml` closes each Dependabot PR that opens, reopens or is rebased,
-with a comment, and `ci.yml`, `pr-evidence.yml`, `client-packages.yml` and `workflow-lint.yml` skip their jobs for
-it. GitHub has no settings switch that stops version updates while the config file exists, so Dependabot keeps running
+with a comment, and the five workflows above skip their jobs for it even with `ci:run` or `ci:full`. GitHub has no
+settings switch that stops version updates while the config file exists, so Dependabot keeps running
 its weekly job and its new PRs are closed again each Monday. A Dependabot PR already open when you pause stays open
 until its next rebase (close it by hand if you want it gone); reopening one by hand while paused closes it again. If
 Dependabot security updates are turned on later, the pause closes those PRs too.

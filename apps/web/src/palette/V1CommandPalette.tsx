@@ -10,6 +10,7 @@ import { LinkPullRequestDialogHost } from "../components/pullRequest/LinkPullReq
 import { isConfirmDialogActive } from "../confirmDialog.ts";
 import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { readDomShortcutContext } from "../ui-state/shortcuts.ts";
+import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { installPalettePort, type PaletteHostPort } from "./palettePort.ts";
 import { InCommandPalette } from "./inCommandPalette.ts";
 import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
@@ -17,6 +18,7 @@ import { PaletteSearchStatusOverlay } from "./PaletteSearchStatusOverlay.tsx";
 export type V1CommandPaletteProps = PaletteHostPort;
 
 export function V1CommandPalette(props: V1CommandPaletteProps) {
+  useOptionalFleetFeed();
   const latestRef = useLatestRef(props);
   const { cloneProject, cancelProjectClone, createDirectory } = props;
 

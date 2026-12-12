@@ -51,9 +51,10 @@ jobs:
   # Runs on the lidge pool for pushes, manual runs and same-repository pull requests while LIDGE_RUNNERS is on; a fork
   # or Dependabot pull request (or LIDGE_RUNNERS off) runs on ubuntu-latest (ci.yml's rule). Draft PRs skip unless a
   # maintainer applies ci:run or ci:full (runs automatically on ready_for_review).
+  # A Dependabot PR skips until a maintainer adds ci:run or ci:full, and always while DEPENDABOT_PAUSED is 'true'.
   wire-budget:
     name: Wire budget
-    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') }}"
+    if: "${{ (github.event_name != 'push' || github.event.forced == true || (!contains(github.event.head_commit.message, '(#') && !startsWith(github.event.head_commit.message, 'Merge pull request #'))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}"
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:

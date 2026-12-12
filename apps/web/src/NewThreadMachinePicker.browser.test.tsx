@@ -236,3 +236,41 @@ it("renders v1 DraftHeroHeadline and styled Workspace control across remote proj
   expect(readNewThreadDraft().machine?.nodeId).toBe("studio-node");
   await expect.poll(() => document.querySelector('button[aria-label="Workspace"]')).toBeNull();
 });
+
+it("#5517 Bug 3: newly joined online idle peer (cached=true, link.phase=idle) is live, auto-dials open_machine, and holds focus interest on select", async () => {
+  const host = new FakeHost(demoWorld(), { now: () => "2026-12-12T00:00:00.000Z" });
+  host.world.machineOptions = demoMachineOptions([]);
+  const snap = demoFleetSnapshot();
+  const idlePeer = {
+    status: {
+      machine: { nodeId: "friend-mac", name: "Friend Mac" },
+      state: "online" as const,
+      link: { phase: "idle" as const },
+      path: "relay" as const,
+    },
+    cached: true,
+  };
+  host.showFleetSnapshot({ ...snap, machines: [...snap.machines, idlePeer] });
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "machine-picker" });
+  const div = document.createElement("div");
+  document.body.append(div);
+  const root = createRoot(div);
+  await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><NewThreadMachinePicker /></HostProvider>));
+  cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
+
+  await expect.poll(() => trigger()?.textContent).toBe("This machine");
+  await openList();
+  await expect.poll(() => document.querySelector<HTMLElement>('[data-machine-row="friend-mac"]')).not.toBeNull();
+  const friendRow = document.querySelector<HTMLElement>('[data-machine-row="friend-mac"]')!;
+  // Must NOT be grayed out / disabled or stuck showing "Last known".
+  expect(friendRow.hasAttribute("data-disabled")).toBe(false);
+  expect(rowText("friend-mac")).toContain("Online");
+  expect(rowText("friend-mac")).not.toContain("Last known");
+  // Opening the picker auto-dials open_machine for the idle online peer.
+  await expect.poll(() => host.received.some((f) => f.type === "open_machine" && (f as { machine?: { nodeId: string } }).machine?.nodeId === "friend-mac")).toBe(true);
+
+  await userEvent.click(friendRow);
+  await expect.poll(() => trigger()?.textContent).toBe("Friend Mac");
+  expect(trigger()?.getAttribute("data-machine-remote")).toBe("true");
+  await expect.poll(() => host.received.some((f) => f.type === "set_machine_interest" && (f as { machine?: { nodeId: string }; level?: string }).machine?.nodeId === "friend-mac" && (f as { level?: string }).level === "focus")).toBe(true);
+});

@@ -7,7 +7,7 @@ import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { latestOpenThreadOf } from "../addProject";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { localNewThreadProject, newThreadDraftSession, targetNewThread, useNewThreadDraft } from "../newThreadDraft";
+import { localNewThreadProject, newThreadDraftSession, targetNewThread, targetNewThreadOnMachine, useNewThreadDraft } from "../newThreadDraft";
 import { consumeCreatedProjectAlias, currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { cardShell } from "../sidebar/cardShell";
 
@@ -30,7 +30,11 @@ const handleNewThread: NewThreadHandler = async (projectRef) => {
         return;
       }
     }
-    targetNewThread(scopeProjectRef(remote ?? GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
+    if (alias.machine) {
+      targetNewThreadOnMachine(alias.machine, alias.project);
+    } else {
+      targetNewThread(scopeProjectRef(remote ?? GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
+    }
     port?.openNewThread();
     return;
   }

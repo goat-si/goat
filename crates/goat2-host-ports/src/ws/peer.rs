@@ -60,8 +60,13 @@ pub fn build_peer_host_status_with_telemetry(
             _ => {}
         }
     }
-    let providers = host
-        .current_providers()
+    // A host nobody subscribed to (headless) has not checked its providers yet: asking its status starts the checks,
+    // once, so the next status names them (#5517: host.status { host } left `providers` out of a headless Mac).
+    let current = host.current_providers().or_else(|| {
+        drop(host.watch_providers());
+        None
+    });
+    let providers = current
         .unwrap_or_default()
         .into_iter()
         .map(|entry| PeerProviderSummary {

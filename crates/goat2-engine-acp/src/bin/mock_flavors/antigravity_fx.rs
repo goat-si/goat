@@ -28,6 +28,9 @@
 //!   failed with an unrelated step error.
 //! - `GOAT_ACP_ANTIGRAVITY_COMMAND=1` (GOAT 2): a `run_command` call naming `CommandLine`.
 //! - `GOAT_ACP_ANTIGRAVITY_SUBAGENT=1` (GOAT 2): an `invoke_subagent` call that fails.
+//! - `GOAT_ACP_SESSION_FORK=1` (GOAT 2): advertise `sessionCapabilities.fork`; `session/fork`
+//!   answers `fork-of-<sessionId>`, or -32602 when its `_meta.jetbrains.air.fork.messageId` is
+//!   not one of `GOAT_ACP_FORK_KNOWN_MESSAGES` (comma separated).
 //! - `GOAT_ACP_FX=1` (GOAT 2): the fx profile; `GOAT_ACP_FX_MODES` lists the modes (default
 //!   `ask,code`), the session reports `ask`.
 //! - `GOAT_ACP_FX_SUBAGENT=1` (GOAT 2): a `subagent` call whose clipped reply says it failed.
@@ -303,6 +306,9 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                 if flag("GOAT_ACP_SESSION_DELETE") {
                     caps["sessionCapabilities"]["delete"] = json!({});
                 }
+                if flag("GOAT_ACP_SESSION_FORK") {
+                    caps["sessionCapabilities"]["fork"] = json!({});
+                }
                 if flag("GOAT_ACP_LOGOUT") {
                     caps["auth"] = json!({"logout": {}});
                 }
@@ -496,6 +502,26 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     .to_owned();
                 with_state(|s| s.mode = mode);
                 agent.respond(id, json!({}));
+            }
+            "session/fork" if flag("GOAT_ACP_SESSION_FORK") => {
+                let source = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let known = env("GOAT_ACP_FORK_KNOWN_MESSAGES").unwrap_or_default();
+                match params
+                    .pointer("/_meta/jetbrains/air/fork/messageId")
+                    .and_then(Value::as_str)
+                {
+                    Some(message) if !known.split(',').any(|k| k.trim() == message) => {
+                        agent.error(
+                            id,
+                            -32602,
+                            &format!("Invalid params: unknown messageId {message}"),
+                        );
+                    }
+                    _ => agent.respond(id, json!({"sessionId": format!("fork-of-{source}")})),
+                }
             }
             _ => return false,
         }

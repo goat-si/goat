@@ -256,3 +256,152 @@ fn kept_lines_plus_each_digest_range_rebuild_the_replay() {
     let original: Vec<LogLine> = original.into_iter().map(|(l, _)| l).collect();
     assert_eq!(rebuilt, original);
 }
+
+fn phased(text: &str, phase: &str) -> Value {
+    json!({"type": "assistant_message", "messageId": "m", "text": text, "streaming": false, "phase": phase})
+}
+
+/// A steered run: a short reply the engine marked final before the steer, a substantive unphased
+/// reply (an older engine's) before a tool, explicit commentary, thin narration and the final answer.
+fn steered_turn(seq: &mut u64, run: &str) -> Vec<(LogLine, usize)> {
+    let events = vec![
+        started(run),
+        item(
+            run,
+            "pre",
+            phased("Answer before the steer", "final_answer"),
+        ),
+        item(
+            run,
+            "s-cmd",
+            json!({"type": "command_execution", "input": "ls", "exitCode": 0}),
+        ),
+        item(
+            run,
+            "report",
+            answer("Findings:\n- the cache is stale\n- the lock is held"),
+        ),
+        item(
+            run,
+            "s-tool",
+            json!({"type": "dynamic_tool", "toolName": "goat_call", "input": {"q": 1}}),
+        ),
+        item(
+            run,
+            "comm",
+            phased(&"Still looking at the logs. ".repeat(20), "commentary"),
+        ),
+        item(run, "narr", answer("Checking files.")),
+        item(
+            run,
+            "final",
+            phased("Here is the result after the steer.", "final_answer"),
+        ),
+        finished(run),
+        checkpoint(),
+    ];
+    events
+        .into_iter()
+        .map(|event| {
+            *seq += 1;
+            line(*seq, T0, event)
+        })
+        .collect()
+}
+
+#[test]
+fn every_final_answer_and_unphased_substantive_reply_of_a_folded_turn_stays() {
+    let mut seq = 0;
+    let mut lines = steered_turn(&mut seq, "run_1");
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let (kept, digests) = fold_settled_turns(lines);
+    let kept_types = types(&kept);
+    for id in ["item:pre", "item:report", "item:final"] {
+        assert!(
+            kept_types.contains(&id.to_owned()),
+            "{id} folded: {kept_types:?}"
+        );
+    }
+    for id in ["item:s-cmd", "item:s-tool", "item:comm", "item:narr"] {
+        assert!(
+            !kept_types.contains(&id.to_owned()),
+            "{id} kept: {kept_types:?}"
+        );
+    }
+    assert_eq!(digests[0].run_id.as_str(), "run_1");
+    assert_eq!(digests[0].omitted_items, 4);
+}
+
+#[test]
+fn explicit_commentary_stays_only_as_the_turns_last_message() {
+    let mut seq = 0;
+    let mut lines = steered_turn(&mut seq, "run_1");
+    // Without the final answer the thin narration is the turn's last message and stays; the long
+    // explicit commentary before it still folds (the thin-answer rule never keeps commentary).
+    lines.retain(|(line, _)| !matches!(&line.event, LogEvent::ItemCompleted(c) if c.item.id.as_str() == "final"));
+    lines.extend(settled_turn(&mut seq, "run_2", "ok"));
+    let (kept, _) = fold_settled_turns(lines);
+    let kept_types = types(&kept);
+    assert!(
+        kept_types.contains(&"item:narr".to_owned()),
+        "{kept_types:?}"
+    );
+    assert!(
+        !kept_types.contains(&"item:comm".to_owned()),
+        "{kept_types:?}"
+    );
+    assert!(
+        kept_types.contains(&"item:pre".to_owned()),
+        "{kept_types:?}"
+    );
+}
+
+#[test]
+fn a_trailing_commentary_folds_when_the_turn_already_kept_an_answer() {
+    let mut seq = 0;
+    let mut lines: Vec<(LogLine, usize)> = [
+        started("run_1"),
+        item(
+            "run_1",
+            "final",
+            phased("## Result\nThe lock is released.", "final_answer"),
+        ),
+        item(
+            "run_1",
+            "tail",
+            phased("Cleaning up the scratch files.", "commentary"),
+        ),
+        finished("run_1"),
+        checkpoint(),
+        // A turn whose only message is commentary still keeps it.
+        started("run_2"),
+        item(
+            "run_2",
+            "only",
+            phased("Looked around; nothing to change.", "commentary"),
+        ),
+        finished("run_2"),
+        checkpoint(),
+    ]
+    .into_iter()
+    .map(|event| {
+        seq += 1;
+        line(seq, T0, event)
+    })
+    .collect();
+    lines.extend(settled_turn(&mut seq, "run_3", "ok"));
+    let (kept, _) = fold_settled_turns(lines);
+    let kept_types = types(&kept);
+    assert!(
+        kept_types.contains(&"item:final".to_owned()),
+        "{kept_types:?}"
+    );
+    assert!(
+        !kept_types.contains(&"item:tail".to_owned()),
+        "{kept_types:?}"
+    );
+    assert!(
+        kept_types.contains(&"item:only".to_owned()),
+        "{kept_types:?}"
+    );
+}

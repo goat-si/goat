@@ -5,6 +5,28 @@ coordinator running the landing desk. AGENTS.md and `docs/lanes/PART1.md` ("Fast
 bullet there disagrees with this page about trains, this page wins. The safety rules (squash only, never force
 `goat2`, the merge locks, disk preflight, review by risk) are unchanged and live in PART1.
 
+## 0. Opt-in CI on the exact head (owner 2026-12-13)
+
+`ci:full` 48986820367 (`goat2` at 7b0ec1c7307b, after 16 squashes that passed PR Fast Gate) failed four jobs on a
+Clippy error, a catalog schema test, an engine race and a mobile test: the fast PR subset never runs them. From now on:
+
+1. **Before Ready.** The author adds the opt-in label for every area the PR touches and waits until those jobs are
+   green on the exact head; each new push runs them again.
+
+   | Touches | Label | Job |
+   |---|---|---|
+   | Rust code or tests | `ci:rust-test` | PR Rust tests (opt-in): `cargo test` of the changed crates |
+   | Rust code, `Cargo.toml`, `Cargo.lock` | `ci:rust-full` | PR Rust clippy (opt-in): workspace check and Clippy |
+   | `apps/web`, `apps/desktop`, web packages | `ci:web` | PR Web & Desktop (opt-in) |
+   | `apps/mobile`, mobile packages | `ci:mobile` | PR Mobile (opt-in) |
+   | `pen/` | `ci:pen` | PR Pen (Go) (opt-in) |
+
+   A branch without a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|mobile|pen>`.
+   `lane=full` stays a batch run on the `goat2` tip (`scripts/ci-full.sh`), never per PR.
+2. **Before a manual squash-merge.** The maintainer checks that the jobs from step 1 are green on the exact head SHA,
+   not only PR Fast Gate, and merges with `--match-head-commit <head>`. A missing, skipped, cancelled or older-head
+   run is not green.
+
 ## 1. What slowed us down (measured 2026-12-03)
 
 Source: the last 60 `CI` runs on `goat2` pushes (`gh run list -R goat-si/goat --workflow ci.yml --branch goat2`,

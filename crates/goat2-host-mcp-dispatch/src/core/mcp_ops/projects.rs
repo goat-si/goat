@@ -167,6 +167,17 @@ impl McpSurface {
                 "Only a person can change repository actions",
             );
         }
+        // P15-PR5: project secrets choose which vault items a script's environment gets; an agent that
+        // could set them could bind any item into a script it also writes.
+        if args.input.secrets.is_some()
+            || (args.input.member_roots.iter().flatten()).any(|member| member.secrets.is_some())
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change project secrets",
+            );
+        }
         if let Err(error) = authorize_project_updater(caller) {
             return (*error).into();
         }
@@ -187,6 +198,24 @@ impl McpSurface {
                 );
             }
         };
+        // P15-PR5: once a project has secrets, its scripts (a member's included) get them when they
+        // run; an agent that rewrote one could hand them on. A person changes them then.
+        let has_secrets = |project: &goat2_contracts::Project| {
+            project.secrets.as_ref().is_some_and(|s| !s.env.is_empty())
+                || (project.member_roots.iter())
+                    .any(|m| m.secrets.as_ref().is_some_and(|s| !s.env.is_empty()))
+        };
+        if (args.input.scripts.is_some() || args.input.member_roots.is_some())
+            && projects
+                .get(&args.input.project_id, false)
+                .is_some_and(|project| has_secrets(&project))
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "person_only",
+                "Only a person can change the scripts or folders of a project that has secrets",
+            );
+        }
         let digest = Sha256::digest(
             serde_json::to_vec(&(
                 caller.thread_id.as_str(),

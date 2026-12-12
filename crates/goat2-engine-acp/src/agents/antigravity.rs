@@ -67,6 +67,10 @@ const ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
 const PROMPT_STEERING_RELEASE: (u64, u64, u64) = (1, 5, 0);
 /// v1 `OPEN_MODEL_ACCESS_RELEASE` (:100-101): 1.5.1 offers every model to every ACP client.
 pub const OPEN_MODEL_ACCESS_RELEASE: (u64, u64, u64) = (1, 5, 1);
+/// The release whose ACP server tags message and thought chunks with a step `messageId` and
+/// forks a session at one (`session/fork` with `_meta.jetbrains.air.fork.messageId`; an
+/// unknown or malformed id answers -32602).
+pub const MESSAGE_FORK_RELEASE: (u64, u64, u64) = (1, 5, 28);
 /// Quiet window when a turn invoked Antigravity's native `schedule` tool (if the runtime ignored
 /// `disabledTools: ["schedule"]`), matching GOAT 1 `ACP_OPEN_REPLY_QUIET_LIMIT` (2 minutes,
 /// `deferredBackground.ts:48`) so slow post-schedule Gemini responses are never cut off while
@@ -905,6 +909,10 @@ impl AcpFlavor for Antigravity {
     fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
         parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= PROMPT_STEERING_RELEASE)
     }
+    /// `agy` reports `usage_update` when a model step completes.
+    fn reply_ends_with_usage_update(&self) -> bool {
+        true
+    }
     /// Tear down the `agy` process immediately after an interrupt so wedged in-flight turns cannot
     /// poison subsequent prompts; the next turn resumes cleanly via `session/resume`.
     fn restart_after_interrupt(&self) -> bool {
@@ -984,6 +992,7 @@ impl AcpFlavor for Antigravity {
     }
     fn subagent_child_idle(
         &self,
+        parent_session: &str,
         child_session: &str,
         scrub: &dyn Fn(&str) -> String,
     ) -> Option<crate::flavor::ChildIdle> {
@@ -991,7 +1000,24 @@ impl AcpFlavor for Antigravity {
         if profile.as_os_str().is_empty() {
             return None;
         }
+        // A child its parent stopped (`manage_subagents` kill) only has its record marked: its
+        // own transcript may end anywhere, even in a line cut off mid-write.
+        if super::antigravity_transcript::child_killed(&profile, parent_session, child_session) {
+            return Some(crate::flavor::ChildIdle {
+                final_response: None,
+                step_offset: u64::MAX,
+                stopped: true,
+            });
+        }
         super::antigravity_transcript::child_idle(&profile, child_session, scrub)
+    }
+    fn forks_at_message(&self, init: &InitializeInfo) -> bool {
+        parse_version(init.agent_version.as_deref()).is_some_and(|v| v >= MESSAGE_FORK_RELEASE)
+    }
+    fn fork_at_message_meta(&self, message_id: &str) -> Option<Value> {
+        let message_id = message_id.trim();
+        (!message_id.is_empty())
+            .then(|| json!({"jetbrains": {"air": {"fork": {"messageId": message_id}}}}))
     }
     fn subagent_report(&self, tool: &ToolState, caller_session: &str) -> Option<String> {
         antigravity_subagent::subagent_report(tool, caller_session)

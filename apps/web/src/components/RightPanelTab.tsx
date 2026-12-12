@@ -1,6 +1,7 @@
 import { useWebT } from "../i18n/index";
 // Seam (P3-W): v1 apps/web/src/components/RightPanelTab.tsx @916b5ccc1b2, adapted: an optional tooltip text (a side chat
 // tab's "Side N · <parent title>", PRD part3/side-chat.md section 3) and an optional unread dot on the icon (same section).
+// P13 Wave A: panelTabKeyAction takes the keyboard event and ignores a key that belongs to an IME composition.
 // Everything else verbatim; relative imports point at the
 // lifted modules. docs/PROVENANCE.md bridge table.
 import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
@@ -10,6 +11,7 @@ import { pullRequestTabReference } from "./pullRequestTabReference";
 import type { EnvironmentThreadShell } from "~/runtime-overrides/client-runtime/state/shell.ts";
 import { useProjects, useServerConfigs, useThreadShells } from "~/state/entities";
 import { visibleThreadPullRequests } from "../forge/visibleThreadPullRequests";
+import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
 import { threadPullRequestKeysEqual } from "@goat2/client-runtime/thread-pull-requests";
 import type {
   EnvironmentId,
@@ -265,17 +267,21 @@ export type PanelTabKeyAction =
   | { readonly type: "activate" }
   | { readonly type: "close" };
 
+/** What the panel tab rule reads from a keydown: the key and its IME composition flags. */
+export type PanelTabKeyEvent = ImeKeyEventLike & { readonly key: string };
+
 /**
  * Keyboard behavior for the panel tab list. Arrows move focus without opening the tab, since a
  * browser or terminal surface is costly to start; Enter or Space opens it and Delete closes it.
+ * A key that belongs to an IME composition does nothing.
  */
 export function panelTabKeyAction(
-  key: string,
+  event: PanelTabKeyEvent,
   index: number,
   count: number,
 ): PanelTabKeyAction | null {
-  if (count === 0) return null;
-  switch (key) {
+  if (count === 0 || isImeComposingEvent(event)) return null;
+  switch (event.key) {
     case "ArrowRight":
       return { type: "focus", index: (index + 1) % count };
     case "ArrowLeft":

@@ -1,3 +1,5 @@
+import { loadDevice } from "../native/lazyNativeModules";
+
 export interface AsyncKeyValueStore {
   readonly getItem: (key: string) => Promise<string | null>;
   readonly setItem: (key: string, value: string) => Promise<void>;
@@ -122,7 +124,7 @@ let cachedIsIosSimulator: boolean | undefined;
 export async function isIosSimulatorAsync(): Promise<boolean> {
   if (cachedIsIosSimulator !== undefined) return cachedIsIosSimulator;
   try {
-    const Device = await import("expo-device");
+    const Device = await loadDevice();
     cachedIsIosSimulator =
       Device.isDevice === false && (Device.osName === "iOS" || Device.osName === "iPadOS");
   } catch {
