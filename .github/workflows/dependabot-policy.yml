@@ -1,0 +1,31 @@
+name: Dependabot policy
+
+# Zero-commit kill switch for Dependabot (docs/operations/dependabot.md). While the repository variable
+# DEPENDABOT_PAUSED is 'true', every Dependabot PR that opens, reopens or gets rebased is closed with a comment, and
+# ci.yml, pr-evidence.yml, client-packages.yml and workflow-lint.yml skip their jobs for it, so it costs one short job.
+# Plain pull_request on purpose: the job never checks out or runs PR code, and a Dependabot-triggered pull_request run
+# gets a read-only token that the permissions key below raises to pull-requests: write for this one job.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  pause:
+    name: Close while Dependabot is paused
+    if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment and close
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh pr close "$PR_NUMBER" --comment "Dependabot is paused (repository variable DEPENDABOT_PAUSED=true), so this PR was closed without running CI. Resume with \`gh variable set DEPENDABOT_PAUSED -b false -R goat-si/goat\`; docs/operations/dependabot.md says what comes back."
