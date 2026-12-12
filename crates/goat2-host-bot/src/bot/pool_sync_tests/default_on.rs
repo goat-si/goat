@@ -151,6 +151,35 @@ async fn a_desktop_without_a_control_record_works_as_before_with_the_pool_on() {
     d.host.shutdown().await;
 }
 
+/// A desktop with no control record keeps no Pool timer: once the server installs a disabled
+/// control plane (it can never become active in that process), the join ends at once and the brain
+/// keeper after its first tick, holding no brain.
+#[tokio::test]
+async fn the_pool_tasks_end_on_a_machine_without_a_control_record() {
+    let shared = Arc::new(Shared::default());
+    let d = upgraded_desk("m-solo", &shared).await;
+    assert!(
+        d.host
+            .control_plane_slot()
+            .set(crate::control_plane::ControlPlaneHandle::disabled())
+            .is_ok()
+    );
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::bot::pool::join_loop(d.host.clone()),
+    )
+    .await
+    .expect("the join ends without a control record");
+    tokio::time::timeout(
+        pool_brain::BRAIN_RENEW_EVERY * 3,
+        pool_brain::keep_loop(d.host.clone()),
+    )
+    .await
+    .expect("the brain keeper ends without a control record");
+    assert!(pool_brain::held(&d.host).is_none());
+    d.host.shutdown().await;
+}
+
 /// In a Pool the main bot's write still needs a brain check first: the fallback above is only
 /// for a machine outside every Pool.
 #[tokio::test]

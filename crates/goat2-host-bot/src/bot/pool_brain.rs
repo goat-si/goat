@@ -878,52 +878,60 @@ pub async fn verify_peer_fence(
 
 /// Hook (Pool join start, switch on): runs the keeper while this machine is in a Pool.
 pub fn start(host: &Host) {
-    let h = host.clone();
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(BRAIN_RENEW_EVERY).await;
-            let Some(cp) = h.control_plane_slot().get().cloned() else {
-                continue;
-            };
-            let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
-                set_held(&h, None);
-                super::pool_view::set_brain(&h, None);
-                // A stand-in stops answering at once.
-                super::pool_sync::kick(&h);
-                continue;
-            };
-            let journal = match read_journal(&h.options().data_dir) {
-                Ok(j) => j,
-                Err(err) => {
-                    tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: pool/join.json unreadable");
-                    continue;
-                }
-            };
-            let Some(machine) = journal.machine.clone() else {
-                continue;
-            };
-            if !(journal.enrolled || journal.main.is_some()) {
-                // Not in a Pool yet: nothing to answer for.
-                super::pool_view::set_brain(&h, None);
-                continue;
-            }
-            let me = BrainCtx {
-                machine,
-                node: node.id(),
-                role: brain_role(&journal),
-            };
-            if let Err(err) =
-                keep_once(&h, &NodeBrain(node.clone()), &me, now_ms(), &Instant::now).await
-            {
-                tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: not renewed this time");
-            }
-            // host_status.poolBrain: who answers now, the primary computer, failover.
-            super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
-            // Back from a stand-in, the main bot takes in its replica before anything else.
-            super::pool_sync::absorb_now(&h).await;
-            // The stand-in follows the brain, and the holder sends its replica.
-            super::pool_sync::kick(&h);
-        }
-    });
+    let task = tokio::spawn(keep_loop(host.clone()));
     host.track(&task);
+}
+
+/// The keeper task ([`start`]): a tick every [`BRAIN_RENEW_EVERY`] while this machine is in a
+/// Pool. It ends once the installed control plane is disabled, after clearing the brain it held.
+pub(crate) async fn keep_loop(h: Host) {
+    loop {
+        tokio::time::sleep(BRAIN_RENEW_EVERY).await;
+        let Some(cp) = h.control_plane_slot().get().cloned() else {
+            continue;
+        };
+        let Some(node) = cp.is_active().then(|| cp.node()).flatten() else {
+            set_held(&h, None);
+            super::pool_view::set_brain(&h, None);
+            // A stand-in stops answering at once.
+            super::pool_sync::kick(&h);
+            // No control record in this process, and none can start later (the slot is set
+            // once): nothing to keep, so the keeper ends and keeps no timer.
+            if cp.state() == crate::control_plane::ControlPlaneState::Disabled {
+                return;
+            }
+            continue;
+        };
+        let journal = match read_journal(&h.options().data_dir) {
+            Ok(j) => j,
+            Err(err) => {
+                tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: pool/join.json unreadable");
+                continue;
+            }
+        };
+        let Some(machine) = journal.machine.clone() else {
+            continue;
+        };
+        if !(journal.enrolled || journal.main.is_some()) {
+            // Not in a Pool yet: nothing to answer for.
+            super::pool_view::set_brain(&h, None);
+            continue;
+        }
+        let me = BrainCtx {
+            machine,
+            node: node.id(),
+            role: brain_role(&journal),
+        };
+        if let Err(err) =
+            keep_once(&h, &NodeBrain(node.clone()), &me, now_ms(), &Instant::now).await
+        {
+            tracing::warn!(target: "goat2_host_core::bot::pool_brain", %err, "pool brain: not renewed this time");
+        }
+        // host_status.poolBrain: who answers now, the primary computer, failover.
+        super::pool_view::refresh_brain(&h, &node, &me.machine, true).await;
+        // Back from a stand-in, the main bot takes in its replica before anything else.
+        super::pool_sync::absorb_now(&h).await;
+        // The stand-in follows the brain, and the holder sends its replica.
+        super::pool_sync::kick(&h);
+    }
 }
