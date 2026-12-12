@@ -29,7 +29,7 @@ pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
-pub use raw_ingress::{NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
+pub use raw_ingress::{MAX_JS_ITEMS, NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,
     MAX_BUDGET_BYTES, MAX_INGEST_FRAMES, MAX_LISTENERS, MAX_ROUTES, RawIngestAction,

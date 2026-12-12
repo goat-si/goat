@@ -873,3 +873,92 @@ fn an_item_that_started_before_the_route_stays_with_javascript() {
         "the route opened the scope, so its items went with it"
     );
 }
+
+/// A late `run.finished`, or an older run's `item.completed`, leaves JavaScript's live text in place, so the item stays
+/// JavaScript's: even a replace right after it passes on.
+#[test]
+fn ownership_ends_only_where_javascript_drops_the_text() {
+    let (engine, _) = routed();
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_started(1, "r1"))),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_started(2, "r2"))),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "old", 12, "more")),
+        Passthrough
+    );
+    let mut replace = text_append("sub-1", "t", "old", 0, "whole");
+    replace["replace"] = json!(true);
+
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", run_finished(3, "r1"))),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        engine.stats().unwrap().js_items,
+        1,
+        "a late finish keeps it"
+    );
+    assert_eq!(action(&engine, &replace), Passthrough);
+    let older = item_completed(4, "r1", json!({ "id": "old", "type": "assistant_message" }));
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", older)),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        engine.stats().unwrap().js_items,
+        1,
+        "an older run's completion keeps it"
+    );
+    assert_eq!(action(&engine, &replace), Passthrough);
+
+    let current = item_completed(5, "r2", json!({ "id": "old", "type": "assistant_message" }));
+    assert_eq!(
+        action(&engine, &line("sub-1", "t", current)),
+        ConsumedAndPassthrough
+    );
+    assert_eq!(
+        engine.stats().unwrap().js_items,
+        0,
+        "the newest run's completion ends it"
+    );
+}
+
+/// With the ownership set full Rust takes no new item, so none can be split; items it holds keep streaming.
+#[test]
+fn a_full_ownership_set_takes_no_new_item() {
+    let (engine, _) = routed();
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "held", 0, "a")),
+        Consumed
+    );
+    for i in 0..goat2_ffi_max_js_items() {
+        assert_eq!(
+            action(
+                &engine,
+                &text_append("sub-1", "t", &format!("js{i}"), 3, "x")
+            ),
+            Passthrough
+        );
+    }
+    assert_eq!(
+        engine.stats().unwrap().js_items,
+        goat2_ffi_max_js_items() as u64
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "late", 0, "new")),
+        Passthrough
+    );
+    assert_eq!(
+        action(&engine, &text_append("sub-1", "t", "held", 1, "b")),
+        Consumed
+    );
+}
+
+fn goat2_ffi_max_js_items() -> usize {
+    goat2_client_ffi::MAX_JS_ITEMS
+}

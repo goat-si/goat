@@ -474,7 +474,8 @@ impl ClientCoreEngine {
     /// Decide what happens to one raw host frame, as the socket read it, and apply it when Rust takes it (see
     /// `raw_ingress` for the rules). Call it from the socket's reader thread, in frame order, before the frame is
     /// queued for JavaScript. Nothing is taken while no change listener is subscribed: the drainer is the surface that
-    /// draws what Rust keeps from JavaScript. `Consumed` frames count as transport activity; the others reach
+    /// draws what Rust keeps from JavaScript (a frame racing the drainer's `unsubscribe` may still be taken, as if it had
+    /// arrived just before; its change waits for the next drainer). `Consumed` frames count as transport activity; the others reach
     /// JavaScript, which counts them itself. A thrown error (`Poisoned`) means the engine is gone: pass that frame and
     /// every later one to JavaScript.
     pub fn classify_and_ingest_raw(

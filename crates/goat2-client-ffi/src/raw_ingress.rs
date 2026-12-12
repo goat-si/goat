@@ -32,12 +32,14 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// Items JavaScript owns (they started before their subscription was routed) are held at most this many at once;
-/// past it a mid-stream item passes without being remembered.
+/// Items JavaScript owns (they started before their subscription was routed) are held at most this many at once.
+/// While the set is full Rust takes no new item: every frame of an item Rust does not already hold passes on.
 pub const MAX_JS_ITEMS: usize = 4096;
 
 /// Items whose text stays with JavaScript, by (scope, source thread, item id). An entry goes when its item ends
-/// (`item.completed`), when its thread's run finishes or the thread resets, and with its scope.
+/// (`item.completed` of the newest run), when its thread's newest run finishes or the thread resets, and with its scope:
+/// the points where JavaScript drops the item's live text too (`threadProjection.ts`, a late finish or an older run's
+/// completion keeps it).
 #[derive(Debug, Default)]
 pub(crate) struct ItemOwners {
     js: BTreeSet<(StreamScope, String, String)>,
@@ -55,6 +57,10 @@ impl ItemOwners {
             self.js
                 .insert((scope.clone(), thread.to_owned(), item.to_owned()));
         }
+    }
+
+    fn full(&self) -> bool {
+        self.js.len() >= MAX_JS_ITEMS
     }
 
     fn item_ended(&mut self, scope: &StreamScope, thread: &str, item: &str) {
@@ -376,10 +382,16 @@ pub(crate) fn apply(
                 return Applied::pass();
             }
             let starts = input.offset == 0 || input.replace;
-            if !starts && !core.holds_live_item(scope, thread, &input.item_id) {
-                // Rust never saw this item start: it streamed before the route, so JavaScript holds its beginning.
-                owners.give_js(scope, thread, &input.item_id);
-                return Applied::pass();
+            if !core.holds_live_item(scope, thread, &input.item_id) {
+                if !starts {
+                    // Rust never saw this item start: it streamed before the route, so JavaScript holds its beginning.
+                    owners.give_js(scope, thread, &input.item_id);
+                    return Applied::pass();
+                }
+                if owners.full() {
+                    // Ownership can no longer be recorded: a new item stays JavaScript's whole.
+                    return Applied::pass();
+                }
             }
             let text_bytes = input.text.len() as u64;
             let resync_needed = match core.apply_text_append(scope, &input) {
@@ -402,16 +414,22 @@ pub(crate) fn apply(
                 return Applied::pass();
             }
             for event in &events {
+                // JavaScript drops live text only for the newest run's completion or finish (threadProjection.ts);
+                // the core applies the same rule, so ownership ends at the same lines.
+                let newest = core.newest_run_id(scope, thread);
+                let current = |run_id: &str| newest.as_deref().is_none_or(|held| held == run_id);
                 // Every line names the same thread, so the first answer holds for all of them.
                 if !core.apply_log_event(scope, thread, event) {
                     return Applied::pass();
                 }
                 match event {
-                    LogEvent::ItemCompleted { item_id, .. } => {
-                        owners.item_ended(scope, thread, item_id)
+                    LogEvent::ItemCompleted {
+                        item_id, run_id, ..
+                    } if current(run_id) => owners.item_ended(scope, thread, item_id),
+                    LogEvent::RunFinished { run_id, .. } if current(run_id) => {
+                        owners.thread_ended(scope, thread)
                     }
-                    LogEvent::RunFinished { .. } => owners.thread_ended(scope, thread),
-                    LogEvent::RunStarted { .. } | LogEvent::Other { .. } => {}
+                    _ => {}
                 }
             }
             Applied::taken(RawIngestAction::ConsumedAndPassthrough)
