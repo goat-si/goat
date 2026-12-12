@@ -224,6 +224,34 @@ impl Actor {
         let pending_handoff_fresh = card.handoff_pending.is_some();
         let desired_cwd = engine.cwd.clone();
         let session_cwd_changed = self.session.as_ref().is_some_and(|s| s.cwd != desired_cwd);
+        // Claude registers external MCP servers once when its process starts. Any successful MCP
+        // server write after that makes the live process's snapshot unsafe to reuse, even if the
+        // server was only edited and never invoked again.
+        let mcp_servers_snapshot_changed = self.session.as_ref().is_some_and(|s| {
+            !mcp_server_snapshot_is_current(
+                &self.host,
+                s.mcp_servers_epoch,
+                s.mcp_servers_fingerprint,
+            )
+        });
+        // A continuation is the remainder of the turn this process already holds. Restarting
+        // here would cancel it; let it finish on the existing process, then restart before the
+        // next fresh prompt. A non-resumable session cannot be replaced without losing its
+        // conversation, so it keeps the pre-existing behavior rather than breaking follow-ups.
+        let next_batch = self.batch_after_continuation_rule(&self.pending());
+        let next_input_is_continuation = matches!(
+            next_batch.as_slice(),
+            [only] if self
+                .continuations
+                .iter()
+                .any(|(id, _)| *id == only.input_id)
+        );
+        let mcp_servers_changed = mcp_servers_snapshot_changed
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.session.is_resumable())
+            && !next_input_is_continuation;
         // P0-01.8 (v1 #3973; coordinator decision 2026-12-04): the live session carries frozen
         // memory that was turned off (or whose ceiling changed) since it started: a fresh session
         // without it, resuming the same conversation, takes this turn.
@@ -297,6 +325,7 @@ impl Actor {
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
+            || mcp_servers_changed
             || stale_interrupt)
             && self.session.is_some()
         {
@@ -308,6 +337,7 @@ impl Actor {
                 None if memory_withdrawn || memory_forced_withdrawn => {
                     MEMORY_WITHDRAWN_RESTART.to_owned()
                 }
+                None if mcp_servers_changed => "MCP server settings changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };
@@ -470,8 +500,18 @@ impl Actor {
             > = None;
             let mut memory_policy: Option<MemoryPolicy> = None;
             let mut memory_free_instructions: Option<crate::engine::Instructions> = None;
+            // Capture before reading/resolving the settings snapshot. A write after this
+            // point makes the captured epoch stale, so the session is not reused or admitted.
+            let mcp_servers_epoch = host
+                .inner
+                .mcp
+                .mcp_servers()
+                .as_ref()
+                .ok()
+                .map(|store| store.mutation_epoch());
             let mut started_caps = StartedSessionCapabilities {
                 provider_instance_id: instance.clone(),
+                mcp_servers_epoch,
                 ..Default::default()
             };
             // The thread's provider instance picks the driver (the factory registry).
@@ -501,6 +541,8 @@ impl Actor {
                     );
                     spec.instance = Some(target);
                     let settings = host.inner.settings.get();
+                    started_caps.mcp_servers_fingerprint =
+                        Some(mcp_server_settings_fingerprint(&settings));
                     let browser_available = browser_skill_available(
                         has_goat_tools && screen_capable,
                         host.inner.screen.tab_port().tabs_ready(),

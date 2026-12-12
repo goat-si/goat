@@ -57,6 +57,22 @@ impl WsHost for BoundHost {
     fn ui_token(&self) -> String {
         self.host.ui_token()
     }
+    // The product feeds are required WsHost methods (#5771): B's router serves them from the real host.
+    fn watch_projects(&self) -> Result<watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        WsHost::watch_projects(&self.host)
+    }
+    fn watch_project_clones(&self) -> watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        WsHost::watch_project_clones(&self.host)
+    }
+    fn watch_settings(&self) -> watch::Receiver<goat2_contracts::HostSettings> {
+        WsHost::watch_settings(&self.host)
+    }
+    fn watch_attention(&self) -> watch::Receiver<u64> {
+        WsHost::watch_attention(&self.host)
+    }
+    fn watch_host_status(&self) -> watch::Receiver<u64> {
+        WsHost::watch_host_status(&self.host)
+    }
     fn store(&self) -> Arc<dyn ThreadStore> {
         self.host.store().clone()
     }

@@ -57,6 +57,39 @@ fn rejects_reserved_goat_name_and_invalid_urls() {
 }
 
 #[test]
+fn successful_add_edit_enable_disable_and_remove_bump_mutation_epoch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+    let input = |enabled| McpServerInput::Stdio {
+        enabled,
+        command: "fixture-server".into(),
+        args: vec![],
+        env: BTreeMap::new(),
+    };
+
+    assert_eq!(store.mutation_epoch(), 0);
+    store.upsert(&settings, "fixture", input(true)).unwrap();
+    assert_eq!(store.mutation_epoch(), 1, "add");
+    store.upsert(&settings, "fixture", input(true)).unwrap();
+    assert_eq!(store.mutation_epoch(), 2, "edit/write");
+    store.upsert(&settings, "fixture", input(false)).unwrap();
+    assert_eq!(store.mutation_epoch(), 3, "disable");
+    store.upsert(&settings, "fixture", input(true)).unwrap();
+    assert_eq!(store.mutation_epoch(), 4, "enable");
+    store.remove(&settings, "fixture").unwrap();
+    assert_eq!(store.mutation_epoch(), 5, "remove");
+
+    let before = store.mutation_epoch();
+    assert!(store.remove(&settings, "fixture").is_err());
+    assert_eq!(
+        store.mutation_epoch(),
+        before,
+        "a mutation rejected before any write must not invalidate sessions"
+    );
+}
+
+#[test]
 fn removing_server_clears_lazy_and_eager_entries() {
     let tmp = tempfile::tempdir().unwrap();
     let settings = SettingsStore::open(tmp.path());
@@ -502,6 +535,54 @@ fn invalid_keep_on_second_key_preserves_first_key_and_leaves_no_orphans() {
         None
     );
     assert_eq!(store.secret_store().names().unwrap().len(), 1);
+}
+
+#[test]
+fn secret_reads_wait_for_mutation_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+    store
+        .upsert(
+            &settings,
+            "linear",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "fixture".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "TOKEN".into(),
+                    McpSecretInput::Value {
+                        value: "stored-token".into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+    let lock = store.secret_store().consume_lock();
+    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let secret = store
+                .read_secret("linear", McpSecretKind::Env, "TOKEN")
+                .unwrap();
+            tx.send(secret).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "a secret read reached the store while the mutation lock was held"
+        );
+        drop(guard);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Some(StoredMcpSecret::Value {
+                value: "stored-token".into()
+            })
+        );
+        reader.join().unwrap();
+    });
 }
 
 #[test]

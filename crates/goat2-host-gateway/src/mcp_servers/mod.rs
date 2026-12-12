@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -373,6 +374,7 @@ fn rollback_secrets(secrets: &Arc<dyn SecretStore>, rollback: Vec<(String, Optio
 /// [FileSecretStore], and persists redacted metadata in [SettingsStore].
 pub struct McpServerStore {
     secrets: Arc<dyn SecretStore>,
+    mutation_epoch: AtomicU64,
 }
 
 impl std::fmt::Debug for McpServerStore {
@@ -388,11 +390,25 @@ impl McpServerStore {
         let store = FileSecretStore::open(data_dir.join("secrets"))?;
         Ok(Self {
             secrets: Arc::new(store),
+            mutation_epoch: AtomicU64::new(0),
         })
     }
 
     pub fn with_secret_store(secrets: Arc<dyn SecretStore>) -> Self {
-        Self { secrets }
+        Self {
+            secrets,
+            mutation_epoch: AtomicU64::new(0),
+        }
+    }
+
+    /// Host-local epoch of successful MCP server configuration writes. Engine sessions capture it
+    /// when their server snapshot is resolved; a later write makes that snapshot unsafe to reuse.
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(Ordering::SeqCst)
+    }
+
+    fn note_mutation(&self) {
+        self.mutation_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
@@ -407,6 +423,10 @@ impl McpServerStore {
         entry_key: &str,
     ) -> Result<Option<StoredMcpSecret>, McpServerError> {
         let key = secret_store_key(server_name, kind, entry_key);
+        // Writers hold this same lock from staging through commit or rollback. Readers wait for
+        // that point so a failed write can never publish a staged credential to a session.
+        let lock = self.secrets.consume_lock();
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
         let Some(bytes) = self.secrets.get(&key)? else {
             return Ok(None);
         };
@@ -812,6 +832,9 @@ impl McpServerStore {
                     s.mcp_servers.insert(name.to_owned(), next_config.clone());
                 })
                 .map_err(|err| McpServerError::Settings(redact::redact_diagnostic(&err)))?;
+            // The epoch marks a committed configuration. A start that captured the old epoch but
+            // read this committed snapshot is rejected at admission; a failed write never bumps it.
+            self.note_mutation();
             Ok(next_config)
         })();
 
@@ -850,6 +873,9 @@ impl McpServerStore {
                     .retain(|item| item.as_str() != name);
             })
             .map_err(|err| McpServerError::Settings(redact::redact_diagnostic(&err)))?;
+        // The epoch marks a committed removal. A start racing the commit keeps the old epoch and
+        // is rejected at admission; a failed removal never invalidates sessions.
+        self.note_mutation();
 
         let keep_none = HashSet::new();
         self.remove_stale_secrets_for_server(name, Some(&existing), &keep_none)?;

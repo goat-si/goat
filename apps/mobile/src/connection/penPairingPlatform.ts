@@ -95,6 +95,7 @@ export type MobilePenMachines = Pick<
   | "listPendingNodeIds"
   | "noteMachineSession"
   | "recoverMachineIdentities"
+  | "revalidateMachineIdentity"
   | "registerAccountApprovedMachine"
   | "removeAccountApprovedMachines"
 > & Awaited<ReturnType<typeof createMobilePenPairing>>["machines"];
@@ -116,6 +117,7 @@ export function getMobilePenMachines(): Promise<MobilePenMachines> {
       listPendingNodeIds: pairing.listPendingNodeIds,
       noteMachineSession: pairing.noteMachineSession,
       recoverMachineIdentities: pairing.recoverMachineIdentities,
+      revalidateMachineIdentity: pairing.revalidateMachineIdentity,
       registerAccountApprovedMachine: pairing.registerAccountApprovedMachine,
       removeAccountApprovedMachines: pairing.removeAccountApprovedMachines,
       list: pairing.machines.list,
