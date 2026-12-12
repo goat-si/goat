@@ -64,11 +64,13 @@ class NativeSuspension(
    */
   fun register(participant: SuspensionParticipant): Boolean = synchronized(lock) {
     if (participants.any { it === participant }) return@synchronized false
-    when (state) {
-      AppLifecycleState.ACTIVE -> Unit
+    val caughtUp = when (state) {
+      AppLifecycleState.ACTIVE -> true
       AppLifecycleState.INACTIVE -> guarded("willResignActive") { participant.willResignActive() }
       AppLifecycleState.BACKGROUND -> guarded("didEnterBackground") { participant.didEnterBackground() }
     }
+    // A participant that could not be told the current state is not driven at all: it might act on the wrong one.
+    if (!caughtUp) return@synchronized false
     participants.add(participant)
     true
   }
@@ -80,13 +82,15 @@ class NativeSuspension(
   /** Runs on the lifecycle thread after the calls queued before it (tests wait on it). */
   fun afterQueuedCalls(work: () -> Unit) = executor.execute(work)
 
-  private fun guarded(what: String, call: () -> Unit) {
+  /** Runs [call]; false (and reported) when it throws. */
+  private fun guarded(what: String, call: () -> Unit): Boolean =
     try {
       call()
+      true
     } catch (error: Throwable) {
       report(what, error)
+      false
     }
-  }
 
   private fun dispatch(
     what: String,

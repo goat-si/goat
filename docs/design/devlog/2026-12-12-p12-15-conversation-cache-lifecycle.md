@@ -196,3 +196,14 @@ Grok 4.7 (codex, xhigh): **CHANGES**, two P1. Opus 5.5 (codex, xhigh): **APPROVE
 | P3 (Opus) `strip = "none"` keeps a second dev dependency graph | kept: disk only (kache clones), no debug info; linking the smoke statically instead pulls in a deployment-target mismatch between the bundled `sqlite3.o` and swiftc's target that depends on each machine's SDK |
 
 Re-verified on `293e6aac0a`: `cargo fmt --all --check`, clippy (`-D warnings`), `cargo test --locked -p goat2-client-ffi -p goat2-client-cache` (all binaries), check-layers, discipline 0, surface parity 0, `pnpm check:i18n` 0 problems, `pnpm check:ratchets` exit 0, `pnpm check:frontend --changed origin/goat2` ok, mobile `tsc --noEmit` exit 0, `generate-bindings.sh --check` (Swift 6 smoke) passes. Mobile affected set: 262 files, 3887 passed, 1 skipped, 1 failed: `SettingsMemoryRouteScreen.goat2.test.tsx` "keeps a background failure for manual retry when Memory reopens", a file this branch does not touch; it passed in the run on `84b2588b7d` and 5 of 5 times alone on `293e6aac0a`, so it is a timing-sensitive test under the parallel run (not changed here).
+
+## Post-build review (C gate), round 2 on `ea848f5db3`
+
+Grok 4.7 (continued, xhigh): **APPROVE**. Both P1 confirmed fixed (synchronous catch-up under the registry lock on both platforms, no lost or duplicated event for a participant registered next to a hook; tombstones, no KV fallback, failed clears hidden until retried). P3 taken in the same head as this note:
+
+- iOS marks db/-wal/-shm (class and backup exclusion) at the end of every `didEnterBackground` too, so files created since the last return are marked before the app can be suspended (smoke asserts it after the first background).
+- Android `register` leaves a participant unregistered when its catch-up call throws (`aParticipantWhoseCatchUpThrowsIsNotRegistered`).
+
+Fix-forward (not done): a failed clear is remembered in memory only, so if the app is killed before the next flush retries it, the next launch can load what that clear should have removed. A clear runs from Settings while the app is in the foreground, where the cache admits it.
+
+NOT RUN (unchanged): Kotlin compile and the JVM tests, including the two added in the fix rounds (no JDK here).

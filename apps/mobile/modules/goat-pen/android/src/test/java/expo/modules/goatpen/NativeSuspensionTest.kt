@@ -99,4 +99,21 @@ class NativeSuspensionTest {
     assertEquals(listOf("willResignActive"), failures)
     assertEquals(listOf("resign"), recorder.calls)
   }
+
+  @Test fun aParticipantWhoseCatchUpThrowsIsNotRegistered() {
+    val failures = mutableListOf<String>()
+    val suspension = NativeSuspension(Inline()) { what, _ -> failures += what }
+    val throwing = object : SuspensionParticipant {
+      override fun willResignActive() = Unit
+      override fun didEnterBackground() {
+        throw IllegalStateException("cannot close")
+      }
+      override fun willEnterForeground() = Unit
+      override fun didBecomeActive() = Unit
+      override val isQuiescent: Boolean get() = false
+    }
+    assertFalse(suspension.register(throwing))
+    assertEquals(0, suspension.participantCount)
+    assertEquals(listOf("didEnterBackground"), failures)
+  }
 }

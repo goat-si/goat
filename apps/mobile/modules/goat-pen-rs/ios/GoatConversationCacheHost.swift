@@ -73,7 +73,11 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
   // MARK: SuspensionParticipant (NativeSuspension's lifecycle queue)
 
   public func willResignActive() { _ = cache.willResignActive() }
-  public func didEnterBackground() { Self.check(cache.didEnterBackground()) }
+  public func didEnterBackground() {
+    Self.check(cache.didEnterBackground())
+    // The files SQLite created since the last return are closed now: mark them before the app can be suspended.
+    try? Self.protectDatabaseFiles(in: directory)
+  }
   public func backgroundTimeExpiring() { Self.check(cache.backgroundTimeExpiring()) }
 
   /// A close that failed leaves a handle and its locks for the life of the process: the one way this cache can still

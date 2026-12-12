@@ -137,6 +137,14 @@ extension SmokeMain {
       suspension.didEnterBackground(tasks: tasks)
       expect(tasks.waitEnded(cycle + 1), "cycle \(cycle): the background task ended")
       expect(host.isQuiescent, "cycle \(cycle): no connection after the background task")
+      if cycle == 0 {
+        // Marked on the first background, before the app can be suspended with them.
+        for file in files where FileManager.default.fileExists(atPath: file.path) {
+          expect(
+            (try? file.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true,
+            "\(file.lastPathComponent) is excluded from backups after the first background")
+        }
+      }
       expect(
         try host.saveBaseline(scope: "thread", seq: seq, payload: text, essential: true) == .deferred(reason: "suspended"),
         "cycle \(cycle): nothing admitted in the background")
