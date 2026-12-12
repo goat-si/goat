@@ -313,3 +313,83 @@ export function planRowBatch(
   ops.push(...updates, ...textOps);
   return ops.length === 0 ? null : { fromRevision: revision, revision: revision + 1, hasMore: false, ops };
 }
+
+/** What the native view answers to one batch (the module's `NativeRowBatchResult`). */
+export type NativeBatchResult =
+  | { readonly accepted: true; readonly revision: number }
+  | { readonly accepted: false; readonly revision: number; readonly reason: string; readonly opIndex: number };
+
+export interface NativeFeedSender {
+  /** The rows the screen shows now; the newest submission wins while a batch is in flight. */
+  submit(rows: ReadonlyArray<FeedRow>): void;
+  /** Stops sending; a batch that lands later is ignored. */
+  dispose(): void;
+}
+
+/** Rejections a fresh `resetWindow` from the native revision repairs (the two sides disagree on what is held). */
+const RECOVERABLE = new Set(["revision_gap", "offset_mismatch", "unknown_id"]);
+
+/**
+ * Sends row batches to one native view, one at a time. Held rows and the revision move only on an accepted batch.
+ * A recoverable rejection is answered with one `resetWindow` from the revision the native view reports; a second
+ * rejection in a row, an `invalid` / `duplicate_id` batch (a mapper bug) or a native error calls `onFallback` once and
+ * stops.
+ */
+export function createNativeFeedSender(input: {
+  readonly apply: (batch: RowBatch) => Promise<NativeBatchResult>;
+  readonly onFallback: (reason: string) => void;
+}): NativeFeedSender {
+  let held: ReadonlyArray<FeedRow> = [];
+  let revision = 0;
+  let target: ReadonlyArray<FeedRow> = [];
+  let inFlight = false;
+  let mustReset = false;
+  let rejections = 0;
+  let stopped = false;
+
+  const stop = (reason: string) => {
+    if (stopped) return;
+    stopped = true;
+    input.onFallback(reason);
+  };
+
+  const pump = () => {
+    if (stopped || inFlight) return;
+    const sent = target;
+    const batch = mustReset ? resetBatch(revision, sent) : planRowBatch(held, sent, revision);
+    if (batch === null) return;
+    inFlight = true;
+    input.apply(batch).then(
+      (result) => {
+        if (stopped) return;
+        inFlight = false;
+        if (result.accepted) {
+          held = sent;
+          revision = result.revision;
+          mustReset = false;
+          rejections = 0;
+        } else {
+          rejections += 1;
+          if (!RECOVERABLE.has(result.reason) || rejections > 1) {
+            stop("rejected:" + result.reason);
+            return;
+          }
+          revision = result.revision;
+          mustReset = true;
+        }
+        pump();
+      },
+      () => stop("native-error"),
+    );
+  };
+
+  return {
+    submit(rows) {
+      target = rows;
+      pump();
+    },
+    dispose() {
+      stopped = true;
+    },
+  };
+}
