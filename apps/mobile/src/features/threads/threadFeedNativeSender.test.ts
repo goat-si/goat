@@ -38,7 +38,10 @@ function fakeView() {
   };
 }
 
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+/** Lets settled batch promises run their continuations (microtasks only). */
+async function flush() {
+  for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+}
 
 describe("createNativeFeedSender", () => {
   it("sends one batch at a time and jumps to the newest rows when the batch in flight lands", async () => {

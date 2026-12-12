@@ -127,6 +127,15 @@ func runViewTests() {
   }
 
   // A batch that removes rows and inserts them again (plus a new one) keeps the model order on screen.
+  // Row ids may hold colons (activity ids are "visibility:thread:item"): streamed output still reaches the cell.
+  do {
+    let feed = makeFeed()
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"local:thr_1:item_1","kind":"tool","title":"cargo test","status":"running","collapsed":false,"output":{"base":0,"value":"run"}}]}"#))
+    feed.apply(batch(1, 2, #"{"op":"appendText","id":"local:thr_1:item_1","lane":"output","offset":3,"text":"ning 34 tests","base":0}"#))
+    let cell = visibleCell(feed, "local:thr_1:item_1") as? FeedToolCell
+    check(cell?.output.text == "running 34 tests", "streamed output on a colon id: \(String(describing: cell?.output.text))")
+  }
+
   do {
     let feed = makeFeed()
     feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"A","kind":"user"},{"id":"B","kind":"assistant"}]}"#))
