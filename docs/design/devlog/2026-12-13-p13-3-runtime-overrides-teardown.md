@@ -120,9 +120,11 @@ Commits on `a99696f0cc`: `675578f191` goatBot barrel, `ae3f0e4c8d` refresh key i
 providers, `22fbb6bff6` client state to `lib/`, `083efe4fee` device stack, `338750a50c` guards and ceilings. A scripted
 mover rewrote every specifier that resolved to a moved file (alias or relative style and the `.ts` suffix kept as
 written, moved files' own relative imports recomputed), then ran `git mv`; manifest entries and full repo paths in the
-side lists followed the same map. `git diff -M --summary origin/goat2`: 51 renames (35 at 95-100%, the six-line provider
-`client.ts` files 79-87% for their one import line, `frame.ts` 85% and `pullRequestVcsStatus.ts` 83% for header lines),
-one deletion (`goatBot/index.ts`), four new files (the `@goat2/client` helper, two tests, this devlog).
+side lists followed the same map. `git diff -M --name-status a99696f0cc`: 45 renames, 29 at 95-100%; the 16 below are the
+ten six-line provider `client.ts` files (79-87%, one import line each), `threadDetailAtoms.ts` 94%, `attachmentUpload.ts`
+89%, `environmentPresentation.ts` 88%, `environmentCatalog.ts` 86% (sibling imports in short files), `frame.ts` 85% and
+`pullRequestVcsStatus.ts` 83% (header lines); one deletion (`goatBot/index.ts`), four new files (the `@goat2/client`
+helper, two tests, this devlog).
 
 | From `apps/web/src/runtime-overrides/` | To |
 |---|---|
@@ -163,6 +165,47 @@ Decisions made in the build:
   items and lock in a base-side gain (`V1ThreadTerminal.tsx#V1ThreadProjectScripts`, removed before this branch), a
   192-line diff another lane can take.
 - Only this slice's four ceilings change; `--lower` would also lower Rust and prompt ceilings other lanes improved.
+
+## C: check
+
+Fresh on the code head `47b9f1a8d7` (later commits change docs only):
+
+- `node scripts/check-ratchets.ts` exit 0: `web-runtime-overrides` 0/0, `deep-relative-package` 46/46,
+  `frontend-layer-allowlist` 1935/1935, `frontend-layer-violations` 0/0, `client-runtime-nonshim-prod-files` 463/463,
+  `v1-seam-pkg-v1-imports` 106/106, `file-lines-over-1000` 0/0; `ts-orphan-exports-and-stubs` 253/254 (the base-side gain
+  above, not locked in here).
+- `pnpm check:frontend --changed origin/goat2`: ok, 839 allowlisted, 0 new, 0 added, 0 loosened.
+- `pnpm -r typecheck` exit 0 (19 packages, `apps/mobile`, `apps/web` and `apps/desktop` included). The first run stopped on
+  the new `client-runtime` test importing `vitest`; the package's tests use `vite-plus/test` (fixed in `bb43d9a18a`).
+- Oxlint (the repository's seven `goat2/*` rules) on the 185 changed TS/MJS files: exit 0.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `node scripts/check-surface-parity.ts`: 0 findings.
+  `node scripts/audit-unwired-seams.ts`: pass.
+- Web `unit` + `unit-compiled` with `--changed origin/goat2` (every test whose import graph reaches a changed file, the
+  five GOAT 1 lift pin tests included): 1160 files, 7871 passed, 1 skipped (`threads/planMode.test.ts` `skipIf` on the
+  Plan mode switch). The pin tests passed with no edit to their normalizations.
+- Web `browser` (Chromium) with `--changed origin/goat2`: 184 files, 922 of 924 passed. The two failures,
+  `perf/threadsScreenSurfaces.browser.test.tsx` (compositor timing) and `motion/motion.browser.test.tsx` (word reveal
+  timing), passed 3 of 3 runs alone (13/13 each); they ran while two reviewers started on the same machine.
+- `@goat2/client` full suite: 209 files, 2013 passed. `client-runtime` (`pnpm exec vp test run`) on the refresh key,
+  `providerSkills` and `state/server*` tests: 12 files, 112 passed.
+- `node --test apps/web/scripts/check-web-flat.test.mjs`: 10 of 11 pass, the new retired-folder test included; the one
+  failure ("the repository's unlisted files lose no Tailwind class") and `node apps/web/scripts/check-web-flat.mjs` report
+  the same four Tailwind gaps on `a99696f0cc` itself (`files/NewFolderField.tsx`, `composer/ComposerSuggestionGhost.tsx`,
+  `fleet/FleetMachineSshRecovery.tsx`, `forge/ForgeListViewSwitch.tsx`; observed on a base export), none in this diff.
+- Bundle: `node apps/web/scripts/check-entry-bundle.mjs` passed. Entry 8,059,638 B raw on base and head (gzip
+  2,442,268 -> 2,442,231 B); every first-frame state the same raw size, gzip 37-104 B smaller.
+- UI: the fake-host scenes `v1-rich-blocks` (markdown pipeline, thread links), `2R-1` (bot faces), `1PBB-2` and
+  `2LEU-2` (provider settings), Light and Dark, 1280x800, reduced motion, on dev servers of the base and the head: no page
+  errors, and all eight pairs pixel-identical (0 differing pixels).
+- C-Gate round 1 on `47b9f1a8d7`: Codex `xai/grok-4.7` xhigh PASS, one P3 (three doc sentences still placed the provider
+  schemas and seam modules in the retired folder; fixed in `e9e50b5336`). Codex `anthropic/claude-opus-5-5` xhigh PASS,
+  three P3: the same doc sentences plus `docs/parity/answer-{tildes,line-breaks}.md` naming the old `markdownPipeline`
+  path (fixed with this section), this devlog's rename count and its then missing C section (fixed here), and the
+  `ci:mobile` label for the two package export maps (applied in D). Both reviewers independently confirmed the
+  non-mechanical edits keep behavior, the layering, the four ceilings, `v1-seam-pkg-v1-imports` 106, the mock targets and
+  GOAT 1 parity; no round 2 (no P0/P1).
+- NOT RUN: the browser-perf project (`perf/*.performance.browser.test.tsx`), Windows runs of the web suites, the
+  `apps/mobile` suites (mobile is untouched; `ci:mobile` runs them on the PR head for the two package export maps).
 
 ## Open Gaps
 
