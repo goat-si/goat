@@ -1,0 +1,5052 @@
+{
+ "schema": "goat2-golden/1",
+ "domain": "thread-stream",
+ "description": "text_append reducer steps (threadSync.ts appendStream/keepTail/applyTextAppendUpdate/finishToolOutputMap with threadProjection.ts line handling) replayed by packages/goat2-client/src/threadSync.test.ts and crates/goat2-client-core/tests/differential_replay.rs; offsets are UTF-16 code units, a text is a string or a list of strings and { repeat, times } runs.",
+ "commandOutputTailUtf16": 65536,
+ "lineWindow": 600,
+ "vectors": [
+  {
+   "name": "contiguous-append-duplicate-overlap-gap",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "Hel",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "Hel"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 3,
+     "text": "lo",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "Hello"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 3,
+     "text": "lo",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "Hello"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "Hel",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "Hello"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "Hello world",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "Hello world"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 2,
+     "text": "llo wor",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "Hello world"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 9,
+     "text": "ld!!",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "Hello world!!"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 6,
+     "text": "WORLD",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "msg": "Hello world!!"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 20,
+     "text": "x",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "msg": "Hello world!!"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 13,
+     "text": "",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "Hello world!!"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "other",
+     "offset": 4,
+     "text": "late start",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "msg": "Hello world!!"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "utf16-korean-combining-emoji",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 0,
+     "text": "한글",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 2,
+     "text": "🙂",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글🙂"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 3,
+     "text": "Xe",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "k": "한글🙂"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 4,
+     "text": "é",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 2,
+     "text": "🙂é!",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é!"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 7,
+     "text": "가 👩‍👩‍👧 🇰🇷",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é!가 👩‍👩‍👧 🇰🇷"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 1,
+     "text": "글🙂",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é!가 👩‍👩‍👧 🇰🇷"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 1,
+     "text": "글🙃",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é!가 👩‍👩‍👧 🇰🇷"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "k",
+     "offset": 0,
+     "text": "한글🙂é!가 👩‍👩‍👧 🇰🇷 끝",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "k": "한글🙂é!가 👩‍👩‍👧 🇰🇷 끝"
+      },
+      "streamKinds": {
+       "k": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "explicit-replace-and-offset-zero-replay",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "draft",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "draft"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 5,
+     "text": "new",
+     "replace": true,
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "abc",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "abc"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 4,
+     "text": "xy",
+     "replace": true,
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xy",
+         "base": 4,
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 6,
+     "text": "z",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz",
+         "base": 4,
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "abc",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz",
+         "base": 4,
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "1234xy",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz",
+         "base": 4,
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "1234xyz!",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "1234xyz!",
+         "rev": 2
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "short",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "short",
+         "rev": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 5,
+     "text": "er",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "shorter",
+         "rev": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 2,
+     "text": "or",
+     "replace": true,
+     "kind": "file_change_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "new"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "or",
+         "base": 2,
+         "rev": 4
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "command-tail-64k-surrogate-cut",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": [
+      "a😀",
+      {
+       "repeat": "x",
+       "times": 65000
+      }
+     ],
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          "a😀",
+          {
+           "repeat": "x",
+           "times": 65000
+          }
+         ]
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 65002,
+     "text": [
+      {
+       "repeat": "x",
+       "times": 535
+      }
+     ],
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          "😀",
+          {
+           "repeat": "x",
+           "times": 65534
+          }
+         ],
+         "base": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 65537,
+     "text": "x",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65535
+          }
+         ],
+         "base": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "a",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65535
+          }
+         ],
+         "base": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 2,
+     "text": "😀x",
+     "expect": "resync",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65535
+          }
+         ],
+         "base": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 65538,
+     "text": "한글",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65534
+          },
+          "한글"
+         ],
+         "base": 4
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 4,
+     "text": "x",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65534
+          },
+          "한글"
+         ],
+         "base": 4
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "diff",
+     "offset": 0,
+     "text": [
+      {
+       "repeat": "x",
+       "times": 65540
+      }
+     ],
+     "kind": "file_change_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65534
+          },
+          "한글"
+         ],
+         "base": 4
+        }
+       ],
+       [
+        "diff",
+        {
+         "kind": "file_change_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65540
+          }
+         ]
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "diff",
+     "offset": 65540,
+     "text": "끝",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65534
+          },
+          "한글"
+         ],
+         "base": 4
+        }
+       ],
+       [
+        "diff",
+        {
+         "kind": "file_change_output",
+         "text": [
+          {
+           "repeat": "x",
+           "times": 65540
+          },
+          "끝"
+         ]
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "late-delta-after-completion",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "hi",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "hi"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 2,
+     "runId": "r1",
+     "item": "msg",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 2,
+     "text": " there",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "hi there",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "out",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 3,
+     "runId": "r1",
+     "item": "cmd",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 3,
+     "text": "more",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "again",
+     "kind": "command_output",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd2",
+     "offset": 0,
+     "text": "persisted",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "cmd2",
+        {
+         "kind": "command_output",
+         "text": "persisted"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 4,
+     "runId": "r1",
+     "item": "cmd2",
+     "persisted": true,
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd2",
+     "offset": 0,
+     "text": "persisted!",
+     "kind": "command_output",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "live",
+     "offset": 0,
+     "text": "still",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "live": "still"
+      },
+      "streamKinds": {
+       "live": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_finished",
+     "seq": 5,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "live",
+     "offset": 5,
+     "text": " going",
+     "expect": "resync",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "reused-item-id-in-new-run",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "old",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd3",
+     "offset": 0,
+     "text": "three",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "a",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "a"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 2,
+     "runId": "r1",
+     "item": "msg",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_finished",
+     "seq": 3,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "late",
+     "kind": "command_output",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "late",
+     "expect": "noop",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 4,
+     "runId": "r2",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "old",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "new",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "new"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 3,
+     "text": " run",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "new run"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd3",
+     "offset": 0,
+     "text": "text now",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "cmd3": "text now"
+      },
+      "streamKinds": {
+       "cmd3": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "new run"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "b",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "cmd3": "text now",
+       "msg": "b"
+      },
+      "streamKinds": {
+       "cmd3": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "new run"
+        }
+       ],
+       [
+        "cmd3",
+        {
+         "kind": "command_output",
+         "text": "three",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "kind-lock-and-rev-count",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "think",
+     "kind": "reasoning_text",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "think"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 5,
+     "text": "ing",
+     "kind": "assistant_text",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "thinking"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "THINK",
+     "kind": "plan_text",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "THINK"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "w",
+     "offset": 0,
+     "text": "<b>",
+     "kind": "widget_html",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "w": "widget_html"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "u",
+     "offset": 0,
+     "text": "?",
+     "kind": "unknown",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "abc",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "abc"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "xyz",
+     "kind": "file_change_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz",
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 3,
+     "text": "!",
+     "kind": "assistant_text",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz!",
+         "rev": 1
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "xyz!?",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "xyz!?",
+         "rev": 2
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 1,
+     "text": "q",
+     "replace": true,
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "q",
+         "base": 1,
+         "rev": 3
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "diff",
+     "offset": 0,
+     "text": "d",
+     "kind": "file_change_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "q",
+         "base": 1,
+         "rev": 3
+        }
+       ],
+       [
+        "diff",
+        {
+         "kind": "file_change_output",
+         "text": "d"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "diff",
+     "offset": 1,
+     "text": "e",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "THINK",
+       "u": "?",
+       "w": "<b>"
+      },
+      "streamKinds": {
+       "msg": "reasoning_text",
+       "u": "unknown",
+       "w": "widget_html"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "q",
+         "base": 1,
+         "rev": 3
+        }
+       ],
+       [
+        "diff",
+        {
+         "kind": "file_change_output",
+         "text": "de"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "late-finish-and-out-of-order-runs",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "a",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "a"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "o",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "a"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 3,
+     "runId": "r2",
+     "state": {
+      "streaming": {
+       "msg": "a"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_finished",
+     "seq": 4,
+     "runId": "r1",
+     "state": {
+      "streaming": {
+       "msg": "a"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 1,
+     "text": "b",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "ab"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 5,
+     "runId": "r1",
+     "item": "msg",
+     "state": {
+      "streaming": {
+       "msg": "ab"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 2,
+     "text": "c",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "fresh",
+     "offset": 0,
+     "text": "f",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 10,
+     "runId": "r3",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 8,
+     "runId": "r2b",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "o"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 1,
+     "text": "p",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "op"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "item_completed",
+     "seq": 11,
+     "runId": "r3",
+     "item": "cmd",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "op",
+         "finishedRunId": "r3"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 2,
+     "text": "q",
+     "expect": "noop",
+     "state": {
+      "streaming": {
+       "fresh": "f",
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "fresh": "assistant_text",
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "op",
+         "finishedRunId": "r3"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_finished",
+     "seq": 12,
+     "runId": "r3",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "op",
+         "finishedRunId": "r3"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "epoch-change-and-reset",
+   "steps": [
+    {
+     "op": "epoch",
+     "epoch": "e1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "abc",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 0,
+     "text": "out",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "epoch",
+     "epoch": "e1",
+     "state": {
+      "streaming": {
+       "msg": "abc"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 3,
+     "text": "d",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "abcd"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": [
+       [
+        "cmd",
+        {
+         "kind": "command_output",
+         "text": "out"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "epoch",
+     "epoch": "e2",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 4,
+     "text": "e",
+     "expect": "resync",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "abcde",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "abcde"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "cmd",
+     "offset": 3,
+     "text": "!",
+     "expect": "resync",
+     "state": {
+      "streaming": {
+       "msg": "abcde"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "reset",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 5,
+     "text": "f",
+     "expect": "resync",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": []
+     }
+    },
+    {
+     "op": "append",
+     "item": "msg",
+     "offset": 0,
+     "text": "x",
+     "expect": "streaming",
+     "state": {
+      "streaming": {
+       "msg": "x"
+      },
+      "streamKinds": {
+       "msg": "assistant_text"
+      },
+      "toolOutput": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "js-key-order-and-fifo-prune",
+   "steps": [
+    {
+     "op": "run_started",
+     "seq": 1,
+     "runId": "r1"
+    },
+    {
+     "op": "append",
+     "item": "b",
+     "offset": 0,
+     "text": "b",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "10",
+     "offset": 0,
+     "text": "10",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "a",
+     "offset": 0,
+     "text": "a",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "2",
+     "offset": 0,
+     "text": "2",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "01",
+     "offset": 0,
+     "text": "01",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "4294967295",
+     "offset": 0,
+     "text": "4294967295",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "4294967294",
+     "offset": 0,
+     "text": "4294967294",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "0",
+     "offset": 0,
+     "text": "0",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k0",
+     "offset": 0,
+     "text": "k0",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k1",
+     "offset": 0,
+     "text": "k1",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k2",
+     "offset": 0,
+     "text": "k2",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k3",
+     "offset": 0,
+     "text": "k3",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k4",
+     "offset": 0,
+     "text": "k4",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k5",
+     "offset": 0,
+     "text": "k5",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k6",
+     "offset": 0,
+     "text": "k6",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k7",
+     "offset": 0,
+     "text": "k7",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k8",
+     "offset": 0,
+     "text": "k8",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k9",
+     "offset": 0,
+     "text": "k9",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k10",
+     "offset": 0,
+     "text": "k10",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k11",
+     "offset": 0,
+     "text": "k11",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k12",
+     "offset": 0,
+     "text": "k12",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k13",
+     "offset": 0,
+     "text": "k13",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k14",
+     "offset": 0,
+     "text": "k14",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k15",
+     "offset": 0,
+     "text": "k15",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k16",
+     "offset": 0,
+     "text": "k16",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k17",
+     "offset": 0,
+     "text": "k17",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k18",
+     "offset": 0,
+     "text": "k18",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k19",
+     "offset": 0,
+     "text": "k19",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k20",
+     "offset": 0,
+     "text": "k20",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k21",
+     "offset": 0,
+     "text": "k21",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k22",
+     "offset": 0,
+     "text": "k22",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k23",
+     "offset": 0,
+     "text": "k23",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k24",
+     "offset": 0,
+     "text": "k24",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k25",
+     "offset": 0,
+     "text": "k25",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k26",
+     "offset": 0,
+     "text": "k26",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k27",
+     "offset": 0,
+     "text": "k27",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k28",
+     "offset": 0,
+     "text": "k28",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k29",
+     "offset": 0,
+     "text": "k29",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k30",
+     "offset": 0,
+     "text": "k30",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k31",
+     "offset": 0,
+     "text": "k31",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k32",
+     "offset": 0,
+     "text": "k32",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k33",
+     "offset": 0,
+     "text": "k33",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k34",
+     "offset": 0,
+     "text": "k34",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k35",
+     "offset": 0,
+     "text": "k35",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k36",
+     "offset": 0,
+     "text": "k36",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k37",
+     "offset": 0,
+     "text": "k37",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k38",
+     "offset": 0,
+     "text": "k38",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k39",
+     "offset": 0,
+     "text": "k39",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k40",
+     "offset": 0,
+     "text": "k40",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k41",
+     "offset": 0,
+     "text": "k41",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k42",
+     "offset": 0,
+     "text": "k42",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k43",
+     "offset": 0,
+     "text": "k43",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k44",
+     "offset": 0,
+     "text": "k44",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k45",
+     "offset": 0,
+     "text": "k45",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k46",
+     "offset": 0,
+     "text": "k46",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k47",
+     "offset": 0,
+     "text": "k47",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k48",
+     "offset": 0,
+     "text": "k48",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k49",
+     "offset": 0,
+     "text": "k49",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k50",
+     "offset": 0,
+     "text": "k50",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k51",
+     "offset": 0,
+     "text": "k51",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k52",
+     "offset": 0,
+     "text": "k52",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k53",
+     "offset": 0,
+     "text": "k53",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k54",
+     "offset": 0,
+     "text": "k54",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k55",
+     "offset": 0,
+     "text": "k55",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k56",
+     "offset": 0,
+     "text": "k56",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k57",
+     "offset": 0,
+     "text": "k57",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k58",
+     "offset": 0,
+     "text": "k58",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "k59",
+     "offset": 0,
+     "text": "k59",
+     "kind": "command_output",
+     "expect": "tool_output",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "0",
+        {
+         "kind": "command_output",
+         "text": "0"
+        }
+       ],
+       [
+        "2",
+        {
+         "kind": "command_output",
+         "text": "2"
+        }
+       ],
+       [
+        "10",
+        {
+         "kind": "command_output",
+         "text": "10"
+        }
+       ],
+       [
+        "4294967294",
+        {
+         "kind": "command_output",
+         "text": "4294967294"
+        }
+       ],
+       [
+        "b",
+        {
+         "kind": "command_output",
+         "text": "b"
+        }
+       ],
+       [
+        "a",
+        {
+         "kind": "command_output",
+         "text": "a"
+        }
+       ],
+       [
+        "01",
+        {
+         "kind": "command_output",
+         "text": "01"
+        }
+       ],
+       [
+        "4294967295",
+        {
+         "kind": "command_output",
+         "text": "4294967295"
+        }
+       ],
+       [
+        "k0",
+        {
+         "kind": "command_output",
+         "text": "k0"
+        }
+       ],
+       [
+        "k1",
+        {
+         "kind": "command_output",
+         "text": "k1"
+        }
+       ],
+       [
+        "k2",
+        {
+         "kind": "command_output",
+         "text": "k2"
+        }
+       ],
+       [
+        "k3",
+        {
+         "kind": "command_output",
+         "text": "k3"
+        }
+       ],
+       [
+        "k4",
+        {
+         "kind": "command_output",
+         "text": "k4"
+        }
+       ],
+       [
+        "k5",
+        {
+         "kind": "command_output",
+         "text": "k5"
+        }
+       ],
+       [
+        "k6",
+        {
+         "kind": "command_output",
+         "text": "k6"
+        }
+       ],
+       [
+        "k7",
+        {
+         "kind": "command_output",
+         "text": "k7"
+        }
+       ],
+       [
+        "k8",
+        {
+         "kind": "command_output",
+         "text": "k8"
+        }
+       ],
+       [
+        "k9",
+        {
+         "kind": "command_output",
+         "text": "k9"
+        }
+       ],
+       [
+        "k10",
+        {
+         "kind": "command_output",
+         "text": "k10"
+        }
+       ],
+       [
+        "k11",
+        {
+         "kind": "command_output",
+         "text": "k11"
+        }
+       ],
+       [
+        "k12",
+        {
+         "kind": "command_output",
+         "text": "k12"
+        }
+       ],
+       [
+        "k13",
+        {
+         "kind": "command_output",
+         "text": "k13"
+        }
+       ],
+       [
+        "k14",
+        {
+         "kind": "command_output",
+         "text": "k14"
+        }
+       ],
+       [
+        "k15",
+        {
+         "kind": "command_output",
+         "text": "k15"
+        }
+       ],
+       [
+        "k16",
+        {
+         "kind": "command_output",
+         "text": "k16"
+        }
+       ],
+       [
+        "k17",
+        {
+         "kind": "command_output",
+         "text": "k17"
+        }
+       ],
+       [
+        "k18",
+        {
+         "kind": "command_output",
+         "text": "k18"
+        }
+       ],
+       [
+        "k19",
+        {
+         "kind": "command_output",
+         "text": "k19"
+        }
+       ],
+       [
+        "k20",
+        {
+         "kind": "command_output",
+         "text": "k20"
+        }
+       ],
+       [
+        "k21",
+        {
+         "kind": "command_output",
+         "text": "k21"
+        }
+       ],
+       [
+        "k22",
+        {
+         "kind": "command_output",
+         "text": "k22"
+        }
+       ],
+       [
+        "k23",
+        {
+         "kind": "command_output",
+         "text": "k23"
+        }
+       ],
+       [
+        "k24",
+        {
+         "kind": "command_output",
+         "text": "k24"
+        }
+       ],
+       [
+        "k25",
+        {
+         "kind": "command_output",
+         "text": "k25"
+        }
+       ],
+       [
+        "k26",
+        {
+         "kind": "command_output",
+         "text": "k26"
+        }
+       ],
+       [
+        "k27",
+        {
+         "kind": "command_output",
+         "text": "k27"
+        }
+       ],
+       [
+        "k28",
+        {
+         "kind": "command_output",
+         "text": "k28"
+        }
+       ],
+       [
+        "k29",
+        {
+         "kind": "command_output",
+         "text": "k29"
+        }
+       ],
+       [
+        "k30",
+        {
+         "kind": "command_output",
+         "text": "k30"
+        }
+       ],
+       [
+        "k31",
+        {
+         "kind": "command_output",
+         "text": "k31"
+        }
+       ],
+       [
+        "k32",
+        {
+         "kind": "command_output",
+         "text": "k32"
+        }
+       ],
+       [
+        "k33",
+        {
+         "kind": "command_output",
+         "text": "k33"
+        }
+       ],
+       [
+        "k34",
+        {
+         "kind": "command_output",
+         "text": "k34"
+        }
+       ],
+       [
+        "k35",
+        {
+         "kind": "command_output",
+         "text": "k35"
+        }
+       ],
+       [
+        "k36",
+        {
+         "kind": "command_output",
+         "text": "k36"
+        }
+       ],
+       [
+        "k37",
+        {
+         "kind": "command_output",
+         "text": "k37"
+        }
+       ],
+       [
+        "k38",
+        {
+         "kind": "command_output",
+         "text": "k38"
+        }
+       ],
+       [
+        "k39",
+        {
+         "kind": "command_output",
+         "text": "k39"
+        }
+       ],
+       [
+        "k40",
+        {
+         "kind": "command_output",
+         "text": "k40"
+        }
+       ],
+       [
+        "k41",
+        {
+         "kind": "command_output",
+         "text": "k41"
+        }
+       ],
+       [
+        "k42",
+        {
+         "kind": "command_output",
+         "text": "k42"
+        }
+       ],
+       [
+        "k43",
+        {
+         "kind": "command_output",
+         "text": "k43"
+        }
+       ],
+       [
+        "k44",
+        {
+         "kind": "command_output",
+         "text": "k44"
+        }
+       ],
+       [
+        "k45",
+        {
+         "kind": "command_output",
+         "text": "k45"
+        }
+       ],
+       [
+        "k46",
+        {
+         "kind": "command_output",
+         "text": "k46"
+        }
+       ],
+       [
+        "k47",
+        {
+         "kind": "command_output",
+         "text": "k47"
+        }
+       ],
+       [
+        "k48",
+        {
+         "kind": "command_output",
+         "text": "k48"
+        }
+       ],
+       [
+        "k49",
+        {
+         "kind": "command_output",
+         "text": "k49"
+        }
+       ],
+       [
+        "k50",
+        {
+         "kind": "command_output",
+         "text": "k50"
+        }
+       ],
+       [
+        "k51",
+        {
+         "kind": "command_output",
+         "text": "k51"
+        }
+       ],
+       [
+        "k52",
+        {
+         "kind": "command_output",
+         "text": "k52"
+        }
+       ],
+       [
+        "k53",
+        {
+         "kind": "command_output",
+         "text": "k53"
+        }
+       ],
+       [
+        "k54",
+        {
+         "kind": "command_output",
+         "text": "k54"
+        }
+       ],
+       [
+        "k55",
+        {
+         "kind": "command_output",
+         "text": "k55"
+        }
+       ],
+       [
+        "k56",
+        {
+         "kind": "command_output",
+         "text": "k56"
+        }
+       ],
+       [
+        "k57",
+        {
+         "kind": "command_output",
+         "text": "k57"
+        }
+       ],
+       [
+        "k58",
+        {
+         "kind": "command_output",
+         "text": "k58"
+        }
+       ],
+       [
+        "k59",
+        {
+         "kind": "command_output",
+         "text": "k59"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "finish",
+     "runId": "r1",
+     "item": "a",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "0",
+        {
+         "kind": "command_output",
+         "text": "0"
+        }
+       ],
+       [
+        "2",
+        {
+         "kind": "command_output",
+         "text": "2"
+        }
+       ],
+       [
+        "10",
+        {
+         "kind": "command_output",
+         "text": "10"
+        }
+       ],
+       [
+        "4294967294",
+        {
+         "kind": "command_output",
+         "text": "4294967294"
+        }
+       ],
+       [
+        "b",
+        {
+         "kind": "command_output",
+         "text": "b"
+        }
+       ],
+       [
+        "a",
+        {
+         "kind": "command_output",
+         "text": "a",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "01",
+        {
+         "kind": "command_output",
+         "text": "01"
+        }
+       ],
+       [
+        "4294967295",
+        {
+         "kind": "command_output",
+         "text": "4294967295"
+        }
+       ],
+       [
+        "k0",
+        {
+         "kind": "command_output",
+         "text": "k0"
+        }
+       ],
+       [
+        "k1",
+        {
+         "kind": "command_output",
+         "text": "k1"
+        }
+       ],
+       [
+        "k2",
+        {
+         "kind": "command_output",
+         "text": "k2"
+        }
+       ],
+       [
+        "k3",
+        {
+         "kind": "command_output",
+         "text": "k3"
+        }
+       ],
+       [
+        "k4",
+        {
+         "kind": "command_output",
+         "text": "k4"
+        }
+       ],
+       [
+        "k5",
+        {
+         "kind": "command_output",
+         "text": "k5"
+        }
+       ],
+       [
+        "k6",
+        {
+         "kind": "command_output",
+         "text": "k6"
+        }
+       ],
+       [
+        "k7",
+        {
+         "kind": "command_output",
+         "text": "k7"
+        }
+       ],
+       [
+        "k8",
+        {
+         "kind": "command_output",
+         "text": "k8"
+        }
+       ],
+       [
+        "k9",
+        {
+         "kind": "command_output",
+         "text": "k9"
+        }
+       ],
+       [
+        "k10",
+        {
+         "kind": "command_output",
+         "text": "k10"
+        }
+       ],
+       [
+        "k11",
+        {
+         "kind": "command_output",
+         "text": "k11"
+        }
+       ],
+       [
+        "k12",
+        {
+         "kind": "command_output",
+         "text": "k12"
+        }
+       ],
+       [
+        "k13",
+        {
+         "kind": "command_output",
+         "text": "k13"
+        }
+       ],
+       [
+        "k14",
+        {
+         "kind": "command_output",
+         "text": "k14"
+        }
+       ],
+       [
+        "k15",
+        {
+         "kind": "command_output",
+         "text": "k15"
+        }
+       ],
+       [
+        "k16",
+        {
+         "kind": "command_output",
+         "text": "k16"
+        }
+       ],
+       [
+        "k17",
+        {
+         "kind": "command_output",
+         "text": "k17"
+        }
+       ],
+       [
+        "k18",
+        {
+         "kind": "command_output",
+         "text": "k18"
+        }
+       ],
+       [
+        "k19",
+        {
+         "kind": "command_output",
+         "text": "k19"
+        }
+       ],
+       [
+        "k20",
+        {
+         "kind": "command_output",
+         "text": "k20"
+        }
+       ],
+       [
+        "k21",
+        {
+         "kind": "command_output",
+         "text": "k21"
+        }
+       ],
+       [
+        "k22",
+        {
+         "kind": "command_output",
+         "text": "k22"
+        }
+       ],
+       [
+        "k23",
+        {
+         "kind": "command_output",
+         "text": "k23"
+        }
+       ],
+       [
+        "k24",
+        {
+         "kind": "command_output",
+         "text": "k24"
+        }
+       ],
+       [
+        "k25",
+        {
+         "kind": "command_output",
+         "text": "k25"
+        }
+       ],
+       [
+        "k26",
+        {
+         "kind": "command_output",
+         "text": "k26"
+        }
+       ],
+       [
+        "k27",
+        {
+         "kind": "command_output",
+         "text": "k27"
+        }
+       ],
+       [
+        "k28",
+        {
+         "kind": "command_output",
+         "text": "k28"
+        }
+       ],
+       [
+        "k29",
+        {
+         "kind": "command_output",
+         "text": "k29"
+        }
+       ],
+       [
+        "k30",
+        {
+         "kind": "command_output",
+         "text": "k30"
+        }
+       ],
+       [
+        "k31",
+        {
+         "kind": "command_output",
+         "text": "k31"
+        }
+       ],
+       [
+        "k32",
+        {
+         "kind": "command_output",
+         "text": "k32"
+        }
+       ],
+       [
+        "k33",
+        {
+         "kind": "command_output",
+         "text": "k33"
+        }
+       ],
+       [
+        "k34",
+        {
+         "kind": "command_output",
+         "text": "k34"
+        }
+       ],
+       [
+        "k35",
+        {
+         "kind": "command_output",
+         "text": "k35"
+        }
+       ],
+       [
+        "k36",
+        {
+         "kind": "command_output",
+         "text": "k36"
+        }
+       ],
+       [
+        "k37",
+        {
+         "kind": "command_output",
+         "text": "k37"
+        }
+       ],
+       [
+        "k38",
+        {
+         "kind": "command_output",
+         "text": "k38"
+        }
+       ],
+       [
+        "k39",
+        {
+         "kind": "command_output",
+         "text": "k39"
+        }
+       ],
+       [
+        "k40",
+        {
+         "kind": "command_output",
+         "text": "k40"
+        }
+       ],
+       [
+        "k41",
+        {
+         "kind": "command_output",
+         "text": "k41"
+        }
+       ],
+       [
+        "k42",
+        {
+         "kind": "command_output",
+         "text": "k42"
+        }
+       ],
+       [
+        "k43",
+        {
+         "kind": "command_output",
+         "text": "k43"
+        }
+       ],
+       [
+        "k44",
+        {
+         "kind": "command_output",
+         "text": "k44"
+        }
+       ],
+       [
+        "k45",
+        {
+         "kind": "command_output",
+         "text": "k45"
+        }
+       ],
+       [
+        "k46",
+        {
+         "kind": "command_output",
+         "text": "k46"
+        }
+       ],
+       [
+        "k47",
+        {
+         "kind": "command_output",
+         "text": "k47"
+        }
+       ],
+       [
+        "k48",
+        {
+         "kind": "command_output",
+         "text": "k48"
+        }
+       ],
+       [
+        "k49",
+        {
+         "kind": "command_output",
+         "text": "k49"
+        }
+       ],
+       [
+        "k50",
+        {
+         "kind": "command_output",
+         "text": "k50"
+        }
+       ],
+       [
+        "k51",
+        {
+         "kind": "command_output",
+         "text": "k51"
+        }
+       ],
+       [
+        "k52",
+        {
+         "kind": "command_output",
+         "text": "k52"
+        }
+       ],
+       [
+        "k53",
+        {
+         "kind": "command_output",
+         "text": "k53"
+        }
+       ],
+       [
+        "k54",
+        {
+         "kind": "command_output",
+         "text": "k54"
+        }
+       ],
+       [
+        "k55",
+        {
+         "kind": "command_output",
+         "text": "k55"
+        }
+       ],
+       [
+        "k56",
+        {
+         "kind": "command_output",
+         "text": "k56"
+        }
+       ],
+       [
+        "k57",
+        {
+         "kind": "command_output",
+         "text": "k57"
+        }
+       ],
+       [
+        "k58",
+        {
+         "kind": "command_output",
+         "text": "k58"
+        }
+       ],
+       [
+        "k59",
+        {
+         "kind": "command_output",
+         "text": "k59"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_finished",
+     "seq": 2,
+     "runId": "r1",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "b",
+        {
+         "kind": "command_output",
+         "text": "b",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "a",
+        {
+         "kind": "command_output",
+         "text": "a",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "01",
+        {
+         "kind": "command_output",
+         "text": "01",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "4294967295",
+        {
+         "kind": "command_output",
+         "text": "4294967295",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k0",
+        {
+         "kind": "command_output",
+         "text": "k0",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k1",
+        {
+         "kind": "command_output",
+         "text": "k1",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k2",
+        {
+         "kind": "command_output",
+         "text": "k2",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k3",
+        {
+         "kind": "command_output",
+         "text": "k3",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k4",
+        {
+         "kind": "command_output",
+         "text": "k4",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k5",
+        {
+         "kind": "command_output",
+         "text": "k5",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k6",
+        {
+         "kind": "command_output",
+         "text": "k6",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k7",
+        {
+         "kind": "command_output",
+         "text": "k7",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k8",
+        {
+         "kind": "command_output",
+         "text": "k8",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k9",
+        {
+         "kind": "command_output",
+         "text": "k9",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k10",
+        {
+         "kind": "command_output",
+         "text": "k10",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k11",
+        {
+         "kind": "command_output",
+         "text": "k11",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k12",
+        {
+         "kind": "command_output",
+         "text": "k12",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k13",
+        {
+         "kind": "command_output",
+         "text": "k13",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k14",
+        {
+         "kind": "command_output",
+         "text": "k14",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k15",
+        {
+         "kind": "command_output",
+         "text": "k15",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k16",
+        {
+         "kind": "command_output",
+         "text": "k16",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k17",
+        {
+         "kind": "command_output",
+         "text": "k17",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k18",
+        {
+         "kind": "command_output",
+         "text": "k18",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k19",
+        {
+         "kind": "command_output",
+         "text": "k19",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k20",
+        {
+         "kind": "command_output",
+         "text": "k20",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k21",
+        {
+         "kind": "command_output",
+         "text": "k21",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k22",
+        {
+         "kind": "command_output",
+         "text": "k22",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k23",
+        {
+         "kind": "command_output",
+         "text": "k23",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k24",
+        {
+         "kind": "command_output",
+         "text": "k24",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k25",
+        {
+         "kind": "command_output",
+         "text": "k25",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k26",
+        {
+         "kind": "command_output",
+         "text": "k26",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k27",
+        {
+         "kind": "command_output",
+         "text": "k27",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k28",
+        {
+         "kind": "command_output",
+         "text": "k28",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k29",
+        {
+         "kind": "command_output",
+         "text": "k29",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k30",
+        {
+         "kind": "command_output",
+         "text": "k30",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k31",
+        {
+         "kind": "command_output",
+         "text": "k31",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k32",
+        {
+         "kind": "command_output",
+         "text": "k32",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k33",
+        {
+         "kind": "command_output",
+         "text": "k33",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k34",
+        {
+         "kind": "command_output",
+         "text": "k34",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k35",
+        {
+         "kind": "command_output",
+         "text": "k35",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k36",
+        {
+         "kind": "command_output",
+         "text": "k36",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k37",
+        {
+         "kind": "command_output",
+         "text": "k37",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k38",
+        {
+         "kind": "command_output",
+         "text": "k38",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k39",
+        {
+         "kind": "command_output",
+         "text": "k39",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k40",
+        {
+         "kind": "command_output",
+         "text": "k40",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k41",
+        {
+         "kind": "command_output",
+         "text": "k41",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k42",
+        {
+         "kind": "command_output",
+         "text": "k42",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k43",
+        {
+         "kind": "command_output",
+         "text": "k43",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k44",
+        {
+         "kind": "command_output",
+         "text": "k44",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k45",
+        {
+         "kind": "command_output",
+         "text": "k45",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k46",
+        {
+         "kind": "command_output",
+         "text": "k46",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k47",
+        {
+         "kind": "command_output",
+         "text": "k47",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k48",
+        {
+         "kind": "command_output",
+         "text": "k48",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k49",
+        {
+         "kind": "command_output",
+         "text": "k49",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k50",
+        {
+         "kind": "command_output",
+         "text": "k50",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k51",
+        {
+         "kind": "command_output",
+         "text": "k51",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k52",
+        {
+         "kind": "command_output",
+         "text": "k52",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k53",
+        {
+         "kind": "command_output",
+         "text": "k53",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k54",
+        {
+         "kind": "command_output",
+         "text": "k54",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k55",
+        {
+         "kind": "command_output",
+         "text": "k55",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k56",
+        {
+         "kind": "command_output",
+         "text": "k56",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k57",
+        {
+         "kind": "command_output",
+         "text": "k57",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k58",
+        {
+         "kind": "command_output",
+         "text": "k58",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k59",
+        {
+         "kind": "command_output",
+         "text": "k59",
+         "finishedRunId": "r1"
+        }
+       ]
+      ]
+     }
+    },
+    {
+     "op": "run_started",
+     "seq": 3,
+     "runId": "r2"
+    },
+    {
+     "op": "append",
+     "item": "2",
+     "offset": 0,
+     "text": "two again",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "z",
+     "offset": 0,
+     "text": "zed",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "append",
+     "item": "b",
+     "offset": 0,
+     "text": "bee",
+     "kind": "command_output",
+     "expect": "tool_output"
+    },
+    {
+     "op": "finish",
+     "runId": "r2",
+     "state": {
+      "streaming": {},
+      "streamKinds": {},
+      "toolOutput": [
+       [
+        "a",
+        {
+         "kind": "command_output",
+         "text": "a",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "01",
+        {
+         "kind": "command_output",
+         "text": "01",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "4294967295",
+        {
+         "kind": "command_output",
+         "text": "4294967295",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k0",
+        {
+         "kind": "command_output",
+         "text": "k0",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k1",
+        {
+         "kind": "command_output",
+         "text": "k1",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k2",
+        {
+         "kind": "command_output",
+         "text": "k2",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k3",
+        {
+         "kind": "command_output",
+         "text": "k3",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k4",
+        {
+         "kind": "command_output",
+         "text": "k4",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k5",
+        {
+         "kind": "command_output",
+         "text": "k5",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k6",
+        {
+         "kind": "command_output",
+         "text": "k6",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k7",
+        {
+         "kind": "command_output",
+         "text": "k7",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k8",
+        {
+         "kind": "command_output",
+         "text": "k8",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k9",
+        {
+         "kind": "command_output",
+         "text": "k9",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k10",
+        {
+         "kind": "command_output",
+         "text": "k10",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k11",
+        {
+         "kind": "command_output",
+         "text": "k11",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k12",
+        {
+         "kind": "command_output",
+         "text": "k12",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k13",
+        {
+         "kind": "command_output",
+         "text": "k13",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k14",
+        {
+         "kind": "command_output",
+         "text": "k14",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k15",
+        {
+         "kind": "command_output",
+         "text": "k15",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k16",
+        {
+         "kind": "command_output",
+         "text": "k16",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k17",
+        {
+         "kind": "command_output",
+         "text": "k17",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k18",
+        {
+         "kind": "command_output",
+         "text": "k18",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k19",
+        {
+         "kind": "command_output",
+         "text": "k19",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k20",
+        {
+         "kind": "command_output",
+         "text": "k20",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k21",
+        {
+         "kind": "command_output",
+         "text": "k21",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k22",
+        {
+         "kind": "command_output",
+         "text": "k22",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k23",
+        {
+         "kind": "command_output",
+         "text": "k23",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k24",
+        {
+         "kind": "command_output",
+         "text": "k24",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k25",
+        {
+         "kind": "command_output",
+         "text": "k25",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k26",
+        {
+         "kind": "command_output",
+         "text": "k26",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k27",
+        {
+         "kind": "command_output",
+         "text": "k27",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k28",
+        {
+         "kind": "command_output",
+         "text": "k28",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k29",
+        {
+         "kind": "command_output",
+         "text": "k29",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k30",
+        {
+         "kind": "command_output",
+         "text": "k30",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k31",
+        {
+         "kind": "command_output",
+         "text": "k31",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k32",
+        {
+         "kind": "command_output",
+         "text": "k32",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k33",
+        {
+         "kind": "command_output",
+         "text": "k33",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k34",
+        {
+         "kind": "command_output",
+         "text": "k34",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k35",
+        {
+         "kind": "command_output",
+         "text": "k35",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k36",
+        {
+         "kind": "command_output",
+         "text": "k36",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k37",
+        {
+         "kind": "command_output",
+         "text": "k37",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k38",
+        {
+         "kind": "command_output",
+         "text": "k38",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k39",
+        {
+         "kind": "command_output",
+         "text": "k39",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k40",
+        {
+         "kind": "command_output",
+         "text": "k40",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k41",
+        {
+         "kind": "command_output",
+         "text": "k41",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k42",
+        {
+         "kind": "command_output",
+         "text": "k42",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k43",
+        {
+         "kind": "command_output",
+         "text": "k43",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k44",
+        {
+         "kind": "command_output",
+         "text": "k44",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k45",
+        {
+         "kind": "command_output",
+         "text": "k45",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k46",
+        {
+         "kind": "command_output",
+         "text": "k46",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k47",
+        {
+         "kind": "command_output",
+         "text": "k47",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k48",
+        {
+         "kind": "command_output",
+         "text": "k48",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k49",
+        {
+         "kind": "command_output",
+         "text": "k49",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k50",
+        {
+         "kind": "command_output",
+         "text": "k50",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k51",
+        {
+         "kind": "command_output",
+         "text": "k51",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k52",
+        {
+         "kind": "command_output",
+         "text": "k52",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k53",
+        {
+         "kind": "command_output",
+         "text": "k53",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k54",
+        {
+         "kind": "command_output",
+         "text": "k54",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k55",
+        {
+         "kind": "command_output",
+         "text": "k55",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k56",
+        {
+         "kind": "command_output",
+         "text": "k56",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k57",
+        {
+         "kind": "command_output",
+         "text": "k57",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k58",
+        {
+         "kind": "command_output",
+         "text": "k58",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "k59",
+        {
+         "kind": "command_output",
+         "text": "k59",
+         "finishedRunId": "r1"
+        }
+       ],
+       [
+        "z",
+        {
+         "kind": "command_output",
+         "text": "zed",
+         "finishedRunId": "r2"
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}
