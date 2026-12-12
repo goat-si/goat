@@ -112,3 +112,9 @@ fell through to another running workspace; it now answers `slack_connection_unav
 Discord partial receipt names the part that may have posted; Slack DM rows with unresolved names stay in filtered
 lists, marked. Round 2 passed; its one P2 (the helper skipped malformed member entries) is fixed forward: a member page
 with no array or a non-id entry reports the list as incomplete.
+
+PR #5456. Fast TypeScript checks failed on `249d5d22645`: `host-core-src-lines` measured on the merge with the moved
+`goat2` tip was 7 over its cap. The owner rule now runs in the dispatch crate over the existing lineage walk, and the
+session rule is built where the session starts, so the change adds no host-core production line (merge measured at the
+cap). Head `254695295ff`; `apps/mobile` is byte-identical to the simulator build, so its capture was uploaded again
+for this head.
