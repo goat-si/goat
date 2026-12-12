@@ -75,6 +75,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [folderFeedback, setFolderFeedback] = useState<string | null>(null);
 
   const [overviewScope, setOverviewScope] = useState<MemoryOverviewScopeFilter>("all");
+  const lastOverviewScopeRef = useRef(overviewScope);
   const [files, setFiles] = useState<readonly MemoryFileEntry[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<string | null>(null);
@@ -168,6 +169,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   const statusReady = feed.state === "ready" && feed.status !== null;
   const status = feed.status;
+  const statusUpdatedAt = status?.updatedAt ?? null;
   const detail = status
     ? mergeDetailWithOverrides(status.updatedAt, readMemoryStatusDetail(status), detailOverrides)
     : null;
@@ -176,7 +178,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
   useEffect(() => {
-    if (!statusReady) return;
+    if (!statusReady || statusUpdatedAt === null) return;
+    const scopeChanged = lastOverviewScopeRef.current !== overviewScope;
+    lastOverviewScopeRef.current = overviewScope;
     const seq = ++filesReqSeq.current;
     setFilesLoading(true);
     setFilesError(null);
@@ -189,17 +193,19 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       }
       setFiles(outcome.value);
       const visible = filterFilesByOverviewScope(outcome.value, overviewScope);
-      const nextSelected = chooseInitialFile(
-        visible.length > 0 ? visible : outcome.value,
-        selectedPathRef.current,
-      );
+      const selectable = visible.length > 0 ? visible : outcome.value;
+      const currentPath = selectedPathRef.current;
+      const nextSelected =
+        !scopeChanged && currentPath !== null && outcome.value.some((entry) => entry.path === currentPath)
+          ? currentPath
+          : chooseInitialFile(selectable, currentPath);
       if (nextSelected !== selectedPathRef.current) setSelectedPath(nextSelected);
     });
-  }, [client, memoryTransport, statusReady, filesReloadNonce, overviewScope]);
+  }, [client, memoryTransport, statusReady, statusUpdatedAt, filesReloadNonce, overviewScope]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Read selected memory file contents and optional history from host when selection changes; paused while editing so reconnects cannot move the pinned edit base revision.
   useEffect(() => {
-    if (!statusReady || selectedPath === null || editing) {
+    if (!statusReady || statusUpdatedAt === null || selectedPath === null || editing) {
       if (selectedPath === null) {
         setActiveFile(null);
         setFileError(null);
@@ -221,7 +227,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
         setActiveFile(outcome.value);
       },
     );
-  }, [client, memoryTransport, statusReady, selectedPath, showHistory, fileReloadNonce, editing]);
+  }, [client, memoryTransport, statusReady, statusUpdatedAt, selectedPath, showHistory, fileReloadNonce, editing]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load day-grouped history runs when the History tab is active or refreshed.
   useEffect(() => {

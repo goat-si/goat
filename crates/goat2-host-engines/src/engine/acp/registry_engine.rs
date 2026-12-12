@@ -658,6 +658,17 @@ impl EngineFactory for RegistryAgentEngine {
         )
     }
 
+    async fn auth_complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        self.flows
+            .complete(target.instance_id.as_str(), flow_id, callback_url)
+            .await
+    }
+
     async fn auth_cancel(
         &self,
         target: &ProviderTarget,
@@ -712,6 +723,7 @@ impl EngineFactory for RegistryAgentEngine {
             methods,
             interaction: None,
             credential_owner: None,
+            loopback_relay: None,
         })
     }
 }

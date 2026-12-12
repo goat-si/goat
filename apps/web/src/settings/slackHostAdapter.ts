@@ -86,11 +86,11 @@ function resultOf(result: CommandResult): SlackChannelResult {
     const reason = result.error?.reason ?? "";
     const unavailable =
       reason === "not_available" || reason === "not_connected" || reason === "bad_frame" || reason === "unsupported";
-    throw new SlackCommandError(result.error?.message || webT("settings.slack.host.requestFailed"), unavailable);
+    throw new SlackCommandError(result.error?.message || webT("slack.host.requestFailed"), unavailable);
   }
   const value = result.value?.slackChannel;
   if (value === undefined) {
-    throw new SlackCommandError(webT("settings.slack.host.noAnswer"), true);
+    throw new SlackCommandError(webT("slack.host.noAnswer"), true);
   }
   return value;
 }
@@ -125,7 +125,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         if (error instanceof SlackCommandError && error.unavailable) {
           return { kind: "unavailable", message: error.message };
         }
-        return { kind: "error", message: error instanceof Error ? error.message : webT("settings.slack.host.loadFailed") };
+        return { kind: "error", message: error instanceof Error ? error.message : webT("slack.host.loadFailed") };
       }
     },
     async save(payload) {
@@ -178,7 +178,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
         snapshot: snapshotOf(result),
         ping:
           ping === undefined
-            ? { ok: false, message: webT("settings.slack.host.noPing") }
+            ? { ok: false, message: webT("slack.host.noPing") }
             : {
                 ok: ping.ok,
                 ready: ping.ready,
@@ -200,7 +200,7 @@ export function createSlackHostPort(client: HostClient): SlackHostPort {
     },
     async generateLinkCode(connectionId) {
       const result = await send({ op: "issue_link_code", connectionId });
-      if (result.linkCode === undefined) throw new Error(webT("settings.slack.host.noLinkCode"));
+      if (result.linkCode === undefined) throw new Error(webT("slack.host.noLinkCode"));
       return { code: { code: result.linkCode.code, expiresAt: result.linkCode.expiresAt }, snapshot: snapshotOf(result) };
     },
     async unlinkUser(connectionId, slackUserId) {

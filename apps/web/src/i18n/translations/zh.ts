@@ -113,6 +113,7 @@ import ns_shortcuts from "./zh/shortcuts.json";
 import ns_sideChat from "./zh/sideChat.json";
 import ns_sidebar from "./zh/sidebar.json";
 import ns_sidebarUndo from "./zh/sidebarUndo.json";
+import ns_slack from "./zh/slack.json";
 import ns_sourceControl from "./zh/sourceControl.json";
 import ns_split from "./zh/split.json";
 import ns_stage from "./zh/stage.json";
@@ -248,6 +249,7 @@ const catalog = {
   ...ns_sideChat,
   ...ns_sidebar,
   ...ns_sidebarUndo,
+  ...ns_slack,
   ...ns_sourceControl,
   ...ns_split,
   ...ns_stage,

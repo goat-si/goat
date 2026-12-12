@@ -205,6 +205,21 @@ pub fn respond(
     )
 }
 
+pub async fn complete(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    flow_id: &str,
+    callback_url: &str,
+) -> Result<ProviderAuthState, EngineError> {
+    let auth = factory
+        .flavor()
+        .grok_auth()
+        .ok_or_else(|| EngineError::Unsupported("auth_complete".into()))?;
+    auth.flows()
+        .complete(target.instance_id.as_str(), flow_id, callback_url)
+        .await
+}
+
 pub fn cancel(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
@@ -259,6 +274,7 @@ pub fn logout(
         methods: Some(methods()),
         interaction: None,
         credential_owner: Some(CredentialOwner::T3),
+        loopback_relay: None,
     })
 }
 
@@ -497,6 +513,7 @@ async fn run_official_grok_login_with_timeout(
         .arg("login")
         .env_clear()
         .envs(env)
+        .env("NO_OPEN_BROWSER", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -510,6 +527,7 @@ async fn run_official_grok_login_with_timeout(
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), false);
     let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
         .map_err(|_| "Could not start `grok login`.".to_owned())?;
+    let child_pid = child.id().unwrap_or(0);
     let mut group = crate::probe::support::GroupGuard::new(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -539,6 +557,12 @@ async fn run_official_grok_login_with_timeout(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut seen_url: Option<String> = None;
     let mut seen_code: Option<String> = None;
+    let mut output_tail = String::new();
+    const MAX_TAIL_BYTES: usize = 8192;
+    let owner = (child_pid != 0).then_some(goat2_engine_api::loopback_callback::ListenerOwner {
+        pid: child_pid,
+        pgid: Some(child_pid),
+    });
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
@@ -550,6 +574,10 @@ async fn run_official_grok_login_with_timeout(
             }
             maybe_line = line_rx.recv() => {
                 if let Some(line) = maybe_line {
+                    if output_tail.len() + line.len() < MAX_TAIL_BYTES {
+                        output_tail.push_str(&line);
+                        output_tail.push('\n');
+                    }
                     if let Some(url) = crate::sign_in::stderr_sign_in_url(&line) {
                         seen_url = Some(url);
                     }
@@ -557,7 +585,7 @@ async fn run_official_grok_login_with_timeout(
                         seen_code = Some(code);
                     }
                     if let Some(url) = &seen_url {
-                        flow.sign_in_link(url, seen_code.as_deref());
+                        flow.sign_in_link_with_owner(url, seen_code.as_deref(), owner);
                     }
                 } else {
                     break;
@@ -587,6 +615,13 @@ async fn run_official_grok_login_with_timeout(
     };
     if status.success() {
         Ok(())
+    } else if let Some(guidance) =
+        goat2_engine_api::headless_auth::classify_headless_auth_error(&output_tail)
+    {
+        Err(format!(
+            "{} You can also sign in with an xAI API key.",
+            guidance.message
+        ))
     } else {
         Err("Grok login did not complete. Check your browser or try again.".to_owned())
     }

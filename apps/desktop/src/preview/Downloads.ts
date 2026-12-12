@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
+import { stripPreviewUrlUserinfo } from "./previewUrl.ts";
 
 export const DEFAULT_MAX_COMPLETED_DOWNLOADS = 200;
 export const DEFAULT_MAX_CONCURRENT_PER_WEB_CONTENTS = 3;
@@ -142,7 +143,7 @@ const sliceUtf8Bytes = (value: string, maxBytes: number): string => {
 /**
  * Sanitizes a download URL for in-memory retention and IPC forwarding:
  * keeps only the scheme for `data:` / `blob:` URLs (avoiding multi-MB base64 payloads)
- * and caps all other URLs at `MAX_DOWNLOAD_URL_LENGTH` characters.
+ * removes URL userinfo and caps all other URLs at `MAX_DOWNLOAD_URL_LENGTH` characters.
  */
 export const sanitizeDownloadUrl = (raw: string): string => {
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim();
@@ -151,8 +152,9 @@ export const sanitizeDownloadUrl = (raw: string): string => {
   if (scheme !== undefined) {
     return `${scheme.toLowerCase()}:`;
   }
-  if (cleaned.length <= MAX_DOWNLOAD_URL_LENGTH) return cleaned;
-  return `${cleaned.slice(0, MAX_DOWNLOAD_URL_LENGTH - 1)}…`;
+  const url = stripPreviewUrlUserinfo(cleaned);
+  if (url.length <= MAX_DOWNLOAD_URL_LENGTH) return url;
+  return `${url.slice(0, MAX_DOWNLOAD_URL_LENGTH - 1)}…`;
 };
 
 /**

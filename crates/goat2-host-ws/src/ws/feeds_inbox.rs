@@ -3,10 +3,12 @@
 use super::*;
 
 /// subscribe_settings: the whole settings at once and after every change (docs/structure/71 I-2).
+/// `read_issue`: what of this host's settings file was not read (#5720); fixed until the host starts again.
 pub(super) async fn settings_feed(
     mut rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
     tx: Tx,
     sub_id: String,
+    read_issue: Option<goat2_contracts::HostSettingsReadIssue>,
 ) {
     loop {
         let mut settings = rx.borrow_and_update().clone();
@@ -18,6 +20,7 @@ pub(super) async fn settings_feed(
                 machine: None,
                 settings,
                 external_mcp_injection_enabled: Some(true),
+                settings_read_issue: read_issue.clone(),
             },
         );
         if rx.changed().await.is_err() {

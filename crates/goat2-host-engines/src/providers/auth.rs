@@ -4,10 +4,128 @@
 use super::*;
 
 impl Providers {
+    /// Commit paired `(secrets, instances)` updates using a two-phase write-ahead journal:
+    /// 1. Write `provider-secrets.json.wal` (0600, fsynced) containing the previous secrets snapshot
+    ///    and the exact SHA-256 of the target `provider-instances.json` bytes.
+    /// 2. Atomically replace `provider-secrets.json`.
+    /// 3. Atomically replace `provider-instances.json` (commit point).
+    /// 4. Remove the WAL.
+    ///
+    /// On failure of step 3, immediately restores the previous secrets snapshot; if that rollback
+    /// also fails, leaves the WAL on disk and marks `secrets_recovery_blocked` (fail closed).
+    fn commit_secrets_and_instances_wal(
+        &self,
+        previous_secrets: &BTreeMap<String, BTreeMap<String, String>>,
+        next_secrets: &BTreeMap<String, BTreeMap<String, String>>,
+        next_instances: &[ProviderInstance],
+        secrets_err_msg: &str,
+    ) -> Result<(), String> {
+        let instances_bytes = serde_json::to_vec_pretty(&for_file(next_instances))
+            .map_err(|_| "Could not serialize the provider instance.".to_owned())?;
+        let previous_providers_sha256 = match std::fs::read(&self.path) {
+            Ok(bytes) => Some(sha256_hex(&bytes)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err("Could not read current provider instances before saving.".to_owned());
+            }
+        };
+        let previous_secrets_existed = std::fs::symlink_metadata(&self.secrets_path).is_ok();
+        let wal = SecretsWal {
+            previous_providers_sha256,
+            expected_providers_sha256: sha256_hex(&instances_bytes),
+            previous_secrets: previous_secrets.clone(),
+            previous_secrets_existed,
+        };
+        settings::save_private(&self.secrets_wal_path, &wal)
+            .map_err(|_| secrets_err_msg.to_owned())?;
+        if settings::save_private(&self.secrets_path, next_secrets).is_err() {
+            let _ = std::fs::remove_file(&self.secrets_wal_path);
+            return Err(secrets_err_msg.to_owned());
+        }
+        if settings::save_private_bytes(&self.path, &instances_bytes).is_err() {
+            let restored = if previous_secrets_existed {
+                settings::save_private(&self.secrets_path, previous_secrets).is_ok()
+            } else {
+                match std::fs::remove_file(&self.secrets_path) {
+                    Ok(()) => true,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                }
+            };
+            if restored {
+                let _ = std::fs::remove_file(&self.secrets_wal_path);
+                return Err("Could not save the provider instance.".to_owned());
+            }
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .secrets_recovery_blocked = true;
+            return Err(
+                "Could not save the provider instance or restore previous credentials; restart GOAT to recover."
+                    .to_owned(),
+            );
+        }
+        if std::fs::remove_file(&self.secrets_wal_path).is_err() {
+            // Leave the store marked blocked so subsequent writers cannot diverge `providers.json`
+            // while an old WAL remains on disk (prevents rollback over newer edits on restart).
+            self.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .secrets_recovery_blocked = true;
+            tracing::warn!(
+                "could not remove committed provider secrets WAL; blocking further writes until recovery clears it"
+            );
+        }
+        Ok(())
+    }
+
+    /// Ensure no unrecovered WAL blocks secrets or instances persistence; retries recovery once
+    /// under the writer mutex (and reloads recovered secrets from disk) before failing closed.
+    pub(super) fn ensure_secrets_wal_clear(&self) -> Result<(), String> {
+        let blocked = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .secrets_recovery_blocked;
+        let wal_present = std::fs::symlink_metadata(&self.secrets_wal_path).is_ok();
+        if !blocked && !wal_present {
+            return Ok(());
+        }
+        if recover_secrets_wal(&self.path, &self.secrets_path, &self.secrets_wal_path).is_ok() {
+            // Reload recovered secrets from disk so an initially-blocked empty in-memory map
+            // never overwrites `provider-secrets.json` on the first write after recovery succeeds.
+            let reloaded = match std::fs::read(&self.secrets_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                    "Recovered provider secrets file is unreadable; blocking writes.".to_owned()
+                })?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(_) => {
+                    return Err(
+                        "Could not read recovered provider secrets file; blocking writes."
+                            .to_owned(),
+                    );
+                }
+            };
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.secrets = reloaded;
+            state.secrets_recovery_blocked = false;
+            return Ok(());
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .secrets_recovery_blocked = true;
+        Err("Provider credential store needs recovery before saving changes.".to_owned())
+    }
+
     /// Keep a sign-in's values as the instance's environment variables (v1 keeps an env_var
     /// method's key there): merged into the secrets file, names on the instance (also as set by
-    /// a sign-in, for sign-out), both saved atomically, values first. Never logged; the list
-    /// shows the names only.
+    /// a sign-in, for sign-out), both saved atomically with a two-phase WAL. Refuses to overwrite
+    /// user-configured environment variables that were not created by sign-in. Never logged; the
+    /// list shows the names only.
     pub fn store_sign_in_environment(
         &self,
         host: &dyn ProvidersHost,
@@ -23,13 +141,23 @@ impl Providers {
         }
         {
             let _writer = self.writer.lock().expect("provider settings writer");
-            let (instances, secrets, version) = {
+            self.ensure_secrets_wal_clear()?;
+            let (instances, previous_secrets, secrets, version) = {
                 let state = self.state.lock().expect("providers");
                 let mut instances = state.instances.clone();
                 let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
                 else {
                     return Err(format!("No provider instance {instance_id}."));
                 };
+                for name in values.keys() {
+                    if instance.environment.contains(name)
+                        && !instance.sign_in_environment.contains(name)
+                    {
+                        return Err(format!(
+                            "{name} is already configured in this provider's environment settings. Remove or update it there instead."
+                        ));
+                    }
+                }
                 for name in values.keys() {
                     if !instance.sign_in_environment.contains(name) {
                         instance.sign_in_environment.push(name.clone());
@@ -49,14 +177,17 @@ impl Providers {
                 let merged_env = settings::apply_environment(&env_secrets, &patch)?;
                 instance.environment = merged_env.keys().cloned().collect();
                 config_secrets.extend(merged_env);
-                let mut secrets = state.secrets.clone();
+                let previous_secrets = state.secrets.clone();
+                let mut secrets = previous_secrets.clone();
                 secrets.insert(instance_id.to_owned(), config_secrets);
-                (instances, secrets, state.settings_version)
+                (instances, previous_secrets, secrets, state.settings_version)
             };
-            settings::save_private(&self.secrets_path, &secrets)
-                .map_err(|_| "Could not save the sign-in values.".to_owned())?;
-            save(&self.path, &instances)
-                .map_err(|_| "Could not save the provider instance.".to_owned())?;
+            self.commit_secrets_and_instances_wal(
+                &previous_secrets,
+                &secrets,
+                &instances,
+                "Could not save the sign-in values.",
+            )?;
             let mut state = self.state.lock().expect("providers");
             self.apply_settings(&mut state, version, instances, secrets);
             // A probe started with the old environment (also during the save) lands as stale;
@@ -68,7 +199,8 @@ impl Providers {
     }
 
     /// Sign-out: remove the variables a sign-in set from the instance (secrets file and names),
-    /// saved as [Self::store_sign_in_environment] saves. Returns the names removed.
+    /// saved with the same two-phase WAL as [Self::store_sign_in_environment]. User-configured
+    /// environment variables outside `sign_in_environment` are preserved. Returns the names removed.
     pub fn forget_sign_in_environment(
         &self,
         host: &dyn ProvidersHost,
@@ -76,7 +208,8 @@ impl Providers {
     ) -> Result<Vec<String>, String> {
         let removed = {
             let _writer = self.writer.lock().expect("provider settings writer");
-            let (instances, secrets, version, removed) = {
+            self.ensure_secrets_wal_clear()?;
+            let (instances, previous_secrets, secrets, version, removed) = {
                 let state = self.state.lock().expect("providers");
                 let mut instances = state.instances.clone();
                 let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id)
@@ -92,18 +225,27 @@ impl Providers {
                     values.remove(name);
                 }
                 instance.environment.retain(|name| !removed.contains(name));
-                let mut secrets = state.secrets.clone();
+                let previous_secrets = state.secrets.clone();
+                let mut secrets = previous_secrets.clone();
                 if values.is_empty() {
                     secrets.remove(instance_id);
                 } else {
                     secrets.insert(instance_id.to_owned(), values);
                 }
-                (instances, secrets, state.settings_version, removed)
+                (
+                    instances,
+                    previous_secrets,
+                    secrets,
+                    state.settings_version,
+                    removed,
+                )
             };
-            settings::save_private(&self.secrets_path, &secrets)
-                .map_err(|_| "Could not remove the sign-in values.".to_owned())?;
-            save(&self.path, &instances)
-                .map_err(|_| "Could not save the provider instance.".to_owned())?;
+            self.commit_secrets_and_instances_wal(
+                &previous_secrets,
+                &secrets,
+                &instances,
+                "Could not remove the sign-in values.",
+            )?;
             let mut state = self.state.lock().expect("providers");
             self.apply_settings(&mut state, version, instances, secrets);
             // As for a sign-in: older probes land as stale; the sign-out probes again.
@@ -247,7 +389,7 @@ impl Providers {
 
     /// Returns `Ok(true)` if this caller newly acquired the barrier for `(instance_id, flow_id)`,
     /// or `Ok(false)` if an earlier response on the same flow already owns the barrier.
-    async fn acquire_flow_auth_barrier(
+    pub(super) async fn acquire_flow_auth_barrier(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
@@ -273,7 +415,7 @@ impl Providers {
         Ok(true)
     }
 
-    async fn release_flow_auth_barrier(
+    pub(super) async fn release_flow_auth_barrier(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
@@ -297,13 +439,15 @@ impl Providers {
     }
 
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
-    /// Starts of one instance run one at a time, so this holds for concurrent callers too.
+    /// Returns `(state, created)` where `created == true` only when this call launched a new flow
+    /// (never when returning an already-running flow). Starts of one instance run one at a time,
+    /// so this holds for concurrent callers too.
     pub async fn auth_start(
         &self,
         host: &dyn ProvidersHost,
         instance_id: &str,
         method_id: Option<String>,
-    ) -> Result<ProviderAuthState, ProviderRefusal> {
+    ) -> Result<(ProviderAuthState, bool), ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
         // v1 auth.ts:238-239 (the registry driver).
         if instance.driver == ACP_REGISTRY && !instance.enabled {
@@ -321,7 +465,7 @@ impl Providers {
             .filter(|a| auth_running(&a.phase))
             .cloned();
         if let Some(running) = running {
-            return Ok(running);
+            return Ok((running, false));
         }
         let (tx, rx) = mpsc::unbounded_channel();
         let target = self
@@ -345,7 +489,7 @@ impl Providers {
         let flow = state.flow_id.clone();
         let task = tokio::spawn(async move { watch_auth(watching, id, driver, flow, rx).await });
         host.track(&task);
-        Ok(state)
+        Ok((state, true))
     }
 
     pub async fn auth_cancel(
@@ -354,6 +498,8 @@ impl Providers {
         instance_id: &str,
         flow_id: &str,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
+        let gate = self.auth_gate(instance_id);
+        let _guard = gate.lock().await;
         let (instance, factory) = self.lookup(instance_id)?;
         let target = self
             .target_of(&instance)
@@ -365,9 +511,11 @@ impl Providers {
                 .await;
         }
         let state = clean_auth(instance_id, result?);
-        // Cancelling an older flow never hides the one that runs now.
+        // Cancelling an older or already-terminal flow never hides the one that runs now or
+        // overwrites a flow that already succeeded/failed.
         self.record_auth_if(host, instance_id, state.clone(), |current| {
-            current.is_none_or(|c| c.flow_id.as_deref() == Some(flow_id))
+            current
+                .is_none_or(|c| c.flow_id.as_deref() == Some(flow_id) && !auth_terminal(&c.phase))
         })?;
         Ok(state)
     }
@@ -480,10 +628,17 @@ impl Providers {
             return false;
         }
         // Only a probe that says the provider cannot sign out spares the live sessions: when it
-        // does not say (not probed yet, or the driver does not report it), they are stopped.
-        self.state
-            .lock()
-            .expect("providers")
+        // does not say (not probed yet, or the driver does not report it), or when GOAT itself
+        // owns `sign_in_environment` credentials on this instance, they are stopped.
+        let state = self.state.lock().expect("providers");
+        if state
+            .instances
+            .iter()
+            .any(|i| i.instance_id == instance_id && !i.sign_in_environment.is_empty())
+        {
+            return true;
+        }
+        state
             .probes
             .get(instance_id)
             .and_then(|p| p.auth.can_logout)
@@ -846,7 +1001,7 @@ pub(super) async fn watch_install(
 
 /// Whether a provider's long-lived engine sessions hold in-memory credentials that must be
 /// stopped and recycled across account switches and auth config changes.
-fn recycles_sessions_on_auth_change(driver: &str) -> bool {
+pub(super) fn recycles_sessions_on_auth_change(driver: &str) -> bool {
     driver == crate::engine::acp::ANTIGRAVITY
 }
 
@@ -896,6 +1051,7 @@ pub(super) fn idle_auth(
         methods: Some(methods),
         interaction: None,
         credential_owner: None,
+        loopback_relay: None,
     }
 }
 
@@ -950,6 +1106,14 @@ pub(super) fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> Pro
     if bad_interaction {
         tracing::warn!(instance = %instance_id, "a sign-in interaction whose URL is not a valid http(s) URL was dropped");
         state.interaction = None;
+    }
+    if state.authorization_url.is_none()
+        && let Some(Some(goat2_contracts::ProviderAuthInteraction::Terminal {
+            accepts_callback,
+            ..
+        })) = state.interaction.as_mut()
+    {
+        *accepts_callback = None;
     }
     state
 }
@@ -1039,6 +1203,7 @@ mod barrier_tests {
             methods: Some(vec![method.clone()]),
             interaction: None,
             credential_owner: None,
+            loopback_relay: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1120,6 +1285,7 @@ mod barrier_tests {
             methods: Some(vec![method.clone()]),
             interaction: None,
             credential_owner: None,
+            loopback_relay: None,
         };
         fake.set_provider_setup(Some((vec![method.clone()], waiting)), None);
         let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
@@ -1177,6 +1343,7 @@ mod barrier_tests {
                     methods: None,
                     interaction: None,
                     credential_owner: None,
+                    loopback_relay: None,
                 },
             )),
             None,
@@ -1326,5 +1493,251 @@ mod barrier_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!providers.is_auth_transition_active("antigravity"));
         assert_eq!(release_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn store_sign_in_environment_refuses_to_overwrite_user_configured_env_and_recovers_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert("claudeAgent".to_owned(), Arc::new(fake));
+        let providers = Arc::new(Providers::open(dir.path(), factories.clone()));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Arc::new(StalledTransitionHost {
+            providers: Arc::clone(&providers),
+            store: Arc::new(store),
+            hold_entered: Arc::new(tokio::sync::Notify::new()),
+            release_hold: Arc::new(tokio::sync::Notify::new()),
+            hold_calls: Arc::new(AtomicUsize::new(0)),
+        });
+
+        // User configures ANTHROPIC_API_KEY manually in provider settings (not via sign-in).
+        let inst = providers.instance("claudeAgent").unwrap();
+        providers
+            .set_instance(
+                &*host,
+                inst,
+                &goat2_contracts::ProviderConfigPatch::default(),
+                &[goat2_contracts::ProviderEnvironmentPatch {
+                    name: "ANTHROPIC_API_KEY".into(),
+                    value: Some("sk-ant-user-owned-key".into()),
+                    sensitive: Some(true),
+                }],
+            )
+            .unwrap();
+
+        // Sign-in must REFUSE to overwrite the user-configured env var (P1-4).
+        let err = providers
+            .store_sign_in_environment(
+                &*host,
+                "claudeAgent",
+                BTreeMap::from([("ANTHROPIC_API_KEY".into(), "sk-ant-signin-key".into())]),
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("already configured"),
+            "expected user-env collision error, got: {err}"
+        );
+
+        // Saving a managed CLAUDE_CODE_OAUTH_TOKEN succeeds and leaves no WAL behind.
+        providers
+            .store_sign_in_environment(
+                &*host,
+                "claudeAgent",
+                BTreeMap::from([(
+                    "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                    "oat-managed-123456".into(),
+                )]),
+            )
+            .unwrap();
+        assert!(!dir.path().join(SECRETS_WAL_FILE).exists());
+
+        // Simulate crash between writing secrets and writing provider-instances.json:
+        // WAL carries the pre-commit instances SHA and a different expected SHA, so
+        // Providers::open MUST restore previous secrets!
+        let current_instances_sha = sha256_hex(&std::fs::read(dir.path().join(FILE)).unwrap());
+        let prev_secrets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::from([(
+            "claudeAgent".to_owned(),
+            BTreeMap::from([(
+                "ANTHROPIC_API_KEY".to_owned(),
+                "sk-ant-user-owned-key".to_owned(),
+            )]),
+        )]);
+        let wal = SecretsWal {
+            previous_providers_sha256: Some(current_instances_sha),
+            expected_providers_sha256:
+                "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            previous_secrets: prev_secrets.clone(),
+            previous_secrets_existed: true,
+        };
+        settings::save_private(&dir.path().join(SECRETS_WAL_FILE), &wal).unwrap();
+        let reopened = Providers::open(dir.path(), factories.clone());
+        assert!(
+            !dir.path().join(SECRETS_WAL_FILE).exists(),
+            "WAL must be removed after rollback recovery"
+        );
+        let recovered_secrets = reopened.state.lock().unwrap().secrets.clone();
+        assert_eq!(recovered_secrets, prev_secrets);
+
+        // Diverged WAL (current providers.json hash matches NEITHER previous nor expected) MUST
+        // fail closed without rolling secrets backward!
+        let secrets_before_diverged = std::fs::read(dir.path().join(SECRETS_FILE)).unwrap();
+        let diverged_wal = SecretsWal {
+            previous_providers_sha256: Some(
+                "1111111111111111111111111111111111111111111111111111111111111111".into(),
+            ),
+            expected_providers_sha256:
+                "2222222222222222222222222222222222222222222222222222222222222222".into(),
+            previous_secrets: BTreeMap::new(),
+            previous_secrets_existed: true,
+        };
+        settings::save_private(&dir.path().join(SECRETS_WAL_FILE), &diverged_wal).unwrap();
+        let diverged = Providers::open(dir.path(), factories.clone());
+        assert!(diverged.state.lock().unwrap().secrets_recovery_blocked);
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            secrets_before_diverged,
+            "diverged WAL must not roll provider-secrets.json backward"
+        );
+
+        // Simulate corrupt WAL: Providers::open must fail closed and block EVERY writer
+        // (sign-in store, set_instance, patch_existing_instance, remove_instance) while leaving
+        // provider-secrets.json byte-identical!
+        std::fs::write(dir.path().join(SECRETS_WAL_FILE), b"{not valid json").unwrap();
+        let blocked = Providers::open(dir.path(), factories);
+        assert!(blocked.state.lock().unwrap().secrets_recovery_blocked);
+        let secrets_before_blocked = std::fs::read(dir.path().join(SECRETS_FILE)).unwrap();
+        let write_err = blocked
+            .store_sign_in_environment(
+                &*host,
+                "claudeAgent",
+                BTreeMap::from([("CLAUDE_CODE_OAUTH_TOKEN".into(), "oat-after-corrupt".into())]),
+            )
+            .unwrap_err();
+        assert!(write_err.contains("needs recovery"), "{write_err}");
+
+        let set_err = blocked
+            .set_instance(
+                &*host,
+                ProviderInstance {
+                    instance_id: "claudeAgent".into(),
+                    driver: "claudeAgent".into(),
+                    acp_agent_id: None,
+                    display_name: None,
+                    enabled: true,
+                    auto_enabled: None,
+                    config: BTreeMap::new(),
+                    secret_config: Vec::new(),
+                    environment: vec!["OTHER_ENV".into()],
+                    sign_in_environment: Vec::new(),
+                },
+                &goat2_contracts::ProviderConfigPatch::default(),
+                &[goat2_contracts::ProviderEnvironmentPatch {
+                    name: "OTHER_ENV".into(),
+                    value: Some("123456".into()),
+                    sensitive: None,
+                }],
+            )
+            .unwrap_err();
+        assert!(
+            format!("{set_err:?}").contains("needs recovery"),
+            "{set_err:?}"
+        );
+        let patch_err = blocked
+            .patch_existing_instance(&*host, "claudeAgent", Some(false), None)
+            .unwrap_err();
+        assert!(
+            format!("{patch_err:?}").contains("needs recovery"),
+            "{patch_err:?}"
+        );
+        let remove_err = blocked.delete_instance(&*host, "claudeAgent").unwrap_err();
+        assert!(
+            format!("{remove_err:?}").contains("needs recovery"),
+            "{remove_err:?}"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            secrets_before_blocked,
+            "blocked writers must leave provider-secrets.json byte-identical"
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_complete_enforces_antigravity_session_barrier_and_rejects_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let method: ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+            "id": "oauth-personal", "name": "Log in with Google", "description": null, "type": "agent"
+        }))
+        .unwrap();
+        let waiting = ProviderAuthState {
+            instance_id: ProviderInstanceId::new("antigravity"),
+            phase: ProviderAuthPhase::Waiting,
+            flow_id: Some("flow-cb-1".into()),
+            authorization_url: None,
+            expires_at: None,
+            message: None,
+            methods: Some(vec![method.clone()]),
+            interaction: None,
+            credential_owner: None,
+            loopback_relay: None,
+        };
+        fake.set_provider_setup(Some((vec![method], waiting)), None);
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert(
+            crate::engine::acp::ANTIGRAVITY.to_owned(),
+            Arc::new(fake.clone()),
+        );
+        let providers = Arc::new(Providers::open(dir.path(), factories));
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let hold_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(StalledTransitionHost {
+            providers: Arc::clone(&providers),
+            store: Arc::new(store),
+            hold_entered: Arc::new(tokio::sync::Notify::new()),
+            release_hold: Arc::new(tokio::sync::Notify::new()),
+            hold_calls: Arc::clone(&hold_calls),
+        });
+        host.release_hold.notify_one();
+
+        let (_, created) = providers
+            .auth_start(&*host, "antigravity", Some("oauth-personal".into()))
+            .await
+            .unwrap();
+        assert!(created);
+
+        // First auth_complete acquires the Antigravity barrier and transitions to Verifying.
+        let res = providers
+            .auth_complete(
+                &*host,
+                "antigravity",
+                "flow-cb-1",
+                "http://localhost:1455/callback?code=c1&state=s1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.phase, ProviderAuthPhase::Verifying);
+        assert_eq!(hold_calls.load(Ordering::SeqCst), 1);
+        assert!(providers.is_auth_transition_active("antigravity"));
+
+        // Second auth_complete on the same flow while Verifying is rejected without hitting driver.
+        let dup = providers
+            .auth_complete(
+                &*host,
+                "antigravity",
+                "flow-cb-1",
+                "http://localhost:1455/callback?code=c2&state=s1",
+            )
+            .await;
+        assert!(dup.is_err());
+        assert_eq!(fake.auth_completions().len(), 1);
+        assert!(providers.is_auth_transition_active("antigravity"));
+
+        // Cancel releases the barrier cleanly.
+        providers
+            .auth_cancel(&*host, "antigravity", "flow-cb-1")
+            .await
+            .unwrap();
+        assert!(!providers.is_auth_transition_active("antigravity"));
     }
 }

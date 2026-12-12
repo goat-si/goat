@@ -320,6 +320,11 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
         None
     }
+    /// What of this host's settings file was not read (#5720), sent on every `settings` frame; fixed until the host
+    /// starts again. None = the file read whole, or this host serves no settings.
+    fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
+        None
+    }
     /// This host's remote live access fence ([goat2_host_kit::live_access]): what people on other
     /// machines and paired phones may watch and control live. None = this host serves no settings,
     /// so it enforces nothing and never advertises `live_access/1`.

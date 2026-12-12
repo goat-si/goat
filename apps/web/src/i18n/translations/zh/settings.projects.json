@@ -171,6 +171,8 @@
   "settings.projects.openEditorFailed": "无法打开编辑器",
   "settings.projects.openFolderFailed": "无法打开文件夹",
   "settings.projects.openInEditor": "在编辑器中打开",
+  "settings.projects.openInFileExplorer": "在文件资源管理器中打开",
+  "settings.projects.openInFileManager": "在文件管理器中打开",
   "settings.projects.openInFinder": "在 Finder 中打开",
   "settings.projects.optionArchived": "{title}（已归档）",
   "settings.projects.optionPinned": "{title}（已置顶）",

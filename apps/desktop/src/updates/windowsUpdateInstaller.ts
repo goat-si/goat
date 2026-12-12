@@ -46,6 +46,7 @@ export interface WindowsInstallRequest {
   readonly identity?: WindowsInstallIdentity;
   /** Already scrubbed of host runtime variables (helperEnvironment). */
   readonly env: NodeJS.ProcessEnv;
+  readonly relaunchDataDir?: string;
   /** Seconds the helper waits for GOAT to exit; clamped to [120, 3600], default 300. */
   readonly waitSeconds?: number;
   /** How long to wait for the helper's ready marker before giving up (default 30 s). */
@@ -298,6 +299,7 @@ export interface WindowsHelperArgsInput {
   readonly lockPath: string;
   readonly resultPath: string;
   readonly waitSeconds: number;
+  readonly relaunchDataDir?: string;
   /** "background": the relaunched app does not take focus. */
   readonly activation?: "foreground" | "background";
 }
@@ -341,6 +343,7 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     String(input.waitSeconds),
     "-Activation",
     input.activation ?? "foreground",
+    ...(input.relaunchDataDir !== undefined ? ["-RelaunchDataDir", input.relaunchDataDir] : []),
   ];
 }
 
@@ -423,6 +426,7 @@ export async function startWindowsUpdateInstall(
     resultPath,
     waitSeconds: clampWindowsWaitSeconds(request.waitSeconds),
     activation: request.relaunchInBackground === true ? "background" : "foreground",
+    ...(request.relaunchDataDir !== undefined ? { relaunchDataDir: request.relaunchDataDir } : {}),
   });
   let helperPid: number | undefined;
   try {

@@ -222,6 +222,55 @@ async fn unreadable_settings_sign_out_nothing() {
     assert_eq!(revocations(&e.fake), 0);
 }
 
+/// #5720: while one MCP server entry cannot be read, the settings still speak for every other server. A known server
+/// whose URL changed is signed out (revoked, never replaced unrevoked by a new sign-in), and the record of the entry
+/// that cannot be read is neither revoked nor swept.
+#[tokio::test]
+async fn an_unreadable_mcp_entry_keeps_its_record_and_the_other_servers_are_still_reconciled() {
+    let e = env().await;
+    signed_in(&e).await;
+    let store = McpOAuthTokenStore::open(e.dir.path()).unwrap();
+    let mut broken = record_of(&e).unwrap();
+    broken.server = "broken".into();
+    store.save(&broken).unwrap();
+    let path = e.dir.path().join("settings.json");
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let servers = file["settings"]["mcpServers"].as_object_mut().unwrap();
+    servers["fake"]["url"] = "https://elsewhere.example/mcp".into();
+    servers.insert(
+        "broken".into(),
+        serde_json::json!({"transport": "http", "enabled": true, "url": 5}),
+    );
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let partial = Arc::new(SettingsStore::open(e.dir.path()));
+    assert!(!partial.is_authoritative());
+    assert!(partial.knows_mcp_server("fake") && !partial.knows_mcp_server("broken"));
+    let broker = McpOAuthBroker::new(
+        McpOAuthTokenStore::open(e.dir.path()).unwrap(),
+        partial,
+        NetGuard::system(),
+    );
+    assert_eq!(
+        broker.reconcile_records().await,
+        1,
+        "the retargeted server is signed out"
+    );
+    assert_eq!(
+        revocations(&e.fake),
+        2,
+        "its refresh and access token are revoked"
+    );
+    assert!(record_of(&e).is_none());
+    let kept = McpOAuthTokenStore::open(e.dir.path())
+        .unwrap()
+        .load("broken")
+        .unwrap();
+    assert!(kept.is_some(), "the unreadable entry keeps its record");
+    assert_eq!(broker.reconcile_records().await, 0, "nothing left to do");
+    assert_eq!(revocations(&e.fake), 2);
+}
+
 #[tokio::test]
 async fn a_record_saved_before_the_index_existed_is_still_revoked_when_its_server_goes() {
     let e = env().await;

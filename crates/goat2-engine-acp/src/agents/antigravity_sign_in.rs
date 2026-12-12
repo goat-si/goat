@@ -333,6 +333,7 @@ pub async fn logout(
                 methods: Some(methods_for(&auth)),
                 interaction: None,
                 credential_owner: Some(CredentialOwner::Provider),
+                loopback_relay: None,
             });
         }
     }
@@ -374,6 +375,7 @@ pub async fn logout(
                 methods: Some(methods_for(&auth)),
                 interaction: None,
                 credential_owner: Some(CredentialOwner::Provider),
+                loopback_relay: None,
             })
         }
         Ok(Some(SignInOutcome::LogoutUnsupported)) => {
@@ -564,7 +566,21 @@ async fn code_login_with_timeouts(
     match exited {
         Ok(Ok(status)) if status.success() => Ok(()),
         Err(_) => Err(CODE_LOGIN_TIMED_OUT.to_owned()),
-        _ => Err(NOT_FINISHED.to_owned()),
+        _ => {
+            let stderr = child.stderr_tail();
+            if let Some(guidance) =
+                goat2_engine_api::headless_auth::classify_headless_auth_error(&stderr)
+            {
+                let suffix = if storage == AntigravityCredentialStorage::SystemCli {
+                    " You can also turn off system CLI login sharing in provider settings to use an isolated profile, or configure an API key."
+                } else {
+                    ""
+                };
+                Err(format!("{}{suffix}", guidance.message))
+            } else {
+                Err(NOT_FINISHED.to_owned())
+            }
+        }
     }
 }
 

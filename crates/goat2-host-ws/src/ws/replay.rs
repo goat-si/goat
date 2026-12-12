@@ -86,6 +86,119 @@ pub(super) fn local_page(
     Ok((lines, more, inherited))
 }
 
+/// Maximum fork ancestry depth scanned by [local_find_in_thread].
+const FIND_MAX_FORK_DEPTH: usize = 16;
+
+/// Result of [local_find_in_thread].
+pub(super) struct LocalFindResult {
+    pub(super) matches: Vec<goat2_contracts::ThreadFindMatchCoord>,
+    pub(super) total: u32,
+    pub(super) truncated: bool,
+    pub(super) incomplete: bool,
+    pub(super) scanned_through_seq: u64,
+}
+
+/// Scans a thread's persisted log (and, when `include_inherited == Some(true)`, its fork ancestry
+/// bounded by each fork cursor) for `find_in_thread` (`Cmd+F`), respecting `cancelled` and a 256 KiB
+/// serialized coordinate byte budget.
+pub(super) fn local_find_in_thread(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    query: &str,
+    include_inherited: Option<bool>,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<LocalFindResult, String> {
+    let mut ancestors: Vec<(ThreadId, u64)> = Vec::new();
+    let mut incomplete = false;
+    if include_inherited == Some(true) {
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(id.clone());
+        let mut current = id.clone();
+        while let Some(card) = store.card(&current) {
+            let Some(fork) = card.forked_from else {
+                break;
+            };
+            if ancestors.len() >= FIND_MAX_FORK_DEPTH || !seen.insert(fork.thread_id.clone()) {
+                incomplete = true;
+                break;
+            }
+            let Some(parent_card) = store.card(&fork.thread_id) else {
+                incomplete = true;
+                break;
+            };
+            if fork.epoch.as_ref() != Some(&parent_card.epoch) {
+                incomplete = true;
+                break;
+            }
+            ancestors.push((fork.thread_id.clone(), fork.seq));
+            current = fork.thread_id;
+        }
+        ancestors.reverse();
+    }
+
+    let max_bytes = goat2_thread_store::FIND_MATCHES_MAX_BYTES;
+    let mut matches: Vec<goat2_contracts::ThreadFindMatchCoord> = Vec::new();
+    let mut bytes_used = 0usize;
+    let mut total = 0u32;
+    let mut truncated = false;
+
+    for (ancestor_id, fork_seq) in ancestors {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let remaining = if truncated {
+            0
+        } else {
+            max_bytes.saturating_sub(bytes_used)
+        };
+        match store.find_in_thread(
+            &ancestor_id,
+            query,
+            Some(fork_seq),
+            Some(&ancestor_id),
+            remaining,
+            cancelled,
+        ) {
+            Ok(scan) => {
+                total = total.saturating_add(scan.total);
+                if scan.truncated {
+                    truncated = true;
+                }
+                for coord in scan.matches {
+                    bytes_used = bytes_used
+                        .saturating_add(serde_json::to_vec(&coord).map_or(0, |v| v.len() + 1));
+                    matches.push(coord);
+                }
+            }
+            Err(_) => {
+                incomplete = true;
+            }
+        }
+    }
+
+    let remaining = if truncated {
+        0
+    } else {
+        max_bytes.saturating_sub(bytes_used)
+    };
+    let own = store
+        .find_in_thread(id, query, None, None, remaining, cancelled)
+        .map_err(|e| e.to_string())?;
+    total = total.saturating_add(own.total);
+    if own.truncated {
+        truncated = true;
+    }
+    matches.extend(own.matches);
+
+    Ok(LocalFindResult {
+        matches,
+        total,
+        truncated,
+        incomplete,
+        scanned_through_seq: own.scanned_through_seq,
+    })
+}
+
 /// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
 /// what `thread_caught_up` carries.
 #[derive(Default)]
