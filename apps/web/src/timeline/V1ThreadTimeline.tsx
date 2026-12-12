@@ -31,7 +31,7 @@ import { ComposerHandleContext, useThreadComposerHandleRef } from "../composerHa
 import { useChangesScopeStore } from "../state/review.ts"; import { TurnThreadContextNode } from "../state/turnThreadCardPlace.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { useRenderedAppearance } from "../hooks/useTheme.ts";
-import { ExpandedImageDialog } from "../components/chat/deferredExpandedImageDialog.ts";
+import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
