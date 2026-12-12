@@ -17,7 +17,7 @@ import type { ClientFrame, HostFrame } from "../../host/wire.ts";
 import { setGoat2Navigator } from "../../npm-shims/tanstack-react-router.tsx";
 import { toastManager } from "../ui/toast.tsx";
 import { parseThreadLinkHref } from "~/runtime-overrides/shared/threadLinks.ts";
-import { threadLinkMarkdown } from "../../sidebar/threadMenu.ts";
+import { threadLinkMarkdown } from "../../sidebar/threadLinkMarkdown.ts";
 import { MarkdownThreadLink } from "./MarkdownThreadLink.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;

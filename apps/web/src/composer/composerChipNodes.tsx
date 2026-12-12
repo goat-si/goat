@@ -34,6 +34,7 @@ import { cn } from "../lib/utils";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { buildNativeAppIconRef, NativeAppLogo } from "../assets/NativeAppLogo.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { escapeReadableLinkLabel, formatTabChipMarkdown } from "./composerChipLinks.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -61,28 +62,8 @@ export function basenameForChipPath(path: string): string {
   return sep >= 0 ? trimmed.slice(sep + 1) : trimmed;
 }
 
-/** Escapes brackets/markdown metacharacters in readable Markdown link labels without emitting `goat-context://`. */
-export function escapeReadableLinkLabel(label: string): string {
-  return label
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[\\[\]]/g, (ch) => (ch === "[" ? "&#91;" : ch === "]" ? "&#93;" : "\\\\"));
-}
 
-export function unescapeReadableLinkLabel(label: string): string {
-  return label
-    .replaceAll("&#91;", "[")
-    .replaceAll("&#93;", "]")
-    .replace(/\\([\\[\]*_~&])/g, "$1");
-}
 
-export function encodeReadableLinkUrl(url: string): string {
-  return url
-    .trim()
-    .replaceAll(" ", "%20")
-    .replaceAll("(", "%28")
-    .replaceAll(")", "%29");
-}
 
 export interface MentionChipAttrs {
   readonly path: string;
@@ -186,12 +167,6 @@ export function createModelChipAttrs(
   };
 }
 
-export function formatTabChipMarkdown(title: string, url: string): string {
-  const cleanUrl = encodeReadableLinkUrl(url);
-  const displayTitle = title.trim().length > 0 ? title.trim() : url.trim();
-  const safeLabel = escapeReadableLinkLabel(displayTitle || "Tab");
-  return `[${safeLabel}](${cleanUrl})`;
-}
 
 export function createTabChipAttrs(
   tabId: string,
