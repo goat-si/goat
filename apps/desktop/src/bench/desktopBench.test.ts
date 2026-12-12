@@ -13,10 +13,10 @@ import {
   type DesktopBenchPorts,
   keyEventsFor,
   folderIdOf,
-  liveHostPidOf,
   parseBenchRendererReport,
   startDesktopBench,
 } from "./desktopBench.ts";
+import { liveHostPidOf } from "./liveHost.ts";
 
 interface Harness {
   readonly marks: Array<{ mark: string; t: string; data: Record<string, unknown> }>;

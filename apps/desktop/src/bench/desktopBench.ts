@@ -16,10 +16,10 @@
 //   typing      type a longer text without sending: key-timings, idle, done.
 //   soak        mem-sample (working set of the app's processes) every sampleMs until the harness stops the app.
 // Input goes through webContents.sendInputEvent: the renderer's normal input path, no debugger, no CDP.
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 import { type BenchConfig, benchConfigFromEnv } from "./benchConfig.ts";
 import { type BenchMarkData, type BenchMarkName, type BenchSink, formatBenchMark, openBenchSink } from "./benchSink.ts";
+import { liveHostPidOf } from "./liveHost.ts";
 
 /** What the preload reports over goat2:bench-renderer. */
 export type BenchRendererReport =
@@ -257,7 +257,10 @@ export function startDesktopBench(
     readonly log: (line: string) => void;
     readonly ports: Omit<DesktopBenchPorts, "config" | "sink" | "log">;
     readonly openSink?: typeof openBenchSink;
-    /** The pid of a running host that serves dataDir (its host.json), or null. */
+    /**
+     * The pid of a running host that served dataDir before this app started one (its host.json), or null. mainBench.ts
+     * reads it at main.ts's start, so this app's own host never counts.
+     */
     readonly liveHostPid?: (dataDir: string) => number | null;
     /** A folder's identity (device and inode), or null when it does not exist. */
     readonly folderId?: (path: string) => string | null;
@@ -309,20 +312,4 @@ export function folderIdOf(path: string): string | null {
   }
 }
 
-/** host.json's pid when that process is alive (signal 0: exists, or exists but not ours). */
-export function liveHostPidOf(dataDir: string): number | null {
-  let pid: unknown;
-  try {
-    pid = (JSON.parse(readFileSync(join(dataDir, "host.json"), "utf8")) as { pid?: unknown }).pid;
-  } catch {
-    return null;
-  }
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
-  try {
-    process.kill(pid, 0);
-    return pid;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM" ? pid : null;
-  }
-}
 

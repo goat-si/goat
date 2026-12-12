@@ -12,6 +12,7 @@ import { homedir, userInfo } from "node:os";
 import { DESKTOP_BUILD_CHANNELS, desktopChannelIdentity, resolveDesktopDataDir } from "../app/desktopChannel.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { BenchWindowPort, DesktopBench } from "./desktopBench.ts";
+import { liveHostPidOf } from "./liveHost.ts";
 
 export interface MainBench {
   /** An app window. The first one is the one the scenario drives, and its ready-to-show is marked. */
@@ -39,12 +40,16 @@ export function startMainBench(
 ): MainBench | null {
   if (!Object.keys(env).some((name) => name.startsWith("GOAT2_BENCH"))) return null;
   for (const name of Object.keys(hostEnv)) if (name.startsWith("GOAT2_BENCH")) delete hostEnv[name];
+  // Read now, before this app starts a host of its own into GOAT2_DATA_DIR: a host already serving it is someone's GOAT.
+  const dataDir = env.GOAT2_DATA_DIR;
+  const hostBefore = dataDir === undefined || dataDir === "" ? null : liveHostPidOf(dataDir);
   let settled = false;
   let bench: DesktopBench | null = null;
   const loading: Promise<DesktopBench | null> = import("./desktopBench.ts").then(
     (module) => {
       bench = module.startDesktopBench(env, {
       defaultDataDirs: defaultDataDirs(),
+      liveHostPid: () => hostBefore,
       platform: process.platform,
       log,
       ports: {

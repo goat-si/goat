@@ -191,8 +191,9 @@ describe("app launches against fake-app.ts", { skip: process.platform === "win32
   });
 
   it("kills what the app left in its own process group after a clean exit, and fails the launch", async () => {
+    // A generous grace: the app leaves on SIGTERM in milliseconds, and only a clean exit leaves the stray to find.
     await assert.rejects(
-      () => launchOnce({ ...base(dirs(), { FAKE_APP_STRAY: "1" }), until: "usable", stopGraceMs: 1_000 }),
+      () => launchOnce({ ...base(dirs(), { FAKE_APP_STRAY: "1" }), until: "usable", stopGraceMs: 10_000 }),
       /processes outlived the app's stop and were killed: process group \d+/u,
     );
   });
