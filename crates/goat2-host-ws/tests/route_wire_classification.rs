@@ -17,6 +17,9 @@
 //! - [Wire::Media]: binary media with its own validators (`ETag` / `304`, `Range`).
 //! - [Wire::Exempt]: left as it is on purpose, with the reason.
 
+// Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
+use goat2_host_testkit as _;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
