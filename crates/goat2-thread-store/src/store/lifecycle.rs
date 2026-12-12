@@ -42,8 +42,22 @@ impl Store {
     /// rebuilds it from the folders), recovers dirty / active threads and settles runs that were
     /// active when the previous process ended.
     pub fn open(root: impl AsRef<Path>, opts: StoreOptions) -> Result<(Store, StartupReport)> {
+        Self::open_inner(root.as_ref(), opts, false)
+    }
+
+    /// [Store::open], but the card index is discarded first and every card is rebuilt from its
+    /// thread folder (`goat2 doctor --reindex-threads`, #5518). `cards.sqlite` is a cache: the
+    /// folders are the truth. A read-only store never has an index file and opens as usual.
+    pub fn open_reindexing(
+        root: impl AsRef<Path>,
+        opts: StoreOptions,
+    ) -> Result<(Store, StartupReport)> {
+        Self::open_inner(root.as_ref(), opts, true)
+    }
+
+    fn open_inner(root: &Path, opts: StoreOptions, reindex: bool) -> Result<(Store, StartupReport)> {
         let t_total = Instant::now();
-        let root = root.as_ref().to_path_buf();
+        let root = root.to_path_buf();
         let mut timings = StartupTimings::default();
         let t = Instant::now();
         // Coordinator decision 1 (goat2_win_store_write_gate), checked before anything else: on a
@@ -100,6 +114,11 @@ impl Store {
                         .into(),
                 )),
             )
+        } else if reindex {
+            let path = root.join(INDEX_FILE);
+            let (mut index, _) = Index::open(&path, opts.fsync)?;
+            index.recreate(&path)?;
+            (index, Some(RebuildReason::Requested))
         } else {
             Index::open(&root.join(INDEX_FILE), opts.fsync)?
         };
@@ -220,6 +239,14 @@ impl Store {
         }
 
         store.reconcile_restore_intents(&mut report)?;
+
+        // A loaded index trusts its rows; folders put in threads/ by something else are indexed
+        // here. A rebuild above already listed every folder.
+        if matches!(report.index, IndexOutcome::Loaded) {
+            let t = Instant::now();
+            store.index_missing_folders(&mut report)?;
+            timings.rescan_ms = ms(t);
+        }
 
         let t = Instant::now();
         for id in to_recover {
