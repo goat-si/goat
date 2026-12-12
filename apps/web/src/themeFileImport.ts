@@ -24,14 +24,14 @@ import {
 // Reading theme files moved here from appearanceThemeImport.ts (P14-4a): GOAT 1's converter and jsonc-parser load with
 // the import flow, not with the boot path that applies the stored palette.
 function stripJsonComments(raw: string): string {
+  // The text between comments is copied in slices: a line comment becomes the newline that ends it, a block comment goes.
   const parts: string[] = [];
+  let copyFrom = 0;
   let inString = false;
   let escaped = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw.charAt(i);
-    const next = raw.charAt(i + 1);
     if (inString) {
-      parts.push(ch);
       if (escaped) {
         escaped = false;
       } else if (ch === "\\") {
@@ -43,22 +43,26 @@ function stripJsonComments(raw: string): string {
     }
     if (ch === '"') {
       inString = true;
-      parts.push(ch);
       continue;
     }
+    const next = raw.charAt(i + 1);
     if (ch === "/" && next === "/") {
+      parts.push(raw.slice(copyFrom, i), "\n");
       while (i < raw.length && raw.charAt(i) !== "\n") i++;
-      parts.push("\n");
+      // The loop's i++ steps over the newline the pushed "\n" stands for.
+      copyFrom = i + 1;
       continue;
     }
     if (ch === "/" && next === "*") {
+      parts.push(raw.slice(copyFrom, i));
       i += 2;
       while (i < raw.length && !(raw.charAt(i) === "*" && raw.charAt(i + 1) === "/")) i++;
       i++;
+      copyFrom = i + 1;
       continue;
     }
-    parts.push(ch);
   }
+  parts.push(raw.slice(copyFrom));
   // Remove trailing commas before `}` or `]`.
   return parts.join("").replace(/,\s*([}\]])/g, "$1");
 }
