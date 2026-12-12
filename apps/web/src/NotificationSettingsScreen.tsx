@@ -25,6 +25,7 @@ import {
 } from "./threadNotifications";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
 import {
+  getClientSettings,
   updateClientSettings,
   useClientSettings,
 } from "./hooks/useSettings";
@@ -347,7 +348,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
                 void Notification.requestPermission().then(
                   (next) => {
                     if (next === "granted") {
-                      notificationPrefs.setMode(clientModeToDeliveryMode(mode));
+                      notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
                     }
                     setPermissionMessage(
                       next === "granted"
@@ -409,7 +410,7 @@ function AllowNotificationsRow() {
             void Notification.requestPermission().then(
               (next) => {
                 if (next === "granted") {
-                  notificationPrefs.setMode(clientModeToDeliveryMode(mode));
+                  notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
                 }
                 setMessage(
                   next === "granted"
@@ -435,7 +436,6 @@ function AllowNotificationsRow() {
  */
 function TestNotificationRow() {
   const t = useWebT();
-  const mode = useClientSettings((settings) => settings.notificationMode);
   const permission = useNotificationPermission();
   const [message, setMessage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -466,7 +466,7 @@ function TestNotificationRow() {
       // Some browsers expose Notification but refuse to construct one outside a service worker.
       try {
         next = show();
-        notificationPrefs.setMode(clientModeToDeliveryMode(mode));
+        notificationPrefs.setMode(clientModeToDeliveryMode(getClientSettings().notificationMode));
       } catch {
         next = t("settings.notifications.permissionUnavailable");
       }
