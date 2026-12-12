@@ -45,6 +45,7 @@ import {
   workspaceTabLinkAction,
 } from "./lib/appLinking";
 import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
+import { afterFirstFrameAndIdle, createColdLinkDeferral } from "./lib/coldPairingLink";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
 import {
@@ -94,12 +95,25 @@ void recoverPendingComposerCameraPhoto();
 // Before the navigation container mounts: resolves this launch's Part 12 flags and attaches the perf tracer.
 installMobilePerfHarness();
 
+// Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
+const coldLinks = createColdLinkDeferral({
+  platform: Platform.OS,
+  readInitialURL: () => Linking.getInitialURL(),
+  fallbackURL: () => launchWorkspaceURL(),
+  addUrlListener: (listener) => {
+    const subscription = Linking.addEventListener("url", ({ url }) => listener(url));
+    return () => subscription.remove();
+  },
+  afterFirstFrame: afterFirstFrameAndIdle,
+});
+
 const appLinking = {
   prefixes: [Linking.createURL("/"), ...APP_SCHEMES.map((scheme) => `${scheme}://`)],
   // Keep the compact thread list available beneath a directly opened thread.
   config: { initialRouteName: "Home" },
   filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
-  getInitialURL: async () => (await Linking.getInitialURL()) ?? (await launchWorkspaceURL()),
+  getInitialURL: coldLinks.getInitialURL,
+  subscribe: coldLinks.subscribe,
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],
@@ -286,6 +300,7 @@ function AppContent() {
                       onReady={() => {
                         const state = navigationRef.getRootState();
                         recordWorkspaceSelections(state);
+                        coldLinks.markReady();
                         // A launch that opens another route has no Home rows for the splash to wait for.
                         if (state && state.routes[state.index]?.name !== "Home") {
                           settleLaunchSplashHomeRows();

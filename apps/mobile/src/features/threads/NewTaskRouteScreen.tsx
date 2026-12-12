@@ -18,6 +18,7 @@ import {
   squashAtomCommandFailure,
 } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -177,13 +178,34 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const threads = useQuietThreadShells();
   const [searchText, setSearchText] = useState("");
   const searchInputRef = useRef<TextInputInstance | null>(null);
-  const { projectScopes, selectedEnvironmentId, setProject, environments, fleetTarget } =
-    useNewTaskFlow();
+  const {
+    projectScopes,
+    selectedEnvironmentId,
+    selectedEnvironmentChosen,
+    setProject,
+    environments,
+    fleetTarget,
+  } = useNewTaskFlow();
+  const { connectedEnvironments } = useRemoteConnectionStatus();
+  const isConnected = (environmentId: EnvironmentId) =>
+    connectedEnvironments.some(
+      (environment) =>
+        environment.environmentId === environmentId && environment.connectionState === "connected",
+    );
   // Owner P0 2026-12-07: Add project opened on whichever connected machine sorted first, so a
   // project meant for the machine the new task runs on landed elsewhere. Its route names that
   // machine, which also makes the 1-hop policy dial it (connection-surface.ts).
+  // #5649: a machine the flow only fell back to (the first project's) is not named while it is offline and another
+  // one is connected, so Add project opens on a connected machine instead of one that can add nothing.
+  const sendsSelectedEnvironment =
+    selectedEnvironmentId !== null &&
+    (selectedEnvironmentChosen ||
+      isConnected(selectedEnvironmentId) ||
+      !connectedEnvironments.some((environment) => environment.connectionState === "connected"));
   const addProjectParams =
-    selectedEnvironmentId === null ? undefined : { environmentId: String(selectedEnvironmentId) };
+    sendsSelectedEnvironment && selectedEnvironmentId !== null
+      ? { environmentId: String(selectedEnvironmentId) }
+      : undefined;
   const routeMachineId = Array.isArray(route.params?.machine)
     ? route.params.machine[0]
     : route.params?.machine;
@@ -257,7 +279,6 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       (choosingOn === null ||
         scope.projects.some((project) => project.environmentId === choosingOn.environmentId)),
   );
-  const { connectedEnvironments } = useRemoteConnectionStatus();
   const connectedEnvironmentIds = new Set(
     connectedEnvironments
       .filter((environment) => environment.connectionState === "connected")

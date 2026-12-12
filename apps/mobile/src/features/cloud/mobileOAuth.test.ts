@@ -21,6 +21,8 @@ import {
   constantTimeEqual,
   createMobilePkceSession,
   isAllowedMobileOAuthRedirectUri,
+  isMobileOAuthCallbackLink,
+  isNoBrowserAvailableError,
   MOBILE_APPROVAL_MAX_WAIT_MS,
   mobileApprovalPollDeadlineMs,
   openSystemAuthBrowser,
@@ -263,5 +265,34 @@ describe("mobileOAuth security invariants", () => {
       nativePoll: async () => ({ pending: true, slowDown: true }),
     });
     expect(slowOutcome).toEqual({ pending: true, slowDown: true });
+  });
+});
+
+// #5608: Expo's rejection when Android has no browser for the sign-in page.
+describe("isNoBrowserAvailableError", () => {
+  it("recognises Expo's no-browser rejection by code or message, and nothing else", () => {
+    expect(isNoBrowserAvailableError(Object.assign(new Error("x"), { code: "ERR_NO_MATCHING_ACTIVITY" }))).toBe(true);
+    expect(
+      isNoBrowserAvailableError(
+        new Error(
+          "Call to function 'ExpoWebBrowser.openBrowserAsync' has been rejected.\n→ Caused by: No matching browser activity found",
+        ),
+      ),
+    ).toBe(true);
+    expect(isNoBrowserAvailableError(new Error("Authentication URL must use HTTPS."))).toBe(false);
+    expect(isNoBrowserAvailableError(undefined)).toBe(false);
+  });
+});
+
+// #5593: a paused Android attempt takes only links shaped like its own OAuth return; state is checked afterwards.
+describe("isMobileOAuthCallbackLink", () => {
+  it("matches the redirect URI's scheme, host and path only", () => {
+    const redirect = "goat2://oauth/callback";
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback?state=s&handoff=h", redirect)).toBe(true);
+    expect(isMobileOAuthCallbackLink("GOAT2://OAUTH/callback?state=s", redirect)).toBe(true);
+    expect(isMobileOAuthCallbackLink("goat2-dev://oauth/callback?state=s", redirect)).toBe(false);
+    expect(isMobileOAuthCallbackLink("goat2://pair?pen=x&state=s", redirect)).toBe(false);
+    expect(isMobileOAuthCallbackLink("goat2://oauth/callback/extra", redirect)).toBe(false);
+    expect(isMobileOAuthCallbackLink("not a url", redirect)).toBe(false);
   });
 });
