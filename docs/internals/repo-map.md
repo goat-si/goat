@@ -52,13 +52,18 @@ Zoom in rather than widening the budget:
 
 ```text
 crates/goat2-host-search/src/repo_map.rs:
-  37-102 impl RepoMapService
-    40-43 pub fn shared() -> &'static Self
-    83-101 pub async fn map(&self, request: RepoMapRequest, deny: DenyFn, disk_dir: &Path) -> Result<RepoMap, RepoMapError>
+  30-34 pub struct RepoMapService
+  36-90 impl RepoMapService
+    38-41 pub fn shared() -> &'static Self
+    74-89 pub async fn map(&self, request: RepoMapRequest, deny: DenyFn, disk_dir: &Path) -> Result<RepoMap, RepoMapError>
+crates/goat2-host-search/src/search/rules.rs:
+  630-754 impl MessageMatcher
+    669-694 pub fn matches(&self, text: &[char]) -> Option<MessageMatch>
 ```
 
+(Shortened from `{ "path": "crates/goat2-host-search", "focusIdents": ["RepoMapService"], "budgetTokens": 256 }`.)
 Each file shows as `path:`, then one line per symbol: `<line>[-<endLine>] <signature>`. Members are
-indented under their `impl`, class, trait, interface or protocol. Files come in rank order and
+indented under their `impl`, class, trait, interface or protocol, and the members of a focus type come with it. Files come in rank order and
 symbols in line order. The other fields:
 
 - `truncated`: more ranked symbols than the budget (or `maxFiles`) holds. Zoom in with focus or `path`.
