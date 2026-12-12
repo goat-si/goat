@@ -184,6 +184,22 @@ pnpm --filter @goat2/web test        # Run web unit tests (Vitest)
 cargo test --workspace --locked      # Run all Rust workspace tests
 ```
 
+On Linux with glibc older than 2.38 (Ubuntu 22.04, Debian 12), goat2-host's default `semantic-onnx` feature cannot link
+the prebuilt static ONNX Runtime, and the build stops early with a message saying so. Pass the feature the Linux release
+builds with to every cargo command that builds goat2-host, `check`, `clippy` and `--workspace` runs included:
+
+```sh
+cargo run -p goat2-host --features goat2-host/semantic-onnx-dynamic
+cargo test --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic
+```
+
+Packages that turn on goat2-memory's `semantic-onnx` some other way (its `bekko_bench` example, goat2-host-memory's
+`bekko_rss`) take `--features goat2-memory/semantic-onnx-dynamic` instead. Such a build loads ONNX Runtime when it runs,
+so semantic search and the tests that run ONNX inference need the pinned 1.31.1 `libonnxruntime.so`: set `ORT_DYLIB_PATH`
+to its absolute path, put it beside the executable, or install it on the system library path.
+`node scripts/release/fetch-server-runtime.ts --platform linux --arch x64 --out <dir> --cache-dir <dir>` (`--arch arm64`
+on ARM) downloads it from Microsoft's NuGet package, with the server's Node and herdr-core, and checks its SHA-256.
+
 ## Code signing policy
 
 Windows release files are moving to Authenticode signing. Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
