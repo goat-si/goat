@@ -187,7 +187,8 @@ describe("failed marks in the sidebar (GOAT 1 parity)", () => {
 
   it("matches the summary the host's start_failed_hold writes", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
-    const actor = readFileSync(join(root, "crates/goat2-host-core/src/core/actor.rs"), "utf8");
+    // The actor is split into submodules (#5416); start_failed_hold and its summary live in actor/support.rs.
+    const actor = readFileSync(join(root, "crates/goat2-host-core/src/core/actor/support.rs"), "utf8");
     // start_failed_hold writes the START_FAILED_SUMMARY constant (thread.resend matches it too), and that
     // constant is the exact summary the screens look for.
     const hold = actor.slice(actor.indexOf("fn start_failed_hold"));
