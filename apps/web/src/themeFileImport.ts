@@ -50,8 +50,8 @@ export function readThemeSource(raw: string, fallbackName?: string): ThemeSource
       detail: error instanceof Error ? error.message : "Invalid JSON syntax.",
     };
   }
-  if (errors.length > 0) {
-    const first = errors[0]!;
+  const first = errors[0];
+  if (first !== undefined) {
     return {
       ok: false,
       errorCode: "invalid_json",
