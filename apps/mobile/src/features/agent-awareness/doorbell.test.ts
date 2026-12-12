@@ -202,11 +202,34 @@ describe("doorbellTapRoute", () => {
     ).toBe("/bot");
   });
 
-  it("opens Needs You for every needs_you doorbell, resolved or opaque", () => {
+  it("opens the GOAT Bot chat for a reply from the conversation it shows", () => {
+    const options = {
+      isKnownEnvironment: known(["env-1"]),
+      botChat: { environmentId: "env-1", threadId: "bot-thread" },
+    };
+    expect(
+      doorbellTapRoute(
+        { v: 1, kind: "bot_reply", eventId: "e", environmentId: "env-1", threadId: "bot-thread", botId: "main" },
+        options,
+      ),
+    ).toBe("/bot");
+    // Another bot's conversation opens as that exact thread.
+    expect(
+      doorbellTapRoute(
+        { v: 1, kind: "bot_reply", eventId: "e", environmentId: "env-1", threadId: "member-thread", botId: "helper" },
+        options,
+      ),
+    ).toBe("/threads/env-1/member-thread");
+  });
+
+  it("opens the asking thread for a resolved needs_you, and Needs You when it cannot be resolved", () => {
     const options = { isKnownEnvironment: known(["env-1"]) };
     expect(doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e" }, options)).toBe("/decisions");
     expect(
       doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e", environmentId: "env-1", threadId: "t" }, options),
+    ).toBe("/threads/env-1/t");
+    expect(
+      doorbellTapRoute({ v: 1, kind: "needs_you", eventId: "e", environmentId: "other", threadId: "t" }, options),
     ).toBe("/decisions");
   });
 

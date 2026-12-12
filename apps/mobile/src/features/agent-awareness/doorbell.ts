@@ -186,21 +186,29 @@ export function threadRoute(environmentId: string, threadId: string): string {
 }
 
 /**
- * Where a tapped doorbell opens. A bot reply or turn completion/failure opens its thread when the environment is
- * paired on this phone; every needs_you opens Needs You, which lists the open asks after it syncs. Anything the phone
- * cannot resolve yet (an opaque event id only, or a machine it does not know) opens Bot Home.
+ * Where a tapped doorbell opens: straight into its conversation. When the alert names a machine paired on this phone
+ * and a thread, a reply from the GOAT Bot conversation this phone chats with opens that chat (botChat), and anything
+ * else (a finished or failed turn, an ask, another bot's reply) opens the thread itself. Without them a needs_you
+ * opens Needs You, which lists the open asks after it syncs, and anything else opens Bot Home.
  */
 export function doorbellTapRoute(
   doorbell: Doorbell,
-  options: { readonly isKnownEnvironment: (environmentId: string) => boolean },
+  options: {
+    readonly isKnownEnvironment: (environmentId: string) => boolean;
+    /** The GOAT Bot conversation the bot chat (/bot) shows on this phone, if any. */
+    readonly botChat?: { readonly environmentId: string; readonly threadId: string } | null;
+  },
 ): string {
-  if (doorbell.kind === "needs_you") return NEEDS_YOU_ROUTE;
   if (
     doorbell.environmentId !== undefined &&
     doorbell.threadId !== undefined &&
     options.isKnownEnvironment(doorbell.environmentId)
   ) {
+    const chat = options.botChat;
+    if (chat != null && chat.environmentId === doorbell.environmentId && chat.threadId === doorbell.threadId) {
+      return BOT_HOME_ROUTE;
+    }
     return threadRoute(doorbell.environmentId, doorbell.threadId);
   }
-  return BOT_HOME_ROUTE;
+  return doorbell.kind === "needs_you" ? NEEDS_YOU_ROUTE : BOT_HOME_ROUTE;
 }

@@ -17,6 +17,9 @@ pub struct PhoneAlert {
     pub thread_id: ThreadId,
     pub bot_id: Option<String>,
     pub request_id: Option<String>,
+    /// The first line of the reply, answer or ask, at most [super::preview::PREVIEW_MAX_CHARS] characters. Only on
+    /// this socket, which reaches the paired phone alone; the push relay's doorbells stay content-free.
+    pub preview: Option<String>,
     /// The host also sends it to its push relay (same event id).
     pub via_push: bool,
 }
@@ -29,6 +32,7 @@ impl PhoneAlert {
             thread_id: self.thread_id.clone(),
             bot_id: self.bot_id.clone(),
             request_id: self.request_id.clone().map(RequestId::from),
+            preview: self.preview.clone(),
             via_push: self.via_push,
         }
     }

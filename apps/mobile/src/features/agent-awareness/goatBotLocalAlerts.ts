@@ -4,8 +4,8 @@ import {
   goatBotAttentionTitle,
   watchGoatBotAttention,
 } from "@goat2/client-runtime/goatBot";
-import type { EnvironmentId } from "@goat2/contracts";
-import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
+import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { ThreadId, type EnvironmentId } from "@goat2/contracts";
 import * as Notifications from "expo-notifications";
 import { AppState, Platform } from "react-native";
 import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";
@@ -38,6 +38,12 @@ const localAlertsOn = (registry: AtomRegistry.AtomRegistry) => {
   const preferences = registry.get(mobilePreferencesAtom);
   return AsyncResult.isSuccess(preferences) && preferences.value.goatBotLocalAlerts !== false;
 };
+
+/**
+ * While the person is in the app no alert drops over it (owner 2026-12-12): the app already shows replies, finished
+ * turns and asks live, and its presence keeps the computer from pushing the thread in front.
+ */
+const inApp = () => AppState.currentState === "active";
 
 /**
  * Asks for notification permission once, the first time a paired computer is connected while the app is in front and
@@ -85,15 +91,21 @@ function watchComputerAlerts(
 ): () => void {
   let stopped = false;
   const show = async (alert: PhoneAlert) => {
-    if (stopped || !localAlertsOn(registry)) return;
+    if (stopped || inApp() || !localAlertsOn(registry)) return;
     const pushRegistered = alert.viaPush && (await machinePushesToThisPhone(environmentId));
-    if (!phoneShowsAlert(alert, { appActive: AppState.currentState === "active", pushRegistered })) return;
-    if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
+    if (!phoneShowsAlert(alert, { appActive: inApp(), pushRegistered })) return;
+    if (stopped || inApp() || !(await Notifications.getPermissionsAsync()).granted) return;
     if (!claimAlertEvent(alert.eventId)) return;
-    const thread = registry
-      .get(environmentThreadShells.quietThreadShellsAtom)
-      .find((shell) => shell.environmentId === environmentId && shell.id === alert.threadId);
-    const notification = phoneAlertNotification(environmentId, alert, thread?.title ?? "", phoneAlertCopy(locale()));
+    // One keyed read: the thread's title and the answer this phone already holds, without a request.
+    const thread = registry.get(
+      environmentThreadShells.quietThreadShellAtom(scopeThreadRef(environmentId, ThreadId.make(alert.threadId))),
+    );
+    const notification = phoneAlertNotification(
+      environmentId,
+      alert,
+      { title: thread?.title ?? "", cachedAnswer: thread?.source.latestAnswerExcerpt },
+      phoneAlertCopy(locale()),
+    );
     await Notifications.scheduleNotificationAsync({
       identifier: notification.identifier,
       content: { title: notification.title, body: notification.body, data: notification.data },
@@ -128,7 +140,6 @@ function watchComputerAlerts(
 
 export function startMobileBotAttention(
   registry: AtomRegistry.AtomRegistry,
-  focused: (target: ChannelAttentionTarget) => boolean,
   locale: () => string = () => "en",
 ) {
   const watches = new Map<EnvironmentId, () => void>();
@@ -163,7 +174,7 @@ export function startMobileBotAttention(
                 if (!allowsGoatBotAlert(mode, event)) return;
                 if (!localAlertsOn(registry)) return;
                 if (!(await Notifications.getPermissionsAsync()).granted || !active()) return;
-                if (AppState.currentState === "active" && focused(event)) return;
+                if (inApp()) return;
                 if (
                   !shouldPostLocalAlert(
                     evaluateMobileNotificationFatigue(

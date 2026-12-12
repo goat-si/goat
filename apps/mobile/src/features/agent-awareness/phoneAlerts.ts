@@ -12,12 +12,70 @@ export interface PhoneAlert {
   readonly threadId: string;
   readonly botId?: string;
   readonly requestId?: string;
+  /**
+   * The first line of the reply, answer or ask, from the computer over this phone's own end-to-end socket (the push
+   * relay's doorbells never carry message text). Absent from older computers.
+   */
+  readonly preview?: string;
   /** The computer also sends it to its push relay, under the same event id. */
   readonly viaPush: boolean;
 }
 
 const KINDS: ReadonlySet<string> = new Set<DoorbellKind>(["needs_you", "bot_reply", "turn_completed", "turn_failed"]);
 const ID = /^[^\s]{1,256}$/u;
+/** Longest notification text line, in characters (the computer sends at most 160). */
+export const ALERT_PREVIEW_MAX_CHARS = 160;
+// Only the start of a cached answer is read.
+const PREVIEW_SCAN_CHARS = 512;
+
+function bound(text: string, max: number, more = false): string {
+  const chars = Array.from(text);
+  if (chars.length <= max && !more) return text;
+  return chars.slice(0, Math.min(chars.length, max - 1)).join("").trimEnd() + "…";
+}
+
+function plainLine(line: string): string {
+  if (/^\s*([-*_])(\s*\1){2,}\s*$/u.test(line)) return "";
+  let text = line.trim();
+  for (;;) {
+    const next = text
+      .replace(/^#+\s*/u, "")
+      .replace(/^>+\s*/u, "")
+      .replace(/^[-*+•]\s+/u, "")
+      .replace(/^\[[ xX]\]\s+/u, "")
+      .replace(/^\d+[.)]\s+/u, "");
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/[*_~`[\]]/gu, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * The first meaningful line of a reply as plain text (fenced code, rules and empty lines skipped; Markdown markers,
+ * emphasis and link targets removed), at most ALERT_PREVIEW_MAX_CHARS characters; null when there is none.
+ */
+export function alertPreviewLine(text: string | null | undefined): string | null {
+  if (typeof text !== "string" || text.length === 0) return null;
+  const head = text.slice(0, PREVIEW_SCAN_CHARS);
+  const lines = head.split("\n");
+  let fenced = false;
+  for (const [index, line] of lines.entries()) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const plain = plainLine(trimmed);
+    if (plain.length === 0) continue;
+    return bound(plain, ALERT_PREVIEW_MAX_CHARS, index === lines.length - 1 && head.length < text.length);
+  }
+  return null;
+}
 
 /** The frame, or null when it is not a phone alert this app understands. */
 export function parsePhoneAlert(value: unknown): PhoneAlert | null {
@@ -29,6 +87,7 @@ export function parsePhoneAlert(value: unknown): PhoneAlert | null {
   if (typeof r.viaPush !== "boolean") return null;
   const optional = (key: "botId" | "requestId") =>
     typeof r[key] === "string" && ID.test(r[key]) ? { [key]: r[key] } : {};
+  const preview = typeof r.preview === "string" ? alertPreviewLine(r.preview) : null;
   return {
     eventId: r.eventId,
     kind: r.kind as DoorbellKind,
@@ -36,6 +95,7 @@ export function parsePhoneAlert(value: unknown): PhoneAlert | null {
     viaPush: r.viaPush,
     ...optional("botId"),
     ...optional("requestId"),
+    ...(preview === null ? {} : { preview }),
   };
 }
 
@@ -111,21 +171,22 @@ export interface PhoneAlertCopy {
   readonly needsYou: string;
   readonly finished: string;
   readonly failed: string;
-  readonly botReplied: string;
+  /** The short status after a bot's name: "GOAT · Replied". */
+  readonly replied: string;
 }
 
 // Alerts are posted outside React, so their headings cannot go through the GT catalogs; like the channel names
 // (pushChannels.ts), this table covers every locale in gt.config.json and is checked by phoneAlerts.test.ts.
 const COPY: Readonly<Record<string, PhoneAlertCopy>> = {
-  en: { needsYou: "Needs you", finished: "Finished", failed: "Failed", botReplied: "Bot replied" },
-  es: { needsYou: "Te necesita", finished: "Terminado", failed: "Con error", botReplied: "El bot respondió" },
-  zh: { needsYou: "需要你处理", finished: "已完成", failed: "失败", botReplied: "机器人已回复" },
-  "pt-BR": { needsYou: "Precisa de você", finished: "Concluído", failed: "Falhou", botReplied: "O bot respondeu" },
-  fr: { needsYou: "Vous attend", finished: "Terminé", failed: "Échec", botReplied: "Le bot a répondu" },
-  de: { needsYou: "Braucht dich", finished: "Fertig", failed: "Fehlgeschlagen", botReplied: "Bot hat geantwortet" },
-  ja: { needsYou: "対応が必要", finished: "完了", failed: "失敗", botReplied: "ボットが返信しました" },
-  ko: { needsYou: "확인 필요", finished: "완료", failed: "실패", botReplied: "봇이 답장했습니다" },
-  ru: { needsYou: "Нужны вы", finished: "Готово", failed: "Ошибка", botReplied: "Бот ответил" },
+  en: { needsYou: "Needs you", finished: "Finished", failed: "Failed", replied: "Replied" },
+  es: { needsYou: "Te necesita", finished: "Terminado", failed: "Con error", replied: "Respondió" },
+  zh: { needsYou: "需要你处理", finished: "已完成", failed: "失败", replied: "已回复" },
+  "pt-BR": { needsYou: "Precisa de você", finished: "Concluído", failed: "Falhou", replied: "Respondeu" },
+  fr: { needsYou: "Vous attend", finished: "Terminé", failed: "Échec", replied: "A répondu" },
+  de: { needsYou: "Braucht dich", finished: "Fertig", failed: "Fehlgeschlagen", replied: "Antwort" },
+  ja: { needsYou: "対応が必要", finished: "完了", failed: "失敗", replied: "返信" },
+  ko: { needsYou: "확인 필요", finished: "완료", failed: "실패", replied: "답장" },
+  ru: { needsYou: "Нужны вы", finished: "Готово", failed: "Ошибка", replied: "Ответ" },
 };
 
 export const PHONE_ALERT_LOCALES = Object.keys(COPY);
@@ -139,25 +200,37 @@ export function phoneAlertCopy(locale: string): PhoneAlertCopy {
   return COPY[language] ?? COPY.en!;
 }
 
-/** The local notification: the event as the heading, the thread title as the text, a doorbell as the data. */
+// The thread's name keeps room for its status on one line.
+const HEADING_TITLE_MAX_CHARS = 36;
+
+/**
+ * The local notification. The heading is one line, "thread or bot · status" ("GOAT · Replied", "Fix the build ·
+ * Finished"), or the status alone for an untitled thread; the text is the first line of the reply, answer or ask
+ * (the computer's preview, else the answer this phone already holds for the thread), else empty: the heading alone
+ * already says what happened. The data is a doorbell.
+ */
 export function phoneAlertNotification(
   environmentId: string,
   alert: PhoneAlert,
-  threadTitle: string,
+  thread: { readonly title: string; readonly cachedAnswer?: string | null | undefined },
   copy: PhoneAlertCopy,
 ) {
-  const heading =
+  const status =
     alert.kind === "needs_you"
       ? copy.needsYou
       : alert.kind === "turn_failed"
         ? copy.failed
         : alert.kind === "bot_reply"
-          ? copy.botReplied
+          ? copy.replied
           : copy.finished;
+  const name = thread.title.replace(/\s+/gu, " ").trim();
+  const heading = name.length === 0 ? status : bound(name, HEADING_TITLE_MAX_CHARS) + " · " + status;
+  // An ask's own words come only from the computer; a cached answer is about an earlier turn.
+  const cached = alert.kind === "needs_you" ? null : alertPreviewLine(thread.cachedAnswer);
   return {
     identifier: alertIdentifier(environmentId, alert),
     title: heading,
-    body: threadTitle,
+    body: alert.preview ?? cached ?? "",
     data: {
       v: 1,
       kind: alert.kind,

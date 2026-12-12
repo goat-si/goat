@@ -132,6 +132,7 @@ import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
 import { availabilityCopy } from "./goatBotAvailabilityCopy";
 import { useGoatBotScreenModelPolicy } from "./useGoatBotScreenModelPolicy";
 import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
+import { useBotChatOnScreen } from "../agent-awareness/botChatOnScreen";
 
 export { GoatBotTimelineRow };
 
@@ -433,6 +434,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     title,
     chatFilesScope(session.historyEnvironmentId, session.threadId),
   );
+  // The computer skips pushes for the conversation the person is reading (agent-awareness/botChatOnScreen.ts):
+  // only while the chat itself is on screen, not under a file, the bot's Home sheet or the app switcher.
+  useBotChatOnScreen({
+    visible: props.visible && props.foreground !== false && !opener.covered && !homeOpen,
+    environmentId: session.historyEnvironmentId,
+    threadId: session.threadId,
+  });
   // The chat is a conversation only (owner 2026-12-10): no tool steps above replies, in the main chat or a task's.
   // What the bot is doing shows in the live progress line and the Active Work pill; a task's steps open in its Peek.
   const listRef = useRef<LegendListRef>(null);

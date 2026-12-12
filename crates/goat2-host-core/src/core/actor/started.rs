@@ -540,6 +540,7 @@ impl Actor {
     /// durable `LogEvent::InputAccepted` lines so a host restart between input acceptance and
     /// run start preserves `backgroundWake`.
     pub(super) async fn classify_background_wake_batch(&mut self, batch: &[QueuedInput]) -> bool {
+        self.host.note_run_inputs(batch); // The doorbell's wake from the same sources (push/wake.rs).
         let result = if batch.is_empty()
             || !batch
                 .iter()

@@ -5,6 +5,7 @@ use super::{
         NotifyOptions, NotifyRouting, PushKind, PushSigner, build_notify_with_routing, node_id,
         random_event_id,
     },
+    wake::RunWakes,
 };
 use futures_util::future::BoxFuture;
 use goat2_contracts::{HostNotificationSettings, ThreadId, TurnCompleteNotificationMode};
@@ -30,6 +31,10 @@ use crate::sync::lock;
 pub const MAX_BADGE_HINT: u32 = 1_000_000;
 const LONG_TURN_THRESHOLD_MS: u64 = 60_000;
 
+/// A recording doorbell's log of each ring's kind and preview.
+#[cfg(any(test, feature = "test-support"))]
+pub type RecordedPreviews = Arc<Mutex<Vec<(PushKind, Option<String>)>>>;
+
 pub struct DoorbellEvent {
     pub kind: PushKind,
     pub thread_id: ThreadId,
@@ -42,6 +47,9 @@ pub struct DoorbellEvent {
     pub dismiss_generation: u64,
     /// Chosen when the doorbell admits the alert: the phone alert and its push carry the same id.
     pub event_id: Option<String>,
+    /// The first line of the reply, answer or ask ([super::preview::alert_preview]). Goes only to the phone's own
+    /// socket ([PhoneAlert::preview]); the push relay never receives it.
+    pub preview: Option<String>,
 }
 impl DoorbellEvent {
     pub fn new(kind: PushKind, thread_id: ThreadId, bot_id: Option<String>) -> Self {
@@ -55,6 +63,7 @@ impl DoorbellEvent {
             enqueued_at: Instant::now(),
             dismiss_generation: 0,
             event_id: None,
+            preview: None,
         }
     }
 }
@@ -179,8 +188,12 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
 }
 pub struct Doorbell {
     shared: Option<Arc<Shared>>,
+    /// Who woke each run ([super::ring] reads it); kept even without a relay so the rules do not depend on one.
+    wakes: Box<Mutex<RunWakes>>,
     #[cfg(any(test, feature = "test-support"))]
     recorded: Option<Arc<Mutex<Vec<PushKind>>>>,
+    #[cfg(any(test, feature = "test-support"))]
+    recorded_previews: Option<RecordedPreviews>,
 }
 impl Drop for Doorbell {
     fn drop(&mut self) {
@@ -193,15 +206,43 @@ impl Doorbell {
     pub fn disabled() -> Self {
         Self {
             shared: None,
+            wakes: Box::default(),
             #[cfg(any(test, feature = "test-support"))]
             recorded: None,
+            #[cfg(any(test, feature = "test-support"))]
+            recorded_previews: None,
         }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn recording(recorded: Arc<Mutex<Vec<PushKind>>>) -> Self {
         Self {
             shared: None,
+            wakes: Box::default(),
             recorded: Some(recorded),
+            recorded_previews: None,
+        }
+    }
+    /// Records each ring's kind and preview instead of sending it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn recording_previews(recorded: RecordedPreviews) -> Self {
+        Self {
+            shared: None,
+            wakes: Box::default(),
+            recorded: None,
+            recorded_previews: Some(recorded),
+        }
+    }
+    /// Who woke the runs this doorbell has seen start.
+    pub fn wakes(&self) -> std::sync::MutexGuard<'_, RunWakes> {
+        lock(&self.wakes)
+    }
+    /// Who wrote the inputs a run starts with or a steer carries, read from the durable queue just before
+    /// run.started or input.steering is written. Live input.accepted lines teach it too, but a queue can outlive a
+    /// host restart; this keeps a person's queued message a person's ([super::wake]).
+    pub fn note_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
+        let mut wakes = self.wakes();
+        for input in inputs {
+            wakes.note_input(&input.input_id, &input.source);
         }
     }
     /// Starts the push worker. Fails when the HTTP client cannot be built (the TLS backend could
@@ -263,14 +304,22 @@ impl Doorbell {
         ));
         Ok(Self {
             shared: Some(shared),
+            wakes: Box::default(),
             #[cfg(any(test, feature = "test-support"))]
             recorded: None,
+            #[cfg(any(test, feature = "test-support"))]
+            recorded_previews: None,
         })
     }
     pub fn ring(&self, ev: DoorbellEvent) {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(recorded) = &self.recorded {
             lock(recorded.as_ref()).push(ev.kind);
+            return;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(recorded) = &self.recorded_previews {
+            lock(recorded.as_ref()).push((ev.kind, ev.preview));
             return;
         }
         let Some(shared) = &self.shared else { return };
@@ -414,6 +463,7 @@ fn publish_alert(
         thread_id: ev.thread_id.clone(),
         bot_id: ev.bot_id.clone(),
         request_id: ev.request_id.clone(),
+        preview: ev.preview.clone(),
         via_push,
     });
 }

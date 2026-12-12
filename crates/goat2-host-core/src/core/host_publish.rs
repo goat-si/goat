@@ -31,6 +31,9 @@ impl Host {
             ));
         }
     }
+    pub(crate) fn note_run_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
+        self.inner.doorbell.get().inspect(|d| d.note_inputs(inputs));
+    }
 
     pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
         crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))

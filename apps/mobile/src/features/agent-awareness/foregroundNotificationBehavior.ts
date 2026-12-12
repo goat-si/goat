@@ -5,9 +5,7 @@ import {
   decodeSilentDismissPush,
   notificationDataCandidates,
   silentDismissFromNotification,
-  threadRoute,
 } from "./doorbell";
-import { extractAgentNotificationDeepLink } from "./notificationPayload";
 import type { FatigueDecision, NotificationFatiguePolicy } from "./notificationFatiguePolicy";
 
 const SHOW: NotificationBehavior = {
@@ -60,70 +58,31 @@ function isSilentDismissPayload(data: unknown): boolean {
 }
 
 /**
- * Whether an alert that arrives while the app is open stays silent:
- * - A silent `dismiss` push is ALWAYS suppressed (never banner, list, or sound), regardless of app state.
- * - A bot reply, turn completion/failure, or needs_you for the exact thread the person is looking at
- *   (same machine and thread) is silenced.
- * - A needs_you is also silenced when the person is already viewing the Inbox (/decisions or Home
- *   Inbox tab), where waiting asks appear live.
- * - Replies, turn updates, or asks for other threads, or that do not name their machine, still show.
+ * Whether an alert stays silent (no banner, list entry or sound):
+ * - A silent `dismiss` push always does, whatever the app state.
+ * - Every alert does while the person is in the app (owner 2026-12-12): bot replies, finished or failed turns,
+ *   asks and GOAT Bot alerts alike. The app shows them live (thread list, Inbox, chat, badges), and its presence
+ *   keeps the computer from pushing the thread in front.
+ * - Out of the app, alerts show.
  */
 export function shouldSuppressForegroundAlert(input: {
   readonly appActive: boolean;
-  readonly threadOnScreen: string | null;
-  readonly onInboxScreen?: boolean;
   readonly data: unknown;
 }): boolean {
-  if (isSilentDismissPayload(input.data)) return true;
-  if (!input.appActive) return false;
-  const doorbell = decodeDoorbell(input.data);
-  if (doorbell !== null) {
-    if (doorbell.kind === "needs_you" && input.onInboxScreen === true) {
-      return true;
-    }
-    if (
-      input.threadOnScreen !== null &&
-      doorbell.threadId !== undefined &&
-      doorbell.environmentId !== undefined
-    ) {
-      return threadRoute(doorbell.environmentId, doorbell.threadId) === input.threadOnScreen;
-    }
-    return false;
-  }
-  if (typeof input.data === "object" && input.data !== null) {
-    const kind = (input.data as Record<string, unknown>).kind;
-    if (kind === "needs_you") {
-      if (input.onInboxScreen === true) return true;
-      const target = extractAgentNotificationDeepLink({ notification: { request: { content: { data: input.data } } } });
-      return input.threadOnScreen !== null && target !== null && target === input.threadOnScreen;
-    }
-  }
-  if (input.threadOnScreen === null) return false;
-  const target = extractAgentNotificationDeepLink({ notification: { request: { content: { data: input.data } } } });
-  return target !== null && target === input.threadOnScreen;
+  return isSilentDismissPayload(input.data) || input.appActive;
 }
 
 export function foregroundNotificationBehavior(
   notification: Notification,
-  threadOnScreen: string | null,
   appActive = true,
-  onInboxScreen = false,
   fatigue?: Pick<NotificationFatiguePolicy, "evaluate">,
 ): NotificationBehavior {
   if (silentDismissFromNotification(notification) !== null) return SUPPRESS;
+  if (appActive) return SUPPRESS;
   const candidates = notificationDataCandidates(notification);
   if (candidates.length === 0) return SHOW;
   for (const data of candidates) {
-    if (
-      shouldSuppressForegroundAlert({
-        appActive,
-        threadOnScreen,
-        onInboxScreen,
-        data,
-      })
-    ) {
-      return SUPPRESS;
-    }
+    if (shouldSuppressForegroundAlert({ appActive, data })) return SUPPRESS;
   }
   // Only an alert that would show counts toward its thread's budget (Part 9 P9-3 fatigue policy).
   if (fatigue !== undefined) {

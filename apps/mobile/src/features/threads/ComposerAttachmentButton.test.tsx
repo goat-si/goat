@@ -2,7 +2,9 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const platform = vi.hoisted(() => ({ OS: "android" as "android" | "ios" }));
 vi.mock("react-native", () => ({
+  Platform: platform,
   Pressable: (props: {
     accessibilityLabel?: string;
     disabled?: boolean;
@@ -43,7 +45,11 @@ import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-async function render(props: { supportsFiles: boolean; disabled?: boolean }) {
+async function render(props: {
+  supportsFiles: boolean;
+  disabled?: boolean;
+  onOpenMediaStudio?: () => void;
+}) {
   const handlers = {
     onPickMedia: vi.fn(async () => {}),
     onPickFiles: vi.fn(async () => {}),
@@ -89,3 +95,23 @@ it("a locked composer's + offers nothing", async () => {
   await view.unmount();
 });
 
+
+it("on iOS, where the menu opens upward from the + and lists its actions bottom-up, Photo Library still ends up on top", async () => {
+  platform.OS = "ios";
+  try {
+    const view = await render({ supportsFiles: true, onOpenMediaStudio: () => {} });
+    // The order handed to UIMenu; it shows the last one on top when it opens above the button.
+    expect(view.choices()).toEqual(["Media Studio", "Choose Files", "Take Photo", "Photo Library"]);
+    await view.press("Photo Library");
+    expect(view.handlers.onPickMedia).toHaveBeenCalledTimes(1);
+    await view.unmount();
+  } finally {
+    platform.OS = "android";
+  }
+});
+
+it("on Android the menu drops down, so Photo Library comes first and Media Studio last", async () => {
+  const view = await render({ supportsFiles: true, onOpenMediaStudio: () => {} });
+  expect(view.choices()).toEqual(["Photo Library", "Take Photo", "Choose Files", "Media Studio"]);
+  await view.unmount();
+});

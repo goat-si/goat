@@ -929,6 +929,64 @@ mod tests {
         host.shutdown().await;
     }
 
+    /// After a restart the doorbell never saw a queued message's input.accepted line: the actor names the run's
+    /// inputs from the durable queue (note_run_inputs, before run.started), so a person's queued message still rings.
+    #[tokio::test]
+    async fn a_queued_message_from_before_a_restart_rings_only_when_a_person_wrote_it() {
+        use crate::push::sign::PushKind;
+        let (host, _dir) = test_host().await;
+        let thread = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                title: "User thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: test_engine(),
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(crate::push::doorbell::Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let queued = |input: &str, source: serde_json::Value| -> goat2_contracts::QueuedInput {
+            serde_json::from_value(serde_json::json!({
+                "inputId": input, "text": "next", "mode": "followup", "source": source
+            }))
+            .unwrap()
+        };
+        let run = |run: &str, input: &str| {
+            vec![
+                LogEvent::RunStarted(goat2_contracts::RunStarted {
+                    run_id: goat2_contracts::RunId::new(run),
+                    input_ids: vec![goat2_contracts::InputId::new(input)],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                serde_json::from_value::<LogEvent>(serde_json::json!({
+                    "type": "run.finished", "runId": run, "outcome": "completed"
+                }))
+                .unwrap(),
+            ]
+        };
+        host.note_run_inputs(&[queued("in-system", serde_json::json!({ "kind": "system" }))]);
+        host.append(&thread.id, run("run-system", "in-system"))
+            .unwrap();
+        assert!(recorded.lock().unwrap().is_empty());
+        host.note_run_inputs(&[queued("in-person", serde_json::json!({ "kind": "user" }))]);
+        host.append(&thread.id, run("run-person", "in-person"))
+            .unwrap();
+        assert_eq!(*recorded.lock().unwrap(), vec![PushKind::TurnCompleted]);
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     async fn usage_limit_never_rings_doorbell_and_badge_hint_counts_open_asks() {
         use crate::push::doorbell::OutputGate;
