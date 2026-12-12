@@ -75,14 +75,23 @@ symbols in line order. The other fields:
 - Parsed with tree-sitter: Rust, TypeScript, TSX and JavaScript (TSX grammar), Swift, Kotlin, Go and
   Python. Markdown gives its headings. Java, C/C++, C#, Ruby, PHP, Scala, Dart, Lua, shell and a few
   others give a keyword outline (`class`, `struct`, `interface`, `def`, `func`, ...).
-- Skipped: everything `.gitignore`, `.ignore` and git excludes list; hidden files; dependency and
-  cache folders (`node_modules`, `Pods`, `__pycache__`, ...); lock, minified, generated and binary
-  files; files over 1 MiB.
+- Skipped: everything `.gitignore`, `.ignore` and git excludes list; hidden files; dependency,
+  cache and build output folders (`node_modules`, `Pods`, `__pycache__`, `target`, `dist`,
+  `build`, `coverage`, `out`, ...); lock, minified, generated and binary files; files over 1 MiB.
+  A walk visits at most 200,000 entries, and a map ranks at most 400,000 definitions
+  (`scanTruncated` beyond that).
 - Refused: paths outside the workspace (also through a symlink; symlinks are never followed);
   `.git`, `.env*`, keys, certificates, keystores and credential files; anything GOAT's
   sensitive-path policy refuses; GOAT's own data folder.
-- Signatures stop at a body or value. `const API_KEY = "..."` shows as `const API_KEY`, so values
-  never appear.
+- Files are read without following links. On Unix each read opens the root from `/` and every
+  name below it with `O_NOFOLLOW`, and keeps the bytes only when the opened file is the one the walk
+  saw (same device and inode). A folder or file swapped for a link after the walk is skipped and never
+  cached. Windows checks each component before opening it by name, a residual race like the host's
+  other Windows reads.
+- Signatures stop at a body or value, and the values inside them become `…`. `const API_KEY = "..."`
+  shows as `const API_KEY`, and `def fetch(token="...")` as `def fetch(token=…)`. That covers
+  string literals and default arguments. Keyword-outline lines keep only their modifiers, keyword and
+  name.
 
 ## How it works
 
@@ -120,8 +129,8 @@ The steps:
 
 **Caching.** Tags are cached per file by `(mtime, size)`. The memory cache is an LRU of 50,000
 files. The disk copy lives under `<data dir>/cache/repo-map/`: one private file per workspace root,
-at most 64 MiB each and 32 files in all. A restarted host reads a warm tree without parsing it
-again.
+at most 64 MiB each and 32 files in all. A scoped or truncated walk updates the saved entries it saw and keeps the rest. A restarted
+host reads a warm tree without parsing it again.
 
 Measured on the GOAT 2 repository (2026-12-12, release build, about 17,700 source files): about
 3.5 s cold and 0.35 s warm. A 200-file synthetic repository maps warm in well under 150 ms in a

@@ -122,7 +122,8 @@ pub(crate) fn keywords(source: &[u8]) -> FileTags {
             kind,
             line: line_no,
             end_line: line_no,
-            signature: fold_signature(line.trim()),
+            // Modifiers, keyword and name only: the rest of the line can hold a value.
+            signature: fold_signature(caps.get(0).map_or(name.as_str(), |m| m.as_str())),
             parent: None,
             graph: true,
         });

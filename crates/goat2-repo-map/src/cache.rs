@@ -134,17 +134,18 @@ fn disk_path(dir: &Path, root: &Path) -> PathBuf {
     ))
 }
 
+/// The saved file of `root` when it is of this version and this root.
+fn read_file(dir: &Path, root: &Path) -> Option<DiskFile> {
+    let bytes = std::fs::read(disk_path(dir, root)).ok()?;
+    let file = serde_json::from_slice::<DiskFile>(&bytes).ok()?;
+    (file.version == EXTRACTOR_VERSION && file.root == root.to_string_lossy()).then_some(file)
+}
+
 /// The disk entries saved for `root` (none when missing, unreadable, of another version or root).
 pub(crate) fn load(dir: &Path, root: &Path) -> Vec<(PathBuf, Stamp, Tags)> {
-    let Ok(bytes) = std::fs::read(disk_path(dir, root)) else {
+    let Some(file) = read_file(dir, root) else {
         return Vec::new();
     };
-    let Ok(file) = serde_json::from_slice::<DiskFile>(&bytes) else {
-        return Vec::new();
-    };
-    if file.version != EXTRACTOR_VERSION || file.root != root.to_string_lossy() {
-        return Vec::new();
-    }
     file.entries
         .into_iter()
         .filter(|e| {
@@ -157,19 +158,35 @@ pub(crate) fn load(dir: &Path, root: &Path) -> Vec<(PathBuf, Stamp, Tags)> {
 }
 
 /// Saves `entries` (root-relative) as `root`'s disk cache, privately and atomically, then keeps
-/// the folder to its newest [MAX_DISK_FILES] files. Best effort: a failed write only costs a parse.
-pub(crate) fn store(dir: &Path, root: &Path, entries: Vec<(String, Stamp, Tags)>) {
+/// the folder to its newest [MAX_DISK_FILES] files. A saved entry this walk did not see stays when
+/// `keep` says so (outside a scoped walk's folder, or after a truncated walk). Best effort: a
+/// failed write only costs a parse.
+pub(crate) fn store(
+    dir: &Path,
+    root: &Path,
+    entries: Vec<(String, Stamp, Tags)>,
+    keep: &dyn Fn(&str) -> bool,
+) {
+    let seen: HashSet<&str> = entries.iter().map(|(path, _, _)| path.as_str()).collect();
+    let kept: Vec<DiskEntry> = read_file(dir, root)
+        .map(|file| file.entries)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !seen.contains(e.path.as_str()) && keep(&e.path))
+        .collect();
+    let mut all: Vec<DiskEntry> = entries
+        .into_iter()
+        .map(|(path, stamp, tags)| DiskEntry {
+            path,
+            stamp,
+            tags: tags.map(|t| (*t).clone()),
+        })
+        .collect();
+    all.extend(kept);
     let file = DiskFile {
         version: EXTRACTOR_VERSION,
         root: root.to_string_lossy().into_owned(),
-        entries: entries
-            .into_iter()
-            .map(|(path, stamp, tags)| DiskEntry {
-                path,
-                stamp,
-                tags: tags.map(|t| (*t).clone()),
-            })
-            .collect(),
+        entries: all,
     };
     let Ok(bytes) = serde_json::to_vec(&file) else {
         return;
@@ -272,13 +289,19 @@ mod tests {
                 ("src/a.rs".into(), stamp(1), tags.clone()),
                 ("../escape.rs".into(), stamp(2), None),
             ],
+            &|_| false,
         );
         let loaded = load(dir.path(), root);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].0, root.join("src/a.rs"));
         assert!(load(dir.path(), Path::new("/work/other")).is_empty());
         for i in 0..40 {
-            store(dir.path(), Path::new(&format!("/r{i}")), Vec::new());
+            store(
+                dir.path(),
+                Path::new(&format!("/r{i}")),
+                Vec::new(),
+                &|_| false,
+            );
         }
         assert!(std::fs::read_dir(dir.path()).unwrap().count() <= MAX_DISK_FILES);
     }

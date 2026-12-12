@@ -298,10 +298,59 @@ impl<'s> Walker<'s> {
         std::str::from_utf8(&self.src[node.start_byte()..node.end_byte()]).unwrap_or("")
     }
 
-    /// Folded source between two byte offsets.
-    fn sig(&self, start: usize, end: usize) -> String {
+    /// Folded source of `node` between two byte offsets, every value in it replaced by `…`: string
+    /// literals anywhere, and what follows `=` in a parameter (a default argument; in Swift the
+    /// function itself holds its defaults). Signatures never carry a value.
+    fn sig(&self, node: Node<'_>, start: usize, end: usize) -> String {
         let end = end.clamp(start, self.src.len());
-        fold_signature(&String::from_utf8_lossy(&self.src[start..end]))
+        let swift_function = self.lang == Lang::Swift
+            && matches!(
+                node.kind(),
+                "function_declaration" | "init_declaration" | "protocol_function_declaration"
+            );
+        let mut masks: Vec<(usize, usize)> = Vec::new();
+        let mut stack = vec![node];
+        let mut cursor = node.walk();
+        while let Some(parent) = stack.pop() {
+            let defaults =
+                parent.kind().contains("parameter") || (swift_function && parent.id() == node.id());
+            let mut after_equals = false;
+            cursor.reset(parent);
+            if !cursor.goto_first_child() {
+                continue;
+            }
+            loop {
+                let child = cursor.node();
+                let default_value = defaults && after_equals;
+                after_equals = child.kind() == "=";
+                if child.end_byte() > start && child.start_byte() < end {
+                    let string = child.is_named()
+                        && (child.kind().contains("string") || child.kind() == "char_literal")
+                        && parent.kind() != "extern_modifier";
+                    if string || default_value {
+                        masks.push((child.start_byte().max(start), child.end_byte().min(end)));
+                    } else {
+                        stack.push(child);
+                    }
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        masks.sort_unstable();
+        let mut text = String::new();
+        let mut at = start;
+        for (from, to) in masks {
+            if from < at {
+                continue;
+            }
+            text.push_str(&String::from_utf8_lossy(&self.src[at..from]));
+            text.push('…');
+            at = to;
+        }
+        text.push_str(&String::from_utf8_lossy(&self.src[at..end]));
+        fold_signature(&text)
     }
 
     /// The signature of `node` up to its `body` field (the whole node without one).
@@ -309,7 +358,7 @@ impl<'s> Walker<'s> {
         let end = node
             .child_by_field_name("body")
             .map_or(node.end_byte(), |b| b.start_byte());
-        self.sig(start, end)
+        self.sig(node, start, end)
     }
 
     /// The signature of `node` up to the start of its first child of one of `kinds`.
@@ -319,7 +368,7 @@ impl<'s> Walker<'s> {
             .children(&mut cursor)
             .find(|c| kinds.contains(&c.kind()))
             .map_or(node.end_byte(), |c| c.start_byte());
-        self.sig(start, end)
+        self.sig(node, start, end)
     }
 
     /// The first source line of `node` from `start`.
@@ -328,7 +377,7 @@ impl<'s> Walker<'s> {
             .iter()
             .position(|b| *b == b'\n')
             .map_or(node.end_byte(), |at| start + at);
-        self.sig(start, end)
+        self.sig(node, start, end)
     }
 
     /// Function or method by where the definition sits.
@@ -376,7 +425,7 @@ impl<'s> Walker<'s> {
             "function_signature_item" => def(
                 self.callable(parent),
                 Name::Node(name?),
-                self.sig(start, n.end_byte()),
+                self.sig(n, start, n.end_byte()),
             ),
             "struct_item" => def(
                 DefKind::Struct,
@@ -430,7 +479,7 @@ impl<'s> Walker<'s> {
                 let end = n
                     .child_by_field_name("value")
                     .map_or(n.end_byte(), |v| v.start_byte());
-                def(kind, Name::Node(name?), self.sig(start, end))
+                def(kind, Name::Node(name?), self.sig(n, start, end))
             }
             "type_item" => def(
                 DefKind::Type,
@@ -442,7 +491,7 @@ impl<'s> Walker<'s> {
                 def(
                     DefKind::Macro,
                     Name::Node(name),
-                    self.sig(start, name.end_byte()),
+                    self.sig(n, start, name.end_byte()),
                 )
             }
             _ => return None,
@@ -468,7 +517,7 @@ impl<'s> Walker<'s> {
             "function_signature" => def(
                 DefKind::Function,
                 Name::Node(name?),
-                self.sig(start, n.end_byte()),
+                self.sig(n, start, n.end_byte()),
             ),
             "class_declaration" | "abstract_class_declaration" => def(
                 DefKind::Class,
@@ -505,7 +554,7 @@ impl<'s> Walker<'s> {
             "method_signature" | "abstract_method_signature" => def(
                 DefKind::Method,
                 Name::Node(name?),
-                self.sig(start, n.end_byte()),
+                self.sig(n, start, n.end_byte()),
             ),
             "variable_declarator" => return self.ts_declarator(n, name?),
             _ => return None,
@@ -544,7 +593,7 @@ impl<'s> Walker<'s> {
             let end = f
                 .child_by_field_name("body")
                 .map_or(f.end_byte(), |b| b.start_byte());
-            let signature = format!("{prefix}{}", self.sig(name.start_byte(), end));
+            let signature = format!("{prefix}{}", self.sig(n, name.start_byte(), end));
             return Some(
                 def(
                     DefKind::Function,
@@ -560,7 +609,7 @@ impl<'s> Walker<'s> {
         } else {
             DefKind::Variable
         };
-        let signature = format!("{prefix}{}", self.sig(name.start_byte(), end));
+        let signature = format!("{prefix}{}", self.sig(n, name.start_byte(), end));
         Some(def(kind, Name::Node(name), fold_signature(&signature)).body())
     }
 
@@ -601,7 +650,7 @@ impl<'s> Walker<'s> {
             "protocol_function_declaration" => def(
                 DefKind::Method,
                 Name::Node(name?),
-                self.sig(start, n.end_byte()),
+                self.sig(n, start, n.end_byte()),
             ),
             "init_declaration" => def(
                 DefKind::Method,
@@ -619,7 +668,12 @@ impl<'s> Walker<'s> {
                     .child_by_field_name("value")
                     .or_else(|| n.child_by_field_name("computed_value"))
                     .map_or(n.end_byte(), |v| v.start_byte());
-                def(DefKind::Variable, Name::Node(name?), self.sig(start, end)).body()
+                def(
+                    DefKind::Variable,
+                    Name::Node(name?),
+                    self.sig(n, start, end),
+                )
+                .body()
             }
             _ => return None,
         })
@@ -715,7 +769,7 @@ impl<'s> Walker<'s> {
             "method_elem" => def(
                 DefKind::Method,
                 Name::Node(name?),
-                self.sig(start, n.end_byte()),
+                self.sig(n, start, n.end_byte()),
             ),
             "const_spec" | "var_spec" => {
                 let decl = n.parent()?;
@@ -734,7 +788,7 @@ impl<'s> Walker<'s> {
                 let end = n
                     .child_by_field_name("value")
                     .map_or(n.end_byte(), |v| v.start_byte());
-                let signature = fold_signature(&format!("{keyword} {}", self.sig(start, end)));
+                let signature = fold_signature(&format!("{keyword} {}", self.sig(n, start, end)));
                 def(kind, Name::Node(name), signature)
             }
             _ => return None,
@@ -774,7 +828,7 @@ impl<'s> Walker<'s> {
                 let end = n
                     .child_by_field_name("type")
                     .map_or(left.end_byte(), |t| t.end_byte());
-                def(DefKind::Const, Name::Node(left), self.sig(start, end)).body()
+                def(DefKind::Const, Name::Node(left), self.sig(n, start, end)).body()
             }
             "type_alias_statement" => {
                 let left = n.child_by_field_name("left")?;

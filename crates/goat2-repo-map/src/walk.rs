@@ -17,6 +17,8 @@ pub(crate) struct Candidate {
     pub(crate) rel: String,
     pub(crate) lang: Lang,
     pub(crate) stamp: Stamp,
+    /// `(device, inode)` as the walk saw it (Unix): a read keeps only this very file.
+    pub(crate) identity: Option<(u64, u64)>,
 }
 
 /// File modification time (ns since the epoch) and size: a changed file gets a new stamp.
@@ -35,7 +37,15 @@ const SKIP_DIRS: &[&str] = &[
     "Pods",
     "DerivedData",
     "Carthage",
+    "target",
+    "dist",
+    "build",
+    "coverage",
+    "out",
 ];
+
+/// Most entries (folders and files of any kind) one walk visits; a larger tree answers truncated.
+pub(crate) const MAX_VISITED_ENTRIES: usize = 200_000;
 
 /// Folders whose contents are credentials or repository internals.
 const SENSITIVE_DIRS: &[&str] = &[
@@ -133,7 +143,10 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
             !filter_deny(entry.path(), is_dir)
         });
     let mut out = Vec::new();
-    for entry in builder.build() {
+    for (visited, entry) in builder.build().enumerate() {
+        if visited >= MAX_VISITED_ENTRIES {
+            return (out, true);
+        }
         let Ok(entry) = entry else {
             continue;
         };
@@ -168,6 +181,13 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let identity = None;
         out.push(Candidate {
             abs: path.to_path_buf(),
             rel: rel_string(rel),
@@ -176,6 +196,7 @@ pub(crate) fn walk(root: &Path, target: &Path, deny: &DenyFn) -> (Vec<Candidate>
                 mtime_ns,
                 size: meta.len(),
             },
+            identity,
         });
     }
     (out, false)

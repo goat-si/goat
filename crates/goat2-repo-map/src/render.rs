@@ -3,7 +3,7 @@
 //! The rendered size grows with every item added, so the largest prefix of the ranked order that
 //! fits is found by binary search; the returned text's estimate never exceeds the budget.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::extract::FileTags;
 use crate::rank::Item;
@@ -36,14 +36,14 @@ pub(crate) fn pack(
     max_files: Option<u32>,
 ) -> Packed {
     let mut kept = Vec::with_capacity(items.len());
-    let mut seen: Vec<usize> = Vec::new();
+    let mut seen: HashSet<usize> = HashSet::new();
     let limit = max_files.map_or(usize::MAX, |m| m as usize);
     for item in items {
         if !seen.contains(&item.file) {
             if seen.len() >= limit {
                 continue;
             }
-            seen.push(item.file);
+            seen.insert(item.file);
         }
         kept.push(*item);
     }

@@ -45,6 +45,25 @@ one short hint. Guidance tells agents when to call it and when not to.
 - The full guide lives in the catalog `guide` (`goat_describe {path: "repo.map"}`) and in
   `docs/internals/repo-map.md`.
 
+### Review round 1 (Codex `xai/grok-4.7` xhigh on `b98a681850`): FAIL, one P1
+
+Each finding was fixed with a regression that failed first (red commit `8a3a8c4da4`):
+
+- P1: `std::fs::read` re-resolved a walked path, so a folder or file swapped for a link after the
+  walk could put outside bytes into the cached outline. Reads now open the root from `/` and every
+  name below it with `O_NOFOLLOW`, and keep the bytes only when device and inode match the walk.
+  Anything else is skipped and never cached (`crates/goat2-repo-map/src/read.rs`, mirroring
+  goat2-host-assets `files::anchored`). Red: the race test read `outside_secret_function` and
+  `outside_top_function` through the links.
+- P2: default arguments and keyword-outline lines carried values. String literals and the value
+  after `=` in a parameter now render as `…`, and keyword lines keep only modifiers, keyword and
+  name.
+- P2: `target`, `dist`, `build`, `coverage` and `out` are skipped without an ignore file. The walk
+  stops at 200,000 visited entries, a map at 400,000 definitions, and the packer counts files with
+  a set.
+- P3: a scoped or truncated walk no longer shrinks the disk cache. Saved entries outside the walk
+  are kept.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

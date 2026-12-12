@@ -2647,6 +2647,7 @@ name = "goat2-repo-map"
 version = "0.0.0"
 dependencies = [
  "ignore",
+ "libc",
  "regex",
  "serde",
  "serde_json",

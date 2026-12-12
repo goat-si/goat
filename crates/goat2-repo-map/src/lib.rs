@@ -22,6 +22,7 @@ mod extract;
 mod lang;
 mod outline;
 mod rank;
+mod read;
 mod render;
 mod walk;
 
@@ -51,6 +52,8 @@ pub const MAX_PATH_BYTES: usize = 4096;
 pub const MAX_SCAN_FILES: usize = 20_000;
 /// Files above this size are skipped as generated or data.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Most definitions one map ranks; files past it are left out (`scan_truncated`).
+pub const MAX_TOTAL_DEFS: usize = 400_000;
 
 /// A path policy the caller adds to the crate's own refusals: `(path, is_dir)` -> refuse. Called with
 /// absolute paths under the workspace root, for each folder before it is entered and each file before
@@ -213,16 +216,23 @@ impl RepoMapper {
         let misses: Vec<usize> = (0..candidates.len())
             .filter(|&i| tags[i].is_none())
             .collect();
-        let parsed = parse_all(&candidates, &misses, self.config.threads);
+        let reader = read::Reader::open(&root).map_err(|e| RepoMapError::Io(e.to_string()))?;
+        let parsed = parse_all(&reader, &candidates, &misses, self.config.threads);
         {
             let mut cache = self.lock();
-            for (i, parsed) in misses.iter().zip(parsed) {
-                cache.insert(
-                    candidates[*i].abs.clone(),
-                    candidates[*i].stamp,
-                    parsed.clone(),
-                );
-                tags[*i] = Some(parsed);
+            for (i, outcome) in misses.iter().zip(parsed) {
+                match outcome {
+                    Outcome::Tags(parsed) => {
+                        cache.insert(
+                            candidates[*i].abs.clone(),
+                            candidates[*i].stamp,
+                            parsed.clone(),
+                        );
+                        tags[*i] = Some(parsed);
+                    }
+                    // Moved or relinked since the walk: not mapped now, never cached.
+                    Outcome::Skip => tags[*i] = Some(None),
+                }
             }
         }
         if !misses.is_empty()
@@ -233,15 +243,35 @@ impl RepoMapper {
                 .zip(&tags)
                 .map(|(c, t)| (c.rel.clone(), c.stamp, t.clone().flatten()))
                 .collect();
-            cache::store(dir, &root, entries);
+            // A walk of the whole root replaces the saved set (deleted files drop out); a scoped or
+            // truncated one only updates what it saw.
+            let keep: Box<dyn Fn(&str) -> bool> = if scan_truncated {
+                Box::new(|_| true)
+            } else if scope == "." {
+                Box::new(|_| false)
+            } else {
+                let prefix = format!("{scope}/");
+                let scope = scope.clone();
+                Box::new(move |rel| rel != scope && !rel.starts_with(&prefix))
+            };
+            cache::store(dir, &root, entries, &*keep);
         }
 
-        // Files the map reads, in walk order.
-        let files: Vec<(&walk::Candidate, Arc<FileTags>)> = candidates
-            .iter()
-            .zip(tags)
-            .filter_map(|(c, t)| Some((c, t.flatten()?)))
-            .collect();
+        // Files the map reads, in walk order, up to [MAX_TOTAL_DEFS] definitions.
+        let mut scan_truncated = scan_truncated;
+        let mut defs = 0usize;
+        let mut files: Vec<(&walk::Candidate, Arc<FileTags>)> = Vec::new();
+        for (c, t) in candidates.iter().zip(tags) {
+            let Some(t) = t.flatten() else {
+                continue;
+            };
+            defs += t.defs.len();
+            if defs > MAX_TOTAL_DEFS {
+                scan_truncated = true;
+                break;
+            }
+            files.push((c, t));
+        }
         let (focus, unmatched_focus_files) =
             resolve_focus(&root, &request.root, &request.focus_files, &files);
         let rank_files: Vec<rank::RankFile<'_>> = files
@@ -449,25 +479,38 @@ fn resolve_focus(
     (focus, unmatched)
 }
 
-/// Reads and extracts the files at `indexes` on up to `threads` threads, in `indexes` order.
+/// What reading one file gave.
+#[derive(Debug)]
+enum Outcome {
+    /// Its tags (`None`: a file the map does not read: binary, minified), cached.
+    Tags(cache::Tags),
+    /// Moved or relinked since the walk: not mapped now and not cached.
+    Skip,
+}
+
+/// Reads (through `reader`, never following a link) and extracts the files at `indexes` on up to
+/// `threads` threads, in `indexes` order.
 fn parse_all(
+    reader: &read::Reader,
     candidates: &[walk::Candidate],
     indexes: &[usize],
     threads: usize,
-) -> Vec<cache::Tags> {
-    let parse = |c: &walk::Candidate| -> cache::Tags {
-        let bytes = std::fs::read(&c.abs).ok()?;
-        if bytes.len() as u64 > MAX_FILE_BYTES || walk::unreadable(&bytes) {
-            return None;
+) -> Vec<Outcome> {
+    let parse = |c: &walk::Candidate| -> Outcome {
+        let Some(bytes) = reader.read(c) else {
+            return Outcome::Skip;
+        };
+        if walk::unreadable(&bytes) {
+            return Outcome::Tags(None);
         }
-        Some(Arc::new(extract::extract_lang(c.lang, &bytes)))
+        Outcome::Tags(Some(Arc::new(extract::extract_lang(c.lang, &bytes))))
     };
     let threads = threads.clamp(1, 16).min(indexes.len().div_ceil(8)).max(1);
     if threads == 1 {
         return indexes.iter().map(|i| parse(&candidates[*i])).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut results: Vec<(usize, cache::Tags)> = std::thread::scope(|scope| {
+    let mut results: Vec<(usize, Outcome)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
             .map(|_| {
                 scope.spawn(|| {
@@ -489,17 +532,13 @@ fn parse_all(
             .collect()
     });
     results.sort_by_key(|(at, _)| *at);
-    // A worker that panicked left its files out: parse them here (a panic again surfaces).
+    // A worker that panicked left its files out: they are skipped (not cached) this time.
     let mut out = Vec::with_capacity(indexes.len());
     let mut results = results.into_iter().peekable();
-    for (at, index) in indexes.iter().enumerate() {
-        match results.peek() {
-            Some((done, _)) if *done == at => {
-                if let Some((_, tags)) = results.next() {
-                    out.push(tags);
-                }
-            }
-            _ => out.push(parse(&candidates[*index])),
+    for at in 0..indexes.len() {
+        match results.next_if(|(done, _)| *done == at) {
+            Some((_, outcome)) => out.push(outcome),
+            None => out.push(Outcome::Skip),
         }
     }
     out
@@ -548,13 +587,23 @@ mod race_tests {
         std::os::unix::fs::symlink(outside.join("top.rs"), root.join("top.rs")).unwrap();
 
         let indexes: Vec<usize> = (0..candidates.len()).collect();
-        let parsed = parse_all(&candidates, &indexes, 2);
-        let leaked: Vec<&str> = parsed
-            .iter()
-            .flatten()
-            .flat_map(|tags| tags.defs.iter().map(|d| d.name.as_str()))
-            .filter(|name| name.starts_with("outside"))
-            .collect();
-        assert!(leaked.is_empty(), "read through a link: {leaked:?}");
+        let reader = read::Reader::open(&root).unwrap();
+        let parsed = parse_all(&reader, &candidates, &indexes, 2);
+        assert!(
+            parsed.iter().all(|o| matches!(o, Outcome::Skip)),
+            "read through a link: {parsed:?}"
+        );
+        // The map itself never shows or caches the outside definitions.
+        let mapper = RepoMapper::new(RepoMapConfig::default());
+        let map = mapper
+            .map(
+                &RepoMapRequest {
+                    root: root.clone(),
+                    ..RepoMapRequest::default()
+                },
+                &deny,
+            )
+            .unwrap();
+        assert!(!map.map.contains("outside"), "{}", map.map);
     }
 }
