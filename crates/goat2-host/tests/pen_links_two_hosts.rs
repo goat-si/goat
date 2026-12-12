@@ -600,7 +600,7 @@ fn remote_state_in_fleet(host: &Host, device_id: &str) -> Option<MachineState> {
 }
 
 async fn wait_for_fleet_state(host: &Host, device_id: &str, want: MachineState) {
-    let mut rx = WsHost::watch_host_status(host).unwrap();
+    let mut rx = WsHost::watch_host_status(host);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         rx.borrow_and_update();

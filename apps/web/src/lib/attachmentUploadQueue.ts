@@ -69,11 +69,29 @@ interface UploadJob {
 type DraftFileOwner = Pick<UploadJob, "image" | "environmentId" | "draftTarget">;
 
 const heldUploadsByImageId = new Map<string, UploadJob>();
+const readyListeners = new Set<(imageId: string, upload: ReadyAttachmentUpload) => void>();
+
+/** Composer draft persistence listens here so a restart does not mint a second upload for the same bytes. */
+export function subscribeAttachmentUploadReady(listener: (imageId: string, upload: ReadyAttachmentUpload) => void): () => void {
+  readyListeners.add(listener);
+  return () => {
+    readyListeners.delete(listener);
+  };
+}
 
 function setUploadState(imageId: string, upload: AttachmentUploadState): void {
   useAttachmentUploadStore.setState((state) => ({
     uploadsByImageId: { ...state.uploadsByImageId, [imageId]: upload },
   }));
+  if (upload.status === "ready") {
+    for (const listener of readyListeners) {
+      try {
+        listener(imageId, upload);
+      } catch (error) {
+        console.warn("[attachments] upload-ready listener failed", { error });
+      }
+    }
+  }
 }
 
 function setJobUploadState(job: UploadJob, upload: AttachmentUploadState): void {
@@ -205,6 +223,7 @@ async function runUpload(job: UploadJob): Promise<void> {
       createAssetUrl: assetEnvironment.createUrl,
       environmentId: job.environmentId,
       attachmentId: job.persistedAttachmentId,
+      ...(job.draftTarget !== undefined && typeof job.draftTarget !== "string" ? { threadId: job.draftTarget.threadId } : {}),
     });
     if (job.cancelled) {
       return;
@@ -235,8 +254,8 @@ async function runUpload(job: UploadJob): Promise<void> {
         return;
       }
     }
-    if (verification.status === "failed" || !job.image.file) {
-      // Failed-state ids get deleted on retry/release; exclude persisted ids after transient verification failure.
+    if (!job.image.file) {
+      // Without the original bytes there is nothing to re-upload; only then is a verification failure final.
       setJobUploadState(job, {
         status: "failed",
         environmentId: job.environmentId,
@@ -248,6 +267,8 @@ async function runUpload(job: UploadJob): Promise<void> {
       });
       return;
     }
+    // The renderer kept the original File bytes. A missing or unverifiable persisted upload falls through and
+    // re-uploads them, so a host that lost or cannot prove the pending upload still restores the draft attachment.
   }
 
   const mimeType =
@@ -487,9 +508,7 @@ export function startAttachmentUpload(input: {
     environmentId: input.environmentId,
     ...(input.draftTarget !== undefined ? { draftTarget: input.draftTarget } : {}),
     ...(previous ? { previous } : {}),
-    ...(input.image.type === "file" &&
-    input.image.uploadEnvironmentId === input.environmentId &&
-    input.image.uploadedAttachmentId
+    ...(input.image.uploadEnvironmentId === input.environmentId && input.image.uploadedAttachmentId
       ? { persistedAttachmentId: input.image.uploadedAttachmentId }
       : {}),
     settled,
@@ -568,6 +587,9 @@ function cancelAttachmentUpload(imageId: string): void {
   job.stopWatchingConnection();
   heldUploadsByImageId.delete(imageId);
   if (job.attachmentId) deletePendingUpload(job.environmentId, job.attachmentId);
+  if (job.persistedAttachmentId && job.persistedAttachmentId !== job.attachmentId) {
+    deletePendingUpload(job.environmentId, job.persistedAttachmentId);
+  }
   job.resolveSettled();
 }
 

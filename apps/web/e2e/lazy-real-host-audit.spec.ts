@@ -187,7 +187,8 @@ async function exerciseChunk(page: Page, open: () => Promise<void>, selector: st
       await reloaded;
       await expect.poll(async () => {
         try {
-          return await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("goat2:chunk-reload:") && sessionStorage.getItem(key) === "1").length);
+          // A set guard holds its owner: "1" or surface:<reloadGuard> (RootErrorBoundary.tsx).
+          return await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key.startsWith("goat2:chunk-reload:") && sessionStorage.getItem(key) !== null).length);
         } catch (error) {
           if (error instanceof Error && /execution context was destroyed/i.test(error.message)) return 0;
           throw error;

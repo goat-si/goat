@@ -144,11 +144,11 @@ function smoothCurve(points: readonly Point[]): readonly CurveSegment[] {
 function curvePath(segments: readonly CurveSegment[]): string {
   const first = segments[0];
   if (first === undefined) return "";
-  let path = `M${first.from.x.toFixed(2)},${first.from.y.toFixed(2)}`;
+  const parts = [`M${first.from.x.toFixed(2)},${first.from.y.toFixed(2)}`];
   for (const segment of segments) {
-    path += ` C${segment.c1.x.toFixed(2)},${segment.c1.y.toFixed(2)} ${segment.c2.x.toFixed(2)},${segment.c2.y.toFixed(2)} ${segment.to.x.toFixed(2)},${segment.to.y.toFixed(2)}`;
+    parts.push(` C${segment.c1.x.toFixed(2)},${segment.c1.y.toFixed(2)} ${segment.c2.x.toFixed(2)},${segment.c2.y.toFixed(2)} ${segment.to.x.toFixed(2)},${segment.to.y.toFixed(2)}`);
   }
-  return path;
+  return parts.join("");
 }
 
 function areaPath(line: string) {

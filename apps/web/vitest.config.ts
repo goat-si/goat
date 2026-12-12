@@ -24,6 +24,7 @@ const COMPILED_UNIT_TESTS = [
   "src/hosted/hostedQrAuth.test.ts",
   "src/host/machineInterest.test.tsx",
   "src/lib/renderPhase.test.tsx",
+  "src/lib/selectedSnapshot.test.tsx",
   "src/mux/MuxStage.test.tsx",
   "src/mux/SidebarTerminals.test.tsx",
   "src/onboarding/accountJoinDock.test.tsx",

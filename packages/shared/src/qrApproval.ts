@@ -811,37 +811,40 @@ function concatBytes(parts: ReadonlyArray<Uint8Array>): Uint8Array {
 }
 
 function encodeBase64UrlUnpadded(bytes: Uint8Array): string {
-  let out = "";
+  const parts: string[] = [];
   let i = 0;
   while (i + 2 < bytes.length) {
     const b0 = bytes[i] ?? 0;
     const b1 = bytes[i + 1] ?? 0;
     const b2 = bytes[i + 2] ?? 0;
     const triple = (b0 << 16) | (b1 << 8) | b2;
-    out +=
+    parts.push(
       (BASE64URL_ALPHABET[(triple >>> 18) & 0x3f] ?? "") +
       (BASE64URL_ALPHABET[(triple >>> 12) & 0x3f] ?? "") +
       (BASE64URL_ALPHABET[(triple >>> 6) & 0x3f] ?? "") +
-      (BASE64URL_ALPHABET[triple & 0x3f] ?? "");
+      (BASE64URL_ALPHABET[triple & 0x3f] ?? ""),
+    );
     i += 3;
   }
 
   const remaining = bytes.length - i;
   if (remaining === 1) {
     const b0 = bytes[i] ?? 0;
-    out +=
+    parts.push(
       (BASE64URL_ALPHABET[(b0 >>> 2) & 0x3f] ?? "") +
-      (BASE64URL_ALPHABET[(b0 << 4) & 0x3f] ?? "");
+      (BASE64URL_ALPHABET[(b0 << 4) & 0x3f] ?? ""),
+    );
   } else if (remaining === 2) {
     const b0 = bytes[i] ?? 0;
     const b1 = bytes[i + 1] ?? 0;
     const pair = (b0 << 8) | b1;
-    out +=
+    parts.push(
       (BASE64URL_ALPHABET[(pair >>> 10) & 0x3f] ?? "") +
       (BASE64URL_ALPHABET[(pair >>> 4) & 0x3f] ?? "") +
-      (BASE64URL_ALPHABET[(pair << 2) & 0x3f] ?? "");
+      (BASE64URL_ALPHABET[(pair << 2) & 0x3f] ?? ""),
+    );
   }
-  return out;
+  return parts.join("");
 }
 
 /** Computes the 43-char unpadded base64url `SHA-256(signPub32 || 0x00 || noisePub32)`. */

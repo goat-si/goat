@@ -2,7 +2,6 @@
 //! gated frame writer and the settings/provider frame handler.
 
 use super::*;
-use goat2_host_ports::unshipped::Unshipped;
 
 pub(super) async fn upgrade_panel_stream(
     State(app): State<PeerApp>,
@@ -320,30 +319,22 @@ pub(super) fn handle_peer_settings_stream_frame(
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&sub_id);
-            match app.host.watch_settings() {
-                Some(rx) => {
-                    let sub_tx = tx.tagged();
-                    let live = sub_tx.live.clone();
-                    let id = sub_id.clone();
-                    let issue = app.host.settings_read_issue();
-                    let handle = tokio::spawn(async move {
-                        crate::ws::settings_feed(rx, sub_tx, id, issue).await;
-                    });
-                    subs.insert(
-                        sub_id,
-                        (
-                            crate::ws::Sub::new(handle, None, live),
-                            PeerCapability::ManageSettings,
-                        ),
-                    );
-                }
-                None => error(
-                    tx,
-                    Some(sub_id),
-                    None,
-                    "not_available",
-                    Unshipped::Feed.message(),
-                ),
+            {
+                let rx = app.host.watch_settings();
+                let sub_tx = tx.tagged();
+                let live = sub_tx.live.clone();
+                let id = sub_id.clone();
+                let issue = app.host.settings_read_issue();
+                let handle = tokio::spawn(async move {
+                    crate::ws::settings_feed(rx, sub_tx, id, issue).await;
+                });
+                subs.insert(
+                    sub_id,
+                    (
+                        crate::ws::Sub::new(handle, None, live),
+                        PeerCapability::ManageSettings,
+                    ),
+                );
             }
         }
         ClientFrame::SubscribeProviders {

@@ -393,6 +393,7 @@ export type * from "./HandoffTargetKnown.ts";
 export type * from "./HandoffTargetUnknown.ts";
 export type * from "./HeldInputs.ts";
 export type * from "./HostAdmission.ts";
+export type * from "./HostAvailability.ts";
 export type * from "./HostDiskPressure.ts";
 export type * from "./HostEngineGroup.ts";
 export type * from "./HostFolderNotResponding.ts";

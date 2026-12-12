@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   composerAttachmentDedupKeys,
   deduplicateAttachmentBatch,
@@ -23,7 +24,7 @@ import { webT } from "./i18n/index.ts";
 import { toastManager } from "./components/ui/toast";
 import {
   readAttachmentUpload,
-  releaseAttachmentUpload,
+  releaseDraftAttachment,
   retryAttachmentUpload,
   startAttachmentUpload,
   useAttachmentUploadStore,
@@ -195,7 +196,11 @@ export function useComposerAttachmentUploads({
   const entries = useSyncExternalStore(subscribeComposerAttachmentDrafts, read, read);
   const readSending = () => composerAttachmentSendInFlight(client, key);
   const sendInFlight = useSyncExternalStore(subscribeComposerAttachmentDrafts, readSending, readSending);
-  const uploadStates = useAttachmentUploadStore((state) => state.uploadsByImageId);
+  // Upload states of this draft's attachments only: progress of uploads in other composers does not re-render this one.
+  // An attachment the draft gained after this render falls back to readAttachmentUpload below, as a missing state did.
+  const uploadStates = useAttachmentUploadStore(useShallow((state) =>
+    Object.fromEntries(entries.map(({ attachment }) => [attachment.id, state.uploadsByImageId[attachment.id]])),
+  ));
 
   useEffect(() => installTimelineHost(client), [client]);
 
@@ -433,7 +438,7 @@ export function useComposerAttachmentUploads({
     const current = read();
     const found = current.find(({ attachment }) => attachment.id === id);
     if (found) {
-      releaseAttachmentUpload(id, GOAT2_ENVIRONMENT_ID);
+      releaseDraftAttachment(found.attachment, GOAT2_ENVIRONMENT_ID);
       if (found.attachment.type === "image") URL.revokeObjectURL(found.attachment.previewUrl);
       else if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
     }
@@ -445,7 +450,7 @@ export function useComposerAttachmentUploads({
     const matched = current.filter((entry) => entry.pasteChipId === pasteChipId);
     if (matched.length === 0) return;
     for (const found of matched) {
-      releaseAttachmentUpload(found.attachment.id, GOAT2_ENVIRONMENT_ID);
+      releaseDraftAttachment(found.attachment, GOAT2_ENVIRONMENT_ID);
       if (found.attachment.type === "image") URL.revokeObjectURL(found.attachment.previewUrl);
       else if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
     }
@@ -479,7 +484,7 @@ export function useComposerAttachmentUploads({
         else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       } else if (entry.pasteChipId !== undefined && sentChips.has(entry.pasteChipId)) {
         // Its chip went inline in this send: the upload was never sent, so the host can drop it.
-        releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
+        releaseDraftAttachment(entry.attachment, GOAT2_ENVIRONMENT_ID);
         if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       } else {
         remaining.push(entry);

@@ -51,6 +51,18 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
+                // External MCP servers are registered once when the provider process starts. If a
+                // server write raced that start, never admit a process built from the older epoch.
+                if !mcp_server_snapshot_is_current(
+                    &self.host,
+                    capabilities.mcp_servers_epoch,
+                    capabilities.mcp_servers_fingerprint,
+                ) {
+                    handle.session.shutdown().await;
+                    drop(permit);
+                    self.maybe_start();
+                    return;
+                }
                 // Provider start may finish after the policy changed, even if it had no L1
                 // memory. Do not admit a session built for an earlier capability generation.
                 let policy_fence = self.host.inner.secrets.memory().send_fence_read().await;
@@ -165,6 +177,8 @@ impl Actor {
                         has_goat_tools: capabilities.has_goat_tools,
                         screen_capable: capabilities.screen_capable,
                         provider_instance_id: capabilities.provider_instance_id,
+                        mcp_servers_epoch: capabilities.mcp_servers_epoch,
+                        mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
                         injected_caps: capabilities.initial_caps,
                         _secret_guards: approval_guards,
                         capability_policy: capabilities.policy,

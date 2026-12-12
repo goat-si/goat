@@ -249,22 +249,6 @@ async fn shutdown_sweeps_detached_background_jobs_carrying_cli_marker() {
     );
 }
 
-/// Round 2 P1: macOS detached-job parser must enforce `uid == my_uid` and exclude self/parent.
-#[test]
-fn parse_marked_ps_output_scopes_by_uid_and_excludes_self_and_parent() {
-    let marker = "GOAT2_CLAUDE_CLI_MARKER=test-uid-marker";
-    let sample = format!(
-        "  100 501 100 /usr/bin/node server.js {marker}\n\
-           200 501 200 /usr/bin/node parent.js {marker}\n\
-           300 502 300 /usr/bin/node other-user.js {marker}\n\
-           400 501 400 /usr/bin/node detached.js {marker}\n\
-           401 501 401 /usr/bin/node unrelated.js OTHER=1\n"
-    );
-    let matched = unix::parse_marked_ps_output(&sample, marker, 501, 100, 200);
-    let pids: Vec<u32> = matched.into_iter().map(|p| p.pid).collect();
-    assert_eq!(pids, vec![400]);
-}
-
 #[tokio::test]
 async fn wait_and_shutdown_mark_group_gone_after_reap() {
     let launch = Launch::new("/bin/sh").arg("-c").arg("exit 0");

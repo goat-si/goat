@@ -3,6 +3,7 @@ import type { ComposerDraftChips } from "./composerDraftChips.ts";
 // Unified thread composer state hook combining persistent drafts, large-paste chips,
 // ArrowUp/ArrowDown sent prompt history, and Prompt Stash for GOAT 2's ThreadColumn.
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
@@ -516,7 +517,8 @@ export function useThreadComposerState(input: {
   };
 
   // Prompt Stash
-  const stashEntries = usePromptStashStore((state) => state.entries);
+  // The stash menu lists every entry, so the composer depends on all of them.
+  const stashEntries = usePromptStashStore(useShallow((state) => state.entries));
   const stashPromptAction = usePromptStashStore((state) => state.stashPrompt);
   const swapStashAction = usePromptStashStore((state) => state.swapEntry);
   const deleteStashAction = usePromptStashStore((state) => state.deleteEntry);

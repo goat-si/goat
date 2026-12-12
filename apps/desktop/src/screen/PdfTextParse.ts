@@ -127,22 +127,22 @@ export class Lexer {
   private name(): string {
     const b = this.b;
     this.pos += 1;
-    let out = "";
+    const out: string[] = [];
     while (this.pos < b.length && !WS.has(b[this.pos] as number) && !DELIM.has(b[this.pos] as number)) {
       const c = b[this.pos] as number;
       if (c === 0x23 && this.pos + 2 < b.length) {
         const hi = hexDigit(b[this.pos + 1] as number);
         const lo = hexDigit(b[this.pos + 2] as number);
         if (hi >= 0 && lo >= 0) {
-          if (out.length < 256) out += String.fromCharCode((hi << 4) | lo);
+          if (out.length < 256) out.push(String.fromCharCode((hi << 4) | lo));
           this.pos += 3;
           continue;
         }
       }
-      if (out.length < 256) out += String.fromCharCode(c);
+      if (out.length < 256) out.push(String.fromCharCode(c));
       this.pos += 1;
     }
-    return out;
+    return out.join("");
   }
   private hex(): Uint8Array {
     const b = this.b;
@@ -244,9 +244,9 @@ function hexDigit(c: number): number {
 }
 
 export function latin1(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 8192)));
-  return out;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + 8192))));
+  return parts.join("");
 }
 
 /**

@@ -4,7 +4,7 @@
 // `@goat2/shared/qrApproval`, displays a 60s QR URI (`goat2-approve:web/v1?...`, NEVER containing
 // the 2-digit numberMatch), polls `/v1/web/qr/poll` with an Ed25519 PoP signature, and wipes
 // private key material best-effort on pagehide / beforeunload / bfcache restore / expiry / cancel.
-import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { toBase64Url } from "@goat2/pen-protocol/client/bytes";
 import { generateEd25519, generateX25519, KEY_LENGTH, type KeyPair } from "@goat2/pen-protocol/client/crypto";
 import type { Random } from "@goat2/pen-protocol/client/runtime";
@@ -692,8 +692,11 @@ export function subscribeHostedQrLogin(listener: () => void): () => void {
   };
 }
 
-export function useHostedQrLoginStore(): HostedQrLoginSnapshot {
-  return useSyncExternalStore(subscribeHostedQrLogin, getHostedQrLoginSnapshot, getHostedQrLoginSnapshot);
+const HOSTED_QR_LOGIN_STORE: SnapshotSource<HostedQrLoginSnapshot> = { subscribe: subscribeHostedQrLogin, getSnapshot: getHostedQrLoginSnapshot };
+
+/** The part of the hosted QR login snapshot a component reads (lib/selectedSnapshot.ts). */
+export function useHostedQrLoginStore<T>(selector: (snapshot: HostedQrLoginSnapshot) => T): T {
+  return useSelectedSnapshot(HOSTED_QR_LOGIN_STORE, selector);
 }
 
 export const hostedQrAuthStore = {

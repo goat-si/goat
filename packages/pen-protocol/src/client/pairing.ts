@@ -64,7 +64,7 @@ const qrError = (rule: string, message: string) => new PenError("qr/" + rule, me
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
 function base32Encode(bytes: Uint8Array): string {
-  let out = "";
+  const parts: string[] = [];
   let bits = 0;
   let value = 0;
   for (const byte of bytes) {
@@ -72,12 +72,12 @@ function base32Encode(bytes: Uint8Array): string {
     bits += 8;
     while (bits >= 5) {
       bits -= 5;
-      out += BASE32[(value >> bits) & 31] ?? "";
+      parts.push(BASE32[(value >> bits) & 31] ?? "");
     }
     value &= (1 << bits) - 1;
   }
-  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31] ?? "";
-  return out;
+  if (bits > 0) parts.push(BASE32[(value << (5 - bits)) & 31] ?? "");
+  return parts.join("");
 }
 
 function base32Decode(text: string): Uint8Array | null {

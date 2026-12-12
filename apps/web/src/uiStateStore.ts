@@ -1,6 +1,7 @@
 // Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/uiStateStore.ts @916b5cc. Only the changed-files expansion the lifted rows read, and (wp8) the last-visited times the thread sidebar rows read (filled from GOAT 2's read marks by the sidebar seam); kept in memory (GOAT 2 ui-state is apps/web/src/ui-state).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { normalizeProjectPathForComparison } from "./projectPathKey";
 
 /** v1 uiStateStore.ts:76-81, verbatim (CommandPaletteLookups keys a project's manual order by it too). */
@@ -40,3 +41,11 @@ export const useUiStateStore = create<Goat2UiStateStore>((set) => ({
       };
     }),
 }));
+
+/**
+ * Every thread's local visit time, for the thread sidebar list whose rows each read their own entry: it re-renders when any
+ * entry changes (useShallow skips only emits that leave every entry as it was).
+ */
+export function useThreadLastVisitedTimes(): Readonly<Record<string, string>> {
+  return useUiStateStore(useShallow((state) => state.threadLastVisitedAtById));
+}

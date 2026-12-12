@@ -70,6 +70,7 @@ describe("Pen machines", () => {
     await machines.put({ ...machine, environmentId: "env-1", label: "Mac" });
     await machines.putCompletedMachine({ ...machine, phoneKeyRef: accountKey, pairedAt: 2 }, { environmentId: "env-1", label: "Mac" });
     expect(await machines.load(nodeId)).toMatchObject({ phoneKeyRef: accountKey, previousPhoneKeyRef: "goat.pen.key.old" });
+    await expect(machines.markRefused(nodeId, 3, accountKey)).resolves.toBe(true);
 
     const { removed, restored } = await machines.removeByPhoneKeyRef(accountKey);
 
@@ -78,6 +79,7 @@ describe("Pen machines", () => {
     const back = await machines.load(nodeId);
     expect(back).toMatchObject({ phoneKeyRef: "goat.pen.key.old", environmentId: "env-1", label: "Mac" });
     expect(back).not.toHaveProperty("previousPhoneKeyRef");
+    expect(back).not.toHaveProperty("refusedAt");
     expect(targets.at(-1)).toMatchObject({ phoneKeyRef: "goat.pen.key.old" });
   });
 

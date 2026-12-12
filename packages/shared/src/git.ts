@@ -213,11 +213,12 @@ export function normalizeGitRemoteUrl(value: string): string {
 }
 
 function* gitConfigLines(configText: string) {
-  let pending = "";
+  let pending: string[] = [];
+  let pendingLength = 0;
   let quoted = false;
   for (const line of configText.split(/\r?\n/)) {
     let continued = false;
-    if (line.endsWith("\\") || pending.length > 0) {
+    if (line.endsWith("\\") || pendingLength > 0) {
       for (const [token] of line.matchAll(/\\[\s\S]?|["#;]/g)) {
         if (token === '"') quoted = !quoted;
         else if (!quoted && (token === "#" || token === ";")) break;
@@ -225,23 +226,25 @@ function* gitConfigLines(configText: string) {
       }
     }
     if (continued) {
-      pending += line.slice(0, -1);
+      pending.push(line.slice(0, -1));
+      pendingLength += line.length - 1;
       continue;
     }
-    if (!quoted) yield pending + line;
-    pending = "";
+    if (!quoted) yield pending.join("") + line;
+    pending = [];
+    pendingLength = 0;
     quoted = false;
   }
-  if (pending.length > 0 && !quoted) yield pending;
+  if (pendingLength > 0 && !quoted) yield pending.join("");
 }
 
 function parseGitConfigValue(raw: string): string {
-  let out = "";
+  const out: string[] = [];
   let quoted = false;
   for (let index = 0; index < raw.length; index += 1) {
     const char = raw[index]!;
     if (char === "\\" && index + 1 < raw.length) {
-      out += raw[index + 1];
+      out.push(raw[index + 1] ?? "");
       index += 1;
       continue;
     }
@@ -250,9 +253,9 @@ function parseGitConfigValue(raw: string): string {
       continue;
     }
     if (!quoted && (char === "#" || char === ";")) break;
-    out += char;
+    out.push(char);
   }
-  return out.trim();
+  return out.join("").trim();
 }
 
 function isTrueGitConfigValue(value: string): boolean {

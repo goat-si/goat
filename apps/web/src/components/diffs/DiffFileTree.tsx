@@ -222,11 +222,11 @@ function DiffFileTreeContent({
     for (const path of model.getSelectedPaths()) {
       if (path !== modelPath) model.getItem(path)?.deselect();
     }
-    let ancestor = "";
-    for (const segment of modelPath.split("/").slice(0, -1)) {
-      ancestor += `${segment}/`;
-      const directory = model.getItem(ancestor);
+    let slash = modelPath.indexOf("/");
+    while (slash !== -1) {
+      const directory = model.getItem(modelPath.slice(0, slash + 1));
       if (directory !== null && "expand" in directory) directory.expand();
+      slash = modelPath.indexOf("/", slash + 1);
     }
     item.select();
     model.scrollToPath(modelPath, { offset: "nearest" });

@@ -31,8 +31,20 @@ export const state = (tabId: string, over: Partial<DesktopPreviewTabState> = {})
     ...over,
   }) as DesktopPreviewTabState;
 
-/** now: the ports' clock; partition: what guestPartition answers (left out: this build cannot tell). */
-export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { readonly now?: () => number; readonly partition?: string | null | (() => string | null) } = {}) {
+/**
+ * now: the ports' clock; partition: what guestPartition answers (left out: this build cannot tell); onOpen: runs inside the
+ * renderer's open, after it recorded the request (a test that creates or attaches the tab there leaves no gap a timer
+ * could fall into).
+ */
+export function harness(
+  openWaitMs = 1000,
+  openCommitWaitMs = 5_000,
+  opts: {
+    readonly now?: () => number;
+    readonly partition?: string | null | (() => string | null);
+    readonly onOpen?: (request: { threadKey: string; tabId: string; url: string }) => void;
+  } = {},
+) {
   const tabs = new Map<string, DesktopPreviewTabState>();
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
@@ -63,6 +75,7 @@ export function harness(openWaitMs = 1000, openCommitWaitMs = 5_000, opts: { rea
       open: (request) => {
         if (rendererLate) return false;
         opens.push(request);
+        opts.onOpen?.(request);
         return true;
       },
       close: ({ threadKey, tabId }) => {

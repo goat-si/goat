@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "기기 추가",
+  "settings.machines.availability.alwaysOn": "항상 켜짐",
+  "settings.machines.availability.alwaysOnHint": "지난 3일 동안 꺼진 적 없음",
+  "settings.machines.availability.learning": "확인 중",
+  "settings.machines.availability.learningHint": "처음 3일 동안 스스로 확인 중",
+  "settings.machines.availability.sleeps": "잠자기 있음",
+  "settings.machines.availability.sleepsHint": "지난 3일 중 20분 이상 꺼지거나 잠든 적 있음",
   "settings.machines.breadcrumbAria": "기기 탐색 경로",
   "settings.machines.card.load": "부하",
   "settings.machines.card.memoryAvailable": "사용 가능 메모리",

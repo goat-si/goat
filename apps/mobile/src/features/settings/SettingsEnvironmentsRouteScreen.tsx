@@ -173,7 +173,11 @@ export function SettingsEnvironmentsRouteScreen() {
           />
         </Pressable>
         {savedHub.error ? (
-          <OnboardingDiagnosticsBanner error={savedHub.error} stage="pairing" />
+          <OnboardingDiagnosticsBanner
+            error={savedHub.error}
+            stage="pairing"
+            context={{ machine: hub?.environmentLabel }}
+          />
         ) : null}
         {localEnvironments
           .filter((env) => env.connectionState === "error" && env.connectionError)

@@ -80,6 +80,19 @@ const desktopState = async (over: Record<string, unknown> = {}) => act(async () 
 });
 const later = async (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
 const hosted = () => bridge.hosted.get(runtimeTabId)!;
+/** The desktop reports another agent tab's guest as idle. */
+const desktopStateOf = async (id: string, url: string) => act(async () => {
+  for (const fn of bridge.states) fn(id, {
+    tabId: id, webContentsId: 12, navStatus: { kind: "Success", url, title: "Page" },
+    canGoBack: false, canGoForward: false, zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false,
+    audible: false, controller: "none", capturing: false, unresponsive: false, updatedAt: new Date().toISOString(),
+  });
+});
+const surfaceIds = () => Object.values(useRightPanelStore.getState().byThreadKey).flatMap((panel) => panel.surfaces.map((surface) => surface.id));
+const archive = async () => {
+  state = { ...state, cards: { ...state.cards, "t-agent": { id: "t-agent", status: "idle", activeRunId: null, archivedAt: "2026-12-10T00:05:00Z" } as never } };
+  await act(async () => { for (const fn of subscribers) fn(); });
+};
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -176,4 +189,58 @@ it("closing a sleeping agent tab tells the desktop, which has no guest to close"
   const surface = Object.values(useRightPanelStore.getState().byThreadKey).flatMap((panel) => panel.surfaces).find((entry) => entry.kind === "preview" && entry.resourceId === "tab-1")!;
   await act(async () => useRightPanelStore.getState().closeSurface(threadRef, surface.id));
   expect(bridge.closeTab).toHaveBeenCalledWith(runtimeTabId);
+});
+
+// #5708: an agent that opens a page "for you to test" and stops must not have the page closed under the person.
+it("hands the run's last agent tab to the person when the run finishes, so it stays in the right panel", async () => {
+  await setCard("running", "run-1");
+  await desktopState();
+  await setCard("idle", null);
+  expect(surfaceIds()).toContain("browser:tab-1");
+  // The person's tab now: a later run that ends leaves it alone.
+  await setCard("running", "run-2");
+  await desktopState();
+  await setCard("idle", null);
+  expect(surfaceIds()).toContain("browser:tab-1");
+});
+
+it("closes the run's older background agent tabs and keeps only the last one it opened", async () => {
+  await setCard("running", "run-1");
+  await agentTab({ action: "open", threadKey, tabId: "tab-2", url: "https://example.com/page2" });
+  await desktopStateOf(goat2RuntimeTabId(threadRef, "tab-2"), "https://example.com/page2");
+  await desktopState();
+  await setCard("idle", null);
+  expect(surfaceIds()).toContain("browser:tab-2");
+  expect(surfaceIds()).not.toContain("browser:tab-1");
+});
+
+it("hands over the last agent tab of a failed run too", async () => {
+  await setCard("running", "run-1");
+  await desktopState();
+  await setCard("failed", null);
+  expect(surfaceIds()).toContain("browser:tab-1");
+});
+
+it("still closes a background agent tab when its thread is archived", async () => {
+  await archive();
+  expect(surfaceIds()).not.toContain("browser:tab-1");
+});
+
+it("a handed-over tab is no longer an agent browser of the thread, and is not recorded as closed", async () => {
+  await setCard("running", "run-1");
+  await desktopState();
+  expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeDefined();
+  await setCard("idle", null);
+  expect(useAgentBrowserSessions.getState().sessions[runtimeTabId]).toBeUndefined();
+  expect(Object.keys(useAgentBrowserSessions.getState().closedTabs)).toEqual([]);
+});
+
+it("keeps an older agent tab that is busy when the run finishes, as before", async () => {
+  await setCard("running", "run-1");
+  await agentTab({ action: "open", threadKey, tabId: "tab-2", url: "https://example.com/page2" });
+  await desktopStateOf(goat2RuntimeTabId(threadRef, "tab-2"), "https://example.com/page2");
+  await desktopState({ audible: true });
+  await setCard("idle", null);
+  expect(surfaceIds()).toContain("browser:tab-1");
+  expect(surfaceIds()).toContain("browser:tab-2");
 });

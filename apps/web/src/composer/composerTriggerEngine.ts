@@ -197,7 +197,8 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
 
   // Walk direct inline children of the textblock to isolate the contiguous text run containing the caret.
   let runStartOffset = 0;
-  let runText = "";
+  const before: string[] = [];
+  const after: string[] = [];
   let foundRun = false;
 
   let offset = 0;
@@ -210,7 +211,7 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
         if (caretOffset >= offset && caretOffset <= childEnd) {
           // Continue accumulating contiguous text nodes containing the caret.
           runStartOffset = offset;
-          runText = text;
+          after.push(text);
           foundRun = true;
           // Extend backward if previous sibling was also text (e.g., different mark boundary).
           let backOffset = offset;
@@ -219,14 +220,14 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
             const prev = parent.child(backIndex);
             if (!prev.isText) break;
             backOffset -= prev.nodeSize;
-            runText = (prev.text ?? "") + runText;
+            before.push(prev.text ?? "");
             runStartOffset = backOffset;
             backIndex -= 1;
           }
         }
       } else {
         // Already in the contiguous text run containing caret: append trailing text for `isPathWord` lookahead.
-        runText += text;
+        after.push(text);
       }
     } else if (foundRun) {
       // Non-text inline node (atom chip or hardBreak) terminates the contiguous text run.
@@ -235,6 +236,7 @@ export function detectTriggerInEditorState(state: EditorState): EditorTriggerMat
     offset = childEnd;
   }
 
+  const runText = before.reverse().join("") + after.join("");
   if (!foundRun || runText.length === 0) return null;
 
   const localCursor = caretOffset - runStartOffset;

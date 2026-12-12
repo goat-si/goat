@@ -111,7 +111,7 @@ async fn remote_mcp_connect_answers_from_the_target() {
 }
 
 fn settings_of(host: &goat2_host::core::Host) -> goat2_contracts::HostSettings {
-    WsHost::watch_settings(host).unwrap().borrow().clone()
+    WsHost::watch_settings(host).borrow().clone()
 }
 
 /// Mac B's proxy routing is read and changed from Mac A's window, with Mac B's own checks.

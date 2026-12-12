@@ -51,8 +51,11 @@ describe("packagePlatformRelease --windows-stage-dir", () => {
         "the kept desktop exe is the fused one NSIS packed",
       );
       assert.ok((await readdir(join(stageDir, "app", "resources", "bin"))).includes("goat2-host.exe"));
+      const uninstallHelper = await readFile(join(stageDir, "app", "resources", "goat2-uninstall-close.ps1"), "utf8");
+      assert.ok(uninstallHelper.includes("goat2-host.exe"), "the packed uninstaller helper scopes the host process");
       assert.deepEqual(await readFile(join(stageDir, "app", "resources", "node", "node.exe")), await readFile(join(serverRuntimeDir, "node", "node.exe")));
       assert.match(nsi, /Delete "\$INSTDIR\\resources\\node\\node\.exe"/u);
+      assert.match(nsi, /Delete "\$INSTDIR\\resources\\goat2-uninstall-close\.ps1"/u);
 
       await assert.rejects(() => packagePlatformRelease(options, runner), /--windows-stage-dir must be empty or missing/u);
       await assert.rejects(

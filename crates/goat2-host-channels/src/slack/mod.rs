@@ -51,7 +51,8 @@ use crate::secrets::store::{FileSecretStore, SecretStore, StoreError};
 use self::auth::{
     IssuedLinkCode, LinkedSlackUser, RedeemLinkOutcome, SlackAuthDecision, SlackAuthDenyReason,
     SlackAuthGuard, SlackAuthRequest, SlackAuthStoreError, SlackBotBindingError,
-    validate_bot_bindings,
+    canonicalize_slack_bot_bindings, canonicalize_slack_channel_ids,
+    conflicting_slack_binding_channels, validate_bot_bindings,
 };
 use self::config_store::{PersistedSlackConnection, SlackConfigStore, SlackConfigStoreError};
 use self::dedup::{DedupMatchKind, SlackDedupError, SlackDedupStore};
@@ -916,6 +917,26 @@ impl SlackChannelManager {
         let has_bot_token = self.has_secret(&bot_token_secret_name(&stored.connection_id))?;
         let has_signing_secret = self.has_secret(&signing_secret_name(&stored.connection_id))?;
         let lease = self.leases.state(&stored.connection_id, now_ms)?;
+        let mut last_error = stored.last_error.clone();
+        let conflicted_channels = conflicting_slack_binding_channels(&stored.bot_bindings);
+        if !conflicted_channels.is_empty() {
+            let routing_conflict = format!(
+                "Conflicting Slack bot routing for channel{} {}: multiple bots are assigned. Remove duplicate bindings.",
+                if conflicted_channels.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                conflicted_channels.join(", ")
+            );
+            last_error = Some(match last_error {
+                Some(existing) if existing.contains(&routing_conflict) => existing,
+                Some(existing) if !existing.trim().is_empty() => {
+                    format!("{existing}\n{routing_conflict}")
+                }
+                _ => routing_conflict,
+            });
+        }
         Ok(SlackConnectionConfig {
             connection_id: stored.connection_id.clone(),
             enabled: stored.enabled,
@@ -930,7 +951,7 @@ impl SlackChannelManager {
             allowed_channel_ids: stored.allowed_channel_ids.clone(),
             bot_bindings: stored.bot_bindings.clone(),
             status: stored.status,
-            last_error: stored.last_error.clone(),
+            last_error,
             last_delivery_error: stored.last_delivery_error.clone(),
             lease,
             tool_opt_ins: stored.tool_opt_ins.clone(),

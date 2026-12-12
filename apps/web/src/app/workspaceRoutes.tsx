@@ -2,7 +2,8 @@
 // own chunks, so a page that starts in one mode does not parse the other before its first frame. main.tsx loads the
 // chunks the start state draws before the first render (the first commit already has them, no placeholder) and the
 // others right after the first frame; a switch before that shows the route's placeholder for the moment its chunk
-// takes. A chunk that does not load throws to the workspace's LazyRouteBoundary, as the other lazy modes' chunks do.
+// takes. A chunk that does not load throws to the workspace's LazyRouteBoundary, as the other lazy modes' chunks do; the
+// boundary reloads the page once, and only the route rendering clears that guard (deferredSurface.ts reloadGuard).
 import { BotPanelSkeleton, BotTranscriptSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import type { SplitThreadPane } from "../bot-home/SplitThreadPane.tsx";
 import type { WorkerPanel } from "../bot-home/WorkerPanel.tsx";
@@ -16,12 +17,12 @@ import type { BotChat } from "./BotChat.tsx";
 
 export const BotChatRoute = deferredSurface<Parameters<typeof BotChat>[0]>(
   () => import("./BotChat.tsx").then((m) => m.BotChat),
-  { pending: () => <BotTranscriptSkeleton /> },
+  { pending: () => <BotTranscriptSkeleton />, reloadGuard: "bot-chat" },
 );
 
 export const ThreadModeRoute = deferredSurface<Parameters<typeof ThreadMode>[0]>(
   () => import("../threads/ThreadMode.tsx").then((m) => m.ThreadMode),
-  { pending: ({ rail }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} /> },
+  { pending: ({ rail }) => <P.Frame top={null} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />, reloadGuard: "thread-mode" },
 );
 
 // A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a

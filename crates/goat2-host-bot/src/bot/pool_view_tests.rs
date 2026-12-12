@@ -30,7 +30,7 @@ async fn a_desktop_that_lost_the_main_claim_tells_clients_where_the_main_bot_is(
     let host = open_host(dir.path()).await;
     switch_on(&host);
     assert_eq!(status_main(&host), None, "nothing is known before the join");
-    let mut status = <Host as WsHost>::watch_host_status(&host).unwrap();
+    let mut status = <Host as WsHost>::watch_host_status(&host);
     status.borrow_and_update();
 
     reconcile(&host, &*record, &ctx("m-b", "travel"))

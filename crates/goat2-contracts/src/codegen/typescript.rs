@@ -86,6 +86,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ServerOwnerLogLine>(&cfg)?;
         export::<HostEngineGroup>(&cfg)?;
         export::<DirectRoute>(&cfg)?;
+        export::<HostAvailability>(&cfg)?;
         export::<BotProfile>(&cfg)?;
         export::<BotProposal>(&cfg)?;
         export::<CardFile>(&cfg)?;

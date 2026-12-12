@@ -172,17 +172,17 @@ export function normalizeQueryForLatch(query: string): string {
 export function extractHangulChoseong(text: string): string {
   if (!text) return "";
   const nfc = text.normalize("NFC");
-  let out = "";
+  const parts: string[] = [];
   for (let i = 0; i < nfc.length; i += 1) {
     const code = nfc.charCodeAt(i);
     if (code >= HANGUL_SYLLABLE_START && code <= HANGUL_SYLLABLE_END) {
       const idx = Math.floor((code - HANGUL_SYLLABLE_START) / HANGUL_CHOSEONG_STRIDE);
-      out += HANGUL_CHOSEONG[idx] ?? "";
+      parts.push(HANGUL_CHOSEONG[idx] ?? "");
     } else {
-      out += nfc[i] ?? "";
+      parts.push(nfc[i] ?? "");
     }
   }
-  return out;
+  return parts.join("");
 }
 
 /** True when `query` is non-empty and consists only of Hangul choseong consonants (ignoring spaces). */

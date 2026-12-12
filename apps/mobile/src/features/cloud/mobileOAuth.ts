@@ -21,6 +21,7 @@ const OAUTH_CALLBACK_HOST = "oauth";
 const OAUTH_CALLBACK_PATH = "/callback";
 
 export type MobileOAuthProvider = "google" | "github";
+export type MobileAccountProvider = MobileOAuthProvider | "apple";
 
 export interface PkceSession {
   readonly codeVerifier: string;
@@ -63,7 +64,7 @@ export interface MobileDeviceTokenPayload {
   readonly accountId: string;
   readonly sub: string;
   readonly email: string;
-  readonly provider: MobileOAuthProvider;
+  readonly provider: MobileAccountProvider;
   readonly assertionJson: string;
   readonly entitlement?: string;
   readonly meshId?: string;
@@ -204,6 +205,11 @@ export function sanitizeLoginBaseUrl(raw: string | undefined): string {
     throw new Error("Login service URL must not embed credentials.");
   }
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+}
+
+export async function signInWithNativeApple(options: { readonly noiseKey: string; readonly deviceName: string }) {
+  const { signInWithApple } = await import("./mobileAppleSignIn");
+  return signInWithApple({ ...options, loginUrl: sanitizeLoginBaseUrl(undefined) });
 }
 
 /** Generates a fresh RFC 7636 PKCE `S256` verifier/challenge pair and 192-bit CSPRNG `state`. */

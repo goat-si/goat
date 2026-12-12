@@ -4,6 +4,7 @@
 // Host-backed (C5-32, goat2 c710ca5002b): the values are the host's HostSettings.snoozePresets /
 // snoozeLimitedThreads / autoResumeLimitedThreads, fed by connectSnoozeSettings (App.tsx) and saved with update_settings.
 import { useSyncExternalStore } from "react";
+import { type SnapshotSource, useSelectedSnapshot } from "./lib/selectedSnapshot.ts";
 import { webT, type WebTranslationKey } from "./i18n/index.ts";
 import type { HostSettings, SnoozePreset as HostSnoozePreset, SnoozePresetInput } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
@@ -230,8 +231,15 @@ export function useSnoozeSettings(): GeneralSnoozeSettings {
   return useSyncExternalStore(subscribeSnoozeSettings, getSnoozeSettings, () => DEFAULT_GENERAL_SNOOZE_SETTINGS);
 }
 
-export function useSnoozeSettingsStore(): SnoozeStore {
-  return useSyncExternalStore(subscribeSnoozeSettings, getSnoozeSettingsStore, () => INITIAL_STORE);
+const SNOOZE_STORE: SnapshotSource<SnoozeStore> = {
+  subscribe: subscribeSnoozeSettings,
+  getSnapshot: getSnoozeSettingsStore,
+  getServerSnapshot: () => INITIAL_STORE,
+};
+
+/** The part of the snooze store a component reads (lib/selectedSnapshot.ts): it re-renders when that part changes. */
+export function useSnoozeSettingsStore<T>(selector: (store: SnoozeStore) => T): T {
+  return useSelectedSnapshot(SNOOZE_STORE, selector);
 }
 
 

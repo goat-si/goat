@@ -16,6 +16,10 @@ import {
 } from "./remoteBrowserInput";
 
 describe("remoteBrowserInput", () => {
+  it("truncates large input by code point while preserving lone surrogates", () => {
+    expect(sanitizeLiveInputText("")).toBeNull();
+    expect(sanitizeLiveInputText("😀\ud800" + "x".repeat(100_000))).toBe("😀\ud800" + "x".repeat(9_998));
+  });
   it("computes letterboxed and pillarboxed object-contain rects accurately", () => {
     // 16:9 media inside a tall 800x800 box -> letterboxed top/bottom (rendered 800x450 at y=175).
     expect(containImageRect(800, 800, 1600, 900)).toEqual({

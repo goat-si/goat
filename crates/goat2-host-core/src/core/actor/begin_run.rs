@@ -58,18 +58,9 @@ impl Actor {
                 return;
             }
         };
-        let mut batch = self.batch_from(&self.pending());
+        let batch = self.batch_after_continuation_rule(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
         let selected = self.start_only.is_some();
-        // A continuation never shares a batch: start_continuation takes it alone, and inside a
-        // larger batch it would go out with start_turn as a prompt. First: it runs alone;
-        // later: the batch stops before it.
-        if let Some(at) = batch
-            .iter()
-            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
-        {
-            batch.truncate(at.max(1));
-        }
         if batch.is_empty() || (self.held && !selected) {
             self.start_only.take();
             self.phase = Phase::Idle;

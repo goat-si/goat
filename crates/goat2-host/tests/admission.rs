@@ -1200,10 +1200,7 @@ async fn a_mac_that_is_only_caching_admits_and_its_kernels_critical_level_holds(
 #[tokio::test]
 async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_frame() {
     let t = setup().await;
-    let mut watch = t
-        .host
-        .watch_host_status()
-        .expect("the host serves host status");
+    let mut watch = t.host.watch_host_status();
     let calm_value = t.host.host_status().unwrap();
     assert_eq!(
         calm_value.pressure.level,

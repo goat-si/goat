@@ -162,16 +162,16 @@ export function ghosttyCellText(
 ): string {
   if (graphemeLength === 1) return String.fromCodePoint(codepointView.getUint32(byteOffset, true));
   const CHUNK_SIZE = 4_096;
-  let text = "";
+  const parts: string[] = [];
   for (let start = 0; start < graphemeLength; start += CHUNK_SIZE) {
     const count = Math.min(CHUNK_SIZE, graphemeLength - start);
     const codes = new Array<number>(count);
     for (let index = 0; index < count; index += 1) {
       codes[index] = codepointView.getUint32(byteOffset + (start + index) * 4, true);
     }
-    text += String.fromCodePoint(...codes);
+    parts.push(String.fromCodePoint(...codes));
   }
-  return text;
+  return parts.join("");
 }
 
 export class GhosttyTerminalCore {

@@ -114,13 +114,13 @@ export function encodeMonoPcm16Wav(
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = "";
+  const parts: string[] = [];
   const chunkSize = 0x8000;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
-    binary += String.fromCharCode(...slice);
+    parts.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(parts.join(""));
 }
 
 export function base64ToUint8Array(base64: string): Uint8Array | null {

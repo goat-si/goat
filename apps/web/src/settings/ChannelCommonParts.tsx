@@ -259,11 +259,17 @@ export function ChannelOAuthPendingBanner({
   );
 }
 
-export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions, disabled, onChange }: {
+export function normalizeChannelScopeId(platform: ChannelPlatform, raw: string): string {
+  const trimmed = raw.trim();
+  return platform === "slack" ? trimmed.toUpperCase() : trimmed;
+}
+
+export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions, disabled, platform, onChange }: {
   readonly bindings: readonly ChannelBotBinding[];
   readonly availableBots?: readonly SlackBotOption[] | undefined;
   readonly scopeOptions?: readonly ChannelScopeOption[] | undefined;
   readonly disabled: boolean;
+  readonly platform: ChannelPlatform;
   readonly onChange: (next: readonly ChannelBotBinding[]) => void;
 }) {
   const t = useWebT();
@@ -272,12 +278,12 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
   const [error, setError] = useState<string | null>(null);
 
   const add = () => {
-    const trimmedScope = scopeId.trim();
+    const trimmedScope = normalizeChannelScopeId(platform, scopeId);
     const chosenBot = (availableBots && availableBots.length > 0 ? botId || availableBots[0]?.id || "" : botId).trim();
     if (!trimmedScope) return setError(t("settings.channels.bindings.scopeRequired"));
     if (!chosenBot) return setError(t("settings.channels.bindings.botRequired"));
-    if (bindings.some((b) => b.scopeId === trimmedScope)) return setError(t("settings.channels.bindings.duplicate"));
-    const option = scopeOptions?.find((opt) => opt.id === trimmedScope);
+    if (bindings.some((b) => normalizeChannelScopeId(platform, b.scopeId) === trimmedScope)) return setError(t("settings.channels.bindings.duplicate"));
+    const option = scopeOptions?.find((opt) => normalizeChannelScopeId(platform, opt.id) === trimmedScope);
     setError(null);
     onChange([...bindings, { scopeId: trimmedScope, botId: chosenBot, ...(option ? { label: option.name } : {}) }]);
     setScopeId("");
@@ -293,7 +299,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       </div>
       {scopeOptions && scopeOptions.length > 0 ? (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-          {scopeOptions.filter((opt) => !bindings.some((b) => b.scopeId === opt.id)).slice(0, 12).map((opt) => (
+          {scopeOptions.filter((opt) => !bindings.some((b) => normalizeChannelScopeId(platform, b.scopeId) === normalizeChannelScopeId(platform, opt.id))).slice(0, 12).map((opt) => (
             <button
               key={opt.id} type="button" disabled={disabled}
               onClick={() => { setError(null); setScopeId(opt.id); }}
@@ -336,7 +342,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
       {bindings.length > 0 ? (
         <div role="list" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
           {bindings.map((binding, idx) => (
-            <div key={binding.scopeId} role="listitem" data-channel-binding-row={binding.scopeId}
+            <div key={`${binding.scopeId}\0${binding.botId}`} role="listitem" data-channel-binding-row={binding.scopeId}
               style={{ ...rowBetween, padding: "7px 12px", borderBottom: idx < bindings.length - 1 ? `1px solid ${LINE}` : undefined }}>
               <div style={rowCenter}>
                 {binding.label ? <span style={text(12, INK, 500)}>{binding.label}</span> : null}
@@ -344,7 +350,7 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
                 <span style={text(12, FAINT)}>→</span>
                 <span style={text(12, INK, 500)}>{botLabel(binding.botId)}</span>
               </div>
-              <button type="button" disabled={disabled} onClick={() => onChange(bindings.filter((b) => b.scopeId !== binding.scopeId))} style={SECONDARY_BUTTON}>
+              <button type="button" disabled={disabled} onClick={() => onChange(bindings.filter((b) => b.scopeId !== binding.scopeId || b.botId !== binding.botId))} style={SECONDARY_BUTTON}>
                 {t("settings.channels.bindings.remove")}
               </button>
             </div>
@@ -550,9 +556,9 @@ export function ChannelConnectionCard({
   };
 
   const addAllowedId = () => {
-    const trimmed = allowedInput.trim();
+    const trimmed = normalizeChannelScopeId(connection.platform, allowedInput);
     if (!trimmed) return;
-    if (!allowedIds.includes(trimmed)) setAllowedIds([...allowedIds, trimmed]);
+    if (!allowedIds.some((id) => normalizeChannelScopeId(connection.platform, id) === trimmed)) setAllowedIds([...allowedIds, trimmed]);
     setAllowedInput("");
   };
 
@@ -659,7 +665,7 @@ export function ChannelConnectionCard({
             ) : null}
           </div>
           <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12 }}>
-            <ChannelBotBindingsEditor bindings={bindings} availableBots={availableBots} scopeOptions={scopeOptions} disabled={busy} onChange={setBindings} />
+            <ChannelBotBindingsEditor bindings={bindings} availableBots={availableBots} scopeOptions={scopeOptions} disabled={busy} platform={connection.platform} onChange={setBindings} />
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <ChannelPrimaryButton disabled={busy} onClick={() => void saveRouting()} dataAttr={{ "data-channel-save-routing": "" }}>

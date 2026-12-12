@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "Adicionar uma máquina",
+  "settings.machines.availability.alwaysOn": "Sempre ligado",
+  "settings.machines.availability.alwaysOnHint": "Ligado sem pausa nos últimos 3 dias",
+  "settings.machines.availability.learning": "Calculando",
+  "settings.machines.availability.learningHint": "Observando-se nos primeiros 3 dias",
+  "settings.machines.availability.sleeps": "Entra em suspensão",
+  "settings.machines.availability.sleepsHint": "Desligado ou suspenso por 20 minutos ou mais nos últimos 3 dias",
   "settings.machines.breadcrumbAria": "Navegação de máquinas",
   "settings.machines.card.load": "Carga",
   "settings.machines.card.memoryAvailable": "Memória disponível",

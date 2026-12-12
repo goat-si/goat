@@ -150,24 +150,29 @@ function expandUserPreviewTokens(markdown: string) {
     ),
     ...collectAssistantCitations(markdown, MINIMAP_PREFIX_LENGTH),
   ].sort((a, b) => a.start - b.start);
-  let expanded = "";
+  const parts: string[] = [];
+  let expandedLength = 0;
   let offset = 0;
   for (const token of tokens) {
     const { start, end } = token;
     if (start < offset) continue;
-    expanded += markdown.slice(offset, start);
+    const prefix = markdown.slice(offset, start);
+    parts.push(prefix);
+    expandedLength += prefix.length;
     const label =
       "citation" in token
-        ? citationPreviewLabel(token.citation, Math.max(0, MINIMAP_PREFIX_LENGTH - expanded.length))
+        ? citationPreviewLabel(token.citation, Math.max(0, MINIMAP_PREFIX_LENGTH - expandedLength))
         : token.label;
     const literal = label.replace(/\s+/g, " ").replace(/[!-/:-@[-`{-~]/g, "\\$&");
-    expanded += literal;
+    parts.push(literal);
+    expandedLength += literal.length;
     offset = end;
   }
   const limit = splitsSurrogatePair(markdown, MINIMAP_PREFIX_LENGTH)
     ? MINIMAP_PREFIX_LENGTH - 1
     : MINIMAP_PREFIX_LENGTH;
-  return expanded + markdown.slice(offset, limit);
+  parts.push(markdown.slice(offset, limit));
+  return parts.join("");
 }
 
 function userMinimapPreview(markdown: string | null) {

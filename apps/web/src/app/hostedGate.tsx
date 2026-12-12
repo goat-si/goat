@@ -1,8 +1,11 @@
 // Hosted browser origin gates for the workspace: the hosted sign-in snapshot and the full-screen hosted overlays.
 import { type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { type CloudAccountStoreSnapshot } from "../auth/cloudAccountClient.ts";
-import { DEFAULT_HOSTED_AUTH_ORIGIN, signOutHostedAuth, useHostedAuthStore } from "../hosted/hostedAuth.ts";
-import { useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
+import { DEFAULT_HOSTED_AUTH_ORIGIN, type HostedAuthSnapshot, signOutHostedAuth, useHostedAuthStore } from "../hosted/hostedAuth.ts";
+import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
+import { HostedConnectionPill, HostedHostSwitcher, HostedUpdatePill, PrimaryHubOfflineBanner } from "../hosted/HostedConnectionPill.tsx";
+import { HostedTempSessionBanner } from "../hosted/HostedTempSessionBanner.tsx";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 
@@ -25,7 +28,7 @@ export async function preloadHostedViews(): Promise<void> {
 }
 
 /** The cloud sign-in gate a hosted browser origin shows while its hosted session is loading or signed out (null otherwise). */
-export function hostedAuthGateSnapshot(isHostedLive: boolean, hostedAuthSnap: ReturnType<typeof useHostedAuthStore>): CloudAccountStoreSnapshot | null {
+export function hostedAuthGateSnapshot(isHostedLive: boolean, hostedAuthSnap: Pick<HostedAuthSnapshot, "status" | "error">): CloudAccountStoreSnapshot | null {
   return !isHostedLive
   ? null
   : hostedAuthSnap.status === "loading"
@@ -65,29 +68,51 @@ export function hostedAuthGateSnapshot(isHostedLive: boolean, hostedAuthSnap: Re
       : null;
 }
 
-/** The full-screen hosted state that replaces the workspace (tier gate, revoked session, all hosts offline, mobile views), or null. */
-export function hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, hostedSnap, isHostedLive, setAuthGateDismissed, showHostedMobileHandoff, showHostedMobileLite }: {
+/** The full-screen hosted state that replaces the workspace (tier gate, revoked session, all hosts offline, mobile views). */
+export type HostedFullScreenOverlayKind = "auth_tier_gated" | "session_revoked" | "tier_gated" | "all_offline" | "mobile_handoff" | "mobile_lite";
+
+/** Which full-screen hosted state replaces the workspace, or null: decided from the gate fields alone. */
+export function hostedFullScreenOverlayKind({ hostedTierGated, active, gate, showHostedMobileHandoff, showHostedMobileLite }: {
   hostedTierGated: boolean;
-  hostedAuthSnap: ReturnType<typeof useHostedAuthStore>;
-  hostedSnap: ReturnType<typeof useHostedWorkspaceStore>;
-  isHostedLive: boolean;
-  setAuthGateDismissed: (dismissed: boolean) => void;
+  active: boolean;
+  gate: string;
   showHostedMobileHandoff: boolean;
   showHostedMobileLite: boolean;
-}): ReactNode {
-  return hostedTierGated
-  ? (
-    <HostedTierGatedScreen
-      activeNodeId={hostedAuthSnap.activeNodeId}
-      {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
-    />
-  )
-  : !hostedSnap.active
-    ? null
-    : hostedSnap.gate === "session_revoked"
-      ? (
+}): HostedFullScreenOverlayKind | null {
+  return hostedTierGated ? "auth_tier_gated"
+    : !active ? null
+    : gate === "session_revoked" ? "session_revoked"
+    : gate === "tier_gated" ? "tier_gated"
+    : gate === "all_offline" ? "all_offline"
+    : showHostedMobileHandoff ? "mobile_handoff"
+    : showHostedMobileLite ? "mobile_lite"
+    : null;
+}
+
+/** The full-screen hosted view of one kind, reading the hosted snapshot fields it shows. */
+export function HostedFullScreenOverlay({ kind, isHostedLive, setAuthGateDismissed }: {
+  kind: HostedFullScreenOverlayKind;
+  isHostedLive: boolean;
+  setAuthGateDismissed: (dismissed: boolean) => void;
+}) {
+  const authNodeId = useHostedAuthStore((snapshot) => snapshot.activeNodeId);
+  const hosted = useHostedWorkspaceStore(useShallow((snapshot) => ({
+    activeNodeId: snapshot.activeNodeId,
+    hosts: snapshot.hosts,
+    retrying: snapshot.retrying,
+    path: snapshot.path,
+    relayHost: snapshot.relayHost,
+    liteThreads: snapshot.liteThreads,
+    liteApprovals: snapshot.liteApprovals,
+  })));
+  const signOut = isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {};
+  switch (kind) {
+    case "auth_tier_gated":
+      return <HostedTierGatedScreen activeNodeId={authNodeId} {...signOut} />;
+    case "session_revoked":
+      return (
         <HostedSessionRevokedDialog
-          activeNodeId={hostedSnap.activeNodeId}
+          activeNodeId={hosted.activeNodeId}
           onSignInAgain={() => {
             if (isHostedLive) {
               signOutHostedAuth();
@@ -96,34 +121,60 @@ export function hostedFullScreenOverlayFor({ hostedTierGated, hostedAuthSnap, ho
             }
           }}
         />
-      )
-      : hostedSnap.gate === "tier_gated"
-        ? (
-          <HostedTierGatedScreen
-            activeNodeId={hostedSnap.activeNodeId}
-            {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
-          />
-        )
-        : hostedSnap.gate === "all_offline"
-          ? (
-            <AllHostsOfflineScreen
-              hosts={hostedSnap.hosts}
-              retrying={hostedSnap.retrying}
-              {...(isHostedLive ? { onSignOut: () => signOutHostedAuth() } : {})}
-            />
-          )
-          : showHostedMobileHandoff
-            ? <MobileHandoffBanner activeNodeId={hostedSnap.activeNodeId} />
-            : showHostedMobileLite
-              ? (
-                <MobileLiteWorkspace
-                  path={hostedSnap.path}
-                  relayHost={hostedSnap.relayHost}
-                  activeNodeId={hostedSnap.activeNodeId}
-                  hosts={hostedSnap.hosts}
-                  threads={hostedSnap.liteThreads}
-                  approvals={hostedSnap.liteApprovals}
-                />
-              )
-              : null;
+      );
+    case "tier_gated":
+      return <HostedTierGatedScreen activeNodeId={hosted.activeNodeId} {...signOut} />;
+    case "all_offline":
+      return <AllHostsOfflineScreen hosts={hosted.hosts} retrying={hosted.retrying} {...signOut} />;
+    case "mobile_handoff":
+      return <MobileHandoffBanner activeNodeId={hosted.activeNodeId} />;
+    case "mobile_lite":
+      return (
+        <MobileLiteWorkspace
+          path={hosted.path}
+          relayHost={hosted.relayHost}
+          activeNodeId={hosted.activeNodeId}
+          hosts={hosted.hosts}
+          threads={hosted.liteThreads}
+          approvals={hosted.liteApprovals}
+        />
+      );
+  }
+}
+
+/** The hosted top-bar cluster before a mode's own actions: update pill, host switcher and connection pill. */
+export function HostedTopBarActions({ actions }: { actions: ReactNode }) {
+  const bar = useHostedWorkspaceStore(useShallow((snapshot) => ({
+    hosts: snapshot.hosts,
+    activeNodeId: snapshot.activeNodeId,
+    path: snapshot.path,
+    relayHost: snapshot.relayHost,
+    fakeScene: snapshot.fakeScene,
+  })));
+  const canSignOutHosted = isHostedBrowserOrigin() && bar.fakeScene === null;
+  return (
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <HostedUpdatePill />
+      <HostedHostSwitcher hosts={bar.hosts} activeNodeId={bar.activeNodeId} />
+      <HostedConnectionPill
+        path={bar.path}
+        relayHost={bar.relayHost}
+        activeNodeId={bar.activeNodeId}
+        {...(canSignOutHosted ? { onSignOut: () => signOutHostedAuth() } : {})}
+      />
+      {actions}
+    </div>
+  );
+}
+
+/** The primary-hub-offline banner of a ready hosted session, reading the hosts it lists. */
+export function HostedPrimaryHubOfflineBanner() {
+  const hub = useHostedWorkspaceStore(useShallow((snapshot) => ({ hosts: snapshot.hosts, activeNodeId: snapshot.activeNodeId, retrying: snapshot.retrying })));
+  return <PrimaryHubOfflineBanner hosts={hub.hosts} activeNodeId={hub.activeNodeId} retrying={hub.retrying} />;
+}
+
+/** The temporary web session countdown; the hosted auth clock (nowMs) re-renders this banner, not the workspace. */
+export function HostedTempSessionCountdown({ expiresAtMs, fallbackNowMs }: { expiresAtMs: number; fallbackNowMs: number }) {
+  const nowMs = useHostedAuthStore((snapshot) => snapshot.nowMs);
+  return <HostedTempSessionBanner expiresAtMs={expiresAtMs} nowMs={nowMs ?? fallbackNowMs} onEndSession={() => signOutHostedAuth()} />;
 }

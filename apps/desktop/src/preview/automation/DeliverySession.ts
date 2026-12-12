@@ -335,18 +335,31 @@ export function createDeliverySessions(input: {
         session.history.add(fragment);
         session.historyChars += fragment.length;
       }
-      let nextTail = tail;
+      const replacement = input.replacement;
+      const prefix: number[] = Array.from({ length: replacement.length }, () => 0);
+      for (let i = 1, matched = 0; i < replacement.length; i++) {
+        while (matched > 0 && replacement[i] !== replacement[matched]) matched = prefix[matched - 1] ?? 0;
+        if (replacement[i] === replacement[matched]) matched++;
+        prefix[i] = matched;
+      }
+      const tailParts: string[] = [];
+      let matched = 0;
+      const append = (value: string): void => {
+        tailParts.push(value);
+        if (replacement.length === 0) return;
+        for (let i = 0; i < value.length; i++) {
+          while (matched > 0 && (matched === replacement.length || value[i] !== replacement[matched])) matched = prefix[matched - 1] ?? 0;
+          if (value[i] === replacement[matched]) matched++;
+        }
+      };
+      append(tail);
       for (const slot of slots) {
         const value = slot.get();
-        if (input.replacement.length > 0 && nextTail.endsWith(input.replacement) && value.length > 0) {
-          nextTail += " ";
-        }
-        nextTail += value;
+        if (replacement.length > 0 && matched === replacement.length && value.length > 0) append(" ");
+        append(value);
       }
-      if (input.replacement.length > 0 && nextTail.endsWith(input.replacement)) {
-        nextTail += " ";
-      }
-      session.tail = nextTail.slice(-tailChars);
+      if (replacement.length > 0 && matched === replacement.length) append(" ");
+      session.tail = tailParts.join("").slice(-tailChars);
       session.seq += 1;
       return { recipient, seq: session.seq, historyReset: session.seq === 1 };
     },
