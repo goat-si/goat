@@ -124,10 +124,13 @@ const SSH_CLIENT_NOTICES: [&str; 6] = [
 
 /// Whether a stderr line is one of [SSH_CLIENT_NOTICES]: never the reason a command failed.
 pub(crate) fn is_ssh_client_notice(line: &str) -> bool {
-    let line = line.trim_start();
+    let line = line.trim();
     SSH_CLIENT_NOTICES
         .iter()
         .any(|notice| line.starts_with(notice))
+        // ssh -i <file> that does not exist (a configured IdentityFile says "no such identity" instead).
+        || (line.starts_with("Warning: Identity file ")
+            && line.ends_with(" not accessible: No such file or directory."))
 }
 
 /// ssh's stderr without [SSH_CLIENT_NOTICES] lines, for the text an error keeps (classification still reads it
@@ -242,10 +245,19 @@ pub(super) async fn validate_request(
         None => None,
     };
 
+    let mut version_feed = None;
     let base_url = match request.base_url.as_deref() {
         Some(raw) => {
             let normalized = crate::update::resolve_installer_base_url(raw)
                 .map_err(|e| (SshHostPrepareStage::Validate, e))?;
+            let source = crate::update::validate_release_base_url(raw)
+                .map_err(|e| (SshHostPrepareStage::Validate, e))?;
+            if crate::update::release_source::is_host_feed(&source)
+                && !normalized.ends_with(".json")
+                && matches!(version.as_deref(), None | Some("latest"))
+            {
+                version_feed = Some(source);
+            }
             Some(normalized)
         }
         None => None,
@@ -324,6 +336,7 @@ pub(super) async fn validate_request(
         sha256,
         base_url,
         version,
+        version_feed,
         data_dir,
         join_code,
         port,
