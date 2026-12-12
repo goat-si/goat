@@ -187,7 +187,7 @@ const STORE_MEMBERS: &[&str] = &[
 /// Timers that run a string as code when they are given one.
 const TEXT_TIMERS: &[&str] = &["setTimeout", "setInterval", "execScript"];
 
-fn ident_at<'a>(tokens: &'a Toks, pos: usize) -> Option<&'a str> {
+fn ident_at(tokens: &Toks, pos: usize) -> Option<&str> {
     match tokens.get(pos) {
         Some(EvalTok::Ident(name)) => Some(name.as_str()),
         _ => None,
