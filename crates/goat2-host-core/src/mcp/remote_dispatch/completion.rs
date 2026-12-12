@@ -785,9 +785,12 @@ pub(super) async fn completion_summary(
     .ok()
     .flatten();
     let (answer, notice, item_count) = scanned.unwrap_or((None, None, 0));
-    let card = host.inner.store.card(thread_id);
-    let roots = active_project_roots(host);
+    let card = answer
+        .is_none()
+        .then(|| host.inner.store.card(thread_id))
+        .flatten();
     let cwd_note = card.as_ref().map(|c| {
+        let roots = active_project_roots(host);
         goat2_host_ports::mcp::remote_dispatch::format_remote_cwd_context(c.resolved_cwd(), &roots)
     });
     let excerpt = card.map(|c| c.latest_answer_excerpt);

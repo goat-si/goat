@@ -673,10 +673,15 @@ check_codex_state() {{\n\
           if command -v timeout >/dev/null 2>&1; then\n\
             timeout 5 ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
           else\n\
-            ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
+            ls \"$vol_root\" >/dev/null 2>&1 &\n\
+            ls_pid=$!\n\
+            (sleep 5; kill \"$ls_pid\" 2>/dev/null) &\n\
+            wd_pid=$!\n\
+            wait \"$ls_pid\" 2>/dev/null || vol_rc=$?\n\
+            kill \"$wd_pid\" 2>/dev/null; wait \"$wd_pid\" 2>/dev/null || true\n\
           fi\n\
           if [ \"$vol_rc\" -ne 0 ]; then\n\
-            printf 'state folder permission denied or unresponsive: %s (allow goat2-host in macOS Privacy & Security > Removable Volumes or Full Disk Access)' \"$dir\"\n\
+            printf 'state volume inaccessible from SSH session: %s (unlock volume or check macOS Privacy & Security > Removable Volumes / Full Disk Access)' \"$dir\"\n\
             return 1\n\
           fi\n\
         fi\n\

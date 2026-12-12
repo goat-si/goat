@@ -165,6 +165,13 @@ pub(crate) fn checkpoint_unavailable_message(reason: Option<&str>) -> String {
             "This turn's checkpoint could not be taken (missing_file: workspace or checkpoint file missing)."
                 .into()
         }
+        Some("timeout") => {
+            "This turn's checkpoint could not be taken (timed out while inspecting the repository)."
+                .into()
+        }
+        Some("unsupported") => {
+            "Checkpoints are not supported in this repository layout (sparse checkout).".into()
+        }
         _ => "This turn's checkpoint could not be taken.".into(),
     }
 }

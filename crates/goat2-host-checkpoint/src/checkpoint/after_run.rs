@@ -334,7 +334,7 @@ impl CheckpointService {
                 }),
             ),
             Some(Err(CaptureError::Unsupported(_))) => {
-                ("missing", Some("missing_file".to_owned()), None)
+                ("missing", Some("unsupported".to_owned()), None)
             }
             Some(Err(e)) => {
                 let reason = classify_checkpoint_error(&e.to_string()).to_owned();

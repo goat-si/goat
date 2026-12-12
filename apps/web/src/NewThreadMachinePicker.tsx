@@ -382,7 +382,7 @@ export function NewThreadMachinePicker() {
         </ComboboxList>
       </ComboboxPopup>
     </Combobox>
-<<<<<<< HEAD
+    {isHighlighted ? <span role="status" aria-live="polite" className="sr-only">{t("newThread.machine.willRunOn", { name: chosen.name })}</span> : null}
     {machine && error ? <span role="alert" data-machine-options-error="">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
     {machine && !error && !draft.remoteProviders ? (
       retryingReason ? (
@@ -398,13 +398,5 @@ export function NewThreadMachinePicker() {
         {selectedVolumeWarningText}
       </span>
     ) : null}
-||||||| 41e5670357f
-    {machine && error ? <span role="alert">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
-    {machine && !error && !draft.remoteProviders ? <span>{t("newThread.machineOptionsLoading")}</span> : null}
-=======
-    {isHighlighted ? <span role="status" aria-live="polite" className="sr-only">{t("newThread.machine.willRunOn", { name: chosen.name })}</span> : null}
-    {machine && error ? <span role="alert">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">{t("status.action.retry")}</button></span> : null}
-    {machine && !error && !draft.remoteProviders ? <span>{t("newThread.machineOptionsLoading")}</span> : null}
->>>>>>> origin/goat2
   </div>;
 }

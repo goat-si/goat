@@ -180,6 +180,7 @@ async fn start_failure_surfaces_classified_sqlite_volume_error_and_diag_id() {
             || err.contains("external volume locked or unmounted"),
         "expected actionable volume hint: {err}"
     );
+    #[cfg(target_os = "macos")]
     assert!(
         err.contains("Removable Volumes / Full Disk Access"),
         "expected macOS permission hint: {err}"
@@ -409,6 +410,186 @@ for raw in sys.stdin:
         }) => {
             assert_eq!(output.as_deref(), Some(""));
             assert_eq!(output_omitted, None);
+        }
+        other => panic!("expected CommandExecution, got {other:?}"),
+    }
+    let _ = handle.session.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn early_turnless_hook_completed_is_buffered_and_blocks_turn() {
+    let root = scratch_dir("hook-early-null-turn");
+    let script = root.join("fake-codex");
+    write_executable(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-3", "status": {"type": "idle"}}}}), flush=True)
+    elif method == "turn/start":
+        # Send turnId: null hook/completed BEFORE the turn/start response arrives.
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "hook/completed",
+            "params": {
+                "threadId": "ct-3",
+                "turnId": None,
+                "run": {
+                    "id": "userPromptSubmit:0:/hooks/guard.sh",
+                    "eventName": "userPromptSubmit",
+                    "status": "blocked",
+                    "entries": [{"kind": "stop", "text": "Early $HOME hook block"}]
+                }
+            }
+        }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-3", "status": "inProgress"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-3", "turn": {"id": "turn-3", "status": "inProgress"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-3", "turn": {"id": "turn-3", "status": "completed"}}}), flush=True)
+    elif rid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
+"#,
+    );
+    let opts = CodexEngineOptions {
+        program: script,
+        ..Default::default()
+    };
+    let mut handle = CodexEngineFactory::new(opts)
+        .start(base_spec(&root))
+        .await
+        .expect("start");
+    let started = handle
+        .session
+        .start_turn(
+            text_input("u-1", "hello"),
+            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let mut notices = Vec::new();
+    let mut outcome = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
+            .await
+            .ok()
+            .flatten()
+        else {
+            break;
+        };
+        match event {
+            EngineEvent::ItemCompleted { item, .. } => {
+                if let TurnItemBody::SystemNotice { message, .. } = item.body {
+                    notices.push(message);
+                }
+            }
+            EngineEvent::TurnFinished { outcome: o, .. } => {
+                outcome = Some(o);
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        notices.iter().any(|m| m.contains("Early $HOME hook block")),
+        "expected buffered early hook notice, got {notices:?}"
+    );
+    match outcome {
+        Some(TurnOutcome::Failed { reason }) => {
+            assert!(reason.contains("Early $HOME hook block"), "{reason}");
+        }
+        other => panic!("expected TurnOutcome::Failed, got {other:?}"),
+    }
+    let _ = handle.session.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn streamed_command_output_with_empty_aggregated_output_stays_omitted() {
+    let root = scratch_dir("streamed-empty-agg");
+    let script = root.join("fake-codex");
+    write_executable(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    rid = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"userAgent": "codex/0.177.3"}}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "ct-4", "status": {"type": "idle"}}}}), flush=True)
+    elif method == "turn/start":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-4", "status": "inProgress"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/started", "params": {"threadId": "ct-4", "turn": {"id": "turn-4", "status": "inProgress"}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/commandExecution/outputDelta", "params": {"threadId": "ct-4", "turnId": "turn-4", "itemId": "cmd-stream", "delta": "streamed line\n"}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "item/completed", "params": {"threadId": "ct-4", "turnId": "turn-4", "item": {"type": "commandExecution", "id": "cmd-stream", "command": "echo streamed", "status": "completed", "exitCode": 0, "aggregatedOutput": ""}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "ct-4", "turn": {"id": "turn-4", "status": "completed"}}}), flush=True)
+    elif rid is not None:
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {}}), flush=True)
+"#,
+    );
+    let opts = CodexEngineOptions {
+        program: script,
+        ..Default::default()
+    };
+    let mut handle = CodexEngineFactory::new(opts)
+        .start(base_spec(&root))
+        .await
+        .expect("start");
+    let started = handle
+        .session
+        .start_turn(
+            text_input("u-1", "run cmd"),
+            &TurnSettings::new(selection(), RuntimeMode::FullAccess),
+        )
+        .await;
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let mut cmd_item = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let Some(event) = tokio::time::timeout(Duration::from_secs(2), handle.events.recv())
+            .await
+            .ok()
+            .flatten()
+        else {
+            break;
+        };
+        match event {
+            EngineEvent::ItemCompleted { item, .. } => {
+                if matches!(item.body, TurnItemBody::CommandExecution { .. }) {
+                    cmd_item = Some(item.body);
+                }
+            }
+            EngineEvent::TurnFinished { .. } => break,
+            _ => {}
+        }
+    }
+    match cmd_item {
+        Some(TurnItemBody::CommandExecution {
+            output,
+            output_omitted,
+            ..
+        }) => {
+            assert_eq!(output, None);
+            assert_eq!(output_omitted, Some(true));
         }
         other => panic!("expected CommandExecution, got {other:?}"),
     }

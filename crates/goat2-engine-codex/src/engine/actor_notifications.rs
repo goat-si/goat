@@ -86,6 +86,7 @@ impl Actor {
                         owned.saw_user_message = false;
                         owned.hook_block_reason = None;
                         owned.answered_turn = None;
+                        owned.reported_hooks.clear();
                         let host_turn = owned.host_turn.clone();
                         self.turn_aliases.push_back((turn, host_turn.clone()));
                         while self.turn_aliases.len() > TURN_ALIASES {
@@ -383,9 +384,9 @@ impl Actor {
                         && matches!(
                             &n.item,
                             crate::protocol::server::ThreadItem::CommandExecution {
-                                aggregated_output: None,
+                                aggregated_output,
                                 ..
-                            }
+                            } if aggregated_output.as_deref().is_none_or(str::is_empty)
                         )
                         && let goat2_contracts::TurnItemBody::CommandExecution {
                             output,
@@ -393,8 +394,8 @@ impl Actor {
                             ..
                         } = &mut item.body
                     {
-                        // Older Codex versions can omit aggregatedOutput even when live output
-                        // deltas streamed; mark omitted so detail reads can still query the engine.
+                        // Live deltas streamed for this command, yet the final aggregatedOutput was
+                        // null or empty: mark omitted so detail reads never mislabel it as empty.
                         *output = None;
                         *output_omitted = Some(true);
                     }
@@ -1159,15 +1160,6 @@ impl Actor {
         if !should_surface {
             return;
         }
-        let dedupe_id = if n.run.id.trim().is_empty() {
-            format!("hook:{event_name}:{status}")
-        } else {
-            n.run.id.clone()
-        };
-        if !owned.reported_hooks.insert(dedupe_id.clone()) {
-            return;
-        }
-
         let mut parts: Vec<String> = Vec::new();
         for kind in ["stop", "error", "feedback", "warning"] {
             for entry in &n.run.entries {
@@ -1203,7 +1195,10 @@ impl Actor {
         };
 
         let verb = match status.as_str() {
-            "blocked" => "blocked the prompt",
+            "blocked" if event_name.eq_ignore_ascii_case("userPromptSubmit") => {
+                "blocked the prompt"
+            }
+            "blocked" => "blocked execution",
             "stopped" => "stopped the turn",
             "failed" => "failed",
             _ => "interrupted the turn",
@@ -1214,8 +1209,19 @@ impl Actor {
             format!("Codex hook ({event_name}) {verb}: {detail}")
         };
 
+        // Always record the blocking reason before deduplication so a repeated handler ID never
+        // lets a blocked turn resolve silently as Done (#5531).
         if is_blocking && owned.hook_block_reason.is_none() {
             owned.hook_block_reason = Some(message.clone());
+        }
+        let base_id = if n.run.id.trim().is_empty() {
+            format!("{event_name}:{status}")
+        } else {
+            n.run.id.clone()
+        };
+        let dedupe_key = format!("{}:{base_id}:{message}", owned.turn_id);
+        if !owned.reported_hooks.insert(dedupe_key) {
+            return;
         }
         let ordinal = owned.ordinal;
         owned.ordinal += 1;
@@ -1223,7 +1229,7 @@ impl Actor {
         let now = now_ms();
         let ts = items::rfc3339_ms(now);
         let item = goat2_contracts::TurnItem {
-            id: ItemId::new(format!("hook:{dedupe_id}")),
+            id: ItemId::new(format!("hook:{turn_id}:{ordinal}:{base_id}")),
             thread_id: self.spec_thread.clone(),
             run_id: owned.run_id.clone(),
             provider_thread_id: Some(self.codex_thread.clone()),

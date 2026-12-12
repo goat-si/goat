@@ -144,13 +144,42 @@ pub fn macos_volume_root(path: &Path) -> Option<PathBuf> {
     let root = comps.next()?;
     let volumes = comps.next()?;
     let volume_name = comps.next()?;
-    if root.as_os_str() == "/" && volumes.as_os_str() == "Volumes" {
+    if matches!(root, std::path::Component::RootDir) && volumes.as_os_str() == "Volumes" {
         let mut out = PathBuf::from("/");
         out.push(volumes.as_os_str());
         out.push(volume_name.as_os_str());
         Some(out)
     } else {
         None
+    }
+}
+
+/// Re-probe currently recorded volume issues off the async executor (bounded to 2 s per check)
+/// and clear any entry whose path has become accessible again (e.g. after remounting an SSD).
+pub async fn recheck_active_volume_issues() {
+    let entries: Vec<(String, PathBuf)> = {
+        let reg = registry();
+        reg.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), PathBuf::from(&v.path)))
+            .collect()
+    };
+    if entries.is_empty() {
+        return;
+    }
+    let is_macos = cfg!(target_os = "macos");
+    let check = tokio::task::spawn_blocking(move || {
+        entries
+            .into_iter()
+            .filter_map(|(key, path)| inspect_state_path(&path, is_macos).is_none().then_some(key))
+            .collect::<Vec<String>>()
+    });
+    if let Ok(Ok(cleared_keys)) = tokio::time::timeout(FS_PROBE_TIMEOUT, check).await {
+        for key in cleared_keys {
+            clear_volume_issue(&key);
+        }
     }
 }
 
@@ -604,6 +633,15 @@ pub fn brief_stderr_cause(
         return None;
     }
     if let Some(issue) = classify_stderr_issue(&scrubbed) {
+        let path_lower = issue.path.to_ascii_lowercase();
+        let msg_lower = issue.message.to_ascii_lowercase();
+        if issue.path.contains(crate::home_layout::REDACTED)
+            || issue.message.contains(crate::home_layout::REDACTED)
+            || path_lower.contains("auth.json")
+            || msg_lower.contains("auth.json")
+        {
+            return None;
+        }
         return Some((issue.message.clone(), Some(issue)));
     }
     let last_line = scrubbed
@@ -699,6 +737,25 @@ sqlite_home = "/tmp/ignored"
         assert!(brief.chars().count() <= BRIEF_STDERR_MAX_CHARS, "{brief}");
     }
 
+    #[test]
+    fn brief_stderr_cause_excludes_redacted_instance_home_and_auth_json_even_when_classified() {
+        let redact = Redactor::default();
+        let home_err = format!(
+            "Error: failed to initialize sqlite state runtime under {}/codex-sqlite: Permission denied\n",
+            crate::home_layout::REDACTED
+        );
+        assert!(
+            brief_stderr_cause(&redact, &home_err).is_none(),
+            "redacted private instance home must never leak into StartFailed or host status"
+        );
+        let auth_err = "Error: failed to initialize sqlite state runtime under /Volumes/SSD/auth.json: Permission denied\n";
+        assert!(
+            brief_stderr_cause(&redact, auth_err).is_none(),
+            "auth.json path must never leak into StartFailed or host status"
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn inspect_state_path_detects_missing_external_volume() {
         let path = Path::new("/Volumes/NonExistentTestVolume_goat2_5526/codex-sqlite");

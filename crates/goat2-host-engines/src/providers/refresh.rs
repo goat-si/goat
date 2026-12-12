@@ -311,6 +311,16 @@ impl Providers {
                                             "provider probe finished with warning or error"
                                         );
                                     }
+                                    _ if elapsed_ms >= 5_000 => {
+                                        tracing::warn!(
+                                            target: "goat2_host_engines::providers",
+                                            instance = %id,
+                                            driver = %i.driver,
+                                            status = ?probe.status,
+                                            elapsed_ms,
+                                            "provider probe finished slowly"
+                                        );
+                                    }
                                     _ => {
                                         tracing::info!(
                                             target: "goat2_host_engines::providers",

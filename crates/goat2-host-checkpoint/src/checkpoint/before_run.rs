@@ -337,7 +337,7 @@ impl CheckpointService {
         let timed_out = matches!(&captured, Err(e) if e.is_timeout());
         let (status, commit, error_reason) = match captured {
             Ok(c) => ("ready", Some(c.commit), None),
-            Err(CaptureError::Unsupported(_)) => ("missing", None, Some("missing_file".to_owned())),
+            Err(CaptureError::Unsupported(_)) => ("missing", None, Some("unsupported".to_owned())),
             Err(e) => {
                 let reason = if timed_out {
                     "timeout"

@@ -347,13 +347,10 @@ pub fn read_item(
                     *output = Some(text.clone());
                     *output_omitted = None;
                 }
-                // Codex represents empty command stdout/stderr as null or absent; treat it as
-                // explicit empty output instead of omitted ("not kept") (#5532).
-                None | Some(Value::Null) => {
-                    *output = Some(String::new());
-                    *output_omitted = None;
-                }
-                Some(_) => {
+                // On detail re-read (`read_item`), only an explicit empty string confirms empty
+                // output; null/absent preserves `output_omitted` so a previously omitted or
+                // truncated command is never misreported as empty (#5532).
+                _ => {
                     *output = None;
                     *output_omitted = Some(true);
                 }

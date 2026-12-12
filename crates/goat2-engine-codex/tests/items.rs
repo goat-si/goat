@@ -59,15 +59,6 @@ fn command_execution() {
 }
 #[test]
 fn command_execution_empty_output_in_read_item_is_not_omitted() {
-    let raw = json!({
-        "type": "commandExecution",
-        "id": "c-empty",
-        "command": "mkdir -p /tmp/x && (echo ok > /tmp/x/out) &",
-        "status": "completed",
-        "exitCode": 0,
-        "aggregatedOutput": null
-    });
-    let item: ThreadItem = serde_json::from_value(raw.clone()).unwrap();
     let thread = ThreadId::from("thread");
     let ctx = ItemContext {
         thread_id: &thread,
@@ -78,12 +69,38 @@ fn command_execution_empty_output_in_read_item_is_not_omitted() {
         completed_at_ms: 1000,
         root: None,
     };
-    let read = serde_json::to_value(
-        goat2_engine_codex::items::read_item(&item, &raw, &ctx, None).unwrap(),
+    let explicit_empty = json!({
+        "type": "commandExecution",
+        "id": "c-empty",
+        "command": "mkdir -p /tmp/x && (echo ok > /tmp/x/out) &",
+        "status": "completed",
+        "exitCode": 0,
+        "aggregatedOutput": ""
+    });
+    let empty_item: ThreadItem = serde_json::from_value(explicit_empty.clone()).unwrap();
+    let read_empty = serde_json::to_value(
+        goat2_engine_codex::items::read_item(&empty_item, &explicit_empty, &ctx, None).unwrap(),
     )
     .unwrap();
-    assert_eq!(read["output"], "");
-    assert!(read.get("outputOmitted").is_none(), "{read}");
+    assert_eq!(read_empty["output"], "");
+    assert!(read_empty.get("outputOmitted").is_none(), "{read_empty}");
+
+    // On detail re-read, null aggregatedOutput stays omitted so known omissions are never masked.
+    let omitted_raw = json!({
+        "type": "commandExecution",
+        "id": "c-omitted",
+        "command": "cat huge.log",
+        "status": "completed",
+        "exitCode": 0,
+        "aggregatedOutput": null
+    });
+    let omitted_item: ThreadItem = serde_json::from_value(omitted_raw.clone()).unwrap();
+    let read_omitted = serde_json::to_value(
+        goat2_engine_codex::items::read_item(&omitted_item, &omitted_raw, &ctx, None).unwrap(),
+    )
+    .unwrap();
+    assert!(read_omitted.get("output").is_none(), "{read_omitted}");
+    assert_eq!(read_omitted["outputOmitted"], true, "{read_omitted}");
 }
 #[test]
 fn a_finished_command_carries_its_output_whole_or_not_at_all() {

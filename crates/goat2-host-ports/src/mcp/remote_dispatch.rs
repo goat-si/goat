@@ -298,7 +298,23 @@ pub fn precheck_origin_report(args: &OriginReportArgs) -> Result<(), SurfaceResu
     Ok(())
 }
 
-/// Whether `cwd` points at the current user's `$HOME` directory.
+/// Normalize a path string without touching the filesystem (never blocks Tokio on stalled mounts).
+fn normalize_path_for_compare(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.trim_end_matches(['/', '\\']);
+    let base = if stripped.is_empty() {
+        trimmed
+    } else {
+        stripped
+    };
+    if cfg!(windows) {
+        base.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        base.to_owned()
+    }
+}
+
+/// Whether `cwd` points at the current user's `$HOME` directory (non-blocking string comparison).
 pub fn is_home_directory(cwd: &str) -> bool {
     let trimmed = cwd.trim();
     if trimmed.is_empty() {
@@ -310,18 +326,10 @@ pub fn is_home_directory(cwd: &str) -> bool {
     else {
         return false;
     };
-    let cwd_path = std::path::Path::new(trimmed);
-    let home_path = std::path::Path::new(&home);
-    if cwd_path == home_path {
-        return true;
-    }
-    match (
-        std::fs::canonicalize(cwd_path),
-        std::fs::canonicalize(home_path),
-    ) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    let Some(home_str) = home.to_str() else {
+        return false;
+    };
+    normalize_path_for_compare(trimmed) == normalize_path_for_compare(home_str)
 }
 
 /// Human-readable effective `cwd` note for remote task diagnostics, including configured project

@@ -161,10 +161,10 @@ export class TurnItemDetailError extends Error {}
 export function turnItemDetailErrorText(reason: string | undefined, message?: string | undefined): string {
   const lower = (message ?? "").toLowerCase();
   if (reason === "output_empty") return OUTPUT_EMPTY;
-  if (reason === "payload_too_large" || lower.includes("too large") || lower.includes("size limit") || lower.includes("exceeds")) {
+  if (reason === "payload_too_large" || lower.includes("too large") || lower.includes("size limit")) {
     return OUTPUT_OMITTED_TOO_LARGE;
   }
-  if (lower.includes("no space left") || lower.includes("enospc") || lower.includes("disk full") || lower.includes("disk_pressure")) {
+  if (reason === "disk_pressure" || lower.includes("no space left") || lower.includes("enospc") || lower.includes("disk full") || lower.includes("disk_pressure")) {
     return OUTPUT_OMITTED_DISK_PRESSURE;
   }
   switch (reason) {

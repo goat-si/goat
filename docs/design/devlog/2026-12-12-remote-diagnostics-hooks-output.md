@@ -70,5 +70,34 @@ Issues: `#5526`, `#5531`, `#5532` (plus macOS external volume/TCC host access wa
 - Focused Web Vitest + Chromium browser tests (`NewThreadMachinePicker.test.tsx`, `NewThreadMachinePicker.browser.test.tsx`, `checkpointRefresh.test.ts`, `checkpointLoadBanner.test.tsx`, `OutputLoadError.test.tsx`, `hostItems.test.ts`, `outputPanels.test.ts`): PASS
 - `NOT RUN:` Full mobile iOS Simulator boot (`apps/mobile/` production code untouched).
 
-### Dual C-Gate Pre-PR Reviews & Affected CI
-(Updated after dual C-Gate reviews and affected CI runs.)
+### Dual C-Gate Pre-PR Reviews (Round 1 -> Fixes)
+- **Review 1 (`codex/gpt-6.1-terra` `xhigh`):** `CHANGES_REQUESTED` — 2 P1s, 2 P2s:
+  - Fixed P1-1: Merged latest `origin/goat2` (`ddd2e438442`) into `goat/48a94f11`, preserving upstream `delivery=async` semantics in `actor_notifications.rs` and `protocol/server.rs` and upstream `NewThreadMachinePicker` focus-interest / highlight changes.
+  - Fixed P1-2: Enforced `<instance home>` (`crate::home_layout::REDACTED`) and `auth.json` exclusion BEFORE returning classified volume issues in `state_volume.rs::brief_stderr_cause` (+ unit regression test).
+  - Fixed P2-1: Preserved `output_omitted: Some(true)` when live command output deltas streamed and final `aggregatedOutput` is `null` or `""` (+ integration regression test); kept `items::read_item` conservative on `aggregatedOutput: null` so known omissions are never overwritten as empty.
+  - Fixed P2-2: Wrapped `ssh.host_add` `check_codex_state` `/Volumes/*` inspection in a portable POSIX shell watchdog fallback for stock macOS without GNU `timeout`.
+- **Review 2 (`codex/anthropic/claude-opus-5-5` `xhigh`):** `CHANGES_REQUESTED` — 3 P1s, 7 P2s:
+  - Fixed P1-1: Changed `macos_volume_root` to match `std::path::Component::RootDir` instead of `"/"` (fixes Windows unit tests) and guarded `inspect_state_path_detects_missing_external_volume` with `#[cfg(unix)]`.
+  - Fixed P1-2: Guarded `"Removable Volumes / Full Disk Access"` assertion in `diagnostics_and_hooks.rs` with `#[cfg(target_os = "macos")]` (fixes Linux `Rust tests (engines)`).
+  - Fixed P1-3: Replaced blocking `std::fs::canonicalize` in `is_home_directory` with pure non-blocking path normalization (`crates/goat2-host-ports/src/mcp/remote_dispatch.rs`) and skipped `cwd_note` computation when an assistant answer exists (`completion.rs`).
+  - Fixed P2-4/5/6/7/8/9/10: Included turn ID + ordinal in hook `ItemId` and cleared `reported_hooks` on goal continuation; recorded `hook_block_reason` before dedupe; added early `turnId: null` hook buffering integration test; added bounded `recheck_active_volume_issues()` on the 5 s `folder_status` tick; added `"timeout"` and `"unsupported"` (`CaptureError::Unsupported`) checkpoint messages; tightened `hostItems.ts` matching; logged slow provider probes (`>= 5 s`) at `warn!`; moved `folder_hint` into `goat2-host-engines` to stay under `host-core-src-lines`.
+
+### Final Local Verification Gates (post-merge + C-Gate fixes)
+- `cargo fmt --all --check`: PASS
+- `cargo clippy --no-deps -p goat2-engine-codex -p goat2-host-engines -p goat2-host-checkpoint -p goat2-host-service -p goat2-host-ports -p goat2-host-ws -p goat2-host-core --all-targets -- -D warnings`: PASS (0 warnings; `--no-deps` isolates touched crates from pre-existing `origin/goat2` `goat2-host-kit` lint tracked in PR #5556)
+- `cargo test -p goat2-engine-codex --test diagnostics_and_hooks --test items`: PASS (7/7 + 30/30)
+- `cargo test -p goat2-engine-codex --lib state_volume`: PASS (7/7)
+- `cargo test -p goat2-engine-codex --test engine a_failed_instance_start_keeps_stderr_out_and_redacts_its_home`: PASS (1/1)
+- `cargo test -p goat2-host-ports --lib mcp::remote_dispatch`: PASS (2/2)
+- `cargo test -p goat2-host-service --lib ssh::host_prepare::tests::provider_diagnosis`: PASS (2/2)
+- `cargo test -p goat2-host-checkpoint --lib checkpoint::reason_tests`: PASS (1/1)
+- `cargo test -p goat2-host-engines --lib providers`: PASS (151/151)
+- `DSYM_COUNT`: 0
+- `pnpm -r typecheck`: PASS (20/20 projects)
+- `pnpm check:i18n`: PASS (9 locales, 0 missing/problems)
+- `pnpm check:ratchets`: PASS (0 regressions)
+- `pnpm check:frontend --changed origin/goat2`: PASS
+- `node scripts/check-surface-parity.ts`: PASS
+- `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs`: PASS (0 budget regression)
+- Web Vitest + Chromium browser tests: PASS (7/7 files, 34/34 tests)
+- `NOT RUN:` Mobile iOS Simulator boot (`apps/mobile/` production code untouched); full cross-platform `ci:*` opt-in lanes deferred per coordinator queue-freeze notice until PR #5556 lands.
