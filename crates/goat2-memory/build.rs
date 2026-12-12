@@ -71,13 +71,16 @@ fn host_glibc_version() -> Option<String> {
 
 /// Stops the build with `cargo::error` lines when it would link the static ONNX Runtime against a glibc too old for it.
 fn refuse_static_ort_on_old_glibc() {
-    for name in static_ort_glibc::WATCHED_ENV {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
     let build = static_ort_glibc::static_ort_build_from_env(
         |name| std::env::var(name).ok(),
         host_glibc_version(),
     );
+    // Only a build that would link the static archive depends on these variables; others need not rebuild for them.
+    if build.semantic_onnx && !build.semantic_onnx_dynamic {
+        for name in static_ort_glibc::WATCHED_ENV {
+            println!("cargo:rerun-if-env-changed={name}");
+        }
+    }
     if let Some(lines) = static_ort_glibc::static_ort_glibc_error(&build) {
         for line in lines {
             println!("cargo::error={line}");

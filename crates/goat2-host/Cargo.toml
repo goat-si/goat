@@ -15,8 +15,8 @@ workspace = true
 layer = 8
 
 [features]
-# goat2-memory leaves semantic-onnx off; the packaged host keeps ONNX semantic search on. Linux releases, and source
-# builds on glibc older than 2.38 (goat2-memory's build script stops the static runtime there), use
+# goat2-memory leaves semantic-onnx off; the packaged host keeps ONNX semantic search on. Linux and Windows releases,
+# and source builds on glibc older than 2.38 (goat2-memory's build script stops the static runtime there), use
 # semantic-onnx-dynamic.
 default = ["semantic-onnx"]
 semantic-onnx = ["goat2-host-memory/semantic-onnx"]

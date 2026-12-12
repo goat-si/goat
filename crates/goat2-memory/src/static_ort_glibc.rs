@@ -8,14 +8,16 @@
 //! feature the Linux release builds with.
 //!
 //! Limits: the glibc the build script runs on stands in for the link sysroot, so a same-triple build against another
-//! sysroot (a custom linker, cargo-zigbuild's `<triple>.2.28`) is judged by the host's glibc: it can still fail at link
-//! on a new host, and it is stopped on an old host even when its sysroot is new (it then builds with
-//! `semantic-onnx-dynamic`). glibc 2.38 does not prove GCC 13's libstdc++ is installed, and ort-sys features unified
-//! from elsewhere (`pkg-config`) are invisible here. Whatever this file cannot tell is left to the linker.
+//! sysroot is judged by the host's glibc. cargo-zigbuild's `<triple>.2.28` is one (it strips the suffix before Cargo
+//! runs, so `TARGET` equals `HOST`): it can still fail at link on a new host. A custom linker with a newer sysroot is
+//! stopped on an old host and builds with `semantic-onnx-dynamic` instead. glibc 2.38 does not prove GCC 13's
+//! libstdc++ is installed, and ort-sys features unified from elsewhere (`pkg-config`) are invisible here. Whatever this
+//! file cannot tell is left to the linker.
 //!
 //! Pure logic: build.rs includes this file with `#[path]` and reads the environment; src/lib.rs compiles it for tests.
 
-/// The oldest glibc the static archive of the locked ort-sys links against (its `__isoc23_*` references).
+/// The oldest glibc the static archives of the locked ort-sys link against: the x86_64 and the aarch64
+/// `libonnxruntime.a` (ONNX Runtime 1.31.0) both reference `__isoc23_strtol` and its siblings.
 pub const STATIC_ORT_MIN_GLIBC: (u32, u32) = (2, 38);
 
 /// The variables the check reads besides Cargo's own; build.rs prints `rerun-if-env-changed` for each.
@@ -130,8 +132,9 @@ pub fn static_ort_glibc_error(build: &StaticOrtBuild) -> Option<Vec<String>> {
          run, test), for example"
             .to_owned(),
         "    cargo test --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic".to_owned(),
-        "Packages that turn on goat2-memory's `semantic-onnx` some other way (the bekko_bench and bekko_rss \
-         examples) add `--features goat2-memory/semantic-onnx-dynamic`."
+        "Packages that turn on goat2-memory's `semantic-onnx` some other way add `goat2-memory/semantic-onnx-dynamic` \
+         to the features they already pass, for example `cargo run -p goat2-host-memory --example bekko_rss --features \
+         semantic-onnx,goat2-memory/semantic-onnx-dynamic`."
             .to_owned(),
         "Semantic search in that build loads ONNX Runtime 1.31 at run time: libonnxruntime.so from ORT_DYLIB_PATH \
          (an absolute path), beside the executable, or from the system library path (README.md, Build & test)."
@@ -230,7 +233,7 @@ mod tests {
         assert!(lines.iter().any(|line| line.trim() == COMMAND), "{lines:?}");
         let text = lines.join("\n");
         for wanted in [
-            "--features goat2-memory/semantic-onnx-dynamic",
+            "--features semantic-onnx,goat2-memory/semantic-onnx-dynamic",
             "glibc 2.38 or newer",
             "has glibc 2.35,",
             "ORT_DYLIB_PATH",

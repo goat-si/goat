@@ -51,8 +51,9 @@ or `goat2_engine_api::process::scrub_host_runtime_env` (Rust), never `{ ...proce
 - Linux source builds on glibc older than 2.38 (Ubuntu 22.04, Debian 12): the prebuilt static ONNX Runtime behind
   goat2-host's default `semantic-onnx` needs glibc 2.38 and GCC 13's libstdc++, so goat2-memory's build script stops
   the build with a `cargo::error` (goat-si/goat#5544). Add `--features goat2-host/semantic-onnx-dynamic` to every
-  cargo command that builds goat2-host (`check`, `clippy` and rust-analyzer's `cargo.features` too), or
-  `--features goat2-memory/semantic-onnx-dynamic` for other packages that turn on `semantic-onnx`; tests that run ONNX
+  cargo command that builds goat2-host (`check`, `clippy` and rust-analyzer's `cargo.features` too); other packages
+  that turn on `semantic-onnx` add `goat2-memory/semantic-onnx-dynamic` to the features they pass (goat2-host-memory's
+  `bekko_rss`: `--features semantic-onnx,goat2-memory/semantic-onnx-dynamic`); tests that run ONNX
   inference then need `ORT_DYLIB_PATH` set to the pinned 1.31.1 `libonnxruntime.so` (README "Build & test"). Scripts
   that run cargo for goat2-host themselves with its default features (`scripts/mesh-start.sh`, `scripts/mesh-30.sh`,
   `scripts/device-real-e2e.sh`, `scripts/part1-demo.sh`, `scripts/lane-merge.sh`, `scripts/ci-rust-tests.sh`) stop
