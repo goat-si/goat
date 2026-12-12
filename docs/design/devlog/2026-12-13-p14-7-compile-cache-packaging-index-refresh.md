@@ -1,0 +1,146 @@
+# P14-7: prepared main-process compile cache in packages, and one index refresh per new worktree
+
+## Goal
+
+1. A Linux or Windows desktop package carries a prepared V8 compile cache for every lazy main-process chunk, so the
+   first launch after an install or update does not compile them again. The step runs the packaged, fused app itself
+   (never RunAsNode), refuses to fake it on a machine that cannot run the target, and fails packaging rather than
+   ship an incomplete cache.
+2. A worktree GOAT has just created is not hashed again on every status read: the host's lock-free reads
+   (`GIT_OPTIONAL_LOCKS=0`) never write back refreshed stat data, so one refresh after creation is needed, without
+   ever hiding a real modification.
+
+## Baseline & Audit Evidence
+
+Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/dev `916b5ccc1b2`.
+
+- Observed: no packaging path called the warm mode. `GOAT2_WARM_COMPILE_CACHE=1` existed only in
+  `apps/desktop/src/main.ts:924-925` and `apps/desktop/src/runtime/compileCache.ts` (Perf-R1 gap 1,
+  [devlog](./2026-12-11-perf-r1-desktop-reclaim-compile-cache.md)). The brief's premise that macOS warms today does not hold.
+- Read in Node's `src/compile_cache.cc` (v24.x): a default cache keys each entry by CRC32 of the absolute file name and
+  its folder carries the uid on POSIX, so a cache warmed on a build machine misses everywhere else. Portable mode
+  (Node 24.12+, Electron 45 ships Node 24.22.3) keys by the path relative to the cache's runtime folder. Persist writes
+  a temporary file and renames it over the entry, so a link at an entry's name is replaced, never written through.
+- Read in V8 `src/api/api.cc`: `CachedDataVersionTag` is the V8 version and flag hash only (no CPU features), so a
+  cache made on the build runner matches user machines with the same Electron.
+- GOAT 1 does this for its server (`scripts/lib/server-compile-cache.ts`): a prepared portable cache in resources with
+  a runtime manifest, seeded into a per-user cache by per-file links at launch. Ported for the main process.
+- Observed (this Windows 11 x64 machine, git 2.52): right after `git worktree add` of a 401-file repository every
+  `GIT_OPTIONAL_LOCKS=0 git status` hashed all 401 files (a clean-filter counter); after one
+  `git update-index -q --refresh --force-write-index`, each read hashed 0. The P4-E2 devlog measured the same effect
+  on macOS (516 ms after add, 57 ms after a refresh).
+- Read: GOAT 1 `apps/server/src/vcs/worktreeIndexRefresh.ts` refreshes a new worktree's index (called at
+  `GitVcsDriverCore.ts:4191`); GOAT 2 listed it as not ported (`crates/goat2-host-worktree/src/worktree/create.rs:11-13`).
+- Read: `apps/desktop/dist/main.js` has no static import of a chunk (12 lazy chunks, all `import()`), so every
+  `dist/*.js` but `main.js` is compiled after the cache is on.
+
+## Decisions
+
+- Prepared cache, not a CI-warmed per-user cache: `GOAT2_WARM_COMPILE_CACHE=prepare` makes the packaged app enable a
+  portable cache at `<resources>/node-compile-cache`, import every lazy chunk, check each chunk's entry exists under
+  the name `compileCacheKey` computes (CRC32 of the ESM type byte and the relative path; refuses otherwise), copy
+  the entries up, remove Node's runtime folder and write `manifest.json` last (format 1, version key, runtime as
+  fields: Electron, Node, platform, arch, V8 tag).
+- The per-user cache becomes portable. At launch, before the first lazy chunk, each manifest entry the per-user cache
+  lacks is linked (symlink; hard link on Windows) to the shipped file, or copied when no link can be made (A-gate P1:
+  another volume). Nothing is seeded under `NODE_COMPILE_CACHE`, for another runtime or build, or without a manifest.
+- The packaging hook (`apps/desktop/scripts/prepare-compile-cache.ts`) runs the staged, already fused executable
+  (RunAsNode stays off; the run never sets `ELECTRON_RUN_AS_NODE`) with an environment built from scratch (scratch
+  data dir, home and temp; no `GOAT2_*` host variables, no `NODE_OPTIONS`), `--disable-gpu`, and on Linux
+  `--no-sandbox` plus `--ozone-platform=headless` without a display. Only where host OS and native CPU
+  (`os.machine()`) equal the target; otherwise skipped with a printed reason. A failed, timed-out (120 s) or
+  incomplete run stops packaging; the check requires one entry per lazy chunk, nothing else in the folder.
+- `scripts/release/package-platform-release.ts` runs it after the fuses are flipped and read back, before tar or NSIS
+  (the Windows uninstall list includes the files); `--compile-cache prepare` is the CLI default, programmatic callers
+  opt in. `verify-release-artifacts.ts` checks a shipped cache (none is allowed).
+- macOS is not wired: after `set-electron-fuses.ts` the Electron Framework runs only once signed, so the run would need
+  sign, run, sign again inside `scripts/build-dev-app.sh`, which needs a Mac to prove. Runtime seeding already works on
+  macOS once a prepared cache ships, and Node never writes into the signed bundle (entries are replaced by rename).
+- Index refresh: ported as v1 (`crates/goat2-host-worktree/src/worktree/index_refresh.rs`), called in `create.rs`
+  after a new checkout (and any carried fork snapshot), while GOAT still holds it. Differences: unique copy names,
+  the lock is a hard link only, as v1 (C-Gate review 2), the background pass holds the repository's admin lock so GOAT's own
+  `git worktree remove` never meets the copy (found while auditing the Unix-only worktree tests).
+- Accuracy (A-gate P1): `update-index --refresh` records new stat data only for entries whose contents it read and
+  found equal; racily clean entries are compared by content and a changed one is smudged on write. Afterwards the
+  index trusts stat data as any refreshed git index does (the agent's first ordinary `git status` writes the same):
+  an equal-size edit that also restores the old mtime is not seen without hashing, exactly as for every entry
+  `git worktree add` recorded. Forge's opt-in status index copy (`GOAT2_STATUS_INDEX_COPY`) is unchanged.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| goat/8b1ec375 | P14-7 lane (Opus 5.5) | code, tests, PROVENANCE, devlog | see the PR (2026-12-13) |
+
+## Verification Proofs
+
+- RED first (index refresh): with the refresh and install short-circuited, 6 of 8 new tests failed (7 and 9 files hashed
+  after a no-op refresh, a held `index.lock` and a rewritten index overwritten, a GOAT-created worktree hashed on every
+  read); GREEN after: 8 passed. `cargo test --locked -p goat2-host-worktree` (Windows): 77 passed, 0 failed.
+- `node --test apps/desktop/src/runtime/compileCache.test.ts`: 24 passed (Windows, Node 24.19.0); includes a real Node
+  round trip (prepare in a resources layout with spaces and non-ASCII, seed a launch, the entry still is the shipped
+  file and Node wrote no entry of its own; without seeding Node writes exactly at the computed key).
+- `node --test apps/desktop/scripts/prepare-compile-cache.test.ts`: 14 passed (layout on all three OSes with spaces and
+  non-ASCII, guard, environment, check, fake runs).
+- Release tests on Linux (WSL2 Ubuntu 26.04 x64, Node 26.12.1): package-windows-stage, package-mac-release,
+  verify-release-artifacts, verify-desktop-pen, plus both suites above: 65 passed, 0 failed. On Windows the same
+  release files fail 13 tests on the baseline and on this branch alike (symlink EPERM, exec bits).
+- Desktop suite on Linux (`pnpm --filter @goat2/desktop test`, Node 26.12.1, scratch copy of the tree,
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1` as CI's PR Web & Desktop job): this branch 1751 tests, 1742 pass, 4 fail, 5
+  skipped; the base `7b0ec1c7307b` 1740 tests, 1731 pass, 4 fail, 5 skipped. The same 4 fail on both
+  (cuaSafetyBridge x3, updaterAsarFs needing Electron's system libraries); the 11 new tests pass. On Windows the
+  desktop suite stalls in the host supervisor tests on both trees (not compared further).
+- End to end, Windows 11 x64: Electron 45.5.0 staged with this branch's `dist` in `app.asar`, release fuses flipped
+  and read back, folder name with spaces and Hangul. Prepare: 12 entries in 792 ms. A launch of the fused app
+  (`GOAT2_WARM_COMPILE_CACHE=1`, scratch data dir): `prepared: 12 linked, 0 copied, 0 present`;
+  `NODE_DEBUG_NATIVE=COMPILE_CACHE` reported 12 accepted, 0 rejected; all 12 entries still the shipped files.
+- End to end, Linux x64 (WSL2, no DISPLAY/WAYLAND_DISPLAY, so `--ozone-platform=headless --no-sandbox`): prepare 12
+  entries in 386 ms; launch 12 linked, 12 accepted, 0 rejected, 12/12 still the shipped files.
+- In both launches Node also compiled 5 modules of `dist/node_modules/@goat2/secret-redaction` into the per-user cache:
+  they are not top-level chunks and are not prepared.
+- Gates on the final head are listed in the PR description.
+
+NOT RUN: macOS packaging (not wired) and a macOS launch with a prepared cache.
+NOT RUN: Linux arm64 and Windows arm64 prepare runs (their release legs run on native arm64 runners; the guard is unit
+tested only).
+NOT RUN: the release workflows themselves (tag or dispatch only).
+NOT RUN: `index_refresh_tests` on Linux and macOS (no Rust toolchain in WSL here); CI's full Rust lane covers them.
+NOT RUN: `cargo fmt --all --check` on Windows (os error 206, command line too long); `cargo fmt -p goat2-host-worktree
+-- --check` passes and Fast Rust check runs the workspace form on Linux.
+
+## Open Gaps
+
+1. P2: macOS packaging hook (`scripts/build-dev-app.sh`): fuse, ad-hoc sign, prepare, then the existing signing step;
+   prove on a Mac.
+2. P3: prepare the `dist/node_modules` ESM modules too (5 small modules today), which needs nested module paths in the
+   manifest.
+3. P3: the boot chunk `dist/main.js` is still not cached (Perf-R1 gap 2).
+4. P2 (C-Gate review 1): under an AppImage the cache stays off, as before this slice. GOAT 1 seeds a per-launch
+   portable folder there and removes it at exit (`scripts/lib/server-compile-cache.ts` @ 916b5ccc1b2). GOAT 2 ships
+   no AppImage today; do the same if one ships.
+5. P3 (C-Gate review 2): a synchronous refresh killed at its 5-minute bound, or by a dropped creation, can leave
+   `index.lock` in the new worktree; remove it only when it was created after the refresh started.
+
+## C-Gate
+
+- Review 1, Codex `xai/grok-4.7` xhigh on `30229c1f46`: PASS, no P0/P1. P3 fixed: `finishPreparedCompileCache`
+  refuses a runtime folder that is not directly inside `<resources>/node-compile-cache` before it removes it, and
+  seeding links or copies only a regular shipped file (tests added). P2 AppImage recorded as gap 4.
+- Review 2, Codex `anthropic/claude-opus-5-5` xhigh on `30229c1f46`: PASS, no P0/P1. Fixed:
+  - P2-1: the index lock is a hard link only (as v1). A lock written as a new file carried the install time as the
+    index mtime, so an equal-size edit in the second the copy was refreshed could stop being compared by content.
+  - P3-2: a prepare run refuses an app that already has `node-compile-cache` (an installed app; packaging removes it
+    first) and refuses macOS until its hook is wired.
+  - P3-3: no seeding when the per-user cache and the app are on different Windows drives (Node keys the absolute
+    name there; `portableKeyReaches`).
+  - P3-4: the prepare run's result comes at most 3 s after the app exited or was killed, even when a helper still
+    holds its output (red on Linux without the exit drain: 60 s, green: 3.06 s; on Windows the helper does not hold
+    the pipes, so the test passes either way there).
+  - P3-5: the hook fails when the run added, removed or rewrote anything in the app folder outside
+    `node-compile-cache`.
+  - P3-6: the identity test uses equal length and mtime; red with the identity check removed. It then failed once
+    in a full Windows run: NTFS carries the old creation time to a file renamed into the name, so the Windows
+    identity is now the volume serial number and file index (`managed_record::windows_file_id`): 30 of 30 runs pass.
+  - The v1 call is at `GitVcsDriverCore.ts:4191` @ 916b5ccc1b2 (corrected).
+  - Not changed, gap 5: P3-1, a refresh killed by its 5-minute bound or a dropped creation can leave `index.lock`
+    (same in v1 and in the existing merge step of create.rs).

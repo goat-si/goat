@@ -8,10 +8,11 @@
 //!   The page it renders carries no token, sends no referrer and runs no script.
 //!
 //! The broker behind [McpOAuthApi] lives in goat2-host-mcp; the facade wires it in. Sign-in is
-//! The redirect always goes to this host's loopback port, the machine whose browser signs in. A
-//! server configured on another machine is signed in from here too: the `remote` routes relay
-//! the sign-in over Pen 2 and the callback hands its answer to that machine, which keeps the
-//! tokens ([crate::mcp_oauth_relay]).
+//! always started on the machine whose browser signs in. This host's own servers return to this
+//! host's loopback port. A server configured on another machine is signed in from here too: the
+//! `remote` routes relay the sign-in over Pen 2 and it returns to a loopback listener opened for
+//! that sign-in alone, which hands the answer to that machine; that machine keeps the tokens
+//! ([crate::mcp_oauth_relay], [crate::mcp_oauth_loopback]).
 
 use std::sync::Arc;
 
@@ -33,7 +34,8 @@ use crate::account_http::{
     read_bounded_body,
 };
 use crate::http_guard::HttpGuard;
-use crate::mcp_oauth_relay::{McpOAuthRelay, RelayedSignIns};
+use crate::mcp_oauth_loopback::LoopbackListeners;
+use crate::mcp_oauth_relay::McpOAuthRelay;
 
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024;
 
@@ -44,7 +46,8 @@ pub(crate) struct McpOAuthHttpState {
     pub(crate) http_guard: HttpGuard,
     /// How another machine's sign-ins are relayed (None: this host signs in only its own servers).
     pub(crate) relay: Option<Arc<dyn McpOAuthRelay>>,
-    pub(crate) relayed: Arc<RelayedSignIns>,
+    /// The loopback listeners of the sign-ins relayed for other machines.
+    pub(crate) listeners: Arc<LoopbackListeners>,
 }
 
 /// The `/api/mcp/oauth/*` router; with a `relay`, also the `/api/mcp/oauth/remote/*` routes.
@@ -59,7 +62,7 @@ pub fn router(
         ui_token,
         http_guard,
         relay,
-        relayed: Arc::default(),
+        listeners: Arc::default(),
     };
     let router = Router::new()
         .route(
@@ -125,6 +128,7 @@ pub(crate) fn status_for(code: McpOAuthErrorCode) -> StatusCode {
             StatusCode::BAD_REQUEST
         }
         McpOAuthErrorCode::Store => StatusCode::INTERNAL_SERVER_ERROR,
+        McpOAuthErrorCode::TooManySignIns => StatusCode::TOO_MANY_REQUESTS,
         _ => StatusCode::BAD_GATEWAY,
     }
 }
@@ -240,7 +244,7 @@ fn callback_style_hash() -> &'static str {
 
 /// The page's words in one language: title and next step for success and failure, and the
 /// "connected to" line (`{server}` is replaced by the escaped server name).
-struct CallbackCopy {
+pub(crate) struct CallbackCopy {
     lang: &'static str,
     ok_title: &'static str,
     ok_detail: &'static str,
@@ -326,7 +330,7 @@ const CALLBACK_COPY: [CallbackCopy; 9] = [
 
 /// The highest-weighted `Accept-Language` entry GOAT has words for (by its primary subtag, ties in
 /// header order, `q=0` never), else English.
-fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
+pub(crate) fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
     let accept = headers
         .get(header::ACCEPT_LANGUAGE)
         .and_then(|v| v.to_str().ok())
@@ -365,7 +369,12 @@ fn callback_copy(headers: &HeaderMap) -> &'static CallbackCopy {
 const MARK_OK: &str = "<svg viewBox=\"0 0 40 40\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"18\"/><path d=\"M13 20.5l4.5 4.5L27 15.5\"/></svg>";
 const MARK_FAILED: &str = "<svg viewBox=\"0 0 40 40\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"20\" cy=\"20\" r=\"18\"/><path d=\"M14 20h12\"/></svg>";
 
-fn callback_page(copy: &CallbackCopy, ok: bool, server: Option<&str>, message: &str) -> Response {
+pub(crate) fn callback_page(
+    copy: &CallbackCopy,
+    ok: bool,
+    server: Option<&str>,
+    message: &str,
+) -> Response {
     let (title, mark, next) = if ok {
         (copy.ok_title, MARK_OK, copy.ok_next)
     } else {
@@ -420,13 +429,7 @@ async fn get_callback(
     Query(cb): Query<McpOAuthCallback>,
 ) -> Response {
     let copy = callback_copy(&headers);
-    // A sign-in this host relayed for another machine: that machine finishes it.
-    if let Some(done) = crate::mcp_oauth_relay::complete_relayed(&s, &cb).await {
-        return match done {
-            Ok(server) => callback_page(copy, true, Some(&server), ""),
-            Err(message) => callback_page(copy, false, None, message),
-        };
-    }
+    // Only this host's own sign-ins return here: a relayed one returns to its own listener.
     match s.api.complete_login(cb).await {
         Ok(server) => callback_page(copy, true, Some(&server), ""),
         Err(code) => callback_page(copy, false, None, code.message()),

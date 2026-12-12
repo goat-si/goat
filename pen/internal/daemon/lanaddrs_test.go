@@ -350,9 +350,10 @@ func TestListenFailuresAreExplainedWithACode(t *testing.T) {
 }
 
 // lanNode is a founder whose direct.set lan opens a real wildcard listener (on loopback, reported as the wildcard) on a
-// machine with the given interfaces, default route and self-probe.
+// macOS or Linux machine (asNonWindows) with the given interfaces, default route and self-probe.
 func lanNode(t *testing.T, ctx context.Context, rs *relaytest.Server, ifaces func() []IfaceAddr, probe func(context.Context, netip.AddrPort) error) *node {
 	t.Helper()
+	asNonWindows(t)
 	fl := &fakeListens{}
 	return hookedFounder(t, ctx, rs, func(o *Options) {
 		o.DirectLAN = ":0"
@@ -472,6 +473,7 @@ func TestWindowsLANRefusalCarriesItsCode(t *testing.T) {
 
 // A listener that cannot bind reports the code in direct.set's answer and in status.
 func TestABindFailureCarriesItsCode(t *testing.T) {
+	asNonWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()

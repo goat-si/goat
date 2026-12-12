@@ -9,6 +9,7 @@ import { useComposerDock } from "../../requests/useDock.tsx";
 import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "../mainComposer.ts";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
+import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import type { HostSnapshot } from "../../host/client.ts";
 import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
 
@@ -88,6 +89,12 @@ export function useMainComposerBridge({ card, pending = false, sideChatOf, dock,
     const snapshot = composer.snapshotForSend();
     const text = composer.buildSubmitPayload(snapshot.text).trim();
     if (!canSendToMain || !mainComposer || !text) return;
+    // Side-chat chips always go inline: past the host's message limit the send stops here with the reason.
+    const inlineRefusal = pastedTextInlineSendRefusal(`${FROM_SIDE_CHAT_PREFIX} ${text}`, snapshot.largePastes, undefined, locale);
+    if (inlineRefusal) {
+      setError(inlineRefusal);
+      return;
+    }
     const unsupportedRemote = remoteThreadContextUnsupportedError(
       snapshot.contextRecords,
       remoteThreadContextSupported,

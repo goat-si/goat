@@ -9,6 +9,7 @@ import {
   MIN_INTERFACE_FONT_SIZE,
   MIN_PROMPT_FONT_SIZE,
 } from "@goat2/contracts";
+import { registerIdleReclaimer } from "./lib/idleMemoryReclaim.ts";
 
 export const DEFAULT_SANS_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif';
@@ -141,14 +142,30 @@ const FONT_PROBE_TEXT = "mmmmmmmmMMWli1O0@# fjord";
 const LIST_MARKER_PROBE_TEXT = "0. ";
 const PROBE_FONT_SIZE = 16;
 let fontProbeContext: CanvasRenderingContext2D | null | undefined;
+let fontProbeReclaimRegistered = false;
 
-function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
+/** The probe canvas, created on first use; an idle reclaim pass (P14-6) frees its backing store until the next probe. */
+function fontProbe(): CanvasRenderingContext2D | null {
   if (fontProbeContext === undefined) {
     fontProbeContext = document.createElement("canvas").getContext("2d");
+    if (!fontProbeReclaimRegistered) {
+      fontProbeReclaimRegistered = true;
+      registerIdleReclaimer(() => {
+        if (!fontProbeContext) return;
+        fontProbeContext.canvas.width = 0;
+        fontProbeContext.canvas.height = 0;
+        fontProbeContext = undefined;
+      });
+    }
   }
-  if (fontProbeContext === null) return null;
-  fontProbeContext.font = `${PROBE_FONT_SIZE}px ${fontList}`;
-  return fontProbeContext.measureText(text).width;
+  return fontProbeContext;
+}
+
+function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
+  const context = fontProbe();
+  if (context === null) return null;
+  context.font = `${PROBE_FONT_SIZE}px ${fontList}`;
+  return context.measureText(text).width;
 }
 
 /** Probes canvas metrics because document.fonts.check() accepts uninstalled families. */
@@ -189,11 +206,8 @@ export function isMonospaceFamily(family: string): boolean {
   const families = cssFontFamilies(family);
   if (families === null) return true;
   try {
-    if (fontProbeContext === undefined) {
-      fontProbeContext = document.createElement("canvas").getContext("2d");
-    }
-    if (fontProbeContext === null) return true;
-    const context = fontProbeContext;
+    const context = fontProbe();
+    if (context === null) return true;
     for (const variant of MONOSPACE_PROBE_VARIANTS) {
       context.font = `${variant} 32px ${families}, monospace`;
       const advances = MONOSPACE_PROBE_GLYPHS.map((glyph) => context.measureText(glyph).width);

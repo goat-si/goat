@@ -1,8 +1,9 @@
 # @goat2/client
 
 Platform-neutral GOAT 2 client core shared by the Web/Desktop UI (`apps/web`) and the phone
-(`packages/client-runtime`, used by `apps/mobile`). It depends only on `@goat2/contracts-rs`: no DOM,
-Electron, React or React Native. Each client plugs its own socket into the ports in `src/ports.ts`.
+(`packages/client-runtime`, used by `apps/mobile`). Its core (`src/`) depends only on `@goat2/contracts-rs`, and its
+runtime zone (`runtime/`) also on `@goat2/contracts` (see Zones below): no DOM, Electron, React or React Native. Each
+client plugs its own socket into the ports in `src/ports.ts`.
 
 What lives here today (pilot, devlog `docs/design/devlog/2026-12-07-goat2-client-pilot.md`):
 
@@ -76,3 +77,18 @@ Part 3 closing gate (devlog `docs/design/devlog/2026-12-10-p3-close-3-web-mobile
   settle; needs-you open, answer and badge clear; reconnect replay without repeats; artifact capabilities and live
   visual fences. `src/coreParity.test.ts`, `apps/web/src/coreParity.test.ts` and
   `apps/mobile/src/lib/coreParity.test.ts` run them through each surface's own folds in the fast PR gate.
+
+Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-client-runtime-zone.md`):
+
+- **Zone A, `src/`** (`@goat2/client` and its explicit `@goat2/client/<subpath>` exports): imports only
+  `@goat2/contracts-rs` and its own `src/` files, builds with `lib: ["ESNext"]` and no ambient types, and declares in
+  each file the part of a WHATWG global it reads (`declare const URL`, as `src/safeHttpUrl.ts` does). Ratchet
+  `goat2-client-impure-imports` = 0.
+- **Zone B, `runtime/`** (`@goat2/client/runtime/<path>`, one module per subpath through the `./runtime/*` export, no
+  barrel): may also import `effect`, `@goat2/contracts` and `@goat2/client/<subpath>`, never DOM, React, React Native,
+  Electron, `@goat2/shared` or `@goat2/client-runtime`. It builds with its own `runtime/tsconfig.json` (`lib:
+  ["ESNext"]`, `types: []`); `runtime/webGlobals.d.ts` declares the WHATWG globals `@goat2/contracts` reads, with a
+  pinned member list. Ratchet `goat2-client-runtime-zone-impure-imports` = 0.
+- Pure `packages/client-runtime` files move here in batches; each old path keeps a one-line
+  `export * from "@goat2/client/..."` forwarder so callers keep their imports, and `client-runtime-nonshim-prod-files`
+  counts down.

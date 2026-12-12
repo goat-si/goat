@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,27 @@ func directFounder(t *testing.T, ctx context.Context, rs *relaytest.Server, name
 func noInterfaces() []IfaceAddr { return nil }
 
 func directURL(n *node) string { return "ws://" + n.d.DirectAddr() }
+
+// directPort is the port n's direct listener serves on. A node without one fails the test, never with a panic that
+// ends the whole test binary (#5579).
+func directPort(t *testing.T, n *node) uint16 {
+	t.Helper()
+	ap, err := netip.ParseAddrPort(n.d.DirectAddr())
+	if err != nil {
+		t.Fatalf("direct listener %q: %v", n.d.DirectAddr(), err)
+	}
+	return ap.Port()
+}
+
+// skipWildcardListenOnWindows skips a test that binds a real wildcard direct listener. Windows is relay only
+// (docs/design/pen-lan-off.md rule 3): the daemon refuses that listener there (TestWindowsLANRefusalCarriesItsCode),
+// and forcing it would open a LAN socket and a firewall prompt.
+func skipWildcardListenOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("binds a real wildcard direct listener; Windows is relay only (docs/design/pen-lan-off.md rule 3)")
+	}
+}
 
 // A member reaches a node's direct listener with the same handshake and streams as through a relay, and the node
 // counts those bytes under "direct", never under a relay.
@@ -415,6 +437,7 @@ func TestAMemberIsReachedOnItsPublishedAddressWithoutTheRelay(t *testing.T) {
 // The addrs record takes Tailscale addresses and the configured ones, never a LAN or link-local address that changes
 // with the network (owner decision 2026-11-30), each with the listener's port.
 func TestStableAddrsKeepsTailscaleAndConfiguredAddressesOnly(t *testing.T) {
+	skipWildcardListenOnWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -785,6 +808,7 @@ func TestTheSignedAddrsAreWrittenOnceTheFileCanBe(t *testing.T) {
 // The view is what a node published: a saved list that is older than the view (a restart after a failed recording)
 // cannot keep a node from publishing an address it moved back to.
 func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
+	skipWildcardListenOnWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()
@@ -859,6 +883,7 @@ func TestAddrsPublishedIsTheNewestRecord(t *testing.T) {
 // A node that withdrew its addresses and restarted with an older saved list publishes again when the address returns:
 // the withdrawal is the newer record.
 func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
+	skipWildcardListenOnWindows(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rs := relaytest.New()

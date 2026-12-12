@@ -122,6 +122,11 @@ macro_rules! host_frame_status {
             /// Whole, live, non-persisted host status snapshot.
             HostStatus {
                 sub_id: String,
+                /// The frame contract level this host serves ([crate::HOST_CONTRACTS_VERSION]); omitted by a host
+                /// before it (and when 0), which clients read as 0.
+                #[serde(default, skip_serializing_if = "crate::serde_util::is_zero_u32")]
+                #[ts(optional, as = "Option<u32>")]
+                contracts_version: u32,
                 /// True when the selected source-control text generator is ready.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

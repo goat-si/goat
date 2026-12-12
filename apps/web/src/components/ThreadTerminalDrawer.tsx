@@ -63,6 +63,8 @@ import { cn } from "~/lib/utils";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
 import { registerTerminalSurface } from "~/terminal/terminalSurfaces";
+import { terminalScrollbackSuspendDue } from "~/terminal/terminalIdleSuspend";
+import { registerIdleReclaimer } from "~/lib/idleMemoryReclaim";
 import { type GhosttyColor, type GhosttyTheme } from "~/terminal/ghostty/core";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { isTerminalUrl, resolveTerminalLinkTarget } from "../terminal-links";
@@ -87,7 +89,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "../state/server";
 import { previewEnvironment } from "../state/preview";
 import { readEnvironmentScope } from "../state/session";
-import { terminalEnvironment } from "../state/terminal";
+import { terminalActivityAt, terminalEnvironment } from "../state/terminal";
 import { useEnvironmentScope } from "../state/session";
 import { openTerminalLinkInPreview } from "./preview/openTerminalLinkInPreview";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -439,6 +441,12 @@ function TerminalSessionViewport({
   const autoFocusedRef = useRef(false);
   const terminalRef = useRef<GhosttyTerminalSurface | null>(null);
   const visibleRef = useRef(visible);
+  // P14-6 (terminal/terminalIdleSuspend.ts): when this viewport was hidden (null while shown), and whether its surface
+  // is suspended. Showing it again resumes it in the same render; the setup effect then rebuilds the surface from the
+  // watch's replay buffer.
+  const hiddenSinceRef = useRef<number | null>(null);
+  const [suspended, setSuspended] = useState(false);
+  if (visible && suspended) setSuspended(false);
   const environmentId = threadRef.environmentId;
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const hasTerminalWriteAccess = useEffectEvent(() =>
@@ -594,6 +602,7 @@ function TerminalSessionViewport({
 
   useLayoutEffect(() => {
     visibleRef.current = visible;
+    hiddenSinceRef.current = visible ? null : (hiddenSinceRef.current ?? Date.now());
     terminalRef.current?.setVisible(visible);
     // A request made while this viewport was hidden could not focus it.
     if (visible) consumePendingTerminalFocus(threadRef, terminalId);
@@ -606,7 +615,7 @@ function TerminalSessionViewport({
   }, [terminalFontFamily, terminalFontSize]);
   useEffect(() => {
     const mount = containerRef.current;
-    if (!mount) return;
+    if (!mount || suspended) return;
 
     const localApi = readLocalApi();
     let cancelled = false;
@@ -666,6 +675,12 @@ function TerminalSessionViewport({
         focus: () => terminal.focus(),
         onOutput: (listener) => terminal.onOutput(listener),
       }));
+      // P14-6: an idle reclaim pass after a minute hidden and quiet suspends this surface (no timer of its own).
+      setupCleanups.push(registerIdleReclaimer(({ now }) => {
+        if (!visibleRef.current && terminalScrollbackSuspendDue(now, hiddenSinceRef.current, terminalActivityAt(threadId))) {
+          setSuspended(true);
+        }
+      }));
       // Reapply font settings hydrated during loading, when terminalRef was null.
       const currentFont = terminalFontRef.current;
       if (currentFont.family !== setupFont.family || currentFont.size !== setupFont.size) {
@@ -682,7 +697,11 @@ function TerminalSessionViewport({
       }
       outputCursorRef.current = initialOutput.cursor;
       if (latestSession.error !== null) writeSystemMessage(terminal, latestSession.error);
-      synchronizedStatusRef.current = "closed";
+      // A surface rebuilt after an idle suspend (P14-6) keeps the status the last one saw, so an exit that happened
+      // while it was suspended is handled now; an exit it already handled gets its line back in the new surface.
+      if (hasHandledExitRef.current && (latestSession.status === "exited" || latestSession.status === "closed")) {
+        writeSystemMessage(terminal, latestSession.status === "closed" ? "Terminal closed" : "Process exited");
+      }
       synchronizeTerminalStatus(terminal, latestSession.status, latestSession.version);
       // Read and subscribe in one synchronous step so no output lands between them.
       let previousSession = latestSession;
@@ -1027,7 +1046,7 @@ function TerminalSessionViewport({
         mount.focus({ preventScroll: true });
       }
     };
-  }, [cwd, environmentId, terminalId, liquidGlass]);
+  }, [cwd, environmentId, terminalId, liquidGlass, suspended]);
 
   const attachContainer = (mount: HTMLDivElement) => {
     containerRef.current = mount;

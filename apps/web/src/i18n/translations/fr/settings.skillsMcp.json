@@ -76,6 +76,7 @@
   "settings.skillsMcp.oauth.copyLink": "Copier le lien",
   "settings.skillsMcp.oauth.error.generic": "La connexion a échoué. Réessayez.",
   "settings.skillsMcp.oauth.error.pkce": "La connexion de ce serveur ne prend pas en charge PKCE ; GOAT ne l'utilisera pas.",
+  "settings.skillsMcp.oauth.error.tooMany": "Trop de connexions attendent le navigateur. Terminez-en une ou patientez quelques minutes, puis réessayez.",
   "settings.skillsMcp.oauth.error.unsafe": "La connexion de ce serveur pointe vers une adresse que GOAT n'appellera pas.",
   "settings.skillsMcp.oauth.error.unsupported": "Ce serveur ne propose pas de connexion.",
   "settings.skillsMcp.oauth.needsSignIn": "La connexion a expiré et n'a pas pu être renouvelée. Reconnectez-vous.",

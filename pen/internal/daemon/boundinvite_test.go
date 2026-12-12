@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -297,7 +298,12 @@ func TestStatusNamesTheBoundInviteFeatures(t *testing.T) {
 	if err := cl.Next(&raw); err != nil {
 		t.Fatal(err)
 	}
-	const suffix = `,"features":["invite.subject/1","invite.cancel/1","invite.mint/1","invite.status/1","direct.set/1","direct.mode/1","service.dial/1","join.code.relay/1","join.code.magicdns/1","service.dial.direct/1","service.dial.primary/1"]}`
+	features := `"invite.subject/1","invite.cancel/1","invite.mint/1","invite.status/1","direct.set/1","direct.mode/1","service.dial/1","join.code.relay/1","join.code.magicdns/1","service.dial.direct/1","service.dial.primary/1"`
+	if runtime.GOOS == "windows" {
+		// Windows runs tailnet mode behind tailscale serve (statusFeatures; contract "Direct listener" v1.17).
+		features += `,"direct.serve/1"`
+	}
+	suffix := `,"features":[` + features + `]}`
 	var s Status
 	if err := json.Unmarshal(raw, &s); err != nil {
 		t.Fatal(err)

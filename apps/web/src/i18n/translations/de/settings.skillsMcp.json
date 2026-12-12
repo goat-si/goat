@@ -76,6 +76,7 @@
   "settings.skillsMcp.oauth.copyLink": "Link kopieren",
   "settings.skillsMcp.oauth.error.generic": "Die Anmeldung ist fehlgeschlagen. Versuchen Sie es erneut.",
   "settings.skillsMcp.oauth.error.pkce": "Die Anmeldung dieses Servers unterstützt kein PKCE, daher nutzt GOAT sie nicht.",
+  "settings.skillsMcp.oauth.error.tooMany": "Zu viele Anmeldungen warten auf den Browser. Schließen Sie eine ab oder warten Sie ein paar Minuten und versuchen Sie es dann erneut.",
   "settings.skillsMcp.oauth.error.unsafe": "Die Anmeldung dieses Servers verweist auf eine Adresse, die GOAT nicht aufruft.",
   "settings.skillsMcp.oauth.error.unsupported": "Dieser Server bietet keine Anmeldung an.",
   "settings.skillsMcp.oauth.needsSignIn": "Die Anmeldung ist abgelaufen und konnte nicht erneuert werden. Melden Sie sich erneut an.",

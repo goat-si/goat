@@ -15,6 +15,7 @@ import {
   renderThumbnail,
   renderThumbnailFromBitmap,
 } from "./imageCanvas";
+import { registerIdleReclaimer } from "./idleMemoryReclaim";
 import type {
   ImageWorkerResponse,
   ImageWorkerResults,
@@ -202,6 +203,7 @@ function canRecompress(): boolean {
 let imageWorker: Worker | null = null;
 let imageWorkerUnavailable = false;
 let nextImageWorkerId = 0;
+let imageWorkerReclaimRegistered = false;
 const pendingImageWorkerTasks = new Map<number, (response: ImageWorkerResponse | null) => void>();
 
 function settleImageWorkerTask(id: number, response: ImageWorkerResponse | null) {
@@ -209,8 +211,20 @@ function settleImageWorkerTask(id: number, response: ImageWorkerResponse | null)
   pendingImageWorkerTasks.delete(id);
 }
 
+// P14-6: an idle reclaim pass (idleMemoryReclaim.ts) ends the worker (its OffscreenCanvas and decoded bitmaps) while
+// no encode or read is pending; the next task starts a new one.
+function releaseIdleImageWorker(): void {
+  if (imageWorker === null || pendingImageWorkerTasks.size > 0) return;
+  imageWorker.terminate();
+  imageWorker = null;
+}
+
 function startImageWorker(): Worker | null {
   if (imageWorker || imageWorkerUnavailable || typeof Worker !== "function") return imageWorker;
+  if (!imageWorkerReclaimRegistered) {
+    imageWorkerReclaimRegistered = true;
+    registerIdleReclaimer(releaseIdleImageWorker);
+  }
   try {
     imageWorker = new Worker(new URL("./imageCompression.worker.ts", import.meta.url), {
       type: "module",

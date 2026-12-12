@@ -74,22 +74,41 @@ pub(super) async fn start_launched(
         options.transport.clone(),
     );
 
+    let instance_key = spec
+        .instance
+        .as_ref()
+        .map(|t| t.instance_id.as_str().to_string())
+        .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
     let opened =
         open_thread_with_strict(&conn, &options, &spec, strict_mcp_only_tools.as_deref()).await;
     let (codex_thread_id, opened_active, native_code_mode) = match opened {
-        Ok(opened) => opened,
+        Ok(opened) => {
+            crate::state_volume::clear_volume_issue(&instance_key);
+            opened
+        }
         Err((stage, error)) => {
             conn.close_input();
             let summary = child.terminate_group().await;
-            let details = diagnostic_ref(
-                &options,
-                &redact,
-                spec.thread_id.as_str(),
-                "start",
-                &child.stderr_tail(),
-            );
+            let stderr = child.stderr_tail();
+            let details =
+                diagnostic_ref(&options, &redact, spec.thread_id.as_str(), "start", &stderr);
+            let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
+            if let Some((_, Some(issue))) = &brief {
+                crate::state_volume::record_volume_issue(&instance_key, issue);
+            }
+            let exited_nonzero = summary.status.is_some_and(|s| !s.success());
+            let stage_error =
+                if stage == "initialize" && exited_nonzero && error.contains("connection closed") {
+                    "exited during startup"
+                } else {
+                    error.as_str()
+                };
+            let cause_suffix = match brief {
+                Some((cause, _)) => format!(": {cause}"),
+                None => String::new(),
+            };
             return Err(EngineError::StartFailed(format!(
-                "Codex could not start ({}): {stage}: {error}{details}",
+                "Codex could not start ({}): {stage}: {stage_error}{cause_suffix}{details}",
                 status_text(&summary)
             )));
         }

@@ -1,0 +1,4 @@
+{
+  "featureSlots.hostTooOld.body": "このアプリが接続している GOAT ホストは、この機能には古すぎます。使うには、そのマシンの GOAT を更新してください。",
+  "featureSlots.hostTooOld.title": "新しい GOAT ホストが必要です"
+}

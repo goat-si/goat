@@ -1,6 +1,6 @@
 // HostClient layer 7: host status, phones, artifacts, memory, settings and appearance, MCP and skills, forwarded reads, fleet updates, SSH, tailnet, code join and identity.
 // Command bodies, the pending-answer lifecycle and answer shaping live in @goat2/client (settingsCommands.ts); this layer plugs this client in.
-import { type HostStatus } from "../hostStatus.ts";
+import { type HostStatus, type HostStatusEvent } from "../hostStatus.ts";
 import { type ArtifactsFeed } from "../artifactsFeed.ts";
 import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
@@ -39,8 +39,11 @@ type ForwardReadBody =
   | { readonly type: "client_settings_update"; readonly patch: ClientSettingsPatch };
 
 export abstract class HostClientSettings extends HostClientWatches {
-  /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
-  watchHostStatus(cb: (status: HostStatus | null) => void): () => void { return this.hostStatusFeed.watch(cb); }
+  /**
+   * The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. The
+   * event says why: "status", "error" (the host refused subscribe_host_status) or "reset" (connection opened or closed).
+   */
+  watchHostStatus(cb: (status: HostStatus | null, event: HostStatusEvent) => void): () => void { return this.hostStatusFeed.watch(cb); }
 
   /** host_status.lanConnections (docs/design/pen-lan-off.md): connections on this network, null on a host without the
    * switch (an older host, or before host_status arrives). */

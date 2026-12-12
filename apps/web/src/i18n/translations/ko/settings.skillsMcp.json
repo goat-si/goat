@@ -76,6 +76,7 @@
   "settings.skillsMcp.oauth.copyLink": "링크 복사",
   "settings.skillsMcp.oauth.error.generic": "로그인하지 못했습니다. 다시 시도하세요.",
   "settings.skillsMcp.oauth.error.pkce": "이 서버의 로그인은 PKCE를 지원하지 않아 GOAT가 사용하지 않습니다.",
+  "settings.skillsMcp.oauth.error.tooMany": "브라우저에서 기다리는 로그인이 너무 많습니다. 하나를 마치거나 몇 분 기다린 뒤 다시 시도하세요.",
   "settings.skillsMcp.oauth.error.unsafe": "이 서버의 로그인 주소는 GOAT가 호출하지 않는 주소입니다.",
   "settings.skillsMcp.oauth.error.unsupported": "이 서버는 로그인을 지원하지 않습니다.",
   "settings.skillsMcp.oauth.needsSignIn": "로그인이 만료되어 갱신하지 못했습니다. 다시 로그인하세요.",

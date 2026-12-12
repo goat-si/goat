@@ -148,6 +148,7 @@ struct SmokeMain {
     expect((try? bridge.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 1))) == nil, "closed bridge throws")
     expect(collected.errorCount == 0, "no bridge errors")
     try socketIngress()
+    try conversationCache()
     print("smoke: ok")
   }
 

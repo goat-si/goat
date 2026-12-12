@@ -76,6 +76,7 @@
   "settings.skillsMcp.oauth.copyLink": "リンクをコピー",
   "settings.skillsMcp.oauth.error.generic": "サインインできませんでした。もう一度お試しください。",
   "settings.skillsMcp.oauth.error.pkce": "このサーバーのサインインは PKCE に対応していないため、GOAT は使用しません。",
+  "settings.skillsMcp.oauth.error.tooMany": "ブラウザーでの操作を待っているサインインが多すぎます。いずれかを完了するか数分待ってから、もう一度お試しください。",
   "settings.skillsMcp.oauth.error.unsafe": "このサーバーのサインイン先は、GOAT が接続しないアドレスです。",
   "settings.skillsMcp.oauth.error.unsupported": "このサーバーはサインインに対応していません。",
   "settings.skillsMcp.oauth.needsSignIn": "サインインの有効期限が切れ、更新できませんでした。もう一度サインインしてください。",
