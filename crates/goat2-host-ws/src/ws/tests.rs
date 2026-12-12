@@ -450,7 +450,11 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
     // P15-10: every status names the frame contract level the web's feature slots gate on.
-    assert_eq!(first["contractsVersion"], goat2_contracts::HOST_CONTRACTS_VERSION, "{first}");
+    assert_eq!(
+        first["contractsVersion"],
+        goat2_contracts::HOST_CONTRACTS_VERSION,
+        "{first}"
+    );
     *host.lan_connections.lock().unwrap() = Some(lan(true));
     host.lan_tick.send_modify(|n| *n += 1);
     let next = read_until(&mut ws, |f| f["type"] == "host_status").await;
