@@ -1162,6 +1162,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-client-cache"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [
