@@ -69,6 +69,7 @@ import {
   resolveDesktopDataDir,
   resolveDesktopHostPort,
 } from "./app/desktopChannel.ts";
+import { prepareDesktopDataDir } from "./app/desktopDataDir.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
 import {
@@ -203,6 +204,7 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
 const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir());
+prepareDesktopDataDir(DATA_DIR);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
