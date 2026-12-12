@@ -78,7 +78,7 @@ pub const PERSON_ONLY_KEYS: [&str; 31] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 51] = [
+pub const ALL_KNOWN_KEYS: [&str; 52] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -143,7 +143,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 51] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 52] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",

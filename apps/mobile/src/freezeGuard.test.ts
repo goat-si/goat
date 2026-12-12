@@ -26,6 +26,8 @@ const KNOWN_P2 = "known P2, mobile freeze audit 2026-12-10";
 const MAIN_UI = "UIKit or Android view work that must run on main, constant time";
 const VIEW_MAIN = "view function: runs on main";
 const SHOWCASE = "showcase capture builds only (launch arguments and the scene file the runner writes)";
+const GOAT_PEN_RS_STATS =
+  "reads three core counters under the engine's core lock, the listener counts under its listener lock and one atomic; no listener is called under either lock and the core lock is held only for one frame apply, one byte-budgeted drain or snapshot (crates/goat2-client-ffi/src/engine.rs stats); not linked into the app yet (no expo-module.config.json)";
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
@@ -79,6 +81,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  "goat-pen-rs/android sync stats": GOAT_PEN_RS_STATS,
+  "goat-pen-rs/ios sync stats": GOAT_PEN_RS_STATS,
   "goat-watch-bridge/ios async-own-queue getSessionState": "reads WCSession companion state on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue updateApplicationContext": "enforces <=4096 byte cap and updates WCSession applicationContext on dedicated serial watchQueue",
   "goat-watch-bridge/ios async-own-queue acknowledgeApprovalReply": "settles pending WCSession sendMessage replyHandler on dedicated serial watchQueue",
