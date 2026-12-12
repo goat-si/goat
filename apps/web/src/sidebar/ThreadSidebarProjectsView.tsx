@@ -37,6 +37,8 @@ import { setThreadSidebarScopeKeys } from "./ThreadSidebarHeader.tsx";
 import { copySidebarText } from "./threadMenu.ts";
 import { SidebarProjectArtifacts, type SidebarArtifactEntry } from "./SidebarProjectArtifacts.tsx";
 import { artifactsScopeKey, type ArtifactsFeed } from "../host/artifacts.ts";
+import type { ThreadGroup } from "@goat2/contracts-rs";
+import { DeferredThreadGroupSections, projectSections, type SectionCommandPort } from "../features/orchestration/index.ts";
 
 /** A group's artifacts: this machine's of its member projects, and any machine's made by a thread it shows. */
 function bucketArtifacts(
@@ -275,6 +277,10 @@ export interface ThreadSidebarProjectsViewProps {
   /** GOAT Artifacts P1-D: the artifacts feed (null: the host has none) and the thread whose panel opens one. */
   readonly artifactFeed?: ArtifactsFeed | null | undefined;
   readonly activeThreadId?: string | null | undefined;
+  /** P15-6 (#5498): the host's thread groups, shown as named, collapsible sections inside a project; null: none kept. */
+  readonly threadGroups?: ReadonlyArray<ThreadGroup> | null | undefined;
+  readonly orchestration?: SectionCommandPort | null | undefined;
+  readonly onOpenBoard?: ((groupId: string) => void) | undefined;
 }
 
 export function ThreadSidebarProjectsView({
@@ -301,6 +307,9 @@ export function ThreadSidebarProjectsView({
   onError,
   artifactFeed = null,
   activeThreadId = null,
+  threadGroups = null,
+  orchestration = null,
+  onOpenBoard,
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
@@ -574,12 +583,18 @@ export function ThreadSidebarProjectsView({
   const bucketViews = orderedBuckets.map((bucket) => {
     const expanded = !bucketCollapsed(collapsedKeys, bucket);
     const showAll = expandedAllKeys.has(bucket.key);
-    const urgentThreads = bucket.threads.filter((thread) => {
+    // P15-6 (#5498): an open project shows its thread group sections first; the threads they hold leave its own list.
+    const grouped = expanded && orchestration !== null && threadGroups !== null && threadGroups.length > 0
+      ? projectSections(threadGroups, bucket.threads, keyOf, (key) => cardByKey.get(key), bucket.localProjectIds ?? (bucket.primaryProjectId ? [bucket.primaryProjectId] : []))
+      : null;
+    const threads = grouped && grouped.sectioned.size > 0 ? bucket.threads.filter((thread) => !grouped.sectioned.has(keyOf(thread))) : bucket.threads;
+    const sections = grouped?.sections ?? [];
+    const urgentThreads = threads.filter((thread) => {
       const key = keyOf(thread);
       return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
     });
     const urgentKeySet = new Set(urgentThreads.map(keyOf));
-    const nonUrgentThreads = bucket.threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
+    const nonUrgentThreads = threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
     const orderedThreads = [...urgentThreads, ...nonUrgentThreads];
 
     let visibleThreads: EnvironmentThreadShell[] = [];
@@ -589,7 +604,7 @@ export function ThreadSidebarProjectsView({
       } else {
         const includedKeys = new Set(urgentKeySet);
         const previewNonUrgent: EnvironmentThreadShell[] = [];
-        for (const thread of bucket.threads.slice(0, previewCount)) {
+        for (const thread of threads.slice(0, previewCount)) {
           const key = keyOf(thread);
           if (includedKeys.has(key)) continue;
           includedKeys.add(key);
@@ -597,7 +612,7 @@ export function ThreadSidebarProjectsView({
         }
         const activeExtra: EnvironmentThreadShell[] = [];
         if (activeRootKey !== null && !includedKeys.has(activeRootKey)) {
-          const activeThread = bucket.threads.find((thread) => keyOf(thread) === activeRootKey);
+          const activeThread = threads.find((thread) => keyOf(thread) === activeRootKey);
           if (activeThread) {
             includedKeys.add(activeRootKey);
             activeExtra.push(activeThread);
@@ -609,8 +624,9 @@ export function ThreadSidebarProjectsView({
       visibleThreads = urgentThreads;
     }
     for (const thread of visibleThreads) recordUnread(thread);
-    const hiddenCount = expanded ? Math.max(0, bucket.threads.length - visibleThreads.length) : 0;
-    return { bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount };
+    for (const section of sections) for (const thread of section.threads) recordUnread(thread);
+    const hiddenCount = expanded ? Math.max(0, threads.length - visibleThreads.length) : 0;
+    return { bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount, sections, listedCount: threads.length };
   });
   const unreadStyleCss = unreadRenderedKeys
     .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
@@ -693,7 +709,7 @@ export function ThreadSidebarProjectsView({
         </li>
       ) : null}
 
-      {bucketViews.map(({ bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount }) => {
+      {bucketViews.map(({ bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount, sections, listedCount }) => {
 
         return (
           <li
@@ -794,6 +810,15 @@ export function ThreadSidebarProjectsView({
               ) : null}
             </div>
 
+            {sections.length > 0 && orchestration !== null ? (
+              <DeferredThreadGroupSections
+                sections={sections.map(({ group, threads }) => ({ group, rows: threads.map((thread) => renderRow(thread, sectionOf(thread))) }))}
+                groups={threadGroups ?? []}
+                port={orchestration}
+                onOpenBoard={(groupId) => onOpenBoard?.(groupId)}
+                onError={(message) => onError?.(message)}
+              />
+            ) : null}
             {visibleThreads.length > 0 ? (
               <ul role="presentation" className="flex flex-col gap-px pl-2">
                 {visibleThreads.map((thread) => renderRow(thread, sectionOf(thread)))}
@@ -808,7 +833,7 @@ export function ThreadSidebarProjectsView({
                       {webT("sidebar.projects.showMore", { count: hiddenCount })}
                     </button>
                   </li>
-                ) : expanded && showAll && bucket.threads.length > previewCount ? (
+                ) : expanded && showAll && listedCount > previewCount ? (
                   <li className="mx-0.5 list-none">
                     <button
                       type="button"
@@ -821,7 +846,7 @@ export function ThreadSidebarProjectsView({
                   </li>
                 ) : null}
               </ul>
-            ) : expanded ? (
+            ) : expanded && sections.length === 0 ? (
               <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">
                 {webT("sidebar.projects.noThreads")}
               </p>

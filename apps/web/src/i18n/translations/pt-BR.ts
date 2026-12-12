@@ -55,6 +55,7 @@ import ns_newBot from "./pt-BR/newBot.json";
 import ns_newThread from "./pt-BR/newThread.json";
 import ns_onboarding from "./pt-BR/onboarding.json";
 import ns_onboardingDiag from "./pt-BR/onboardingDiag.json";
+import ns_orchestration from "./pt-BR/orchestration.json";
 import ns_outbox from "./pt-BR/outbox.json";
 import ns_passkeys from "./pt-BR/passkeys.json";
 import ns_popout from "./pt-BR/popout.json";
@@ -186,6 +187,7 @@ const catalog = {
   ...ns_newThread,
   ...ns_onboarding,
   ...ns_onboardingDiag,
+  ...ns_orchestration,
   ...ns_outbox,
   ...ns_passkeys,
   ...ns_popout,

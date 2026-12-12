@@ -9,6 +9,8 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
+import type { ThreadGroup } from "@goat2/contracts-rs";
+import { DeferredThreadGroupSections } from "../features/orchestration/index.ts";
 
 const mocks = vi.hoisted(() => ({
   showContextMenuFallback: vi.fn<
@@ -874,5 +876,71 @@ describe("ThreadSidebarProjectsView Collapse all / Expand all", () => {
     expect(host.querySelectorAll("[data-project-group-toggle]")).toHaveLength(1);
     expect(toggleAll()).toBeNull();
     expect(host.querySelector('[data-testid="sidebar-projects-header"]')).toBeNull();
+  });
+});
+
+describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () => {
+  it("shows a project's sections first, takes their threads out of its list, and folds a section", async () => {
+    await DeferredThreadGroupSections.preload();
+    const cards = [
+      makeCard("a", { title: "Thread a", updatedAt: "2026-12-01T15:00:00.000Z" }),
+      makeCard("b", { title: "Thread b", updatedAt: "2026-12-01T14:00:00.000Z" }),
+      makeCard("c", { title: "Thread c", updatedAt: "2026-12-01T13:00:00.000Z" }),
+    ];
+    const { shells, cardByKey } = buildShells(cards);
+    const section: ThreadGroup = {
+      groupId: "g-writing", title: "Writing", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false, position: 0, revision: 1,
+      createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+      members: [{ machineId: "local", threadId: "b", role: "member" }, { machineId: "local", threadId: "c", role: "member" }],
+    };
+    const boards: string[] = [];
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells,
+        pinnedRows: [],
+        projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")],
+        scopedKeys: null,
+        cardByKey,
+        activeRootKey: null,
+        sidebarThreadSortOrder: "updated_at",
+        nowMs: Date.parse("2026-12-01T16:00:00.000Z"),
+        keyOf,
+        sectionOf: () => "settled" as const,
+        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+        threadGroups: [section],
+        orchestration: { changeOrchestration: vi.fn(async () => ({ ok: true })) },
+        onOpenBoard: (groupId: string) => boards.push(groupId),
+      }),
+    );
+    const inSection = () => [...host.querySelectorAll<HTMLElement>("[data-thread-section='g-writing'] [data-row-id]")].map((el) => el.dataset.rowId);
+    const all = () => [...host.querySelectorAll<HTMLElement>("[data-row-id]")].map((el) => el.dataset.rowId);
+    expect(host.querySelector("[data-thread-section-toggle='g-writing']")?.textContent).toContain("Writing");
+    expect(inSection()).toEqual(["b", "c"]);
+    // Each thread shows once: the section's threads left the project's own list (its preview of 2 is not used up by them).
+    expect(all()).toEqual(["b", "c", "a"]);
+    expect(host.querySelector('[data-project-show-more="repo:proj-alpha"]')).toBeNull();
+
+    const toggle = host.querySelector<HTMLButtonElement>("[data-thread-section-toggle='g-writing']");
+    act(() => toggle?.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(inSection()).toEqual([]);
+    expect(JSON.parse(window.localStorage.getItem("goat2:sidebar:collapsed-thread-groups") ?? "[]")).toEqual(["g-writing"]);
+
+    act(() => host.querySelector<HTMLButtonElement>("[data-thread-section-board='g-writing']")?.click());
+    expect(boards).toEqual(["g-writing"]);
+  });
+
+  it("leaves the project's list as it was on a host without thread groups", () => {
+    const { shells, cardByKey } = buildShells([makeCard("a"), makeCard("b")]);
+    const { host } = mount(
+      createElement(ThreadSidebarProjectsView, {
+        roots: shells, pinnedRows: [], projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")], scopedKeys: null,
+        cardByKey, activeRootKey: null, sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
+        renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+        threadGroups: null,
+      }),
+    );
+    expect(host.querySelector("[data-thread-sections]")).toBeNull();
+    expect(host.querySelectorAll("[data-row-id]")).toHaveLength(2);
   });
 });
