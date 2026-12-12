@@ -688,3 +688,68 @@ async fn a_run_already_ending_is_never_torn_down_from_outside() {
     let _ = steer.await;
     fx.host.shutdown().await;
 }
+#[tokio::test(start_paused = true)]
+async fn a_group_made_under_an_earlier_machine_id_still_knows_its_local_members() {
+    // A group made while this machine had another id (Pen off, then on, or a new node id): its members are on
+    // this machine under the group's ownerMachine, which is no longer this machine's id now.
+    let fx = fixture(|_| {}).await;
+    let earlier = "machine-before";
+    assert_ne!(owner_machine(&fx.host), earlier);
+    let group = store(&fx.host)
+        .unwrap()
+        .create(
+            earlier,
+            "someone-else",
+            serde_json::from_value(json!({
+                "title": "Made earlier",
+                "members": [{"threadId": fx.caller.thread_id, "role": "parent"}]
+            }))
+            .unwrap(),
+            false,
+            "2026-12-13T00:00:00Z",
+            None,
+        )
+        .unwrap();
+    assert_eq!(group.members[0].machine_id, earlier);
+
+    let renamed = call(
+        &fx,
+        "thread_group.update",
+        json!({"groupId": group.group_id, "title": "Renamed by its parent"}),
+    )
+    .await;
+    assert_eq!(
+        value(renamed)["group"]["title"],
+        "Renamed by its parent",
+        "the parent stays the parent after this machine's id changed"
+    );
+
+    let missing = json!({"groupId": group.group_id, "addMembers": [{"machineId": earlier, "threadId": "no-such-thread"}]});
+    let refused = call(&fx, "thread_group.update", missing.clone()).await;
+    assert_eq!(
+        reason(&refused),
+        "thread_not_found",
+        "a member under the group's machine is local and must exist here"
+    );
+    let person = fx
+        .host
+        .mcp()
+        .person_orchestration(
+            "ui-add-missing",
+            serde_json::from_value(json!({"op": "update_group", "input": missing})).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(person.reason, "thread_not_found");
+    assert_eq!(
+        store(&fx.host)
+            .unwrap()
+            .get(&group.group_id)
+            .unwrap()
+            .members
+            .len(),
+        1,
+        "nothing was added"
+    );
+    fx.host.shutdown().await;
+}

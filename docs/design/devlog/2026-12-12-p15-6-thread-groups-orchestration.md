@@ -103,6 +103,20 @@ tracked there.
   known in between): the store resolves a member named without a machine against the group's `ownerMachine` (review
   2's P2), and a spawn records its children on the group's owner machine. Now 3 members.
 
+## C-gate round 3 (head e4dd58b836, the round-2 fixes merged with origin/goat2 e4d2a513d2)
+
+- Review 1 (round 3): PASS. Review 2 (round 3): PASS, no P0/P1; the merge with P15-10's feature slots and the
+  `@goat2/client` Zone B move needs nothing from this slice (the slot ratchets and the feature index cover only
+  `apps/web/src/slot-features/`).
+- Fixed forward (P2): a parent's right to change its group and the check that a member on this machine exists now
+  take both the group's `ownerMachine` and this machine's id now, so a group made before Pen gave this machine a node
+  id (or a new one) keeps its parent and its local members (dispatch test
+  `a_group_made_under_an_earlier_machine_id_still_knows_its_local_members`, RED before). A section folds or opens by
+  what the sidebar shows, so on a device whose storage is blocked a folded section opens again
+  (`ThreadSidebarProjectsView` test, RED before). `apps/web/entryIsolation.ts` names this slice's lazy modules
+  itself: the `src/features/` pattern it relied on is meant for P15-10's slot features (follow-up for P15-10: point
+  that pattern at `src/slot-features/`).
+
 ## Verification (local, on the branch head before the PR)
 
 - `cargo fmt --all --check`: clean.

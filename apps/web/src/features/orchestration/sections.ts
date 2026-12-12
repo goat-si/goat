@@ -55,21 +55,39 @@ export function projectSections<T>(
 const COLLAPSED_KEY = "goat2:sidebar:collapsed-thread-groups";
 
 export function readCollapsedGroups(): ReadonlySet<string> {
+  return readStoredCollapsedGroups() ?? new Set();
+}
+
+/** The folds this device remembers, or null when its storage cannot be read. */
+function readStoredCollapsedGroups(): Set<string> | null {
   try {
     const raw = globalThis.localStorage?.getItem(COLLAPSED_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : []);
   } catch {
-    return new Set();
+    return null;
   }
 }
 
-export function writeCollapsedGroups(collapsed: ReadonlySet<string>): void {
+function writeCollapsedGroups(collapsed: ReadonlySet<string>): void {
   try {
     globalThis.localStorage?.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed].sort()));
   } catch {
     // Storage full or blocked: the state lasts for this page only.
   }
+}
+
+/**
+ * One click on a section's header: folds it when `shown` (the folds this sidebar shows) has it open, else opens it.
+ * The other folds come from storage, read fresh so another project's sections (or the same group shown under two
+ * projects) keep theirs, or from `shown` when storage cannot be read. Returns the folds to show and remembers them.
+ */
+export function toggleCollapsedGroup(shown: ReadonlySet<string>, groupId: string): ReadonlySet<string> {
+  const next = new Set(readStoredCollapsedGroups() ?? shown);
+  if (shown.has(groupId)) next.delete(groupId);
+  else next.add(groupId);
+  writeCollapsedGroups(next);
+  return next;
 }
 
 /** The group's members, without a thread's member (the remove side of 'Move to section'). */

@@ -159,24 +159,30 @@ fn not_authorized(group: &ThreadGroup) -> SurfaceResult {
     )
 }
 
-/// An agent may change a group it made or is the parent of.
+/// An agent may change a group it made or is the parent of. The parent is on this machine under the id the group
+/// was made with (`ownerMachine`, where the store puts a member named without a machine) or under this machine's
+/// id now: Pen may give this machine a node id, or a new one, after the group was made.
 fn may_change(group: &ThreadGroup, caller: &Caller, owner: &str) -> bool {
     group.created_by == caller.thread_id.as_str()
         || group.members.iter().any(|m| {
             m.role == ThreadGroupRole::Parent
-                && m.machine_id == owner
+                && (m.machine_id == group.owner_machine || m.machine_id == owner)
                 && m.thread_id == caller.thread_id
         })
 }
 
-/// Every member on this machine names a thread that exists here.
+/// Every member on this machine names a thread that exists here. A member is on this machine when it names no
+/// machine or one of `this_machine` (this machine's id now and, for an existing group, its `ownerMachine`).
 fn check_local_members(
     host: &Host,
-    owner: &str,
+    this_machine: &[&str],
     members: &[ThreadGroupMemberInput],
 ) -> Result<(), Box<SurfaceResult>> {
     for member in members {
-        let local = member.machine_id.as_deref().is_none_or(|m| m == owner);
+        let local = member
+            .machine_id
+            .as_deref()
+            .is_none_or(|m| this_machine.contains(&m));
         if local && host.store().card(&member.thread_id).is_none() {
             return Err(Box::new(SurfaceResult::err(
                 ErrorCode::NotFound,
@@ -228,7 +234,7 @@ async fn create(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
         Err(e) => return *e,
     };
     let owner = owner_machine(host);
-    if let Err(e) = check_local_members(host, &owner, &input.members) {
+    if let Err(e) = check_local_members(host, &[&owner], &input.members) {
         return *e;
     }
     let _fenced = match host.fence(caller).await {
@@ -262,17 +268,17 @@ async fn update(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
         Ok(store) => store,
         Err(e) => return store_err(e),
     };
-    match store.get(&input.group_id) {
+    let group_machine = match store.get(&input.group_id) {
         Some(group) if !may_change(&group, caller, &owner) => return not_authorized(&group),
-        Some(_) => {}
+        Some(group) => group.owner_machine,
         None => {
             return store_err(ThreadGroupError {
                 code: "not_found",
                 message: format!("thread group {} not found", input.group_id),
             });
         }
-    }
-    if let Err(e) = check_local_members(host, &owner, &input.add_members) {
+    };
+    if let Err(e) = check_local_members(host, &[&owner, &group_machine], &input.add_members) {
         return *e;
     }
     let _fenced = match host.fence(caller).await {
@@ -768,7 +774,7 @@ pub(crate) async fn person_orchestration(
     let key = format!("person:{client_request_id}");
     match request {
         OrchestrationRequest::CreateGroup(input) => {
-            check_local_members(host, &owner, &input.members)
+            check_local_members(host, &[&owner], &input.members)
                 .map_err(|e| surface_to_command(*e))?;
             let group = store
                 .create(
@@ -786,7 +792,11 @@ pub(crate) async fn person_orchestration(
             })
         }
         OrchestrationRequest::UpdateGroup(input) => {
-            check_local_members(host, &owner, &input.add_members)
+            // An unknown group gets the store's not_found from update.
+            let group_machine = store
+                .get(&input.group_id)
+                .map_or_else(|| owner.clone(), |g| g.owner_machine);
+            check_local_members(host, &[&owner, &group_machine], &input.add_members)
                 .map_err(|e| surface_to_command(*e))?;
             let group_id = input.group_id.clone();
             match store

@@ -9,7 +9,7 @@ import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
-import { readCollapsedGroups, writeCollapsedGroups } from "../features/orchestration/index.ts";
+import { readCollapsedGroups, toggleCollapsedGroup } from "../features/orchestration/index.ts";
 import { sectionTitle, type SectionCommandPort } from "./sectionMenu.ts";
 
 export interface ThreadGroupSectionsProps {
@@ -37,14 +37,8 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
     void port.changeOrchestration(request).then((answer) => {
       if (!answer.ok) onError(answer.error?.message ?? webT("orchestration.error.changeFailed"));
     });
-  // A click folds or opens one section; what this device remembers is written with it, read fresh so another
-  // project's sections (or the same group shown under two projects) keep their folds.
-  const toggle = (groupId: string) => {
-    const next = new Set(readCollapsedGroups());
-    if (!next.delete(groupId)) next.add(groupId);
-    setCollapsed(next);
-    writeCollapsedGroups(next);
-  };
+  // A click folds or opens the section as this sidebar shows it; the other folds this device remembers are kept.
+  const toggle = (groupId: string) => setCollapsed(toggleCollapsedGroup(collapsed, groupId));
   const openMenu = (group: ThreadGroup, event: MouseEvent<HTMLButtonElement>) => {
     // Up and down move past this project's neighbouring section (other projects' groups sit between them in the host's
     // order): the group takes that neighbour's place in the host's order.

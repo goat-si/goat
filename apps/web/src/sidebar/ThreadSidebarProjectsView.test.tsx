@@ -932,6 +932,51 @@ describe("ThreadSidebarProjectsView thread group sections (P15-6, #5498)", () =>
     expect(boards).toEqual(["g-writing"]);
   });
 
+  it("folds and reopens a section on a device whose storage is blocked", async () => {
+    await DeferredThreadGroupSections.preload();
+    const key = "goat2:sidebar:collapsed-thread-groups";
+    const getItem = Storage.prototype.getItem;
+    const setItem = Storage.prototype.setItem;
+    const blocked = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    const reads = vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, k: string) {
+      return k === key ? blocked() : getItem.call(this, k);
+    });
+    const writes = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      return k === key ? blocked() : setItem.call(this, k, v);
+    });
+    try {
+      const { shells, cardByKey } = buildShells([makeCard("a"), makeCard("b")]);
+      const section: ThreadGroup = {
+        groupId: "g-blocked", title: "Blocked", ownerMachine: "local", createdBy: "person", rollbackOnEmpty: false, position: 0, revision: 1,
+        createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+        members: [{ machineId: "local", threadId: "b", role: "member" }],
+      };
+      const { host } = mount(
+        createElement(ThreadSidebarProjectsView, {
+          roots: shells, pinnedRows: [], projectGroups: [makeProjectGroup("proj-alpha", "Alpha Repo", "/work/alpha")], scopedKeys: null,
+          cardByKey, activeRootKey: null, sidebarThreadSortOrder: "updated_at", keyOf, sectionOf: () => "settled" as const,
+          renderRow: (t) => createElement("li", { key: keyOf(t), "data-row-id": t.id }, t.title),
+          threadGroups: [section],
+          orchestration: { changeOrchestration: vi.fn(async () => ({ ok: true })) },
+          onOpenBoard: () => undefined,
+        }),
+      );
+      const toggle = host.querySelector<HTMLButtonElement>("[data-thread-section-toggle='g-blocked']");
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      act(() => toggle?.click());
+      expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+      act(() => toggle?.click());
+      // The fold lasts for this page only, and a second click opens it again.
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(host.querySelector("[data-thread-section='g-blocked'] [data-row-id='b']")).not.toBeNull();
+    } finally {
+      reads.mockRestore();
+      writes.mockRestore();
+    }
+  });
+
   it("leaves the project's list as it was on a host without thread groups", () => {
     const { shells, cardByKey } = buildShells([makeCard("a"), makeCard("b")]);
     const { host } = mount(
