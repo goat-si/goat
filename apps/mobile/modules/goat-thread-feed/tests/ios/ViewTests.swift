@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 
 private let themeRoles = FeedTheme.requiredRoles
 
@@ -230,6 +231,19 @@ func runViewTests() {
     feed.webViews.setPressure(.background)
     check(feed.webViews.liveRowIds.isEmpty, "background releases every WebView")
     check((1...3).compactMap { visibleCell(feed, "h\($0)") as? FeedWebViewCell }.allSatisfy(\.isShowingRestore), "all rows restorable in background")
+  }
+
+  // A killed WebView content process (memory pressure) is not reloaded in a loop: the row shows its restore control.
+  do {
+    let feed = makeFeed(height: 2400)
+    feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"h1","kind":"htmlRender","uri":"http://127.0.0.1:4100/render/1","title":"Chart","height":200,"restoreLabel":"Reload"}]}"#))
+    feed.collectionView.layoutIfNeeded()
+    let cell = visibleCell(feed, "h1") as? FeedWebViewCell
+    let webView = cell.flatMap { allSubviews($0).compactMap { $0 as? WKWebView }.first }
+    check(webView != nil, "html render row hosts a live WebView")
+    if let webView { feed.webViews.webViewWebContentProcessDidTerminate(webView) }
+    check(!feed.webViews.liveRowIds.contains("h1"), "terminated WebView leaves the pool: \(feed.webViews.liveRowIds)")
+    check(cell?.isShowingRestore == true, "terminated WebView row shows the restore control")
   }
 
   // Links route to typed events: web links, file paths and images.
