@@ -76,6 +76,11 @@ round 3 PASS. The folds are the proofs listed below.
   the timing that matters for the first frame (below), which improves; the per-state ceilings lock the new numbers.
   A rolldown `codeSplitting` group that merged the route-shared modules into one chunk was tried and dropped: it grew
   every first frame by about 800 KB (it captured modules tree-shaking had dropped).
+- **CSS moved with its modules.** The entry stylesheet shrinks from 766,808 to 736,690 B (prototype builds): the CSS of
+  moved modules (the artifact viewer and dock styles, 29,793 B, and 327 B of dock rules) now ships as the route chunks'
+  stylesheets, which Vite's preload helper loads before the route chunk's import resolves, so a route never renders
+  without them. They now come after the entry stylesheet in the cascade; their selectors are scoped and the captures
+  below are pixel identical.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -95,24 +100,35 @@ Bundle, `node apps/web/scripts/check-entry-bundle.mjs` (observed, same machine; 
 | First frame, threads | 9,413,320 / 2,890,096 | 9,398,101 / 2,901,491 | -0.16% / +0.39% |
 | First frame, threads with a terminal drawer | 9,557,877 / 2,935,623 | 9,542,873 / 2,947,048 | -0.16% / +0.39% |
 
-Timing, `~/.cache`-free scratch harness (Playwright Chromium headless, prototype builds of base `e4d2a513d2` and head
-served by one local static server, new browser context per run so caches are cold, 4x CPU throttle through CDP, 21 runs
-per build and state, base and head interleaved; ms from navigation start, median / p90). Head = `a6552fd439` (same
-chunks as the tip; the tip only moved two files).
+Timing (a scratch Playwright harness, not committed: Chromium headless, prototype builds of base `e4d2a513d2` and head
+served by one local HTTP/1.1 static server on the same machine, a new browser context per run so caches are cold, 4x CPU
+throttle through CDP and no network throttling, base and head interleaved; ms from navigation start). Head =
+`0784311edb`, quiet machine (load average 3 to 6, MAD at most 12 ms), 41 runs per build and start state (21 hosted):
 
-| Start | Mark | Base | Head | Change |
+| Start | Mark | Base median / p90 | Head median / p90 | Change (median) |
 |---|---|---|---|---|
-| bots (`?fake=2R-1`) | route content | 1,833 / 1,966 | 1,735 / 1,780 | -5.3% |
-| bots | first `#root` commit | 1,365 | 1,259 | -7.8% |
-| bots | first contentful paint | 1,644 | 1,556 | -5.4% |
-| threads (`?fake=1NEM-1`) | route content | 1,611 / 1,646 | 1,515 / 1,581 | -6.0% |
-| threads | first contentful paint | 2,148 | 2,032 | -5.4% |
-| hosted build (`VITE_GOAT2_HOSTED=1`) | sign-in gate | 1,202 | 904 | -24.8% |
+| bots (`?fake=2R-1`) | route content | 1,285 / 1,360 | 1,221 / 1,289 | -5.0% |
+| bots | first `#root` commit | 967 | 897 | -7.2% |
+| bots | first contentful paint | 1,168 | 1,100 | -5.8% |
+| threads (`?fake=1NEM-1`) | route content | 1,138 / 1,179 | 1,067 / 1,183 | -6.2% |
+| threads | first contentful paint | 1,484 | 1,416 | -4.6% |
+| hosted build (`VITE_GOAT2_HOSTED=1`) | sign-in gate | 823 | 638 | -22.5% |
 
-No head median is above base median + max(3%, 2 x MAD) (the plan's regression rule). Load sequences were the same in all
-126 runs: bots `root+bot panel skeleton > route content` with the route chunk loaded before the first commit (the bot
-panel skeleton is the panel's data placeholder, on both builds), threads `root+route content` in the first commit,
-hosted `root+gate`. No console errors.
+Two earlier runs (21 runs each): on `a6552fd439` the head was faster by the same margins (bots route -5.3%, threads
+-6.0%, hosted gate -24.8%); one run taken while other suites loaded the machine (MAD 111 to 134 ms) had bots route +5.3%
+and threads -1.2%, both inside the plan's noise rule (a regression is a head median above base median + max(3%, 2 x MAD)).
+No run breaks that rule. Load sequences were the same on both builds in every run: bots `root+bot panel skeleton > route
+content` with the route chunk loaded before the first commit (the bot panel skeleton is the panel's data placeholder),
+threads `root+route content` in the first commit, hosted `root+gate`. No console errors.
+
+Controlled sequences (3 runs per build and start, no CPU throttle): the start route chunk (`BotChat` / `ThreadMode`)
+delayed 500 ms gives the normal path on both builds (no route placeholder; the route in the first commit); delayed 3.5 s
+gives the timeout path on both (the route placeholder, then the route); a hosted build with every chunk delayed 500 ms
+paints the gate first on both. Delaying every chunk response by 500 ms over HTTP/1.1 (six connections) also sends both
+builds down the timeout path, and there the head's route arrives later (bots 4.4 s against 2.5 s), because its first
+frame is 38 to 57 chunk requests against 16 to 35: a cost on a high-latency HTTP/1.1 link, which neither the desktop
+app (loopback) nor the hosted origin (HTTP/2) has. The route chunk answering 503 makes both builds reload in a loop (34
+loads in 6 s on the base, 44 on the head): an existing bug, see Open Gaps.
 
 - RED before GREEN, on the pinned base's sources with this branch's guard, isolation list and budgets
   (`git checkout a99696f0cc -- apps/web/src`, keeping the new `src/test/entryIsolation.test.ts`, then back to HEAD):
