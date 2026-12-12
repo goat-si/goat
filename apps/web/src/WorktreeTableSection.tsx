@@ -23,6 +23,20 @@ const refusalKey = {
   default_branch: "settings.storage.worktrees.refusal.defaultBranch",
 } as const satisfies Record<WorktreeRefusal, WebTranslationKey>;
 
+/** The removal confirmation's text: a worktree no thread uses cannot be restored from a thread, and a missing one has
+ * no folder or changes to save, so neither is promised one (#5739; remove_host.rs takes the snapshot under the thread
+ * segment "worktree" when no thread is linked and only prunes a missing worktree). */
+function removalDescription(row: WorktreeInventoryRow, force: boolean, t: ReturnType<typeof useWebT>): string {
+  const linked = row.threads.length > 0;
+  if (force) {
+    if (row.dirtyCount === null) return t(linked ? "settings.storage.worktrees.confirmDirty" : "settings.storage.worktrees.confirmDirtyNoThread");
+    const key = linked ? "settings.storage.worktrees.confirmDirtyCount" : "settings.storage.worktrees.confirmDirtyCountNoThread";
+    return t(key, { count: row.dirtyCount });
+  }
+  if (row.missing) return t("settings.storage.worktrees.confirmMissing", { path: row.path });
+  return t(linked ? "settings.storage.worktrees.confirmDescription" : "settings.storage.worktrees.confirmDescriptionNoThread", { path: row.path });
+}
+
 /** P5-09: more .dSYM bundles than this in a worktree's target/ means a dev build writes debug info (AGENTS.md section 1). */
 export const DSYM_WARNING_THRESHOLD = 50;
 
@@ -129,11 +143,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
     {inventory && inventory.snapshots.length > 0 && <SettingsRow title={t("settings.storage.worktrees.snapshots")}><ul className="flex flex-col gap-0.5 pb-2 text-xs text-muted-foreground">{inventory.snapshots.map(snapshot => <li key={snapshot.snapshotRef} className="flex min-w-0 flex-wrap items-center gap-2"><span className="min-w-0 flex-1 truncate">{snapshot.branch ?? t("settings.storage.worktrees.detached")} · {inventory.worktrees.flatMap(row => row.threads).find(thread => thread.threadId === snapshot.threadId)?.title ?? snapshot.threadId}</span><span>{t("settings.storage.worktrees.snapshotTaken", { time: storageRelativeTime(snapshot.createdAt, locale, nowMs) })}</span><span>{snapshot.restoredAt ? t("settings.storage.worktrees.snapshotRestored", { time: storageRelativeTime(snapshot.restoredAt, locale, nowMs) }) : t("settings.storage.worktrees.notRestored")}</span></li>)}</ul></SettingsRow>}
     {inventory?.truncated && <SettingsRow title={<span className="text-muted-foreground">{t("settings.storage.worktrees.truncated")}</span>} />}
     <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
-      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? t("settings.storage.worktrees.confirmForceTitle") : t("settings.storage.worktrees.confirmTitle")}</AlertDialogTitle><AlertDialogDescription>{confirmation?.force
-        ? (confirmation.row.dirtyCount === null
-          ? t("settings.storage.worktrees.confirmDirty")
-          : t("settings.storage.worktrees.confirmDirtyCount", { count: confirmation.row.dirtyCount }))
-        : t("settings.storage.worktrees.confirmDescription", { path: confirmation?.row.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? t("settings.storage.worktrees.confirmForceAction") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
+      <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{confirmation?.force ? t("settings.storage.worktrees.confirmForceTitle") : t("settings.storage.worktrees.confirmTitle")}</AlertDialogTitle><AlertDialogDescription>{confirmation ? removalDescription(confirmation.row, confirmation.force, t) : null}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (confirmation) void removeRow(confirmation.row, confirmation.force); }}>{confirmation?.force ? t("settings.storage.worktrees.confirmForceAction") : gt("Remove")}</Button></AlertDialogFooter></AlertDialogPopup>
     </AlertDialog>
     <AlertDialog open={cleanConfirmation !== null} onOpenChange={open => { if (!open) setCleanConfirmation(null); }}>
       <AlertDialogPopup><AlertDialogHeader><AlertDialogTitle>{t("settings.storage.worktrees.cleanBuildTitle")}</AlertDialogTitle><AlertDialogDescription>{t("settings.storage.worktrees.cleanBuildDescription", { folders: cleanConfirmation ? folderList(cleanConfirmation) : "", path: cleanConfirmation?.path ?? "" })}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><Button variant="outline" onClick={() => setCleanConfirmation(null)}>{gt("Cancel")}</Button><Button variant="destructive" onClick={() => { if (cleanConfirmation) void cleanRow(cleanConfirmation); }}>{t("settings.storage.worktrees.cleanBuildAction")}</Button></AlertDialogFooter></AlertDialogPopup>

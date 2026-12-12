@@ -124,3 +124,62 @@ it("shows the inventory in Korean", async () => {
     for (const text of ["메인 체크아웃", "직접 설정", "커밋 안 됨 2개", "푸시 안 됨 1개", "스냅샷"]) expect(host.textContent).toContain(text);
   } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); setWebLocaleForTest(null); }
 });
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme}: removal confirmations promise thread restore only for a worktree a thread uses (#5739)`, async () => {
+    await page.viewport(1200, 1000);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+    const previous = location.href;
+    history.replaceState(null, "", "?fake=worktree-inventory");
+    const value = await loadHostFromLocation();
+    const host = document.createElement("div");
+    host.style.cssText = `width:900px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;
+    document.body.append(host);
+    const root = createRoot(host);
+    const dialog = () => document.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    const remove = (path: string) => [...(host.querySelector(`[data-worktree-path="${path}"]`)?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Remove");
+    const open = async (path: string) => {
+      const button = remove(path);
+      if (!button) throw new Error(`Missing removal of ${path}`);
+      await userEvent.click(button);
+      await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    };
+    const cancel = async () => {
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }));
+      await expect.poll(() => document.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    const threadRestore = "from its thread. ";
+    try {
+      await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+      await expect.poll(() => host.querySelector('[data-worktree-path="/demo/project/manual"]')?.textContent).toContain("No linked threads");
+      // No thread uses /demo/project/manual (3 uncommitted, set by hand): both steps name the Git ref, never a thread.
+      await open("/demo/project/manual");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDescriptionNoThread", { path: "/demo/project/manual" }));
+      expect(dialog()).not.toContain(threadRestore);
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDirtyCountNoThread", { count: 3 }));
+      expect(dialog()).toContain("refs/goat/snapshots/");
+      expect(dialog()).not.toContain("you can restore");
+      await page.screenshot({ path: `../../../.vitest/worktree-unlinked-dirty-${theme}.png` });
+      await cancel();
+      // A thread uses /demo/project/dirty: its copy still offers restore from the thread.
+      await open("/demo/project/dirty");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDescription", { path: "/demo/project/dirty" }));
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDirtyCount", { count: 2 }));
+      await cancel();
+      // A missing worktree has no folder to move or snapshot: only git's entry goes.
+      await open("/demo/project/missing");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmMissing", { path: "/demo/project/missing" }));
+      expect(dialog()).not.toContain("trash");
+      await cancel();
+      const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
+      expect(fake?.received.filter(frame => frame.type === "remove_worktree" && frame.force === true), "cancel sends no forced removal").toEqual([]);
+    } finally {
+      await act(async () => root.unmount()); host.remove(); value.client.close();
+      history.replaceState(null, "", previous); document.documentElement.classList.remove("dark"); document.documentElement.style.colorScheme = "";
+    }
+  });
+}
