@@ -42,6 +42,15 @@ recipes and the rebuild circuit breaker are in the built-in phone-use skill (`re
      -destination 'platform=iOS Simulator,name=GOAT Dev iPhone' -derivedDataPath ~/.cache/goat2/derived/<lane> build
    ```
 
+   `pnpm mobile:dev-client --platform ios` (`scripts/mobile-dev-client.ts`) does this bookkeeping for you. `--check`
+   prints one JSON line: Expo's native fingerprint, whether a cached Debug dev client for it exists under
+   `~/.cache/goat2/mobile-dev-client/`, whether the device holds exactly that build, whether Metro on the port serves
+   this checkout, and `next`, the one step still missing (`ready` means Fast Refresh is live). `--ensure` takes only
+   the missing steps: it binds the dev-channel Pen framework, prebuilds with `--clean`, and builds only on a fingerprint
+   miss, then installs, boots the shared device, and starts Metro. `--stop` stops the Metro it started. It never opens
+   URLs or shuts devices down: open the app with Phone Use, or run the printed `pairedHarness` command (with
+   `--route catalog` for dev/components). On Android it builds only on lidge.
+
    The Android Dev APK comes from lidge (`scripts/android-build.sh`; Android builds run only there,
    `docs/lanes/PART9.md`, and that script cleans on every run, so build it once per native change). Then keep Metro running (`pnpm --filter @goat/mobile dev:client`) and let Fast Refresh
    apply each edit; the paired harness reverses port 8081 for an emulator. Look at a component on its own on the
