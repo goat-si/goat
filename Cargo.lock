@@ -1317,6 +1317,7 @@ dependencies = [
 name = "goat2-client-core"
 version = "0.0.0"
 dependencies = [
+ "goat2-client-markdown",
  "goat2-contracts",
  "serde",
  "serde_json",
