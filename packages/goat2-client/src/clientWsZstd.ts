@@ -82,6 +82,8 @@ function getParsedDict(): ParsedZstdDict {
   return cachedParsedDict;
 }
 
+const UTF16_CHUNK = 8192;
+
 function decodeUtf8Strict(bytes: Uint8Array): string | null {
   if (cachedUtf8Decoder === undefined) {
     cachedUtf8Decoder =
@@ -95,20 +97,21 @@ function decodeUtf8Strict(bytes: Uint8Array): string | null {
     }
   }
   // Pure ESNext strict UTF-8 decoder fallback (rejects surrogates, overlongs, and > U+10FFFF).
-  let out = "";
+  // Code units are collected and turned into a string once (Hermes copies a string on every +=).
+  const units: number[] = [];
   let i = 0;
   const len = bytes.length;
   while (i < len) {
     const b0 = (bytes[i++] ?? 0);
     if (b0 < 0x80) {
-      out += String.fromCharCode(b0);
+      units.push(b0);
     } else if ((b0 & 0xe0) === 0xc0) {
       if (i >= len) return null;
       const b1 = (bytes[i++] ?? 0);
       if ((b1 & 0xc0) !== 0x80) return null;
       const cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
       if (cp < 0x80) return null;
-      out += String.fromCharCode(cp);
+      units.push(cp);
     } else if ((b0 & 0xf0) === 0xe0) {
       if (i + 1 >= len) return null;
       const b1 = (bytes[i++] ?? 0);
@@ -116,7 +119,7 @@ function decodeUtf8Strict(bytes: Uint8Array): string | null {
       if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return null;
       const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
       if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) return null;
-      out += String.fromCharCode(cp);
+      units.push(cp);
     } else if ((b0 & 0xf8) === 0xf0) {
       if (i + 2 >= len) return null;
       const b1 = (bytes[i++] ?? 0);
@@ -126,12 +129,17 @@ function decodeUtf8Strict(bytes: Uint8Array): string | null {
       const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
       if (cp < 0x10000 || cp > 0x10ffff) return null;
       const s = cp - 0x10000;
-      out += String.fromCharCode(0xd800 | (s >>> 10), 0xdc00 | (s & 0x3ff));
+      units.push(0xd800 | (s >>> 10), 0xdc00 | (s & 0x3ff));
     } else {
       return null;
     }
   }
-  return out;
+  // Chunked so a large frame never exceeds the engine's argument limit for fromCharCode.
+  const parts: string[] = [];
+  for (let start = 0; start < units.length; start += UTF16_CHUNK) {
+    parts.push(String.fromCharCode(...units.slice(start, start + UTF16_CHUNK)));
+  }
+  return parts.join("");
 }
 
 /** Builds a `transport_negotiate` text frame offering `client_ws.zstd/1` + pinned dictionary hash. */

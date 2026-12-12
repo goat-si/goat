@@ -23,7 +23,7 @@ import {
   ThemePreviewCircle,
 } from "./settings/ThemePreviewCircles";
 
-import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "./commandPaletteAppearance";
+import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../commandPaletteAppearance";
 
 export { APPEARANCE_OPTIONS, notifyThemeSaveFailure };
 
