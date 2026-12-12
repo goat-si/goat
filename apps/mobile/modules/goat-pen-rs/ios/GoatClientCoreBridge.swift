@@ -77,6 +77,22 @@ public final class GoatClientCoreBridge: ChangeListener, ActivityListener, @unch
     shutdown()
   }
 
+  /// Flush, then close, on the bridge queue: the heartbeat not yet signalled and every queued change reach their
+  /// handlers first (a socket that closed hands over what it read before its engine goes).
+  public func finish() {
+    queue.async {
+      if !self.isClosed {
+        do {
+          if let tail = try self.engine.takeTransportActivity() { self.onActivity(tail) }
+        } catch {
+          self.onError(error)
+        }
+        self.drain()
+      }
+      self.close()
+    }
+  }
+
   /// close() with `lifecycleLock` already held.
   private func shutdown() {
     stateLock.lock()

@@ -147,6 +147,96 @@ struct SmokeMain {
     // A closed bridge refuses a wake, so the engine re-arms it instead of losing it.
     expect((try? bridge.onChangesAvailable(signal: ChangeSignal(revision: 0, pendingChanges: 1))) == nil, "closed bridge throws")
     expect(collected.errorCount == 0, "no bridge errors")
+    try socketIngress()
     print("smoke: ok")
+  }
+
+  /// P12-9: GoatPen's reader hands raw frames to one engine per socket (GoatClientCoreSockets through
+  /// NativeFrameIngress); heartbeats name their socket, and nothing crosses between sockets.
+  static func socketIngress() throws {
+    let beats = Beats()
+    let ingress = NativeFrameIngress()
+    let sockets = GoatClientCoreSockets(
+      ingress: ingress,
+      onActivity: { socketId, activity in beats.add(socketId, activity) },
+      onError: { socketId, error in beats.fail(socketId, error) }
+    )
+    let drainedA = Beats()
+    expect(try sockets.attach(socketId: "A", onBatch: { _ in drainedA.batch() }), "socket A attaches with its drainer")
+    expect(try sockets.attach(socketId: "B", onBatch: { _ in }), "socket B attaches with its drainer")
+    expect(try sockets.attach(socketId: "C"), "socket C attaches heartbeat-only")
+    expect(try !sockets.attach(socketId: "A"), "a socket attaches once")
+    expect(ingress.count == 3, "every socket registered its sink")
+    let threadT = GoatClientCoreSockets.scope(from: ["accountGeneration": 1.0, "environmentId": "env", "threadId": "t"])
+    let botScope = GoatClientCoreSockets.scope(from: ["accountGeneration": 1.0, "environmentId": "env", "botId": "bot"])
+    expect(threadT != nil && botScope != nil, "scopes from JS dictionaries")
+    expect(GoatClientCoreSockets.scope(from: ["accountGeneration": -1.0, "environmentId": "env", "threadId": "t"]) == nil, "a negative generation is refused")
+    expect(GoatClientCoreSockets.scope(from: ["accountGeneration": 1.0, "environmentId": "env", "threadId": "t", "botId": "b"]) == nil, "thread or bot, not both")
+    expect(try sockets.route(socketId: "A", subId: "sub-a", scope: threadT!), "A routes its subscription")
+    expect(try sockets.route(socketId: "B", subId: "sub-b", scope: threadT!), "B routes its own")
+    expect(try sockets.route(socketId: "C", subId: "sub-c", scope: threadT!), "C routes its own")
+
+    func append(_ sub: String, _ offset: Int, _ text: String) -> String {
+      "{\"type\":\"text_append\",\"subId\":\"\(sub)\",\"threadId\":\"t\",\"itemId\":\"a\",\"offset\":\(offset),\"text\":\"\(text)\"}"
+    }
+    // Host A streams: every delta stays in Rust and JS gets only A's heartbeat.
+    for i in 0..<200 {
+      let decision = ingress.route(socketId: "A", text: append("sub-a", i, "x"))
+      expect(decision == NativeFrameDecision(deliverToJS: false, reply: nil), "A's delta \(i) is consumed: \(decision)")
+    }
+    expect(beats.wait { $0.contains { $0.0 == "A" } }, "A's heartbeat arrived")
+    expect(!beats.all.contains { $0.0 != "A" }, "only socket A beat: \(beats.all.map { $0.0 })")
+    expect(drainedA.wait { _ in drainedA.batches > 0 }, "A's drainer got the deltas")
+
+    // C has no drainer: nothing would draw what Rust kept, so its frames all go to JS.
+    expect(ingress.route(socketId: "C", text: append("sub-c", 0, "x")) == .passthrough, "no drainer: passthrough")
+    expect(try sockets.engine(socketId: "C")!.stats().rawConsumed == 0, "C consumed nothing")
+
+    // B: handshake, negotiation and A's subscription id all pass to JS, and B's engine holds nothing of A's stream.
+    let hello = "{\"type\":\"phone_hello\",\"environmentId\":\"env\",\"label\":\"Mac\",\"phoneId\":\"p\",\"hello\":{}}"
+    let grant = "{\"type\":\"transport_negotiated\",\"reqId\":\"r\",\"granted\":[\"schema-binary/1\"]}"
+    for frame in [hello, grant, append("sub-a", 0, "y")] {
+      expect(ingress.route(socketId: "B", text: frame) == .passthrough, "B passes \(frame)")
+    }
+    expect(try sockets.engine(socketId: "B")!.stats().rawConsumed == 0, "B consumed nothing")
+    expect(try sockets.engine(socketId: "A")!.stats().rawConsumed == 200, "A consumed its stream")
+
+    // A gap: consumed, with the resync frame the reader sends back on A.
+    let gap = ingress.route(socketId: "A", text: append("sub-a", 500, "z"))
+    expect(!gap.deliverToJS && gap.reply == "{\"type\":\"resync_item\",\"subId\":\"sub-a\",\"itemId\":\"a\"}", "gap asks again: \(gap)")
+
+    // A closes: its sink unregisters, its engine flushes and goes; B is untouched.
+    ingress.closed(socketId: "A")
+    expect(sockets.engine(socketId: "A") == nil && ingress.count == 2, "A released: \(ingress.count) sinks left")
+    expect(ingress.route(socketId: "A", text: append("sub-a", 200, "late")) == .passthrough, "a closed socket delivers to JS")
+    expect(sockets.engine(socketId: "B") != nil, "B still attached")
+    sockets.detachAll()
+    expect(ingress.count == 0, "detachAll unregisters every socket")
+    expect(beats.errors == 0, "no ingress errors")
+  }
+}
+
+/// Heartbeats by socket id, from any queue.
+final class Beats: @unchecked Sendable {
+  private let lock = NSLock()
+  private var beats: [(String, TransportActivity)] = []
+  private var failures = 0
+  private var drained = 0
+
+  func add(_ socketId: String, _ activity: TransportActivity) { lock.lock(); beats.append((socketId, activity)); lock.unlock() }
+  func fail(_ socketId: String, _ error: Error) { lock.lock(); failures += 1; lock.unlock() }
+  func batch() { lock.lock(); drained += 1; lock.unlock() }
+  var all: [(String, TransportActivity)] { lock.lock(); defer { lock.unlock() }; return beats }
+  var errors: Int { lock.lock(); defer { lock.unlock() }; return failures }
+  var batches: Int { lock.lock(); defer { lock.unlock() }; return drained }
+
+  /// Polls for at most 10 s; no fixed sleep stands in for the event.
+  func wait(_ condition: ([(String, TransportActivity)]) -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+      if condition(all) { return true }
+      Thread.sleep(forTimeInterval: 0.01)
+    }
+    return condition(all)
   }
 }

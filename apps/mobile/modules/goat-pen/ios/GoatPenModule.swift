@@ -82,6 +82,19 @@ private final class AccountRoomBridgeListener: NSObject, PenbridgeAccountRoomLis
 }
 
 public class GoatPenModule: Module {
+  /// Hands one socket's inbound frames to a native sink (the Rust client core, PRD Part 12 P12-9) before they are
+  /// queued for JavaScript. Without a registered sink nothing changes. False when another sink holds the socket.
+  @discardableResult
+  public static func registerSocketIngress(_ socketId: String, sink: any NativeFrameSink) -> Bool {
+    NativeFrameIngress.shared.register(socketId: socketId, sink: sink)
+  }
+
+  /// Stops handing the socket's frames to its sink; false when none was registered.
+  @discardableResult
+  public static func unregisterSocketIngress(_ socketId: String) -> Bool {
+    NativeFrameIngress.shared.unregister(socketId: socketId)
+  }
+
   private let lock = NSLock()
   private let ioQueue = DispatchQueue(label: "si.goat.mobile.pen.io", qos: .utility, attributes: .concurrent)
   private let batchQueue = DispatchQueue(label: "si.goat.mobile.pen.batch", qos: .utility)
@@ -974,16 +987,41 @@ public class GoatPenModule: Module {
     batchQueue.sync { self.batcher.finish(id) }
   }
 
+  /// A frame a native sink sends back on the socket (a resync request), on the socket's send queue like sendText. When
+  /// it cannot go out the sink is released: its item would stay stale, so JavaScript takes the socket's frames from
+  /// then on.
+  private func sendNative(id: String, text: String) {
+    lock.lock()
+    let socket = sockets[id]
+    let sendQueue = sendQueues[id]
+    lock.unlock()
+    guard let socket, let sendQueue else {
+      NativeFrameIngress.shared.closed(socketId: id)
+      return
+    }
+    sendQueue.async {
+      do {
+        try socket.sendText(text)
+      } catch {
+        NativeFrameIngress.shared.closed(socketId: id)
+      }
+    }
+  }
+
   private func read(_ socket: PenbridgeSocket, id: String) {
     do {
       while true {
         var error: NSError?
         let text = socket.recvText(&error)
         if let error { throw error }
-        enqueueMessage(id: id, text: text)
+        // A native sink (none unless the Rust client core is on) may keep the frame from JavaScript.
+        let decision = NativeFrameIngress.shared.route(socketId: id, text: text)
+        if let reply = decision.reply { sendNative(id: id, text: reply) }
+        if decision.deliverToJS { enqueueMessage(id: id, text: text) }
       }
     } catch {
       flushAndClearBatch(id: id)
+      NativeFrameIngress.shared.closed(socketId: id)
       let message = error.localizedDescription
       let fields = message.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
       let clean = fields.count == 3 && fields[0] == "closed" && Int(fields[1]) != nil

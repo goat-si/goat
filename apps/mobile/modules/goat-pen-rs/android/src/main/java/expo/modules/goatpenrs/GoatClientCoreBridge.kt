@@ -80,6 +80,29 @@ class GoatClientCoreBridge(
     if (Thread.currentThread() !== workerThread) worker.awaitTermination(2, TimeUnit.SECONDS)
   }
 
+  /**
+   * Flush, then close, on the worker: the heartbeat not yet signalled and every queued change reach their handlers first
+   * (a socket that closed hands over what it read before its engine goes). Returns at once.
+   */
+  fun finish() {
+    val flush = Runnable {
+      if (!closed) {
+        try {
+          engine.takeTransportActivity()?.let(onActivity)
+        } catch (error: Throwable) {
+          onError(error)
+        }
+        drain()
+      }
+      close()
+    }
+    try {
+      worker.execute(flush)
+    } catch (_: RejectedExecutionException) {
+      close()
+    }
+  }
+
   override fun onChangesAvailable(signal: ChangeSignal) {
     schedule { drain() }
   }

@@ -926,11 +926,42 @@ class GoatPenModule : Module() {
     }
   }
 
+  /**
+   * A frame a native sink sends back on the socket (a resync request), on the socket's send executor like sendText.
+   * When it cannot go out the sink is released: its item would stay stale, so JavaScript takes the socket's frames from
+   * then on.
+   */
+  private fun sendNative(id: String, text: String) {
+    val pair = synchronized(lock) {
+      val sock = sockets[id]
+      val exec = sendExecutors[id]
+      if (sock != null && exec != null) sock to exec else null
+    }
+    if (pair == null) {
+      NativeFrameIngress.shared.closed(id)
+      return
+    }
+    val (socket, sendExec) = pair
+    val queued = runCatching {
+      sendExec.execute {
+        if (runCatching { socket.sendText(text) }.isFailure) NativeFrameIngress.shared.closed(id)
+      }
+    }
+    if (queued.isFailure) NativeFrameIngress.shared.closed(id)
+  }
+
   private fun read(socket: Socket, id: String) {
     try {
-      while (true) enqueueMessage(id, socket.recvText())
+      while (true) {
+        val text = socket.recvText()
+        // A native sink (none unless the Rust client core is on) may keep the frame from JavaScript.
+        val decision = NativeFrameIngress.shared.route(id, text)
+        decision.reply?.let { sendNative(id, it) }
+        if (decision.deliverToJs) enqueueMessage(id, text)
+      }
     } catch (e: Exception) {
       flushAndClearBatch(id)
+      NativeFrameIngress.shared.closed(id)
       val message = e.message ?: "socket failed"
       val fields = message.split(":", limit = 3)
       val code = if (fields.size == 3 && fields[0] == "closed") fields[1].toIntOrNull() else null
@@ -1194,5 +1225,19 @@ class GoatPenModule : Module() {
     } catch (e: Exception) {
       promise.reject("ERR_SIGN_FAILED", e.message ?: "Failed to sign approval transcript", e)
     }
+  }
+
+  companion object {
+    /**
+     * Hands one socket's inbound frames to a native sink (the Rust client core, PRD Part 12 P12-9) before they are
+     * queued for JavaScript. Without a registered sink nothing changes. False when another sink holds the socket.
+     */
+    @JvmStatic
+    fun registerSocketIngress(socketId: String, sink: NativeFrameSink): Boolean =
+      NativeFrameIngress.shared.register(socketId, sink)
+
+    /** Stops handing the socket's frames to its sink; false when none was registered. */
+    @JvmStatic
+    fun unregisterSocketIngress(socketId: String): Boolean = NativeFrameIngress.shared.unregister(socketId)
   }
 }
