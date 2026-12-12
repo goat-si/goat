@@ -71,6 +71,7 @@
     "@goat/mobile-source-text": "file:./modules/goat-source-text",
     "@goat/mobile-pen-native": "file:./modules/goat-pen",
     "@goat/mobile-terminal-native": "file:./modules/goat-terminal",
+    "@goat/mobile-thread-feed-native": "file:./modules/goat-thread-feed",
     "@goat2/shared": "workspace:*",
     "@legendapp/list": "catalog:",
     "@lezer/common": "^1.5.4",

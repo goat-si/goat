@@ -1,0 +1,224 @@
+import { describe, expect, it } from "vitest";
+import type { FeedRow } from "@goat/mobile-thread-feed-native";
+// The reference reducer only: the package index also loads the native view.
+import {
+  applyRowBatch,
+  emptyFeedState,
+  type FeedState,
+} from "@goat/mobile-thread-feed-native/src/reducer.ts";
+
+import type { ThreadFeedRow } from "./pending-thread-feed";
+import {
+  mapThreadFeedRows,
+  planRowBatch,
+  shouldUseNativeThreadFeed,
+  supportsNativeThreadFeed,
+  type NativeRowMapperContext,
+} from "./threadFeedNativeRowMapper";
+
+const context: NativeRowMapperContext = {
+  labels: { thinking: "Thinking", changedFiles: (count) => count + " files" },
+  expandedWorkRows: {},
+};
+
+function message(
+  id: string,
+  role: "user" | "assistant",
+  text: string,
+  extra: Record<string, unknown> = {},
+): ThreadFeedRow {
+  return {
+    type: "message",
+    id,
+    createdAt: "2026-12-12T00:00:00.000Z",
+    message: { id, role, text, attachments: [], runId: null, streaming: false, ...extra },
+    ...("entry" in extra ? (extra.entry as object) : {}),
+  } as unknown as ThreadFeedRow;
+}
+
+function entry(value: Record<string, unknown>): ThreadFeedRow {
+  return { createdAt: "2026-12-12T00:00:00.000Z", runId: null, ...value } as unknown as ThreadFeedRow;
+}
+
+function activity(id: string, summary: string, extra: Record<string, unknown> = {}) {
+  return { id, summary, detail: null, status: null, lifecycleStatus: "completed", live: false, ...extra };
+}
+
+function apply(state: FeedState, batch: ReturnType<typeof planRowBatch>): FeedState {
+  if (batch === null) return state;
+  const outcome = applyRowBatch(state, batch);
+  expect(outcome.result).toMatchObject({ accepted: true });
+  return outcome.state;
+}
+
+describe("mapThreadFeedRows", () => {
+  it("maps messages, work rows, folds, thinking and sent messages to native rows", () => {
+    const rows = mapThreadFeedRows(
+      [
+        message("u1", "user", "Fix the stream"),
+        entry({
+          type: "activity-group",
+          id: "g1",
+          activities: [
+            activity("a1", "Read stream.rs", { detail: "fn resume() {}" }),
+            activity("a2", "cargo test", { status: "failure", lifecycleStatus: "failed" }),
+            activity("a3", "cargo build", { live: true, lifecycleStatus: "inProgress" }),
+          ],
+        }),
+        entry({
+          type: "work-toggle",
+          id: "wt1",
+          groupId: "g1",
+          hiddenCount: 3,
+          expanded: false,
+          summary: "Ran 3 commands",
+          hasFailure: true,
+          live: false,
+          lineCounts: { additions: 12, deletions: 3 },
+        }),
+        entry({ type: "run-fold", id: "rf1", runId: "run_1", label: "Worked for 2m", expanded: true }),
+        message("m1", "assistant", "Done.", { streaming: true }),
+        entry({ type: "thinking", id: "live-activity-row" }),
+        entry({ type: "sent-message", id: "s1", text: "Sent to Updater lane" }),
+      ],
+      { ...context, expandedWorkRows: { a1: true } },
+    );
+    expect(rows).toEqual([
+      { id: "u1", kind: "user", text: { base: 0, value: "Fix the stream" } },
+      { id: "a1", kind: "tool", title: "Read stream.rs", status: "done", collapsed: false, output: { base: 0, value: "fn resume() {}" } },
+      { id: "a2", kind: "tool", title: "cargo test", status: "failed", collapsed: true, output: { base: 0, value: "" } },
+      { id: "a3", kind: "tool", title: "cargo build", status: "running", collapsed: true, output: { base: 0, value: "" } },
+      { id: "wt1", kind: "tool", title: "Ran 3 commands", status: "failed", collapsed: true, summary: "+12 −3", output: { base: 0, value: "" } },
+      { id: "rf1", kind: "tool", title: "Worked for 2m", status: "done", collapsed: false, output: { base: 0, value: "" } },
+      { id: "m1", kind: "assistant", text: { base: 0, value: "Done." }, streaming: true },
+      { id: "live-activity-row", kind: "reasoning", label: "Thinking", collapsed: true, text: { base: 0, value: "" } },
+      { id: "s1", kind: "status", tone: "info", text: { base: 0, value: "Sent to Updater lane" } },
+    ]);
+  });
+
+  it("marks queued user messages pending and adds a diff row for a turn's checkpoint", () => {
+    const queued = { ...message("u2", "user", "Also push"), pendingMessage: { messageId: "u2" } } as ThreadFeedRow;
+    const withCheckpoint = {
+      ...message("m2", "assistant", "Pushed."),
+      checkpointSummary: {
+        runId: "run_2",
+        status: "ready",
+        files: [
+          { path: "src/stream.rs", kind: "modified", additions: 10, deletions: 2 },
+          { path: "src/lib.rs", kind: "modified", additions: 2, deletions: 1 },
+        ],
+      },
+    } as unknown as ThreadFeedRow;
+    expect(mapThreadFeedRows([queued, withCheckpoint], context)).toEqual([
+      { id: "u2", kind: "user", text: { base: 0, value: "Also push" }, pending: true },
+      { id: "m2", kind: "assistant", text: { base: 0, value: "Pushed." } },
+      { id: "m2:diff", kind: "diff", path: "2 files", additions: 12, deletions: 3, turnId: "run_2" },
+    ]);
+  });
+});
+
+describe("supportsNativeThreadFeed", () => {
+  it("refuses windows holding rows the native feed cannot draw yet", () => {
+    expect(supportsNativeThreadFeed([message("u1", "user", "hi"), message("m1", "assistant", "ok")])).toBe(true);
+    for (const row of [
+      entry({ type: "html-render", id: "h1" }),
+      entry({ type: "mcp-app", id: "x1" }),
+      entry({ type: "viewed-images", id: "v1", images: [] }),
+      entry({ type: "pending-fold", id: "pf1", messageId: "u1" }),
+      entry({ type: "guest-pending", id: "gp1", guestName: "Guest", message: {} }),
+      message("u3", "user", "see image", { attachments: [{ type: "image" }] }),
+    ]) {
+      expect(supportsNativeThreadFeed([message("u1", "user", "hi"), row])).toBe(false);
+    }
+  });
+});
+
+describe("shouldUseNativeThreadFeed", () => {
+  it("uses the native feed only when the flag is native and the module is linked", () => {
+    expect(shouldUseNativeThreadFeed("native", true)).toBe(true);
+    expect(shouldUseNativeThreadFeed("native", false)).toBe(false);
+    expect(shouldUseNativeThreadFeed("rn", true)).toBe(false);
+  });
+});
+
+describe("planRowBatch", () => {
+  const user: FeedRow = { id: "u1", kind: "user", text: { base: 0, value: "hi" } };
+  const reply = (value: string): FeedRow => ({ id: "m1", kind: "assistant", text: { base: 0, value }, streaming: true });
+
+  it("opens with a resetWindow and sends nothing for unchanged rows", () => {
+    expect(planRowBatch([], [user], 0)).toEqual({
+      fromRevision: 0,
+      revision: 1,
+      hasMore: false,
+      ops: [{ op: "resetWindow", rows: [user] }],
+    });
+    expect(planRowBatch([user, reply("a")], [user, reply("a")], 4)).toBeNull();
+  });
+
+  it("streams a growing reply as exactly one appendText in UTF-16 units", () => {
+    const batch = planRowBatch([user, reply("Hi 👋")], [user, reply("Hi 👋 there")], 7);
+    expect(batch).toEqual({
+      fromRevision: 7,
+      revision: 8,
+      hasMore: false,
+      ops: [{ op: "appendText", id: "m1", lane: "text", offset: 5, text: " there", base: 0 }],
+    });
+  });
+
+  it("replaces a lane whose new text does not extend the held text", () => {
+    const batch = planRowBatch([user, reply("Draft one")], [user, reply("Final")], 2);
+    expect(batch?.ops).toEqual([{ op: "replaceText", id: "m1", lane: "text", base: 0, text: "Final" }]);
+  });
+
+  it("produces batches the reference reducer accepts and that land on the mapped rows", () => {
+    let seed = 20261212;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const pick = <T,>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)]!;
+    const texts = ["", "a", "ab", "abc 👋", "abc 👋 more", "x", "한글 텍스트", "한글 텍스트 계속"];
+    const makeRow = (id: string): FeedRow => {
+      switch (pick(["user", "assistant", "tool", "status", "separator"] as const)) {
+        case "user":
+          return { id, kind: "user", text: { base: 0, value: pick(texts) } };
+        case "assistant":
+          return { id, kind: "assistant", text: { base: 0, value: pick(texts) }, streaming: random() < 0.5 };
+        case "tool":
+          return { id, kind: "tool", title: pick(["Read", "Run"]), status: pick(["running", "done"] as const), collapsed: random() < 0.5, output: { base: 0, value: pick(texts) } };
+        case "status":
+          return { id, kind: "status", tone: "info", text: { base: 0, value: pick(texts) } };
+        case "separator":
+          return { id, kind: "separator", label: pick(["Today", "Yesterday"]) };
+      }
+    };
+    const grow = (row: FeedRow): FeedRow => {
+      const lane = row.kind === "tool" ? "output" : "text";
+      const held = row[lane];
+      if (held === undefined) return row;
+      return { ...row, [lane]: { base: 0, value: held.value + pick(["!", " 👋", "가"]) } } as FeedRow;
+    };
+    let state = emptyFeedState();
+    let held: ReadonlyArray<FeedRow> = [];
+    let next: FeedRow[] = [];
+    let counter = 0;
+    for (let step = 0; step < 400; step += 1) {
+      const action = random();
+      if (action < 0.25 || next.length === 0) next.splice(Math.floor(random() * (next.length + 1)), 0, makeRow("r" + counter++));
+      else if (action < 0.35) next.splice(Math.floor(random() * next.length), 1);
+      else if (action < 0.7) {
+        const at = Math.floor(random() * next.length);
+        next[at] = grow(next[at]!);
+      } else if (action < 0.8) {
+        const at = Math.floor(random() * next.length);
+        next[at] = { ...makeRow(next[at]!.id) };
+      } else if (action < 0.85 && next.length > 1) {
+        next.reverse();
+      }
+      const target = [...next];
+      state = apply(state, planRowBatch(held, target, state.revision));
+      expect(state.rows).toEqual(target);
+      held = target;
+    }
+  });
+});

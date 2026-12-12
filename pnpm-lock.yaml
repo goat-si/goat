@@ -536,6 +536,9 @@ importers:
       '@goat/mobile-terminal-native':
         specifier: file:./modules/goat-terminal
         version: file:apps/mobile/modules/goat-terminal
+      '@goat/mobile-thread-feed-native':
+        specifier: file:./modules/goat-thread-feed
+        version: file:apps/mobile/modules/goat-thread-feed
       '@goat2/bot-face':
         specifier: workspace:*
         version: link:../../packages/bot-face
@@ -2366,6 +2369,9 @@ packages:
 
   '@goat/mobile-terminal-native@file:apps/mobile/modules/goat-terminal':
     resolution: {directory: apps/mobile/modules/goat-terminal, type: directory}
+
+  '@goat/mobile-thread-feed-native@file:apps/mobile/modules/goat-thread-feed':
+    resolution: {directory: apps/mobile/modules/goat-thread-feed, type: directory}
 
   '@isaacs/ttlcache@1.4.1':
     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
@@ -8598,6 +8604,8 @@ snapshots:
       react-native: 0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.88.0(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
 
   '@goat/mobile-terminal-native@file:apps/mobile/modules/goat-terminal': {}
+
+  '@goat/mobile-thread-feed-native@file:apps/mobile/modules/goat-thread-feed': {}
 
   '@isaacs/ttlcache@1.4.1': {}
 
