@@ -169,6 +169,8 @@ impl Store {
         report.read_only = store.read_only.as_ref().map(|p| p.message.clone());
 
         let mut to_recover: Vec<ThreadId> = Vec::new();
+        // Every index row's id, loaded or not, for the scan of folders the index lacks.
+        let mut indexed: HashSet<String> = HashSet::new();
         match rebuild {
             Some(reason) => {
                 let t = Instant::now();
@@ -197,6 +199,7 @@ impl Store {
                         while rows.len() != 0 {
                             // Bound transient decoded cards on large installations.
                             let batch: Vec<_> = rows.by_ref().take(1024).collect();
+                            indexed.extend(batch.iter().map(|row| row.id.clone()));
                             let decoded = index::decode_clean_rows(&batch)?;
                             for (row, doc) in batch.into_iter().zip(decoded) {
                                 store.load_row(row, doc, &mut to_recover, &mut report)?;
@@ -248,7 +251,7 @@ impl Store {
         // here. A rebuild above already listed every folder.
         if matches!(report.index, IndexOutcome::Loaded) {
             let t = Instant::now();
-            store.index_missing_folders(&mut report)?;
+            store.index_missing_folders(&indexed, &mut report)?;
             timings.rescan_ms = ms(t);
         }
 

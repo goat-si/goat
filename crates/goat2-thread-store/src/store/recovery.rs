@@ -298,9 +298,15 @@ impl Store {
     /// the folder, so only something else put it in `threads/` (an importer, a restore from a
     /// backup, a copy from another data folder). Index each such folder that holds a log (#5518).
     /// With nothing missing this costs one listing of `threads/` and no log is opened. A folder that
-    /// cannot be indexed is reported in `unindexed` and marks the index incomplete, as a rebuild
-    /// would; the next start tries it again.
-    pub(super) fn index_missing_folders(&self, report: &mut StartupReport) -> Result<()> {
+    /// cannot be indexed, an I/O error included, is reported in `unindexed` and marks the index
+    /// incomplete, as a rebuild would; the next start tries it again. Such a folder never stops the
+    /// start. `indexed` holds the id of every index row, loaded or not: a folder whose row did not
+    /// load (reported corrupt or left) belongs to that row and is not looked at again here.
+    pub(super) fn index_missing_folders(
+        &self,
+        indexed: &HashSet<String>,
+        report: &mut StartupReport,
+    ) -> Result<()> {
         if self.read_only.is_some() {
             return Ok(());
         }
@@ -312,7 +318,10 @@ impl Store {
                 .filter_map(|entry| {
                     let name = entry.file_name();
                     let name = name.to_str()?;
-                    if name.starts_with('.') || validate_thread_id(name).is_err() {
+                    if name.starts_with('.')
+                        || validate_thread_id(name).is_err()
+                        || indexed.contains(name)
+                    {
                         return None;
                     }
                     let id = ThreadId::new(name);
@@ -327,20 +336,20 @@ impl Store {
         let mut built: Vec<ThreadId> = Vec::new();
         let mut complete = true;
         for (id, dir) in missing {
-            // Only a real folder with a log is a thread: a link, a file or a folder without
-            // goat.jsonl stays as it is. A restore intent is reconciled by its own step first.
-            if !self.probe(&dir)?.is_some_and(|meta| meta.is_dir())
-                || !self
-                    .probe(&dir.join(LOG_FILE))?
-                    .is_some_and(|meta| meta.is_file())
-                || self.probe(&self.restore_intent_path(&id))?.is_some()
-            {
-                continue;
-            }
-            if self.index_folder(&dir, &id, report)? {
-                built.push(id);
-            } else {
-                complete = false;
+            match self.index_added_folder(&id, &dir, report) {
+                Ok(Some(true)) => built.push(id),
+                Ok(Some(false)) => complete = false,
+                Ok(None) => {}
+                // A folder this store did not write may not be readable (permissions, a file
+                // in use): it stays out of the index and is reported, like a corrupt one.
+                Err(StoreError::Io(e)) => {
+                    report.unindexed.push(Problem {
+                        thread_id: id.to_string(),
+                        detail: format!("i/o error ({:?})", e.kind()),
+                    });
+                    complete = false;
+                }
+                Err(e) => return Err(e),
             }
         }
         if !built.is_empty() {
@@ -359,6 +368,26 @@ impl Store {
                 .store(false, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(())
+    }
+
+    /// [Self::index_folder] for a folder [Self::index_missing_folders] found; `None` when it is
+    /// not a thread. Only a real folder with a log is a thread: a link, a file or a folder without
+    /// goat.jsonl stays as it is. A restore intent is reconciled by its own step first.
+    fn index_added_folder(
+        &self,
+        id: &ThreadId,
+        dir: &Path,
+        report: &mut StartupReport,
+    ) -> Result<Option<bool>> {
+        if !self.probe(dir)?.is_some_and(|meta| meta.is_dir())
+            || !self
+                .probe(&dir.join(LOG_FILE))?
+                .is_some_and(|meta| meta.is_file())
+            || self.probe(&self.restore_intent_path(id))?.is_some()
+        {
+            return Ok(None);
+        }
+        self.index_folder(dir, id, report).map(Some)
     }
 
     /// Index one thread folder for [Self::rebuild_from_folders] and [Self::index_missing_folders]:

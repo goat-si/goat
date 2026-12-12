@@ -152,3 +152,60 @@ fn folders_that_are_not_threads_are_ignored() {
     assert!(store.index_complete());
     assert!(threads.join("t-empty").exists());
 }
+
+#[test]
+fn an_added_folder_that_fails_to_read_is_reported_and_the_store_still_opens() {
+    let source = thread_elsewhere("t-copied");
+    let dir = complete_data_folder();
+    copy_dir(
+        &source.path().join("threads").join("t-copied"),
+        &dir.path().join("threads").join("t-copied"),
+    );
+    // Every read of a log or folder fails, as a folder another account owns would.
+    let mut opts = goat2_thread_store::StoreOptions::default();
+    opts.faults.fail_log_reads = true;
+    let (store, report) = goat2_thread_store::Store::open(dir.path(), opts)
+        .expect("a folder the store did not write never stops it from opening");
+    assert!(
+        report
+            .unindexed
+            .iter()
+            .any(|p| p.thread_id == "t-copied" && p.detail.starts_with("i/o error")),
+        "{:?}",
+        report.unindexed
+    );
+    assert!(!store.index_complete());
+    goat2_thread_store::testing::set_faults(&store, Default::default());
+    assert!(store.card(&tid("t-local")).unwrap().is_some());
+    assert!(store.card(&tid("t-copied")).unwrap().is_none());
+}
+
+#[test]
+fn a_folder_whose_index_row_did_not_load_is_not_scanned_again() {
+    let dir = complete_data_folder();
+    // The row stays, but its card must be rebuilt from a log that no longer reads.
+    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+    db.execute(
+        "UPDATE cards SET doc = NULL, dirty = 1 WHERE id = 't-local'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let log = dir
+        .path()
+        .join("threads")
+        .join("t-local")
+        .join("goat.jsonl");
+    std::fs::write(&log, b"not a log\n").unwrap();
+    let (store, report) = open(dir.path());
+    assert!(
+        report.corrupt.iter().any(|p| p.thread_id == "t-local"),
+        "{:?}",
+        report.corrupt
+    );
+    assert!(report.unindexed.is_empty(), "{:?}", report.unindexed);
+    assert!(
+        store.index_complete(),
+        "a row that did not load is not a folder the index lacks"
+    );
+}
