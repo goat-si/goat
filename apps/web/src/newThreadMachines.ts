@@ -260,7 +260,10 @@ export function loadMachineProjects(
 ): Promise<void> {
   const due = machines.filter((machine) => {
     const entry = machineProjects.get(machine.nodeId);
-    return entry === undefined || (entry.status !== "loading" && now() - entry.at >= MACHINE_PROJECTS_TTL_MS);
+    if (entry === undefined) return true;
+    if (entry.status === "loading") return false;
+    const ttl = entry.status === "error" ? 5_000 : MACHINE_PROJECTS_TTL_MS;
+    return now() - entry.at >= ttl;
   });
   const answered = due.map((machine) => new Promise<void>((done) => {
     const loading: MachineProjectsEntry = { status: "loading", at: now() };

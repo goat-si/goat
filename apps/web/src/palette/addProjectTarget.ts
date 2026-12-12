@@ -103,6 +103,25 @@ export function onlineFleetRemoteMachines(): ReadonlyArray<MachineRef> {
   return rows.flatMap((row) => (row.available && row.machine ? [row.machine] : []));
 }
 
+/**
+ * Resolves a newly joined/approved remote machine strictly by exact `nodeId`, or by a 1:1 unique
+ * case-insensitive display `name` match. Returns `null` on ambiguity so 1-click dispatch never targets
+ * a different machine.
+ */
+export function matchUniqueRemoteMachine(
+  remotes: ReadonlyArray<MachineRef>,
+  target: { readonly nodeId?: string | null; readonly name?: string | null },
+): MachineRef | null {
+  const nodeId = target.nodeId?.trim();
+  if (nodeId) {
+    return remotes.find((m) => m.nodeId === nodeId) ?? null;
+  }
+  const name = target.name?.trim().toLowerCase();
+  if (!name) return null;
+  const matches = remotes.filter((m) => m.name.trim().toLowerCase() === name);
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
+
 /** The machine an environment of the palette's Add project stands for: either the New chat's remote machine
  * (when it accepts Add project) or any online fleet remote machine that accepts Add project (not known-outdated). */
 export function addProjectMachineFor(environmentId: EnvironmentId | string | null): MachineRef | null {

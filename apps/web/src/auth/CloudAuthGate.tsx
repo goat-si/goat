@@ -12,7 +12,7 @@ import { AccountMeshJoinPanel } from "./AccountMeshJoinPanel.tsx";
 import { ConnectProgressRail, MeshJoinReadyCard } from "./ConnectProgressRail.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
-import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   ALERT_BOX,
@@ -153,7 +153,7 @@ export function shouldShowCloudAuthGate(
 ): boolean {
   if (forceVisible) return true;
   if (snap.skippedLocal === true) return false;
-  if (snap.meshJoinCompleted === true) return true;
+  if (snap.data?.authenticated === true && snap.meshJoinCompleted === true) return true;
   if (snap.data === null) return snap.phase === "error";
   if (isBlockingMeshJoinState(snap.data.meshJoin?.state)) return true;
   if (!snap.data.authGateRequired) return false;
@@ -297,18 +297,12 @@ export function CloudAuthGate({
   const railStep = isMeshJoinReady || inviteSuccess ? 3 : activeMeshJoin !== null || isWaitlistState ? 2 : 1;
   const preferredRetryProvider: CloudAuthProvider =
     data?.account?.provider === "github" && githubEnabled ? "github" : "google";
-  const readyRemoteMachine = (() => {
-    if (!isMeshJoinReady) return null;
-    const remotes = onlineFleetRemoteMachines();
-    const approver = data?.meshJoin?.queuedBy?.trim().toLowerCase();
-    if (approver) {
-      const exact = remotes.find(
-        (m) => m.name.trim().toLowerCase() === approver || m.nodeId.trim().toLowerCase() === approver,
-      );
-      if (exact) return exact;
-    }
-    return remotes.length === 1 ? (remotes[0] ?? null) : null;
-  })();
+  const readyRemoteMachine = isMeshJoinReady
+    ? matchUniqueRemoteMachine(onlineFleetRemoteMachines(), {
+        nodeId: data?.meshJoin?.approverNodeId ?? data?.meshJoin?.qrApproverNodeId ?? null,
+        name: data?.meshJoin?.queuedBy ?? null,
+      })
+    : null;
   const hostedQrEligible = (hideLocalSkip || onHostedSignIn !== undefined) && isHostedQrLoginEnabled();
   const hostedQrActive = hostedQrEligible && hostedQrSnap.phase !== "idle";
 

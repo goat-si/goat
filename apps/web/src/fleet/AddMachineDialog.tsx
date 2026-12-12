@@ -13,7 +13,8 @@ import type {
   TailscaleState,
 } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
-import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { useOptionalFleetFeed } from "./fleetFeedStore.ts";
+import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
 import type { TailscaleOffKey } from "../identity/tailscaleReach.ts";
 import { isValidPenMachineName } from "../onboarding/machineSlug.ts";
 import { Button } from "../providers/ui.tsx";
@@ -88,6 +89,7 @@ export function AddMachineDialog({
   readonly identity?: AddMachineIdentityInfo | undefined;
 }) {
   const webT = useWebT();
+  useOptionalFleetFeed();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<AddMachineTab>(() => initialTabFor(port, initialTarget));
@@ -604,15 +606,14 @@ export function AddMachineDialog({
               dispatchTarget={
                 onDispatchMachine && joinedPeerName
                   ? (() => {
-                      const needle = joinedPeerName.trim().toLowerCase();
-                      const fromLive = onlineFleetRemoteMachines().find(
-                        (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
-                      );
-                      if (fromLive) return { nodeId: fromLive.nodeId, name: fromLive.name, online: true };
-                      const fromProp = fleet?.machines.find(
-                        (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
-                      );
-                      return fromProp ?? null;
+                      const liveMatch = matchUniqueRemoteMachine(onlineFleetRemoteMachines(), {
+                        name: joinedPeerName,
+                      });
+                      if (liveMatch) return { nodeId: liveMatch.nodeId, name: liveMatch.name, online: true };
+                      const propRemotes = (fleet?.machines ?? []).map((m) => ({ nodeId: m.nodeId, name: m.name }));
+                      const propMatch = matchUniqueRemoteMachine(propRemotes, { name: joinedPeerName });
+                      if (!propMatch) return null;
+                      return fleet?.machines.find((m) => m.nodeId === propMatch.nodeId) ?? null;
                     })()
                   : null
               }

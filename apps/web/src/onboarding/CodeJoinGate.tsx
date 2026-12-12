@@ -9,7 +9,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { TailnetPeer } from "@goat2/contracts-rs";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
-import { onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
+import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
+import { matchUniqueRemoteMachine, onlineFleetRemoteMachines } from "../palette/addProjectTarget.ts";
 import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
@@ -76,6 +77,7 @@ type Phase =
 export function CodeJoinGate() {
   const webT = useWebT();
   const client = useOptionalHostClient();
+  useOptionalFleetFeed();
   const { state, refresh } = useMachineIdentity();
   const codeJoin = useCapability(client, "codeJoin");
   const tailnet = useCapability(client, "tailnetPeers");
@@ -247,11 +249,7 @@ export function CodeJoinGate() {
         />
       ) : phase.kind === "joined" ? (() => {
         const joinedPeer = phase.peerName;
-        const needle = joinedPeer.trim().toLowerCase();
-        const fleetMatch =
-          onlineFleetRemoteMachines().find(
-            (m) => m.name.trim().toLowerCase() === needle || m.nodeId.trim().toLowerCase() === needle,
-          ) ?? null;
+        const fleetMatch = matchUniqueRemoteMachine(onlineFleetRemoteMachines(), { name: joinedPeer });
         return (
           <section data-code-join-joined="" style={cardSurfaceStyle}>
             <header style={headerStackStyle}>

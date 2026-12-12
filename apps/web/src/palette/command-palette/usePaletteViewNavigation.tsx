@@ -124,6 +124,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
   const webT = useWebT();
   const hostClient = useOptionalHostClient();
   const remoteResolveGenRef = useRef(0);
+  const remoteResolvePendingRef = useRef<string | null>(null);
   const pushPaletteView = useStableCallback((view: CommandPaletteView): void => {
     browseNavigation.invalidate();
     dispatchSearch({ type: "push", view });
@@ -132,6 +133,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
   });
   const popView = useStableCallback((): void => {
     remoteResolveGenRef.current += 1;
+    remoteResolvePendingRef.current = null;
     browseNavigation.invalidate();
     cloneLookupGenerationRef.current += 1;
     setIsRemoteProjectLookingUp(false);
@@ -303,7 +305,7 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
         keepOpen: true,
         run: async () => {
           // If the previous view is already "Choose a machine", pop back instead of stacking duplicate views.
-          if (viewStack.length >= 2 && viewStack[viewStack.length - 2]?.groups[0]?.value === "environments") {
+          if (viewStack.length >= 2 && viewStack[viewStack.length - 2]?.view.groups[0]?.value === "environments") {
             popView();
             return;
           }
@@ -325,10 +327,12 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
     ];
   };
   const openRemoteMachineSources = async (machine: { readonly nodeId: string; readonly name: string }): Promise<void> => {
+    if (remoteResolvePendingRef.current === machine.nodeId) return;
     const gen = remoteResolveGenRef.current + 1;
     remoteResolveGenRef.current = gen;
     const needsFetch = cachedRemoteAddProjectCapability(machine.nodeId) === null;
     if (needsFetch) {
+      remoteResolvePendingRef.current = machine.nodeId;
       const connectingView: NoticePaletteView = {
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [],
@@ -337,6 +341,9 @@ export function usePaletteViewNavigation(ctx: PaletteViewNavigationInput) {
       pushPaletteView(connectingView);
     }
     const target = await resolveRemoteAddProjectTarget(hostClient, machine);
+    if (remoteResolvePendingRef.current === machine.nodeId) {
+      remoteResolvePendingRef.current = null;
+    }
     if (remoteResolveGenRef.current !== gen) return;
     if (needsFetch) dispatchSearch({ type: "back" });
     if (target.ok) {

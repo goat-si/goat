@@ -108,6 +108,7 @@ export function NewThreadMachinePicker() {
   const t = useWebT();
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
   const [query, setQuery] = useState("");
   const [recent, setRecent] = useState(readRecentNewThreadMachines);
   const menuProps = useComposerMenuProps();
@@ -174,8 +175,8 @@ export function NewThreadMachinePicker() {
   };
   const groups = newThreadMachineGroups(listed, query, recent, (row) => titlesOf(row) ?? []);
   const allItems = newThreadMachineGroups(listed, "", recent);
-  // Opening the list wakes up to 4 online idle peers (#5517 Bug 3) before querying their projects so freshly
-  // woken peers never cache a transient error; already-connected machines load immediately.
+  // Opening the list wakes up to 4 online idle peers (#5517 Bug 3) and queries each peer's projects only after
+  // openMachine resolves while the list is still open so a slow dial never caches a transient error.
   const loadProjects = () => {
     const queryProjects = async (target: MachineRef) => {
       const result = await client.command({ type: "get_machine_new_thread_options", machine: target });
@@ -185,19 +186,13 @@ export function NewThreadMachinePicker() {
     const readyRemote = listed.flatMap((row) => (row.available && !row.needsConnect && row.machine ? [row.machine] : []));
     if (readyRemote.length > 0) void loadMachineProjects(readyRemote, queryProjects);
     const idlePeers = listed.flatMap((row) => (row.needsConnect && row.machine ? [row.machine] : [])).slice(0, 4);
-    if (idlePeers.length > 0) {
-      void Promise.allSettled(
-        idlePeers.map((peer) =>
-          Promise.race([
-            Promise.resolve(client.openMachine?.(peer)),
-            new Promise<void>((resolve) => {
-              setTimeout(resolve, 1200);
-            }),
-          ]),
-        ),
-      ).then(() => {
-        void loadMachineProjects(idlePeers, queryProjects);
-      });
+    for (const peer of idlePeers) {
+      void Promise.resolve(client.openMachine?.(peer)).then(
+        () => {
+          if (openRef.current) void loadMachineProjects([peer], queryProjects);
+        },
+        () => undefined,
+      );
     }
   };
   const chosenItem: NewThreadMachineItem = { value: chosen.key, label: chosen.name, row: chosen };
@@ -217,7 +212,7 @@ export function NewThreadMachinePicker() {
       filteredItems={groups}
       autoHighlight
       open={open}
-      onOpenChange={(next) => { setOpen(next); if (next) loadProjects(); else setQuery(""); }}
+      onOpenChange={(next) => { openRef.current = next; setOpen(next); if (next) loadProjects(); else setQuery(""); }}
       value={chosenItem}
       itemToStringLabel={(item: NewThreadMachineItem) => item.label}
       isItemEqualToValue={(a: NewThreadMachineItem, b: NewThreadMachineItem) => a.row.key === b.row.key}

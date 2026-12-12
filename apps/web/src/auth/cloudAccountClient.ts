@@ -657,6 +657,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
       loginExpired: false,
       loginError: null,
       skippedLocal: false,
+      meshJoinCompleted: false,
       busyAction: null,
       nowMs: Date.now(),
     });
@@ -676,6 +677,7 @@ export async function submitCloudLoginHandoff(rawHandoffCode: string): Promise<C
       loginExpired: false,
       loginError: null,
       skippedLocal: false,
+      meshJoinCompleted: false,
       busyAction: null,
       nowMs: Date.now(),
     });
@@ -846,6 +848,7 @@ export async function signOutCloudAccount(): Promise<void> {
       loginExpired: false,
       loginError: null,
       skippedLocal: false,
+      meshJoinCompleted: false,
       busyAction: null,
       nowMs: Date.now(),
     });
