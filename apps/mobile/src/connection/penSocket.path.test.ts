@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const native = vi.hoisted(() => ({
   openSocket: vi.fn(), cancelOpen: vi.fn(async () => {}), sendText: vi.fn(async () => {}),
   closeSocket: vi.fn(async () => {}), onSocketMessage: vi.fn(), onSocketClose: vi.fn(),
+  onTransportActivity: vi.fn((_id: string, _listener: (event: { socketId: string }) => void) => ({ remove() {} })),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
   socketPath: vi.fn(async (): Promise<"direct" | "relay" | ""> => "relay"),
   forgetNodeRelayWinner: vi.fn(async (_nodeId: string) => {}),

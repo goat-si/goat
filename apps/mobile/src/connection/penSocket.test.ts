@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const native = vi.hoisted(() => ({
   openSocket: vi.fn(), cancelOpen: vi.fn(async () => {}), sendText: vi.fn(async () => {}),
   closeSocket: vi.fn(async () => {}), onSocketMessage: vi.fn(), onSocketClose: vi.fn(),
+  onTransportActivity: vi.fn((_id: string, _listener: (event: { socketId: string }) => void) => ({ remove() {} })),
   allowedRelays: vi.fn(async () => ["wss://relay.example"]),
 }));
 vi.mock("@goat/mobile-pen-native", () => native);
@@ -106,6 +107,28 @@ describe("PenSocket", () => {
     const t = setup(); await t.started; t.dial.resolve("socket"); await t.opened;
     t.closes[0]!({ socketId: "socket", code: 1006, reason: "", clean: false, error: "lost" });
     expect(t.events.at(-1)).toMatchObject({ type: "close", code: 1006, wasClean: false });
+  });
+  it("takes transport activity for its own socket only, while open, and unsubscribes when it finishes (P12-9)", async () => {
+    const heartbeats = new Set<(event: { socketId: string }) => void>();
+    // A facade that hands every heartbeat to every socket: PenSocket itself keeps only its own.
+    native.onTransportActivity.mockImplementation((_id: string, listener: (event: { socketId: string }) => void) => {
+      heartbeats.add(listener);
+      return { remove: () => { heartbeats.delete(listener); } };
+    });
+    const emit = (socketId: string) => { for (const listener of [...heartbeats]) listener({ socketId }); };
+    const t = setup(); await t.started; t.dial.resolve("socket"); await t.opened;
+    expect(native.onTransportActivity).toHaveBeenLastCalledWith("socket", expect.any(Function));
+    const activity: unknown[] = [];
+    t.socket.addEventListener("activity", (event) => activity.push(event));
+    emit("other-socket");
+    emit("socket");
+    expect(activity).toEqual([{ type: "activity" }]);
+    t.socket.close(1000, "bye");
+    emit("socket");
+    expect(activity).toHaveLength(1);
+    t.closes[0]!({ socketId: "socket", code: 1000, reason: "bye", clean: true });
+    expect(heartbeats.size).toBe(0);
+    native.onTransportActivity.mockImplementation(() => ({ remove() {} }));
   });
   it("cancels a connecting dial, emits one close, and closes a late socket", async () => {
     const t = setup(); await t.started;
