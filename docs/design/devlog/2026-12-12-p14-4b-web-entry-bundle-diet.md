@@ -39,7 +39,11 @@ entry guard's budgets to the new sizes and run the guard in Fast CI. TS-only.
   the host lists them. `main.tsx` loads the chunk with the start route when a threads start draws a terminal: the start
   thread's drawer is open in the persisted state, or a restored Space holds a terminal pane (`preloadStartTerminals`;
   the Spaces key lives in `mux/spacesStorageKey.ts` so the entry does not load the Spaces store). Otherwise the chunk
-  loads with the idle preload after the first frame. A chunk that fails shows `DeferredLoadFailedNotice` with a retry.
+  loads with the idle preload after the first frame. The drawer and the panel are two deferred surfaces over that chunk,
+  each with its own loaded state, so the start preload settles both (code review round 2: preloading the drawer alone
+  left a restored Space pane empty for one commit). The thread id check and the Spaces check are separate, so a stored id
+  that is not a valid `ThreadId` does not hide a Space pane. A chunk that fails shows `DeferredLoadFailedNotice` with
+  a retry.
 - Project scripts: `terminal/ThreadProjectScriptsControl.tsx` holds v1's control (with its script editor), so
   `terminal/projectScripts.tsx`, whose hooks every thread view runs, no longer imports it. The test-only
   `V1ThreadProjectScripts` wrapper became `src/test/projectScriptsHarness.tsx` (no new orphan export).
@@ -49,6 +53,9 @@ entry guard's budgets to the new sizes and run the guard in Fast CI. TS-only.
   fails reloads once, then shows the route's error with Reload (code review round 1, both reviewers: the first version
   used `deferredSurface`, which does not suspend, so `LazyRouteLoaded` cleared the guard and a failing page reloaded
   forever). A page the idle preload already loaded renders at once; the element type is fixed per mount.
+  After that one reload a failed page keeps its error until Reload, as every lazy route does. A fresh `React.lazy` per
+  failure (suggested in round 2) was tried and loops: a suspended mount that never committed runs its `useState`
+  initializer again on each retry, so it fetched again on every rejection (125,763 fetches in 50 ms in the test below).
 - English (`i18n/coreCatalog.ts`, `i18n/groups/*.ts`): the entry bundles every English domain file except four lazy
   groups: `settings` (Settings pages, search index, source control, passkeys, setup checklist), `devices` (device
   view, device settings, device sign-in), `bot` (`settings.bot`) and `help`: 10 domain files, 71,034 B of JSON. A group
@@ -90,9 +97,10 @@ after = `81aadf1422`, every change of this PR on the same base):
 | First frame, threads with a terminal drawer | 9,918,217 / 3,028,229 B | 9,534,710 / 2,927,956 B | -3.9% / -3.3% |
 | Settings > General opened (route + page chunks) | 1,488,100 B | 392,786 B | -73.6% |
 
-After merging `origin/goat2` @ `d85132c38a` (10 commits, no conflicts; PR head): entry 8,037,348 / 2,435,003 B, first
-frames bots 8,346,333 / 2,540,122, worker panel 8,372,183 / 2,548,957, split thread 9,351,496 / 2,869,273, threads
-9,395,691 / 2,884,223, threads with a terminal drawer 9,540,222 / 2,929,717 B; Settings > General 392,803 B.
+After merging `origin/goat2` @ `d85132c38a` (10 commits, no conflicts) and the round 2 fixes (PR head): entry
+8,037,456 / 2,435,221 B, first frames bots 8,346,441 / 2,540,353, worker panel 8,372,291 / 2,549,191, split thread
+9,351,604 / 2,869,532, threads 9,395,799 / 2,884,478, threads with a terminal drawer 9,540,330 / 2,929,976 B;
+Settings > General 392,803 B. Against the base that is entry -15.5% raw / -15.6% gzip.
 The series target (6,500,000 / 2,000,000 B) is not reached: what stays in the entry is what both start modes draw
 (timeline, composer, markdown, React, Base UI, contracts, client). Moving it into a shared route chunk would lower the
 entry number without lowering any first frame, so it was not done.
@@ -103,21 +111,36 @@ entry number without lowering any first frame, so it was not done.
   over. The lazy English check is RED on the review-1 grouping (114 keys, exit 1) and GREEN now (0). GREEN on the head.
 - Settings page chunk: `SettingsRouteContent.test.tsx` "keeps a page's chunk reload guard until that page's own chunk has
   loaded and the page committed" fails on the `deferredSurface` version (guard cleared: expected null to be '1') and
-  passes now.
+  passes now. "a page whose chunk fails shows the route's error once its one reload is spent, and does not fetch again
+  in a loop" fails on the fresh-wrapper variant above (the error never shows) and passes now.
+- Start terminals: `src/terminal/deferredThreadTerminals.test.tsx` writes a real `serializeSpaces` Space with a
+  terminal pane and renders each deferred surface once with `renderToStaticMarkup` (no effects: the first commit). On
+  the drawer-only preload it fails 2 of 4 (the panel's first render is empty, expected '' to be '<p>panel</p>'; a blank
+  stored thread id hides the Space, expected false to be true) and passes 4/4 now, with an open drawer, another thread's
+  open drawer and a bots start as the other cases.
 - Light and Dark screenshots (1440x900, prototype builds, demo host) of the bots start, a threads start with an open
   thread and its details card, the opened terminal drawer, and Settings > General: base `81ceb9da6f` and head are
   identical in 5 of 8 captures; the other three differ in 49-68 pixels on the animated bot faces and running spinners.
 - `e2e/lazy-production-audit.spec.ts` against both prototype builds (its first test, which reads `apps/web/dist` from a
   prototype build, excluded): the base fails 54 of 98 (the spec still names Settings items such as "Bots" and
   "Channels" from before the 13-page Settings); before the review fold the head failed 5 more, all chunk failure
-  recoveries on Settings pages, which is the round 1 P1.
+  recoveries on Settings pages, which is the round 1 P1. After the fold the head fails 54 of 98 too. Three
+  "failed route chunk can recover" Settings pages fail on each side and they differ (head: Computer use, Memory,
+  Developer; base: Notifications, Providers, Storage), all at the same step (the error alert shows, then no Retry button
+  within 5 s), so that step is timing-dependent on both builds.
 - `node --test apps/web/scripts/check-entry-bundle.test.mjs` 11/11; `src/i18n/catalogGroups.test.ts` 4/4;
-  `src/test/entryIsolation.test.ts` 2/2.
+  `src/test/entryIsolation.test.ts` 2/2; `src/terminal/deferredThreadTerminals.test.tsx` 4/4.
 - Reviews: code review round 1, Codex `xai/grok-4.7` xhigh FAIL (P1 Settings page reload loop; P2 Fast CI did not run
   `catalogGroups.test.ts`, hosted drawer pop-in; P3 vacuous fixpoint for importer-less roots) and Opus NEAR-PASS (P1 the
   same loop; P1 the `file-lines-over-1000` ratchet on a test; P2 Space terminal panes not preloaded; P3 over-broad drawer
   preload, keys `@goat2/client` defines in the entry, welcome group in every first frame, stale records). All P1s and
   the P2s and P3s above folded except the hosted drawer pop-in (Open Gaps).
+- Round 2: Grok FAIL (P1 a restored Space pane still first-painted empty, since only the drawer surface was preloaded;
+  P3 a thread id that throws also skipped the Spaces check; P3 a cycle of dynamic-import roots keeps every group in the
+  i18n graph test) and Opus PASS (P3 a failed Settings page stays failed until Reload; P3 no test for the start
+  terminal preload; P3 note what the lazy-key check cannot see; P3 say why Fast CI runs the two source-graph tests). The
+  P1 and the first Grok P3 are fixed with the test above; the Opus notes are folded except the failed-page refetch, which
+  loops (Decisions); the root cycle is an Open Gap.
 
 ## Open Gaps
 1. A terminal drawer opened before its chunk arrived (before the idle preload finished) shows nothing for the moment the
@@ -130,4 +153,7 @@ entry number without lowering any first frame, so it was not done.
 5. `scripts/unwired-seams-baseline.json` still lists `V1ThreadTerminal.tsx#V1ThreadProjectScripts` (now gone; the audit
    passes and suggests `--update-baseline`), and `docs/PROVENANCE.md` still describes the old wrapper; both are outside
    this lane's files.
+6. `catalogGroups.test.ts` starts every dynamic-import root with all groups and narrows to what its importers
+   guarantee, so a cycle of dynamic roots would keep every group; the current graph has none.
+7. A Settings page whose chunk fails again after its one reload stays failed in that session until Reload.
 

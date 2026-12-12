@@ -68,7 +68,9 @@ type PageProps<C extends (...args: never[]) => unknown> = Parameters<C> extends 
 function settingsPage<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> & DeferredSurface {
   let loaded: ComponentType<P> | null = null;
   let loading: Promise<{ default: ComponentType<P> }> | null = null;
-  // A failed fetch is not kept here (the next preload fetches again); a LazyPage that rendered keeps its own failure.
+  // A failed fetch is not kept here (the next preload fetches again); a LazyPage that rendered keeps its own failure, as
+  // every lazy route does, until Reload. A new LazyPage per failure would loop: a suspended mount that never committed
+  // runs its useState initializer again on each retry, so it would fetch again on every rejection.
   const fetchPage = () =>
     (loading ??= load().then(
       (component) => {

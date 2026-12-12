@@ -3,8 +3,9 @@
 // is open, and they draw terminals only once the host lists them, so nothing changes on screen while the chunk loads,
 // except for a drawer that is already open when the page starts: main.tsx loads the chunk with the start route then
 // (preloadStartTerminals), so the first frame draws that drawer as before, and so do restored Space terminal panes, whose
-// terminals then start listing as before. Otherwise the chunk loads after the first frame with the other deferred
-// surfaces (surfaces.ts), and a drawer or pane mounted before that shows up when it arrives.
+// terminals then start listing as before. The drawer and the panel are two deferred surfaces over that one chunk, each
+// with its own loaded state, so the start preload settles both. Otherwise the chunk loads after the first frame with the
+// other deferred surfaces (surfaces.ts), and a drawer or pane mounted before that shows up when it arrives.
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { ComponentProps } from "react";
@@ -34,17 +35,32 @@ export const DeferredPersistentThreadTerminalPanel = deferredSurface<PersistentT
  * terminal state, or a restored Space holds a terminal pane (the Spaces store serializes entities as JSON). */
 export function startDrawsTerminals(state: Pick<UiState, "mode" | "threadId">): boolean {
   if (state.mode !== "threads") return false;
+  return startThreadDrawerOpen(state.threadId) || restoredSpaceHoldsTerminal();
+}
+
+function startThreadDrawerOpen(threadId: UiState["threadId"]): boolean {
+  if (!threadId) return false;
   try {
     // Before the first render: a persisted thread id that is not a valid ThreadId only means no preload.
     const byThread = useTerminalUiStateStore.getState().terminalUiStateByThreadKey;
-    if (state.threadId && byThread[scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(state.threadId)))]?.terminalOpen) return true;
-    return localStorage.getItem(SPACES_STORAGE_KEY)?.includes('"kind":"terminal"') ?? false;
+    return byThread[scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)))]?.terminalOpen === true;
   } catch {
     return false;
   }
 }
 
-/** Loads the terminal chunk with the start route when its first frame draws a terminal (null otherwise). */
+function restoredSpaceHoldsTerminal(): boolean {
+  try {
+    return localStorage.getItem(SPACES_STORAGE_KEY)?.includes('"kind":"terminal"') ?? false;
+  } catch {
+    // Storage that cannot be read restores no Space.
+    return false;
+  }
+}
+
+/** Loads the terminal chunk with the start route when its first frame draws a terminal (null otherwise), and marks both
+ * the drawer and the panel loaded, so a restored thread drawer or Space pane draws in its first render. */
 export function preloadStartTerminals(state: Pick<UiState, "mode" | "threadId">): Promise<void> | null {
-  return startDrawsTerminals(state) ? DeferredPersistentThreadTerminalDrawer.preload() : null;
+  if (!startDrawsTerminals(state)) return null;
+  return Promise.all([DeferredPersistentThreadTerminalDrawer.preload(), DeferredPersistentThreadTerminalPanel.preload()]).then(() => undefined);
 }

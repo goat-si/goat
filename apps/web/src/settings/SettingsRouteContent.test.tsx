@@ -63,7 +63,12 @@ vi.mock("./AccountSettingsPage.tsx", () => ({
 }));
 vi.mock("./AppearanceSettingsPage.tsx", () => ({ SETTINGS_APPEARANCE_PATH: "/settings/appearance", AppearanceSettingsMain: () => { if (pending) throw pending; if (shouldFail) throw new Error("pane failed"); return <div>Appearance pane</div>; } }));
 vi.mock("./PermissionsPage.tsx", () => ({ SETTINGS_PERMISSIONS_PATH: "/settings/permissions", permissionsAvailable: () => true, PermissionsSettingsMain: () => null }));
-vi.mock("./ComputerUseSettingsPage.tsx", () => ({ SETTINGS_COMPUTER_USE_PATH: "/settings/computer-use", ComputerUseSettingsMain: () => null }));
+// The Computer use page's chunk never loads (each fetch counted).
+const computerUseChunk = vi.hoisted(() => ({ fetches: 0 }));
+vi.mock("./ComputerUseSettingsPage.tsx", async () => {
+  computerUseChunk.fetches += 1;
+  throw new TypeError("Failed to fetch dynamically imported module: /assets/ComputerUseSettingsPage-x.js");
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let shouldFail = false;
@@ -234,5 +239,26 @@ it("keeps a page's chunk reload guard until that page's own chunk has loaded and
     expect(container.textContent).toContain("Browser pane");
   });
   expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBeNull();
+  act(() => root.unmount()); container.remove();
+});
+
+it("a page whose chunk fails shows the route's error once its one reload is spent, and does not fetch again in a loop", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const container = document.createElement("div"); document.body.appendChild(container);
+  const root = createRoot(container);
+  const route = "/settings/computer-use";
+  // The page already reloaded once for this route, so the failure shows the route's error in place of another reload.
+  sessionStorage.setItem("goat2:chunk-reload:" + route, "1");
+  act(() => root.render(<SettingsRouteContent ui={{ ...DEFAULT_UI, mode: "settings", settingsPath: route }} setUi={() => {}} rail={null} renderTopBar={() => null} responsiveSidebar={{ effectiveOpen: true, overlayOpen: false, closeOverlay: () => {} }} wrapFrameSidebar={(content) => content} settingsHash="" setSettingsHash={() => {}} railCustomized={false} rows={[]} cards={{}} memoryReviewPending={false} recoveryRoute={route} />));
+  await vi.waitFor(async () => {
+    await act(async () => { await Promise.resolve(); });
+    expect(container.querySelector("[data-error-boundary-details]")).not.toBeNull();
+  });
+  const fetches = computerUseChunk.fetches;
+  // At most the idle preload and this mount fetched, and nothing fetches while the error shows.
+  expect(fetches).toBeLessThanOrEqual(2);
+  for (let i = 0; i < 3; i++) await act(async () => { await new Promise((tick) => setTimeout(tick, 20)); });
+  expect(computerUseChunk.fetches).toBe(fetches);
+  expect(sessionStorage.getItem("goat2:chunk-reload:" + route)).toBe("1");
   act(() => root.unmount()); container.remove();
 });

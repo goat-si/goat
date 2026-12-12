@@ -160,7 +160,11 @@ export function lazyEnglishNames(groupSources, domains) {
   return { keys, prefixes };
 }
 
-/** The lazy keys and lazy-only prefixes `code` names as a string literal or a template head, each once. */
+/**
+ * The lazy keys and lazy-only prefixes `code` names as a string literal or a template head, each once. It cannot see a
+ * key built on a prefix core keys share (`settings.${x}`) or glued from parts without a dotted literal, and a lazy-only
+ * prefix used as a plain string counts as a key: `src/i18n/catalogGroups.test.ts` checks the source graph for those.
+ */
 export function lazyKeyLiterals(code, names) {
   const found = new Set();
   for (const match of code.matchAll(/["'\x60]([A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z0-9_-]+)*\.?)(?=["'\x60]|\$\{)/g)) {
