@@ -68,8 +68,38 @@ next Part 15 slice; no client or host route reaches it yet, so there is nothing 
 - In place, a snapshot path the handoff would add that already exists (an ignored file) is refused as
   `destination_dirty` and the switch is taken back; only paths written after that check are removed.
 - Error codes: `no_common_ancestor`, `pack_too_large`, `checksum_mismatch`, `symlink_escape`,
-  `sensitive_path_blocked`, `destination_dirty`, plus `invalid_handoff`, `staging_expired`,
-  `workspace_busy` and `failed`.
+  `sensitive_path_blocked`, `destination_dirty`, plus `filtered_content`, `invalid_handoff`,
+  `staging_expired`, `workspace_busy` and `failed`.
+
+### Review round 1 (2026-12-12, A-gate and C-gate on `7ed14fa546`, both BLOCK)
+
+Reported by the two reviewers, each reproduced by them; all fixed in `cfb9124e60`:
+
+- P1 (C): blanking the source's filter drivers carried encryption-filtered files as plaintext
+  (and LFS files as full content). Now the source refuses with `filtered_content` when a carried
+  path's `filter` attribute names a driver the user's git runs, read through a `user` runner that
+  keeps the `-c` protections but sees the user's whole configuration (it runs nothing).
+- P1 (C): `x -> D/UP/..` passed the escape check while `d/up -> ..` made it leave the worktree on
+  a case-insensitive disk. Now no symlink target may pass through another symlink, compared with
+  case and NTFS folding, a non-ASCII or 8.3-looking segment counting as an alias of anything.
+  Symlinks added anywhere in the carried range are checked too (A, P2).
+- P1 (C): the in-place rollback switched back with carried files still on disk (git refused) and
+  then deleted the branch HEAD still named. Now it removes only the files it wrote, switches back,
+  and deletes the branch only after HEAD left it.
+- P1 (A): the rollback switch ran with the profile read before the switch, so a driver defined
+  only for the handoff branch (`includeIf "onbranch:"`) ran. Now the rollback re-hardens under
+  the current state and does not run without a profile. Includes that resolve inside the checkout
+  being written (a tracked file the carried work could rewrite) are refused up front.
+- P1 (A) / P2 (C): `index-pack` kept a refused pack's objects, and objects outside the checked
+  range survived a successful restore. Now the pack is indexed and checked in a quarantine object
+  folder (the repository store as an alternate, `GIT_QUARANTINE_PATH` set) and only a thin
+  re-pack of `snapshot --not prerequisites` enters the repository.
+- P2 (C): the user's `core.autocrlf` and other content settings live in global or system config;
+  they are passed through now (line endings, attribute and ignore files).
+- P3: a failed `worktree add -b` no longer leaves its branch; a worktree that could not be removed
+  keeps its branch; an ignored file on the way to an added path is refused; materialize's status
+  ignores submodules; staging expiry is symmetric for a clock stepped back; the sweep skips
+  folders removed meanwhile; the secret policy also checks a name before stream stripping.
 
 ## Active Branches/SHAs
 
@@ -79,7 +109,16 @@ next Part 15 slice; no client or host route reaches it yet, so there is nothing 
 
 ## Verification Proofs
 
-On `5505b8e1ce` unless noted (macOS, git 2.50.1):
+Round 1 fixes, on `cfb9124e60` (macOS, git 2.50.1):
+
+- `cargo test -p goat2-host-worktree --lib -- carry::pack_handoff` -> 17 passed, 0 failed.
+- Mutation checks, each fix switched off in turn: no filtered-content check, no case folding,
+  switch back before removing written files, rollback with the pre-switch profile (the
+  handoff-branch filter ran: "a filter ran on rollback"), no quarantine (extra and refused blobs
+  found in the destination store), no include check, no leading-folder check (the ignored file
+  `dir.log` was replaced by a folder), no skew expiry -> each test failed (9/9).
+
+Before review, on `5505b8e1ce` unless noted:
 
 - RED on `60ef847575` (engine without the profile): `cargo test -p goat2-host-worktree --lib --
   carry::pack_handoff::handoff_tests::hooks_and` -> 1 failed: capture died with "fatal: the remote
@@ -105,5 +144,10 @@ folder and `/dev/null` config paths are unexercised here). A real two-machine tr
 1. Pen 2 wiring (next slice): a host method that serves `PackOffer::chunk`, feeds `HandoffStaging`
    and calls `restore_pack`, with the destination picking the managed worktree path and recording it.
 2. Windows: run the handoff tests there once wired (hooks folder, `GIT_CONFIG_GLOBAL=/dev/null`).
+   With `core.symlinks=false` (the Git for Windows default) a changed symlink fails materialize's
+   check, so such a restore is refused and taken back (C, P2).
 3. Crash recovery of a restore that created its worktree but crashed before finishing: today a retry
    needs a new branch name; a `handoff_receipt`-style record could make it idempotent.
+4. Repositories that use LFS or an encryption filter are refused (`filtered_content`); carrying
+   them needs the filter on both machines, which this slice does not run.
+5. Expansion on checkout is bounded only by the 32 MiB compressed pack (C, P3).
