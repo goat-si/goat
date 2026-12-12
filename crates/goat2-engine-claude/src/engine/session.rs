@@ -75,7 +75,6 @@ impl ClaudeSession {
                 Some(prompt_uuid.clone()),
                 settings.run_id.clone(),
             ));
-            state.auto_memory.begin_turn(&prompt_uuid);
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
             // They are this turn's first events, so the turn is announced before them.
@@ -86,6 +85,10 @@ impl ClaudeSession {
                 inner.report_turn_started(&mut state);
                 inner.replay_wake(&mut state, wake, true);
             }
+            // Auto-memory writes from here on belong to this prompt; a wake's writes replayed above
+            // ran before Claude read it, so a rewind to this prompt leaves them (they stay with the
+            // prompt before, as Claude's own checkpoint at this message does).
+            state.auto_memory.begin_turn(&prompt_uuid);
         }
         let delivery = inner
             .deliver_gated(

@@ -257,8 +257,8 @@ impl Inner {
     }
 
     /// Traces the root turn's Write/Edit results to Claude's auto-memory folder
-    /// ([crate::auto_memory]): Claude's own structured result when the frame carries one result,
-    /// otherwise the write is remembered as untraceable (a rollback then keeps that file).
+    /// ([crate::auto_memory]): Claude's own structured result when the frame carries one result for
+    /// that same file, otherwise the write is remembered as untraceable (a rollback keeps the file).
     fn trace_auto_memory(&self, state: &mut State, results: &[&Value], structured: Option<&Value>) {
         if state.auto_memory.dir().is_none() {
             return;
@@ -296,11 +296,9 @@ impl Inner {
                 traced.push(file.to_owned());
             }
         }
+        let structured = structured.filter(|_| results.len() == 1);
         for file in traced {
-            match structured {
-                Some(result) if results.len() == 1 => state.auto_memory.record_result(result),
-                _ => state.auto_memory.record_untraceable(&file),
-            }
+            state.auto_memory.record_write(&file, structured);
         }
     }
 

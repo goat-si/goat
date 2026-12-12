@@ -449,8 +449,9 @@ impl ClaudeSession {
             .await
             .map_err(EngineError::Transport)?;
         let mut response = self.inner.redact_control_response(response);
+        // Memory changes only once Claude said it rewound; anything else is a count.
         let rewound = dry_run != Some(true)
-            && response.get("canRewind").and_then(Value::as_bool) != Some(false);
+            && response.get("canRewind").and_then(Value::as_bool) == Some(true);
         let plan = self
             .inner
             .state
@@ -458,13 +459,17 @@ impl ClaudeSession {
             .ok()
             .and_then(|state| state.auto_memory.plan(user_message_id));
         if let Some((dir, files)) = plan {
-            let summary = tokio::task::spawn_blocking(move || {
+            let settled = tokio::task::spawn_blocking(move || {
                 crate::auto_memory::apply(&dir, &files, !rewound)
             })
-            .await
-            .unwrap_or_default();
+            .await;
+            let (summary, settled) = settled.unwrap_or_default();
+            // Settled files are forgotten; a kept one (changed since, or a write failed) stays, so
+            // a later rewind tries it again.
             if rewound && let Ok(mut state) = self.inner.state.lock() {
-                state.auto_memory.forget_from(user_message_id);
+                state
+                    .auto_memory
+                    .forget_settled_from(user_message_id, &settled);
             }
             if let Some(object) = response.as_object_mut() {
                 object.insert("goatAutoMemory".into(), summary.to_json(!rewound));

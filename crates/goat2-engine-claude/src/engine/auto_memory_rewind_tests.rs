@@ -94,9 +94,13 @@ TURNS = {{
          "MEMORY.md", INDEX_AFTER, None),
         ("Write", {{"file_path": p("feedback_style.md"), "content": "Answer briefly.\n"}},
          {{"type": "create", "filePath": p("feedback_style.md"), "content": "Answer briefly.\n", "structuredPatch": [], "originalFile": None}},
-         "feedback_style.md", "Answer briefly.\n", "toolu_task")],
+         "feedback_style.md", "Answer briefly.\n", "toolu_task"),
+        # A subagent frame without tool_use_result (as in GOAT 1's captures): untraceable, kept.
+        ("Write", {{"file_path": p("reference_links.md"), "content": "See the wiki.\n"}},
+         None, "reference_links.md", "See the wiki.\n", "toolu_task")],
 }}
 turn = 0
+rewinds = 0
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -108,7 +112,12 @@ for line in sys.stdin:
     if kind == "control_request":
         rid = frame["request_id"]
         sub = frame["request"].get("subtype")
-        resp = {{"canRewind": True, "filesChanged": []}} if sub == "rewind_files" else {{}}
+        resp = {{}}
+        if sub == "rewind_files":
+            rewinds += 1
+            # The first real rewind answers without canRewind: nothing may change.
+            first_real = rewinds == 2
+            resp = {{}} if first_real else {{"canRewind": True, "filesChanged": []}}
         out({{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": resp}}}})
     elif kind == "user":
         turn += 1
@@ -118,7 +127,10 @@ for line in sys.stdin:
             out({{"type": "assistant", "parent_tool_use_id": parent, "session_id": "sess-mem", "message": {{"id": "msg_%d_%d" % (turn, i), "role": "assistant", "model": "claude-sonnet-4-5", "content": [{{"type": "tool_use", "id": tid, "name": name, "input": tool_input}}]}}}})
             with open(p(file_name), "w", encoding="utf-8") as f:
                 f.write(disk)
-            out({{"type": "user", "parent_tool_use_id": parent, "session_id": "sess-mem", "message": {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": tid, "content": "ok"}}]}}, "tool_use_result": result}})
+            answer = {{"type": "user", "parent_tool_use_id": parent, "session_id": "sess-mem", "message": {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": tid, "content": "ok"}}]}}}}
+            if result is not None:
+                answer["tool_use_result"] = result
+            out(answer)
         out({{"type": "result", "subtype": "success", "is_error": False, "result": "noted", "session_id": "sess-mem", "user_message_uuids": [frame.get("uuid")]}})
 "#,
         memory = memory.to_string_lossy(),
@@ -180,12 +192,20 @@ for line in sys.stdin:
         .expect("dry run");
     assert_eq!(
         dry["goatAutoMemory"],
-        json!({"dryRun": true, "restored": 2, "deleted": 2, "kept": 0, "unchanged": 0})
+        json!({"dryRun": true, "restored": 2, "deleted": 2, "kept": 1, "unchanged": 0})
     );
+    assert_eq!(read("MEMORY.md").as_deref(), Some(INDEX_AFTER));
+    // Claude's answer does not say it rewound: memory only counts.
+    let unsure = session
+        .rewind_files(&prompts[1], None)
+        .await
+        .expect("no canRewind");
+    assert_eq!(unsure["goatAutoMemory"]["dryRun"], json!(true));
     assert_eq!(read("MEMORY.md").as_deref(), Some(INDEX_AFTER));
 
     // Rewinding turn 2 puts turn 1's memory back (Claude's later `modified:` stamp ignored),
-    // restores the index, and deletes the files turn 2 (and its subagent) created.
+    // restores the index, and deletes the files turn 2 (and its subagent) created; the subagent
+    // write Claude reported no structured result for is kept and counted.
     let rewound = session
         .rewind_files(&prompts[1], None)
         .await
@@ -193,27 +213,35 @@ for line in sys.stdin:
     assert_eq!(rewound["canRewind"], json!(true));
     assert_eq!(
         rewound["goatAutoMemory"],
-        json!({"dryRun": false, "restored": 2, "deleted": 2, "kept": 0, "unchanged": 0})
+        json!({"dryRun": false, "restored": 2, "deleted": 2, "kept": 1, "unchanged": 0})
     );
     assert_eq!(read("user_role.md").as_deref(), Some(ROLE_A));
     assert_eq!(read("MEMORY.md").as_deref(), Some(INDEX_BEFORE));
     assert_eq!(read("project_x.md"), None);
     assert_eq!(read("feedback_style.md"), None);
-    // Turn 2 is forgotten: rewinding it again finds nothing to undo.
+    assert_eq!(
+        read("reference_links.md").as_deref(),
+        Some("See the wiki.\n")
+    );
+    // The settled files are forgotten; the kept one is tried again.
     let again = session
         .rewind_files(&prompts[1], None)
         .await
         .expect("rewind 2 again");
-    assert!(again.get("goatAutoMemory").is_none(), "{again}");
+    assert_eq!(
+        again["goatAutoMemory"],
+        json!({"dryRun": false, "restored": 0, "deleted": 0, "kept": 1, "unchanged": 0})
+    );
 
-    // Rewinding turn 1 too deletes the memory it created.
+    // Rewinding turn 1 too deletes the memory it created (turn 2's undone image no longer stands
+    // for that file).
     let first = session
         .rewind_files(&prompts[0], None)
         .await
         .expect("rewind 1");
     assert_eq!(
         first["goatAutoMemory"],
-        json!({"dryRun": false, "restored": 0, "deleted": 1, "kept": 0, "unchanged": 0})
+        json!({"dryRun": false, "restored": 0, "deleted": 1, "kept": 1, "unchanged": 0})
     );
     assert_eq!(read("user_role.md"), None);
     assert_eq!(read("MEMORY.md").as_deref(), Some(INDEX_BEFORE));

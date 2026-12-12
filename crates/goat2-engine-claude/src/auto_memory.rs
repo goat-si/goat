@@ -25,7 +25,7 @@
 //! ending in `.md` are touched, a link or anything but a regular file is never read, written or
 //! deleted, and a restore writes a sibling temporary file and renames it over the target.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -36,6 +36,8 @@ pub(crate) const MAX_TURNS: usize = 128;
 pub(crate) const MAX_IMAGE_BYTES: usize = 1 << 20;
 /// Text kept across the whole journal before the oldest turns go.
 pub(crate) const MAX_JOURNAL_BYTES: usize = 16 << 20;
+/// Subagent memory writes announced and not yet answered, kept at most.
+const MAX_PENDING: usize = 256;
 
 /// What one turn did to one memory file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,9 @@ pub(crate) struct Journal {
     dir: Option<PathBuf>,
     turns: VecDeque<TurnTrace>,
     bytes: usize,
+    /// Subagent `Write` / `Edit` calls to a memory file Claude announced and has not answered:
+    /// tool use id -> file as the input names it.
+    pending: HashMap<String, String>,
 }
 
 /// `text` without the `modified:` lines of a leading `---` frontmatter block (an unchanged
@@ -374,6 +379,43 @@ impl Journal {
         self.record(relative, FileTrace::Untraceable);
     }
 
+    /// Records the result of a call that wrote `file`: Claude's structured result when it names that
+    /// same file, otherwise the write is untraceable (a rollback then keeps the file).
+    pub(crate) fn record_write(&mut self, file: &str, structured: Option<&Value>) {
+        match structured {
+            Some(result) if result.get("filePath").and_then(Value::as_str) == Some(file) => {
+                self.record_result(result)
+            }
+            _ => self.record_untraceable(file),
+        }
+    }
+
+    /// A subagent announced a `Write` / `Edit` of `file` (its frames may carry no structured result).
+    pub(crate) fn note_pending(&mut self, tool_use_id: &str, file: &str) {
+        if !self.names_memory_file(file) {
+            return;
+        }
+        if self.pending.len() >= MAX_PENDING {
+            self.record_untraceable(file);
+            return;
+        }
+        self.pending.insert(tool_use_id.to_owned(), file.to_owned());
+    }
+
+    /// The answer to an announced subagent write: nothing when it failed, else [Self::record_write].
+    pub(crate) fn settle_pending(
+        &mut self,
+        tool_use_id: &str,
+        is_error: bool,
+        structured: Option<&Value>,
+    ) {
+        if let Some(file) = self.pending.remove(tool_use_id)
+            && !is_error
+        {
+            self.record_write(&file, structured);
+        }
+    }
+
     fn record(&mut self, relative: PathBuf, trace: FileTrace) {
         if self.turns.is_empty() {
             self.turns.push_back(TurnTrace::default());
@@ -381,7 +423,9 @@ impl Journal {
         let Some(turn) = self.turns.back_mut() else {
             return;
         };
-        let merged = match (turn.files.remove(&relative), trace) {
+        let previous = turn.files.remove(&relative);
+        let freed = previous.as_ref().map_or(0, FileTrace::bytes);
+        let merged = match (previous, trace) {
             (None, trace) => trace,
             (Some(FileTrace::Untraceable), _) | (_, FileTrace::Untraceable) => {
                 FileTrace::Untraceable
@@ -390,7 +434,10 @@ impl Journal {
                 FileTrace::Traced { before, after }
             }
         };
-        self.bytes = self.bytes.saturating_add(merged.bytes());
+        self.bytes = self
+            .bytes
+            .saturating_sub(freed)
+            .saturating_add(merged.bytes());
         turn.files.insert(relative, merged);
         self.trim();
     }
@@ -463,22 +510,37 @@ impl Journal {
         Some((dir, files.into_values().collect()))
     }
 
-    /// Forgets the turn of `prompt_uuid` and every later one (their writes were rolled back).
-    pub(crate) fn forget_from(&mut self, prompt_uuid: &str) {
-        if let Some(start) = self
+    /// After a rollback from `prompt_uuid`: forgets the `settled` files (restored, deleted or
+    /// already as before) in that turn and every later one, and the turns left with nothing. A kept
+    /// file stays, so a later rollback tries it again; a forgotten one never stands for a write
+    /// that no longer holds.
+    pub(crate) fn forget_settled_from(&mut self, prompt_uuid: &str, settled: &[PathBuf]) {
+        let Some(start) = self
             .turns
             .iter()
             .position(|turn| turn.prompt_uuid.as_deref() == Some(prompt_uuid))
-        {
-            self.turns.truncate(start);
-            self.trim();
+        else {
+            return;
+        };
+        let mut kept: Vec<TurnTrace> = self.turns.drain(start..).collect();
+        for turn in &mut kept {
+            turn.files.retain(|relative, _| !settled.contains(relative));
         }
+        self.turns
+            .extend(kept.into_iter().filter(|turn| !turn.files.is_empty()));
+        self.trim();
     }
 }
 
-/// Runs a planned rollback on disk (or only decides, with `dry_run`) and counts what happened.
-pub(crate) fn apply(dir: &Path, files: &[FileUndo], dry_run: bool) -> RollbackSummary {
+/// Runs a planned rollback on disk (or only decides, with `dry_run`), counts what happened, and
+/// names the files it settled (restored, deleted, or already as before).
+pub(crate) fn apply(
+    dir: &Path,
+    files: &[FileUndo],
+    dry_run: bool,
+) -> (RollbackSummary, Vec<PathBuf>) {
     let mut summary = RollbackSummary::default();
+    let mut settled = Vec::new();
     let real_dir = match std::fs::canonicalize(dir) {
         Ok(real) if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) => Some(real),
         _ => None,
@@ -491,20 +553,29 @@ pub(crate) fn apply(dir: &Path, files: &[FileUndo], dry_run: bool) -> RollbackSu
             },
             None => Decision::Keep,
         };
-        let done = match (&decision, dry_run, real_dir.as_deref()) {
-            (Decision::Restore(_) | Decision::Delete, true, _) => true,
-            (Decision::Restore(text), false, Some(real)) => restore(real, &undo.relative, text),
-            (Decision::Delete, false, Some(real)) => delete(real, &undo.relative),
-            _ => true,
+        let done = match (&decision, real_dir.as_deref(), undo.after.as_deref()) {
+            (Decision::Restore(_) | Decision::Delete, _, _) if dry_run => true,
+            (Decision::Restore(before), Some(real), Some(after)) => {
+                settle(real, &undo.relative, after, Some(before))
+            }
+            (Decision::Delete, Some(real), Some(after)) => {
+                settle(real, &undo.relative, after, None)
+            }
+            (Decision::Restore(_) | Decision::Delete, _, _) => false,
+            (Decision::Unchanged | Decision::Keep, _, _) => true,
         };
         match (decision, done) {
             (Decision::Unchanged, _) => summary.unchanged += 1,
             (Decision::Restore(_), true) => summary.restored += 1,
             (Decision::Delete, true) => summary.deleted += 1,
-            _ => summary.kept += 1,
+            _ => {
+                summary.kept += 1;
+                continue;
+            }
         }
+        settled.push(undo.relative.clone());
     }
-    summary
+    (summary, settled)
 }
 
 /// The target below the real memory folder, when every folder on the way is a real folder (no
@@ -536,48 +607,97 @@ fn checked_target(real_dir: &Path, relative: &Path) -> Result<(PathBuf, bool), (
     }
 }
 
+/// The text of a regular file no larger than [MAX_IMAGE_BYTES] (never through a link).
+fn read_regular(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
 fn read_current(real_dir: &Path, relative: &Path) -> Result<Option<String>, ()> {
     let (target, exists) = checked_target(real_dir, relative)?;
     if !exists {
         return Ok(None);
     }
-    let meta = std::fs::symlink_metadata(&target).map_err(|_| ())?;
-    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
-        return Err(());
-    }
-    std::fs::read_to_string(&target).map(Some).map_err(|_| ())
+    read_regular(&target).map(Some).ok_or(())
 }
 
-fn restore(real_dir: &Path, relative: &Path, text: &str) -> bool {
-    let Ok((target, _)) = checked_target(real_dir, relative) else {
+/// Undoes one file without losing a write that lands meanwhile: sessions of one project share the
+/// folder, so another thread may write between the decision and the change. The file is first moved
+/// aside with one rename, the exact file moved is checked against what the undone writes left, and
+/// only then dropped (`before` None) or replaced by `before`. A moved file that no longer matches goes
+/// back, and nothing is ever put over a file that appeared at the path in the meantime.
+fn settle(real_dir: &Path, relative: &Path, after: &str, before: Option<&str>) -> bool {
+    let Ok((target, exists)) = checked_target(real_dir, relative) else {
         return false;
     };
+    if !exists {
+        // Gone since it was read: a deletion is done; a restore would resurrect it, so keep.
+        return before.is_none();
+    }
     let Some(parent) = target.parent() else {
         return false;
     };
-    let temp = parent.join(format!(".goat-memory-restore-{}.tmp", crate::util::uuid()));
-    let written = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&temp, &target)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    let aside = parent.join(format!(".goat-memory-aside-{}.tmp", crate::util::uuid()));
+    if std::fs::rename(&target, &aside).is_err() {
+        return false;
     }
-    written.is_ok()
+    if !read_regular(&aside).is_some_and(|moved| same(&moved, after)) {
+        // Changed since it was read: put it back, or keep it beside a file that took its place.
+        if place(&aside, &target).is_err() {
+            let kept = target.with_extension(format!("conflict-{}.md", crate::util::uuid()));
+            let _ = std::fs::rename(&aside, kept);
+        }
+        return false;
+    }
+    let done = match before {
+        None => true,
+        Some(text) => write_new(parent, text).is_some_and(|temp| {
+            let placed = place(&temp, &target).is_ok();
+            if !placed {
+                let _ = std::fs::remove_file(&temp);
+            }
+            placed
+        }),
+    };
+    // The file moved aside held exactly what the undone writes left.
+    let _ = std::fs::remove_file(&aside);
+    done
 }
 
-fn delete(real_dir: &Path, relative: &Path) -> bool {
-    match checked_target(real_dir, relative) {
-        Ok((target, true)) => std::fs::remove_file(target).is_ok(),
-        Ok((_, false)) => true,
-        Err(()) => false,
+/// Puts `from` at `to` only while nothing is there: a hard link (refused when `to` exists), then
+/// `from` goes; a volume without hard links falls back to a rename once `to` is seen free.
+fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) if std::fs::symlink_metadata(to).is_err() => std::fs::rename(from, to),
+        Err(e) => Err(e),
     }
+}
+
+/// A new temporary file in `parent` holding `text`, synced to disk.
+fn write_new(parent: &Path, text: &str) -> Option<PathBuf> {
+    use std::io::Write;
+    let temp = parent.join(format!(".goat-memory-restore-{}.tmp", crate::util::uuid()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return None;
+    }
+    Some(temp)
 }
 
 #[cfg(test)]

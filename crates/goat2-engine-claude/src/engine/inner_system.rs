@@ -343,6 +343,7 @@ impl Inner {
             .and_then(|m| sanitize_subagent_name(m, 200));
         let mut texts = Vec::new();
         let mut tools = Vec::new();
+        let mut memory_writes = Vec::new();
         if let Some(blocks) = msg.and_then(|m| m.get("content")).and_then(Value::as_array) {
             for block in blocks {
                 match block.get("type").and_then(Value::as_str) {
@@ -357,6 +358,20 @@ impl Inner {
                         }
                     }
                     Some("tool_use") => {
+                        if let (Some(id), Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit")) = (
+                            block.get("id").and_then(Value::as_str),
+                            block.get("name").and_then(Value::as_str),
+                        ) && let Some(file) = block
+                            .get("input")
+                            .and_then(|input| {
+                                input
+                                    .get("file_path")
+                                    .or_else(|| input.get("notebook_path"))
+                            })
+                            .and_then(Value::as_str)
+                        {
+                            memory_writes.push((id.to_owned(), file.to_owned()));
+                        }
                         if let Some(name) = block
                             .get("name")
                             .and_then(Value::as_str)
@@ -368,6 +383,10 @@ impl Inner {
                     _ => {}
                 }
             }
+        }
+        // A subagent's memory writes are answered later, often without a structured result.
+        for (id, file) in memory_writes {
+            state.auto_memory.note_pending(&id, &file);
         }
         let now = util::now_ms();
         let trace = Self::ensure_subagent_trace(state, parent_id, model.clone(), None);
@@ -405,16 +424,20 @@ impl Inner {
         else {
             return;
         };
-        // A subagent's Write/Edit to auto memory belongs to the turn too: its structured result
-        // names the file (only a frame with one result can be attributed).
+        // A subagent's Write/Edit to auto memory belongs to the turn too: traced from Claude's
+        // structured result when the frame has one result for that file, untraceable otherwise.
         let results: Vec<&Value> = blocks
             .iter()
             .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
             .collect();
-        if let ([result], Some(structured)) = (results.as_slice(), message.get("tool_use_result"))
-            && result.get("is_error").and_then(Value::as_bool) != Some(true)
-        {
-            state.auto_memory.record_result(structured);
+        let structured = message
+            .get("tool_use_result")
+            .filter(|_| results.len() == 1);
+        for result in &results {
+            if let Some(id) = result.get("tool_use_id").and_then(Value::as_str) {
+                let is_error = result.get("is_error").and_then(Value::as_bool) == Some(true);
+                state.auto_memory.settle_pending(id, is_error, structured);
+            }
         }
         let now = util::now_ms();
         let trace = Self::ensure_subagent_trace(state, parent_id, None, None);

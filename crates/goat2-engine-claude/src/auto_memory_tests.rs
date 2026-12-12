@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+/// [super::apply] without the settled list, for tests that only count.
+fn apply(dir: &Path, files: &[FileUndo], dry_run: bool) -> RollbackSummary {
+    super::apply(dir, files, dry_run).0
+}
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -202,7 +207,8 @@ fn rollback_restores_or_deletes_the_rewound_turns_memory_writes() {
         Some(index_after),
         "turn a's index stays"
     );
-    journal.forget_from("prompt-b");
+    let settled: Vec<PathBuf> = files.iter().map(|f| f.relative.clone()).collect();
+    journal.forget_settled_from("prompt-b", &settled);
     assert!(journal.plan("prompt-b").is_none());
 
     // Rolling back turn a too: its new file goes and the index is put back.
@@ -367,4 +373,132 @@ impl PlanFiles for Option<(PathBuf, Vec<FileUndo>)> {
     fn unwrap_or_default_files(self) -> Vec<FileUndo> {
         self.map(|(_, files)| files).unwrap_or_default()
     }
+}
+
+/// Review round 1: a subagent write whose frames carry no structured result (GOAT 1 fixtures show
+/// none) is remembered as untraceable, so a rollback reports it kept instead of forgetting it; a
+/// failed write records nothing; a result naming another file does not stand for this one.
+#[test]
+fn subagent_writes_without_a_structured_result_are_kept_not_forgotten() {
+    let s = Scratch::new();
+    let mut journal = Journal::default();
+    journal.on_init(&s.init());
+    journal.begin_turn("p1");
+    let file = s.file("from_subagent.md");
+    let name = file.to_string_lossy().into_owned();
+    journal.note_pending("toolu_sub_1", &name);
+    journal.settle_pending("toolu_sub_1", false, None);
+    journal.note_pending("toolu_sub_2", &s.file("failed.md").to_string_lossy());
+    journal.settle_pending("toolu_sub_2", true, None);
+    let other = write_result(&s.file("other.md"), None, "x\n");
+    journal.note_pending("toolu_sub_3", &s.file("third.md").to_string_lossy());
+    journal.settle_pending("toolu_sub_3", false, Some(&other));
+    // Not a memory file: never pending.
+    journal.note_pending("toolu_sub_4", &s.0.join("outside.md").to_string_lossy());
+    journal.settle_pending("toolu_sub_4", false, None);
+    std::fs::write(&file, "subagent memory\n").unwrap();
+    let (dir, files) = journal.plan("p1").unwrap();
+    let names: Vec<_> = files.iter().map(|f| f.relative.clone()).collect();
+    assert_eq!(
+        names,
+        vec![PathBuf::from("from_subagent.md"), PathBuf::from("third.md")]
+    );
+    assert!(files.iter().all(|f| f.after.is_none()));
+    let done = apply(&dir, &files, false);
+    assert_eq!(done.kept, 2, "{done:?}");
+    assert_eq!(
+        s.read("from_subagent.md").as_deref(),
+        Some("subagent memory\n")
+    );
+}
+
+/// Review round 1: another thread of the same project may write between the decision and the
+/// change. The undo moves the file aside first and checks the exact file it moved, so a change in
+/// between is put back untouched, and nothing is put over a file that took the path meanwhile.
+#[test]
+fn an_undo_never_destroys_a_write_that_lands_after_the_decision() {
+    let s = Scratch::new();
+    let real = std::fs::canonicalize(s.dir()).unwrap();
+    std::fs::write(s.file("shared.md"), "another thread\n").unwrap();
+    // Decided on "mine"; the file now holds another thread's text.
+    assert!(!settle(
+        &real,
+        Path::new("shared.md"),
+        "mine\n",
+        Some("before\n")
+    ));
+    assert!(!settle(&real, Path::new("shared.md"), "mine\n", None));
+    assert_eq!(s.read("shared.md").as_deref(), Some("another thread\n"));
+    // A file that matches is replaced, and nothing is left behind.
+    std::fs::write(s.file("mine.md"), "mine\n").unwrap();
+    assert!(settle(
+        &real,
+        Path::new("mine.md"),
+        "mine\n",
+        Some("before\n")
+    ));
+    assert_eq!(s.read("mine.md").as_deref(), Some("before\n"));
+    // Putting a file back never lands on one that appeared.
+    std::fs::write(s.file("from.tmp"), "moved\n").unwrap();
+    assert!(place(&s.file("from.tmp"), &s.file("shared.md")).is_err());
+    assert_eq!(s.read("shared.md").as_deref(), Some("another thread\n"));
+    assert!(place(&s.file("from.tmp"), &s.file("free.md")).is_ok());
+    assert_eq!(s.read("free.md").as_deref(), Some("moved\n"));
+    let mut left: Vec<String> = std::fs::read_dir(s.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, vec!["free.md", "mine.md", "shared.md"]);
+}
+
+/// Review round 1 (wakes): writes with no prompt of their own (a background wake, or a wake that ran
+/// before the prompt it is folded into) belong to the window after the latest prompt before them,
+/// so rewinding that prompt undoes them and rewinding a later one does not; a wake before any
+/// prompt precedes every rewind point and is never undone.
+#[test]
+fn writes_without_a_prompt_belong_to_the_prompt_before_them() {
+    let s = Scratch::new();
+    let mut journal = Journal::default();
+    journal.on_init(&s.init());
+    journal.record_result(&write_result(&s.file("early_wake.md"), None, "w0\n"));
+    journal.begin_turn("a");
+    journal.record_result(&write_result(&s.file("a.md"), None, "w1\n"));
+    journal.record_result(&write_result(&s.file("wake.md"), None, "w2\n"));
+    journal.begin_turn("b");
+    journal.record_result(&write_result(&s.file("b.md"), None, "w3\n"));
+    let names = |prompt: &str| -> Vec<PathBuf> {
+        journal
+            .plan(prompt)
+            .unwrap()
+            .1
+            .into_iter()
+            .map(|f| f.relative)
+            .collect()
+    };
+    assert_eq!(names("b"), vec![PathBuf::from("b.md")]);
+    assert_eq!(
+        names("a"),
+        vec![
+            PathBuf::from("a.md"),
+            PathBuf::from("b.md"),
+            PathBuf::from("wake.md")
+        ]
+    );
+}
+
+/// Review round 1: rewriting a traced file within a turn replaces its trace; the journal's byte
+/// count follows the kept text instead of growing with every rewrite.
+#[test]
+fn rewriting_a_file_in_one_turn_counts_its_bytes_once() {
+    let s = Scratch::new();
+    let mut journal = Journal::default();
+    journal.on_init(&s.init());
+    journal.begin_turn("p");
+    let big = "x".repeat(1000);
+    journal.record_result(&write_result(&s.file("a.md"), None, &big));
+    for _ in 0..50 {
+        journal.record_result(&write_result(&s.file("a.md"), Some(&big), &big));
+    }
+    assert_eq!(journal.bytes, big.len());
 }
