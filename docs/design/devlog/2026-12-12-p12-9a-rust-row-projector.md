@@ -182,3 +182,34 @@ For P12-12 / P12-13 (advisor): P12-8's `drain_changes` hands every batch to one 
 `CardIndexes` and the projectors under one lock, fan every drained batch out to every projector, seed in the same critical
 section, and call `apply_index_notifications` after every index change. After `ScopeRemoved` a projector stays inert:
 reopening a scope means a new projector (and `reset_window` on the native feed).
+
+## C gate round 2 (final round): FAIL (Terra), three lifecycle P1s fixed forward
+
+Terra round 2 on `c48466a871` confirmed every round-1 fix with targeted coverage and found three P1s in how a projector
+starts, stops and recovers. Each was checked against the code and fixed; the review rules allow two rounds, so these fixes
+are verified by tests and the gates below, not by a third review.
+
+| Finding | Fix | Proof |
+|---|---|---|
+| P1: a new projector for the same native view restarts revisions at 0, so a batch of the old projector still on its way can apply to the new rows | `RowProjector::for_view(scope, options, native_revision, issued_floor)` starts with an empty `resetWindow` from the view's revision and never issues at or below the old projector's `issued_revision()` | `a_projector_taking_over_a_view_refuses_the_old_ones_batches` (new API) |
+| P1: replacing `CardIndexes` with a fresh one tells no list, so old child and follow rows stay | `refresh_cards(&indexes)` re-reads every child section, placed card and follow section; documented for reconnects and account switches | `replaced_indexes_clear_the_card_rows_they_no_longer_hold` (empty and disjoint fresh indexes, children and follows; new API) |
+| P1: a re-seed after a gap forgot settled text the core no longer holds (a completed unlisted reply waiting for its row) | `seed_streams` keeps streams the core no longer holds as settled (as `ItemCleared` / `SourceReset` do); the core's text wins for the streams it holds | `a_reseed_keeps_text_the_core_no_longer_holds` (fails with seeding mutated back to forgetting) |
+| P2: revisions past 2^53-1 | `drain` issues nothing once the view reached `MAX_SAFE_INTEGER` | `no_revision_past_the_largest_safe_integer` |
+| P3: module docs still said `fromRevision + 1` | updated | - |
+
+## Check (C): verification on the final head
+
+Fresh on mac-studio at the head this PR opens with (observed, every gate after the last code change):
+- `cargo fmt --all --check`: exit 0.
+- `cargo test -p goat2-client-core`: 15 test binaries, 0 failures (projector 33, golden 2, stress 2, contract 5, and every
+  existing core suite).
+- `cargo clippy -p goat2-client-core --all-targets --no-deps -- -D warnings`: exit 0.
+- `python3 scripts/check-layers.py --manifests`: 59 crates, 0 layer violations (the brief's `node scripts/check-layers.ts` does
+  not exist; the Python script is the repo's layer check and runs inside `pnpm check:ratchets`).
+- `pnpm check:ratchets`: exit 0.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+
+NOT RUN: `goat2-client-ffi` build with this change (P12-8 #5476 is not merged; its `TextSnapshot` mirror needs `base_utf16`).
+NOT RUN: replay of `tests/fixtures/projection-row-batches.json` through `reducer.ts`, Swift and Kotlin (outside this lane's paths).
+NOT RUN: iOS / Android builds and simulator evidence: no app code changes; nothing links the projector yet.
+NOT RUN: full CI (`scripts/ci-full.sh`): batch-only per repo policy.

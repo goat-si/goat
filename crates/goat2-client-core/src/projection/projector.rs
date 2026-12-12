@@ -544,6 +544,30 @@ impl RowProjector {
         }
     }
 
+    /// A projector that takes over a native feed view an earlier projector drove (a reopened scope, a rebuilt
+    /// facade): it starts with an empty `resetWindow` from `native_revision` (the revision the view holds) and never
+    /// hands out a revision at or below `issued_floor` (the earlier projector's [Self::issued_revision]), so a batch of
+    /// the earlier projector still on its way is refused as a gap instead of applying to these rows.
+    pub fn for_view(
+        scope: StreamScope,
+        options: ProjectorOptions,
+        native_revision: u64,
+        issued_floor: u64,
+    ) -> Self {
+        let mut projector = Self::with_options(scope, options);
+        projector.queue.restart(native_revision);
+        projector.queue.raise_issued(issued_floor);
+        projector.group += 1;
+        projector.emit(RowOp::ResetWindow { rows: Vec::new() });
+        projector
+    }
+
+    /// The highest batch revision handed out so far: keep it with the native view and pass it to [Self::for_view] when
+    /// another projector takes the view over.
+    pub fn issued_revision(&self) -> u64 {
+        self.queue.issued()
+    }
+
     pub fn scope(&self) -> &StreamScope {
         &self.scope
     }
@@ -995,6 +1019,21 @@ impl RowProjector {
         self.flush();
     }
 
+    /// Re-read every child section, placed card and followed-thread section from `indexes`. Call it after replacing
+    /// the indexes (a reconnect or an account switch: a fresh [CardIndexes] tells no list about the cards it no longer
+    /// holds).
+    pub fn refresh_cards(&mut self, indexes: &CardIndexes) {
+        let mut every = IndexNotifications::default();
+        for segment in &self.segments {
+            match segment {
+                Segment::Children { parent, .. } => every.child_lists.push(child_list_key(parent)),
+                Segment::Follows { bot_id, .. } => every.bots.push(bot_id.clone()),
+                Segment::Row(_) | Segment::Card { .. } => {}
+            }
+        }
+        self.apply_index_notifications(indexes, &every);
+    }
+
     /// Take rebuilt rows into [Self::listed], marking the ones whose fields changed.
     fn absorb(&mut self, rows: HashMap<String, Listed>) {
         for (id, row) in rows {
@@ -1021,32 +1060,62 @@ impl RowProjector {
         }
         self.tick += 1;
         let tick = self.tick;
-        let old: Vec<StreamKey> = self.streams.keys().cloned().collect();
-        for key in &old {
-            self.touch_stream_rows(key);
-        }
-        self.streams.clear();
-        self.streams_by_item.clear();
+        let mut held: Vec<(StreamKey, StreamKind, Utf16Text, bool)> = Vec::new();
         for source in core.source_threads(&self.scope) {
             for text in core.texts(&self.scope, &source) {
-                let held = Utf16Text::new(text.base_utf16, &text.text);
-                self.insert_stream((text.item, StreamLane::Text), text.kind, held, tick, false);
+                let lane = Utf16Text::new(text.base_utf16, &text.text);
+                held.push(((text.item, StreamLane::Text), text.kind, lane, false));
             }
             for output in core.tool_outputs(&self.scope, &source) {
-                let held = Utf16Text::new(output.base, &output.text);
+                let lane = Utf16Text::new(output.base, &output.text);
                 let finished = output.finished_run_id.is_some();
-                self.insert_stream(
+                held.push((
                     (output.item, StreamLane::ToolOutput),
                     output.kind,
-                    held,
-                    tick,
+                    lane,
                     finished,
-                );
+                ));
             }
         }
-        let keys: Vec<StreamKey> = self.streams.keys().cloned().collect();
-        for key in &keys {
+        // Streams the core no longer holds ended (completed, pruned or reset): keep their text as settled, as
+        // ItemCleared and SourceReset do, so a row still showing it (an unlisted reply waiting for its row, a reply
+        // waiting for its committed text) does not lose it.
+        let in_core: HashSet<&StreamKey> = held.iter().map(|(key, ..)| key).collect();
+        let ended: Vec<StreamKey> = self
+            .streams
+            .keys()
+            .filter(|key| !in_core.contains(key))
+            .cloned()
+            .collect();
+        for key in &ended {
+            if let Some(stream) = self.streams.get_mut(key) {
+                stream.settled = true;
+            }
             self.touch_stream_rows(key);
+        }
+        for (key, kind, lane, finished) in held {
+            match self.streams.get_mut(&key) {
+                Some(stream) => {
+                    if stream.settled
+                        || stream.text.base() != lane.base()
+                        || stream.text.as_str() != lane.as_str()
+                    {
+                        // The core's text wins; a stream that had ended is a new generation.
+                        if stream.settled {
+                            self.next_seq += 1;
+                            stream.seq = self.next_seq;
+                        }
+                        stream.nonblank = nonblank(lane.as_str());
+                        stream.text = lane;
+                        stream.tick = tick;
+                        stream.settled = false;
+                    }
+                    stream.kind = kind;
+                    stream.finished = finished;
+                }
+                None => self.insert_stream(key.clone(), kind, lane, tick, finished),
+            }
+            self.touch_stream_rows(&key);
         }
         self.change_revision = Some(core.revision());
         self.structure = true;

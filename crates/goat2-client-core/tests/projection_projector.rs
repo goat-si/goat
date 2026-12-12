@@ -1480,3 +1480,121 @@ fn seeding_mid_stream_shows_live_and_hidden_rows_and_recovers_from_a_mismatch() 
     w.pump();
     assert_eq!(w.text_of(&id("slot")), "   now it speaks!");
 }
+
+#[test]
+fn a_projector_taking_over_a_view_refuses_the_old_ones_batches() {
+    let mut w = World::thread("t1");
+    w.budget = 200;
+    let entries: Vec<FeedEntry> = (0..12)
+        .map(|i| user(&format!("u{i}"), &"text ".repeat(8)))
+        .collect();
+    w.set(entries.clone());
+    let b1 = w.proj.drain(w.budget).unwrap();
+    let in_flight = w.proj.drain(w.budget).unwrap();
+    w.feed.apply_json(&b1.to_json());
+    // The scope is reopened: a new projector takes the view over while the old batch is still on its way.
+    let floor = w.proj.issued_revision();
+    w.proj = goat2_client_core::RowProjector::for_view(
+        thread_scope("t1"),
+        ProjectorOptions::default(),
+        w.feed.state.revision,
+        floor,
+    );
+    w.set(vec![user("fresh", "new rows")]);
+    let reset = w.proj.drain(1 << 20).unwrap();
+    assert!(reset.revision > floor);
+    w.feed.apply_json(&reset.to_json());
+    let stale = w.feed.try_apply_json(&in_flight.to_json());
+    assert_eq!(
+        (stale["accepted"].clone(), stale["reason"].clone()),
+        (false.into(), "revision_gap".into())
+    );
+    w.pump();
+    assert_eq!(w.ids(), [id("fresh")]);
+}
+
+#[test]
+fn replaced_indexes_clear_the_card_rows_they_no_longer_hold() {
+    let mut w = World::new(bot_scope("bot"), ProjectorOptions::default());
+    let follow = FollowedThread {
+        environment_id: "env-local".into(),
+        thread_id: "t1".into(),
+        task_id: "k".into(),
+        done_means: None,
+        status: None,
+        pull_request: None,
+    };
+    w.indexes.replace_followed_threads("bot", vec![follow]);
+    w.set(vec![
+        FeedEntry::ChildCards {
+            parent_thread_id: "p".into(),
+            steer_label: None,
+        },
+        FeedEntry::FollowedThreads {
+            bot_id: "bot".into(),
+            titles: Vec::new(),
+            fallback_title: "Followed".into(),
+        },
+    ]);
+    w.cards(vec![card("c1", Some("p"), "running", true, "")]);
+    w.pump();
+    assert_eq!(w.ids().len(), 2);
+    // Account switch: a fresh, empty index.
+    w.indexes = goat2_client_core::CardIndexes::new(None);
+    w.proj.refresh_cards(&w.indexes);
+    w.pump();
+    assert!(w.ids().is_empty(), "{:?}", w.ids());
+    // A fresh index that holds other cards shows those.
+    w.indexes
+        .record_cards(vec![card("c2", Some("p"), "idle", false, "")]);
+    w.proj.refresh_cards(&w.indexes);
+    w.pump();
+    assert_eq!(w.ids(), [child_row_id(&child_list_key("p"), None, "c2")]);
+}
+
+#[test]
+fn a_reseed_keeps_text_the_core_no_longer_holds() {
+    let opts = ProjectorOptions {
+        show_unlisted_replies: true,
+        ..Default::default()
+    };
+    let mut w = World::new(thread_scope("t1"), opts);
+    w.run_started("t1", "run1");
+    w.say("t1", "r1", "the whole answer");
+    w.item_completed("t1", "run1", "r1");
+    w.pump();
+    assert_eq!(w.ids().len(), 1);
+    // A lost batch, then a re-seed at a drained cut: the core no longer holds the completed reply.
+    w.say("t1", "r2", "x");
+    let _lost = w.core.drain_changes(1 << 20);
+    w.say("t1", "r2", "y");
+    let next = w.core.drain_changes(1 << 20);
+    assert!(w.proj.apply_change_batch(&next).is_err());
+    w.proj.seed_streams(&w.core).unwrap();
+    w.pump();
+    w.set(vec![separator("s", "unrelated")]);
+    w.pump();
+    w.set(vec![
+        separator("s", "unrelated"),
+        reply("a", "t1", "r1", "", None).into(),
+    ]);
+    w.pump();
+    assert_eq!(w.text_of(&id("a")), "the whole answer");
+}
+
+#[test]
+fn no_revision_past_the_largest_safe_integer() {
+    use goat2_client_core::projection::MAX_SAFE_INTEGER;
+    let mut w = World::thread("t1");
+    w.set(vec![user("u", "x")]);
+    w.proj.reset_window(MAX_SAFE_INTEGER - 1);
+    let last = w.proj.drain(1 << 20).unwrap();
+    assert_eq!(last.revision, MAX_SAFE_INTEGER);
+    w.set(vec![user("u", "y")]);
+    assert!(
+        w.proj.drain(1 << 20).is_none(),
+        "the view is out of revisions"
+    );
+    w.proj.reset_window(MAX_SAFE_INTEGER);
+    assert!(w.proj.drain(1 << 20).is_none());
+}

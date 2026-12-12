@@ -3,7 +3,7 @@
 //! fold never moves text across a structural op of its row. [OpQueue::drain] hands out ops within a byte budget,
 //! splitting a large `insert` or `resetWindow` by rows.
 
-use super::row::{FeedRow, RowBatch, RowOp, TextLaneName};
+use super::row::{FeedRow, MAX_SAFE_INTEGER, RowBatch, RowOp, TextLaneName};
 use crate::cursor::{byte_at_unit, utf16_len};
 use std::collections::{HashMap, VecDeque};
 
@@ -86,6 +86,16 @@ impl OpQueue {
         self.revision = revision;
     }
 
+    /// The highest revision handed out so far.
+    pub(crate) fn issued(&self) -> u64 {
+        self.issued
+    }
+
+    /// Never hand out a revision at or below `floor` (the revisions an earlier projector of the same view issued).
+    pub(crate) fn raise_issued(&mut self, floor: u64) {
+        self.issued = self.issued.max(floor);
+    }
+
     pub(crate) fn push(&mut self, op: RowOp, group: u64) {
         match &op {
             RowOp::AppendText { id, lane, .. } | RowOp::ReplaceText { id, lane, .. } => {
@@ -159,7 +169,8 @@ impl OpQueue {
     /// by rows from the tail (a feed pinned to its end sees the rows it shows first); once a `remove` goes, the rest of
     /// its pass goes with it, so a moved row is never missing between two batches. `None` when nothing is queued.
     pub(crate) fn drain(&mut self, byte_budget: u64) -> Option<RowBatch> {
-        if self.ops.is_empty() {
+        // The feed takes revisions up to MAX_SAFE_INTEGER only: a view that used them all needs a new native view.
+        if self.ops.is_empty() || self.issued.max(self.revision) >= MAX_SAFE_INTEGER {
             return None;
         }
         let mut ops = Vec::new();

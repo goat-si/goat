@@ -27,11 +27,14 @@
 //! - **Cards** (P12-4/P12-7): only told lists and bots are re-read, only rows whose card instance changed are rebuilt,
 //!   and a running child's answer excerpt is not shown, so its excerpt-only ticks make no op.
 //! - **Batches**: ops queue in order, each made against the rows as the ops before it leave them; text ops of one lane
-//!   fold until an op names the row. [RowProjector::drain] takes ops within a byte budget, `revision = fromRevision + 1`.
+//!   fold until an op names the row. [RowProjector::drain] takes ops within a byte budget. A batch's revision is above
+//!   its `fromRevision` and above every revision handed out before, so a stale batch is only ever refused as a gap.
 //!   After the native feed refuses a batch, [RowProjector::reset_window] sends the whole window from the revision the
-//!   refusal reported.
+//!   refusal reported; a projector that takes over a view starts with [RowProjector::for_view].
 //! - **Seeding**: [RowProjector::seed_streams] takes the core's held streams only when the core queue is drained, so the
-//!   next batch starts at that cut.
+//!   next batch starts at that cut; streams the core no longer holds keep their shown text as settled.
+//! - **Indexes**: call [RowProjector::apply_index_notifications] after every index change, and
+//!   [RowProjector::refresh_cards] after replacing the indexes.
 
 mod ids;
 mod json;
