@@ -34,4 +34,15 @@ Four read-only comparative UX/architecture audits across GOAT 1 and GOAT 2 ident
 
 ## Verification Log
 
-- Updated on final commit after fresh gate runs and dual local review.
+Verified on `1b9d010e17f39e0a558fae7178e1273e6dd99615` (code tip; this devlog commit updates only this markdown file):
+
+- `pnpm --filter @goat2/web typecheck` — PASS (exit 0)
+- `pnpm check:frontend --changed origin/goat2` — PASS (`5971 files, 0 new, 0 stale, 0 violations`)
+- `pnpm check:i18n` — PASS (`9 languages, 10242 keys, 0 missing keys, 0 problems, 0 hardcoded UI text`)
+- `pnpm check:ratchets` — PASS (all ratchets pass; `react-compiler-bailouts: 0/0`, `ts-orphan-exports-and-stubs: 254/254`, `ime-enter-guard-missing: 30/31`)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` — PASS (`0 finding(s)`)
+- `node apps/web/scripts/check-entry-bundle.mjs` — PASS (`entry JS: 9,531,294 B raw, 2,892,334 B gzip`, within budget)
+- Focused Vitest unit + unit-compiled (20 files covering `AddMachineDialog`, `AccountMeshJoinPanel`, `CloudAuthGate`, `Welcome*`, `codeJoin`, `accountJoinDock`, `onboarding`, `NewThreadMachinePicker`, `newThreadMachineRaces`, `MachinesSettingsPage`, `v1CommandPalette`, `commandPaletteParity`, `machineInterest`, `i18n/machine`) — PASS
+- Chromium browser Vitest (`NewThreadMachinePicker.browser.test.tsx`, `remoteAddProject.browser.test.tsx`) — PASS (12/12)
+- Real Chromium Light/Dark/420px Playwright screenshot capture across auth gate, mesh pending, mesh waiting, multi-machine Add Project (`Choose a machine` -> `Add project on cc-07`), and Run-on machine picker dropdown — 0 page errors; dual visual & code pre-PR reviews passed with 0 P0/P1 remaining.
+- `NOT RUN:` full Rust workspace tests and mobile iOS Simulator build (no Rust or `apps/mobile/` files changed; backend `#5517` Bugs 1, 2, 4 live in a separate lane).
