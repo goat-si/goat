@@ -321,7 +321,7 @@ async fn mcp_server_write_does_not_cancel_queued_continuation() {
                 matches!(
                     call,
                     crate::engine::fake::FakeCall::Continuation { thread_id, key, .. }
-                        if thread_id == &thread && key == "continue-key"
+                        if thread_id == &thread && key.as_str() == "continue-key"
                 )
             });
             if continuation_at.is_some() {
@@ -340,7 +340,7 @@ async fn mcp_server_write_does_not_cancel_queued_continuation() {
             matches!(
                 call,
                 crate::engine::fake::FakeCall::Continuation { thread_id, key, .. }
-                    if thread_id == &thread && key == "continue-key"
+                    if thread_id == &thread && key.as_str() == "continue-key"
             )
         })
         .unwrap();
