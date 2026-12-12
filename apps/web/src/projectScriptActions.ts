@@ -6,7 +6,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import type { Project } from "@goat2/contracts-rs";
 import type { HostClient } from "./host/client.ts";
-import type { NewProjectScriptInput, ProjectScriptActionResult } from "./components/projectScriptEditorModel";
+import type { NewProjectScriptInput, ProjectScriptActionResult } from "./projectScriptEditorModel";
 import { toastManager } from "./components/ui/toast";
 import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
 import { buildProjectScript, nextProjectScriptId, releaseClaimedRoles } from "./projectScripts";

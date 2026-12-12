@@ -1,6 +1,6 @@
-// The project script editor's model and the action icon (P14-5, devlog 2026-12-13-p14-5-web-entry-bundle-diet): split from
-// projectScriptEditor.tsx, whose dialog is its own chunk (deferredProjectScriptEditorDialog.ts), so the project scripts
-// control a thread's details card draws does not load the editor form with its first frame.
+// The project script editor's model and the action icon (P14-5, devlog 2026-12-13-p14-5-web-entry-bundle-diet), split
+// from components/projectScriptEditor.tsx, whose dialog is its own chunk (deferredProjectScriptEditorDialog.ts): the
+// project scripts control a thread's details card draws no longer loads the editor form with its first frame.
 import type { ProjectScript, ProjectScriptIcon, ResolvedKeybindingsConfig } from "@goat2/contracts";
 import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
 import { BugIcon, FlaskConicalIcon, HammerIcon, ListChecksIcon, PlayIcon, WrenchIcon } from "~/components/solar";

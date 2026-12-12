@@ -17,7 +17,7 @@ import { keybindingFromKeyboardEvent } from "~/components/settings/KeybindingsSe
 import { commandForProjectScript, nextProjectScriptId } from "~/projectScripts";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useComposerMenuState } from "./chat/useComposerMenuState";
-import { ScriptIcon, type NewProjectScriptInput, type ProjectScriptActionResult, type ProjectScriptEditorRequest } from "./projectScriptEditorModel";
+import { ScriptIcon, type NewProjectScriptInput, type ProjectScriptActionResult, type ProjectScriptEditorRequest } from "../projectScriptEditorModel";
 import {
   AlertDialog,
   AlertDialogClose,

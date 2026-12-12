@@ -1,9 +1,9 @@
-// The shell seam (P14-5 entry diet, devlog 2026-12-13-p14-5-web-entry-bundle-diet): the part of the surfaces barrel that
-// modules in the entry closure use (main.tsx, the app root, the workspace frame, its top bar and rail, the shortcut
-// dispatcher, the shell coordinators and notifications). Each export is defined here once; surfaces.ts re-exports it by
-// name, so a deferred surface, the V1 location and every lazy object stay one object for both. Entry modules import this
-// file, never surfaces.ts (entryIsolation.ts), so the conversation surfaces only the route chunks draw (timeline,
-// composer, markdown) leave the entry; surfaces.shell.test.ts proves the two barrels hand out the same objects.
+// The shell seam (P14-5 entry diet, devlog 2026-12-13-p14-5-web-entry-bundle-diet): the part of the surfaces barrel
+// that modules in the entry closure use (main.tsx, the app root, the workspace frame, its top bar and rail, the
+// shortcut dispatcher, the shell coordinators and notifications). Each export is defined here once; surfaces.ts
+// re-exports it by name, so a deferred surface, the V1 location and every lazy object stay one object for both. Entry
+// modules import this file, never surfaces.ts (entryIsolation.ts), so the conversation surfaces only the route chunks
+// draw (timeline, composer, markdown) leave the entry; surfaces.shell.test.ts proves both hand out the same objects.
 import { lazy } from "react";
 import type * as Api from "./surfaces.types.ts";
 export type { RailMoreDestinationEntry } from "./surfaces.types.ts";
@@ -18,7 +18,7 @@ import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { featureSlotHost } from "./feature-slots/FeatureSlot.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
 import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./terminal/deferredThreadTerminals.tsx";
-import { ProjectScriptEditorDialog as DeferredProjectScriptEditorDialog } from "./components/deferredProjectScriptEditorDialog.ts";
+import { ProjectScriptEditorDialog as DeferredProjectScriptEditorDialog } from "./deferredProjectScriptEditorDialog.ts";
 import { composerDraftKeyForThread, setComposerDraftText } from "./composer/composerDraftStore.ts";
 import { toastManager } from "./components/ui/toast";
 import { copyThreadReference } from "./lib/copyThreadReference";

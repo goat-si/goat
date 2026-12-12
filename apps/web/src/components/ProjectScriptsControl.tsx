@@ -16,8 +16,8 @@ import {
   type NewProjectScriptInput,
   type ProjectScriptActionResult,
   type ProjectScriptEditorRequest,
-} from "./projectScriptEditorModel";
-import { ProjectScriptEditorDialog } from "./deferredProjectScriptEditorDialog";
+} from "../projectScriptEditorModel";
+import { ProjectScriptEditorDialog } from "../deferredProjectScriptEditorDialog.ts";
 import { Button } from "./ui/button";
 import { Group, GroupSeparator } from "./ui/group";
 import {
