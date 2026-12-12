@@ -168,6 +168,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   const statusReady = feed.state === "ready" && feed.status !== null;
   const status = feed.status;
+  const statusUpdatedAt = status?.updatedAt ?? null;
   const detail = status
     ? mergeDetailWithOverrides(status.updatedAt, readMemoryStatusDetail(status), detailOverrides)
     : null;
@@ -176,7 +177,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
   useEffect(() => {
-    if (!statusReady) return;
+    if (!statusReady || statusUpdatedAt === null) return;
     const seq = ++filesReqSeq.current;
     setFilesLoading(true);
     setFilesError(null);
@@ -195,7 +196,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       );
       if (nextSelected !== selectedPathRef.current) setSelectedPath(nextSelected);
     });
-  }, [client, memoryTransport, statusReady, filesReloadNonce, overviewScope]);
+  }, [client, memoryTransport, statusReady, statusUpdatedAt, filesReloadNonce, overviewScope]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Read selected memory file contents and optional history from host when selection changes; paused while editing so reconnects cannot move the pinned edit base revision.
   useEffect(() => {

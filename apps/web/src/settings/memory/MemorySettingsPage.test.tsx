@@ -34,7 +34,10 @@ async function flush(ms = 35): Promise<void> {
   });
 }
 
-function makeFakeHost(scene?: MemorySceneKind): {
+function makeFakeHost(
+  scene?: MemorySceneKind,
+  now: () => string = () => DEMO_NOW.toISOString(),
+): {
   readonly fake: FakeHost;
   readonly client: HostClient;
   readonly memory: ReturnType<FakeHost["enableMemoryScene"]> | null;
@@ -42,7 +45,7 @@ function makeFakeHost(scene?: MemorySceneKind): {
   const world = demoWorld();
   const fake = new FakeHost(world, {
     runStepMs: 60_000,
-    now: () => DEMO_NOW.toISOString(),
+    now,
   });
   const memory = scene ? fake.enableMemoryScene(scene) : null;
   const client = new HostClient(fake, {
@@ -59,6 +62,7 @@ async function renderMemoryPage(
   props: {
     readonly onOpenThread?: (threadId: string) => void;
     readonly initialTab?: MemorySettingsTab;
+    readonly now?: () => string;
   } = {},
 ): Promise<{
   readonly container: HTMLDivElement;
@@ -74,7 +78,7 @@ async function renderMemoryPage(
   document.body.appendChild(container);
   const root = createRoot(container);
   await act(async () => {
-    const made = makeFakeHost(scene);
+    const made = props.now ? makeFakeHost(scene, props.now) : makeFakeHost(scene);
     fake = made.fake;
     client = made.client;
     memory = made.memory;
@@ -187,6 +191,29 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.querySelector("[data-memory-unavailable]")).not.toBeNull();
     expect(container.textContent).toContain("Memory couldn't be loaded from this host. If it runs an older GOAT, update it to use Memory.");
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
+  });
+
+  it("reloads the file tree when a refreshed memory status arrives", async () => {
+    let now = "2026-12-12T20:00:00Z";
+    const { container, fake, memory } = await renderMemoryPage("memory", { now: () => now });
+    expect(memory).not.toBeNull();
+    expect(container.textContent).not.toContain("External Added");
+    const listCallsBefore = fake.received.filter((frame) => frame.type === "memory_list_files").length;
+
+    now = "2026-12-12T20:00:01Z";
+    await act(async () => {
+      memory?.handleCommand({
+        type: "memory_write_file",
+        reqId: "external-memory-write",
+        clientRequestId: "external-memory-write",
+        path: "projects/external-added.md",
+        content: "# External Added\n\nCreated outside the open settings page.\n",
+      });
+    });
+    await flush(45);
+
+    expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    expect(container.textContent).toContain("External Added");
   });
 
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
