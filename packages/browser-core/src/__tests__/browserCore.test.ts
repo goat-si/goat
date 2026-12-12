@@ -107,6 +107,28 @@ describe("@goat2/browser-core", () => {
     expect(ax.nodes[3]?.name?.value).toBe("Home • Docs");
   });
 
+  it("masks every glyph Chromium uses for hidden passwords, in every AX payload shape", () => {
+    // U+2219 matches the desktop observation (ObservationDraftBuilder MASK_GLYPH_RUN).
+    for (const glyph of ["\u2022", "\u2219", "\u25A0", "\u25CF", "\u25E6"]) {
+      for (const length of [2, 7, 9, 31]) {
+        expect(maskPasswordBullets(glyph.repeat(length)), `${glyph} x${length}`).toBe(FIXED_PASSWORD_MASK);
+      }
+    }
+    expect(maskPasswordBullets("a \u2219 b")).toBe("a \u2219 b");
+    // Accessibility.getRootAXNode answers { node }, not { nodes }.
+    const root = {
+      node: {
+        nodeId: "1",
+        name: { type: "computedString", value: "\u2219".repeat(11) },
+        value: { type: "string", value: "hunter2" },
+        properties: [{ name: "protected", value: { value: true } }],
+      },
+    };
+    redactAxTreePasswords(root);
+    expect(root.node.value.value).toBe(FIXED_PASSWORD_MASK);
+    expect(root.node.name.value).toBe(FIXED_PASSWORD_MASK);
+  });
+
   it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
     expect(isBlockedBrowserHost("internal.corp.test", ["corp.test"])).toBe(true);
     expect(isBlockedBrowserHost("example.com", ["corp.test"])).toBe(false);

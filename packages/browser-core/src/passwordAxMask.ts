@@ -5,7 +5,11 @@
 
 export const FIXED_PASSWORD_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 
-const PASSWORD_BULLET_RUN_RE = /[\u2022\u25CF\u25E6\u25A0]{2,}/g;
+/**
+ * Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux, U+25CF on Windows,
+ * and the -webkit-text-security shapes (U+25E6, U+25A0); U+2219 as the desktop observation's MASK_GLYPH_RUN.
+ */
+const PASSWORD_BULLET_RUN_RE = /[\u2022\u2219\u25A0\u25CF\u25E6]{2,}/g;
 
 export function maskPasswordBullets(text: string): string {
   if (!PASSWORD_BULLET_RUN_RE.test(text)) {
@@ -31,15 +35,18 @@ interface AxNode {
   properties?: AxProperty[];
 }
 
+/**
+ * Masks the AX payload of any `Accessibility.*` read in place: `{ nodes: [...] }` (getFullAXTree, getPartialAXTree,
+ * queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ node }` (getRootAXNode).
+ */
 export function redactAxTreePasswords<T>(axTree: T): T {
   if (!axTree || typeof axTree !== "object") {
     return axTree;
   }
-  const nodes = (axTree as { nodes?: unknown }).nodes;
-  if (!Array.isArray(nodes)) {
-    return axTree;
-  }
-  for (const rawNode of nodes) {
+  const holder = axTree as { nodes?: unknown; node?: unknown };
+  const nodes = Array.isArray(holder.nodes) ? holder.nodes : [];
+  const all = holder.node && typeof holder.node === "object" ? [...nodes, holder.node] : nodes;
+  for (const rawNode of all) {
     if (!rawNode || typeof rawNode !== "object") {
       continue;
     }

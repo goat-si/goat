@@ -277,8 +277,14 @@ pub(crate) fn is_sensitive_subframe_url(raw: &str) -> bool {
 pub const FIXED_PASSWORD_MASK: &str =
     "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}";
 
+/// Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux,
+/// U+25CF on Windows and the `-webkit-text-security` shapes (U+25E6, U+25A0); U+2219 as the desktop
+/// observation's `MASK_GLYPH_RUN` (ObservationDraftBuilder.ts).
 fn is_password_bullet(ch: char) -> bool {
-    matches!(ch, '\u{2022}' | '\u{25CF}' | '\u{25E6}' | '\u{25A0}')
+    matches!(
+        ch,
+        '\u{2022}' | '\u{2219}' | '\u{25A0}' | '\u{25CF}' | '\u{25E6}'
+    )
 }
 
 /// Replaces any contiguous run of 2 or more password mask bullets (`•`, `●`, `◦`, `■`) with the
@@ -310,14 +316,23 @@ pub(crate) fn mask_password_bullets(raw: &str) -> String {
     out
 }
 
-/// Masks password bullet runs and protected/password node values across `Accessibility.get*AXTree`
-/// CDP payloads using fixed 8-character masking.
+/// Masks password bullet runs and protected/password node values across `Accessibility.*` CDP
+/// payloads using fixed 8-character masking: `{ "nodes": [...] }` (getFullAXTree, getPartialAXTree,
+/// queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ "node" }` (getRootAXNode).
 #[allow(dead_code)] // reason: wired by ChromeExtensionEngine AX observation in PR E4
 pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
-    let Some(nodes) = ax_tree.get_mut("nodes").and_then(Value::as_array_mut) else {
+    let Some(holder) = ax_tree.as_object_mut() else {
         return;
     };
-    for node in nodes {
+    let mut all: Vec<&mut Value> = Vec::new();
+    for (key, value) in holder.iter_mut() {
+        match (key.as_str(), value) {
+            ("nodes", Value::Array(nodes)) => all.extend(nodes.iter_mut()),
+            ("node", node @ Value::Object(_)) => all.push(node),
+            _ => {}
+        }
+    }
+    for node in all {
         let is_protected = node
             .get("properties")
             .and_then(Value::as_array)
