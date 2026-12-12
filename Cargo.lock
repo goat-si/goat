@@ -1416,6 +1416,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "unicode-general-category",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -2664,6 +2665,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "goat2-contracts",
+ "goat2-engine-api",
  "goat2-fleet",
  "goat2-host-assets",
  "goat2-host-cua",

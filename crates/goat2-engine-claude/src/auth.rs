@@ -1,36 +1,37 @@
 //! Claude sign-in (v1 `ClaudeAuth.ts`, `providerLoginTerminal.ts`, `providerAuthFlow.ts` at
-//! `916b5ccc1b2`): one method, "Sign in with Claude", which runs `claude auth login` in a
-//! terminal (a Unix pseudo-terminal, or a Windows pseudo console) with the instance's binary,
-//! environment and Claude home (`CLAUDE_CONFIG_DIR`). When the command exits 0 the flow checks
-//! `claude auth status`. Logout runs `claude auth logout`.
+//! `916b5ccc1b2`) plus remote/headless credential methods (`setup-token` and `api-key`) and
+//! automatic/manual loopback callback completion for `claude auth login`.
 //!
-//! Browser sign-in: Claude Code (2.1.288, measured) hands `BROWSER` a one-click sign-in page whose
-//! callback is its own `localhost` listener, and prints a manual page whose code the person pastes
-//! into the terminal. The flow sets `BROWSER` to a small capture script in a private folder made for
-//! the flow, so the CLI opens nothing itself; the page it asked for becomes the state's
-//! `authorization_url`, which the app opens as a button. Without a captured page within
-//! [BROWSER_HANDOFF_GRACE] (the CLI could not run the script), the printed page is offered. The first
-//! link offered stays: the app opens a flow's link once. Links are offered only for `https` pages on
-//! Claude's or Anthropic's hosts ([valid_sign_in_url]). The terminal stays available for a code.
+//! Browser sign-in: Claude Code hands `BROWSER` a one-click sign-in page whose callback is its own
+//! `localhost` listener, and prints a manual page whose code the person pastes into the terminal.
+//! The flow sets `BROWSER` to a small capture script in a private folder made for the flow, so the
+//! CLI opens nothing itself; the page it asked for becomes the state's `authorization_url` (and
+//! `Terminal.url` + `accepts_callback: Some(true)` when it carries a loopback `redirect_uri` with
+//! `state`). Pasted or relayed callback URLs are validated and delivered ONLY to the child CLI's
+//! verified socket (`deliver_to_owned_listener`).
 //!
-//! Phases and messages follow v1: the start state is `waiting` with a terminal interaction
-//! (v1 publishes `starting` and then `waiting` within the same start), each output chunk
-//! updates it, then `verifying`, then `succeeded` or `failed`; cancel gives `cancelled`;
-//! a flow expires after 5 minutes. Terminal output keeps the last 16,384 characters with a running
-//! offset (v1). What the person types is a secret: it goes to the terminal and nowhere else (no
-//! log, state, event or error); the Unix terminal's own echo is turned off, and a typed value that
-//! shows up in the output anyway (the Windows console's echo, or the CLI printing it) is masked.
+//! Remote/headless credential methods (`setup-token` -> `CLAUDE_CODE_OAUTH_TOKEN`, `api-key` ->
+//! `ANTHROPIC_API_KEY`) verify the submitted token in-memory with `claude auth status` BEFORE
+//! persisting to `provider-secrets.json` via `SignInEnvironmentStore`, never clobber user-managed
+//! environment variables, and remove only GOAT-managed variables on logout.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     CredentialOwner, ProviderAuthInteraction, ProviderAuthMethod, ProviderAuthMethodType,
-    ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState,
+    ProviderAuthPhase, ProviderAuthResponse, ProviderAuthState, ProviderCredentialField,
+    ServerProviderAuthStatus,
 };
-use goat2_engine_api::{EngineError, ProviderTarget};
+use goat2_engine_api::headless_auth::classify_headless_auth_error;
+use goat2_engine_api::loopback_callback::{
+    ListenerOwner, LoopbackCallback, checked_target, deliver_to_owned_listener,
+    parse_loopback_callback_for_hosts,
+};
+use goat2_engine_api::{EngineError, ProviderTarget, SignInEnvironmentStore};
 use tokio::sync::mpsc;
 
 use crate::launch::LaunchOptions;
@@ -44,7 +45,16 @@ mod tests;
 
 /// v1 method id and texts (ClaudeAuth.ts:52-58).
 pub const METHOD_ID: &str = "claude-login";
+pub const METHOD_SETUP_TOKEN: &str = "setup-token";
+pub const METHOD_API_KEY: &str = "api-key";
+
 const INTERACTION_ID: &str = "terminal";
+const CREDENTIALS_INTERACTION_ID: &str = "credentials";
+const SETUP_TOKEN_FIELD: &str = "token";
+const API_KEY_FIELD: &str = "apiKey";
+const CLAUDE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
 /// v1 `providerAuthFlow` default timeout.
 const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 /// v1 terminal transcript size.
@@ -58,14 +68,38 @@ const MAX_SIGN_IN_URL_BYTES: usize = 16_384;
 const SIGN_IN_HOSTS: &[&str] = &["claude.com", "claude.ai", "anthropic.com"];
 
 pub fn methods() -> Vec<ProviderAuthMethod> {
-    vec![ProviderAuthMethod {
-        id: METHOD_ID.to_string(),
-        account_email: None,
-        can_remove: None,
-        name: "Sign in with Claude".to_string(),
-        description: Some("Sign in using the official Claude Code CLI.".to_string()),
-        r#type: ProviderAuthMethodType::Terminal,
-    }]
+    vec![
+        ProviderAuthMethod {
+            id: METHOD_ID.to_string(),
+            account_email: None,
+            can_remove: None,
+            name: "Sign in with Claude".to_string(),
+            description: Some("Sign in using the official Claude Code CLI.".to_string()),
+            r#type: ProviderAuthMethodType::Terminal,
+        },
+        ProviderAuthMethod {
+            id: METHOD_SETUP_TOKEN.to_string(),
+            account_email: None,
+            can_remove: None,
+            name: "Use Claude setup token".to_string(),
+            description: Some(
+                "Paste a long-lived token from `claude setup-token` (recommended for remote or headless servers)."
+                    .to_string(),
+            ),
+            r#type: ProviderAuthMethodType::Credentials,
+        },
+        ProviderAuthMethod {
+            id: METHOD_API_KEY.to_string(),
+            account_email: None,
+            can_remove: None,
+            name: "Use Anthropic API key".to_string(),
+            description: Some(
+                "Authenticate with an Anthropic API key for API billing or headless servers."
+                    .to_string(),
+            ),
+            r#type: ProviderAuthMethodType::Credentials,
+        },
+    ]
 }
 
 fn base_state(target: &ProviderTarget) -> ProviderAuthState {
@@ -79,23 +113,40 @@ fn base_state(target: &ProviderTarget) -> ProviderAuthState {
         methods: Some(methods()),
         interaction: None,
         credential_owner: Some(CredentialOwner::Provider),
+        loopback_relay: None,
     }
+}
+
+enum FlowKind {
+    #[cfg(any(unix, windows))]
+    Terminal {
+        terminal: pty::Terminal,
+        /// The capture script `BROWSER` runs (None: no script, the printed page is offered at once).
+        capture: Option<Capture>,
+        /// The first sign-in page the CLI printed, and when.
+        printed: Mutex<Option<(String, Instant)>>,
+        /// A link was offered; it stays.
+        linked: AtomicBool,
+        /// What the person typed, masked wherever it shows up in the output.
+        typed: Mutex<goat2_engine_api::terminal_text::TypedInput>,
+        /// Loopback callback parsed from the captured OAuth URL (when present).
+        callback: Mutex<Option<LoopbackCallback>>,
+        /// Guards against concurrent `complete()` delivery.
+        completing: AtomicBool,
+    },
+    Credentials {
+        env_name: &'static str,
+        field_name: &'static str,
+        launch: LaunchOptions,
+        submitting: AtomicBool,
+    },
 }
 
 struct Flow {
     id: String,
     state: Mutex<ProviderAuthState>,
     updates: Mutex<Option<mpsc::UnboundedSender<ProviderAuthState>>>,
-    #[cfg(any(unix, windows))]
-    terminal: pty::Terminal,
-    /// The capture script `BROWSER` runs (None: no script, the printed page is offered at once).
-    capture: Option<Capture>,
-    /// The first sign-in page the CLI printed, and when.
-    printed: Mutex<Option<(String, Instant)>>,
-    /// A link was offered; it stays.
-    linked: std::sync::atomic::AtomicBool,
-    /// What the person typed, masked wherever it shows up in the output.
-    typed: Mutex<goat2_engine_api::terminal_text::TypedInput>,
+    kind: FlowKind,
 }
 
 impl Flow {
@@ -126,30 +177,62 @@ impl Flow {
         self.updates.lock().map(|u| u.is_none()).unwrap_or(true)
     }
 
+    fn kill_if_terminal(&self) {
+        #[cfg(any(unix, windows))]
+        if let FlowKind::Terminal { terminal, .. } = &self.kind {
+            terminal.kill();
+        }
+    }
+
     /// Offers the sign-in link once: the page the CLI handed `BROWSER`, else the printed page
     /// when there is no capture script or it delivered nothing within [BROWSER_HANDOFF_GRACE].
+    #[cfg(any(unix, windows))]
     fn offer_link(&self) {
-        use std::sync::atomic::Ordering;
-        if self.linked.load(Ordering::SeqCst) {
+        let FlowKind::Terminal {
+            capture,
+            printed,
+            linked,
+            callback,
+            ..
+        } = &self.kind
+        else {
+            return;
+        };
+        if linked.load(Ordering::SeqCst) {
             return;
         }
-        let url = self.capture.as_ref().and_then(Capture::url).or_else(|| {
-            let printed = self.printed.lock().ok()?.clone()?;
-            (self.capture.is_none() || printed.1.elapsed() >= BROWSER_HANDOFF_GRACE)
-                .then_some(printed.0)
+        let url = capture.as_ref().and_then(Capture::url).or_else(|| {
+            let printed = printed.lock().ok()?.clone()?;
+            (capture.is_none() || printed.1.elapsed() >= BROWSER_HANDOFF_GRACE).then_some(printed.0)
         });
         let Some(url) = url else { return };
-        self.linked.store(true, Ordering::SeqCst);
+        linked.store(true, Ordering::SeqCst);
+        let parsed_cb = parse_loopback_callback_for_hosts(&url, SIGN_IN_HOSTS, false);
+        let accepts_cb = parsed_cb.as_ref().map(|_| true);
+        if let Ok(mut cb_slot) = callback.lock() {
+            *cb_slot = parsed_cb;
+        }
         self.publish(|s| {
             if s.phase == ProviderAuthPhase::Waiting && s.authorization_url.is_none() {
                 s.authorization_url = Some(url);
+                if let Some(Some(ProviderAuthInteraction::Terminal {
+                    accepts_callback: ref mut term_accepts,
+                    ..
+                })) = s.interaction
+                {
+                    *term_accepts = accepts_cb;
+                }
             }
         });
     }
 
     /// The transcript (ending at running offset `end`) with what the person typed masked.
+    #[cfg(any(unix, windows))]
     fn masked(&self, transcript: &str, end: u64) -> String {
-        match self.typed.lock() {
+        let FlowKind::Terminal { typed, .. } = &self.kind else {
+            return transcript.to_owned();
+        };
+        match typed.lock() {
             Ok(typed) => typed.mask(transcript, end),
             Err(poisoned) => poisoned.into_inner().mask(transcript, end),
         }
@@ -157,10 +240,21 @@ impl Flow {
 
     /// Nothing typed yet: output is scanned for a printed sign-in page only until then, so an
     /// echoed paste (a callback URL with its code) never becomes the sign-in link.
+    #[cfg(any(unix, windows))]
     fn nothing_typed(&self) -> bool {
-        match self.typed.lock() {
+        let FlowKind::Terminal { typed, .. } = &self.kind else {
+            return true;
+        };
+        match typed.lock() {
             Ok(typed) => typed.is_empty(),
             Err(poisoned) => poisoned.into_inner().is_empty(),
+        }
+    }
+
+    fn current_terminal_output(&self) -> String {
+        match self.current().interaction {
+            Some(Some(ProviderAuthInteraction::Terminal { output, .. })) => output,
+            _ => String::new(),
         }
     }
 }
@@ -169,6 +263,7 @@ impl Flow {
 #[derive(Default)]
 pub struct AuthFlows {
     flows: Mutex<HashMap<String, Arc<Flow>>>,
+    env_store: OnceLock<Arc<dyn SignInEnvironmentStore>>,
 }
 
 /// A dropped factory (host shutting down) stops every open sign-in.
@@ -184,8 +279,7 @@ impl Drop for AuthFlows {
         };
         for flow in flows {
             flow.publish(cancelled);
-            #[cfg(any(unix, windows))]
-            flow.terminal.kill();
+            flow.kill_if_terminal();
         }
     }
 }
@@ -201,6 +295,10 @@ fn not_running() -> EngineError {
 }
 
 impl AuthFlows {
+    pub fn set_environment_store(&self, store: Arc<dyn SignInEnvironmentStore>) {
+        let _ = self.env_store.set(store);
+    }
+
     fn flow(&self, target: &ProviderTarget, flow_id: &str) -> Result<Arc<Flow>, EngineError> {
         self.flows
             .lock()
@@ -223,23 +321,101 @@ impl AuthFlows {
         let flow = self.flows.lock().ok().and_then(|mut f| f.remove(instance));
         if let Some(flow) = flow {
             flow.publish(cancelled);
-            #[cfg(any(unix, windows))]
-            flow.terminal.kill();
+            flow.kill_if_terminal();
         }
     }
 
-    #[cfg(not(any(unix, windows)))]
-    pub async fn start(
-        self: &Arc<Self>,
-        _launch: LaunchOptions,
-        _target: &ProviderTarget,
-        _method_id: Option<String>,
-        _updates: mpsc::UnboundedSender<ProviderAuthState>,
-    ) -> Result<ProviderAuthState, EngineError> {
-        Err(EngineError::Unsupported("auth_start".into()))
+    fn install_flow(&self, instance: String, flow: Arc<Flow>) {
+        let previous = self
+            .flows
+            .lock()
+            .ok()
+            .and_then(|mut flows| flows.insert(instance, flow));
+        if let Some(previous) = previous {
+            previous.publish(cancelled);
+            previous.kill_if_terminal();
+        }
     }
 
-    #[cfg(any(unix, windows))]
+    fn start_credentials_flow(
+        self: &Arc<Self>,
+        launch: LaunchOptions,
+        target: &ProviderTarget,
+        method: &str,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        if self.env_store.get().is_none() {
+            return Err(EngineError::Unavailable(
+                "This GOAT 2 host cannot save sign-in credentials.".into(),
+            ));
+        }
+        let (env_name, field_name, label, prompt_msg) = match method {
+            METHOD_SETUP_TOKEN => (
+                CLAUDE_OAUTH_TOKEN_ENV,
+                SETUP_TOKEN_FIELD,
+                "Claude setup token",
+                "Run `claude setup-token` on a machine with a browser, then paste the token below.",
+            ),
+            METHOD_API_KEY => (
+                ANTHROPIC_API_KEY_ENV,
+                API_KEY_FIELD,
+                "Anthropic API key",
+                "Enter an Anthropic API key to verify and save for this provider.",
+            ),
+            _ => {
+                return Err(EngineError::Unsupported(
+                    "The provider did not advertise this sign-in method.".into(),
+                ));
+            }
+        };
+        if std::env::var_os(env_name).is_some_and(|v| !v.is_empty()) {
+            return Err(EngineError::NotAllowed(format!(
+                "Remove {env_name} from the host environment before saving a managed credential here."
+            )));
+        }
+        let instance = target.instance_id.to_string();
+        let id = format!("claude-auth-{}", crate::util::uuid());
+        let expires = chrono_like_now_plus(FLOW_TIMEOUT);
+        let mut state = base_state(target);
+        state.phase = ProviderAuthPhase::Waiting;
+        state.flow_id = Some(id.clone());
+        state.expires_at = Some(expires);
+        state.message = Some(prompt_msg.into());
+        state.interaction = Some(Some(ProviderAuthInteraction::Credentials {
+            id: CREDENTIALS_INTERACTION_ID.into(),
+            fields: vec![ProviderCredentialField {
+                name: field_name.into(),
+                label: label.into(),
+                secret: true,
+            }],
+        }));
+        let flow = Arc::new(Flow {
+            id: id.clone(),
+            state: Mutex::new(state.clone()),
+            updates: Mutex::new(Some(updates)),
+            kind: FlowKind::Credentials {
+                env_name,
+                field_name,
+                launch,
+                submitting: AtomicBool::new(false),
+            },
+        });
+        self.install_flow(instance.clone(), flow.clone());
+
+        // Expire idle credentials prompts after FLOW_TIMEOUT.
+        let flows = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(FLOW_TIMEOUT).await;
+            if !flow.ended() {
+                flow.publish(|s| failed(s, "Sign-in expired. Start again."));
+                if let Some(flows) = flows.upgrade() {
+                    flows.remove(&instance, &flow.id);
+                }
+            }
+        });
+        Ok(state)
+    }
+
     pub async fn start(
         self: &Arc<Self>,
         launch: LaunchOptions,
@@ -247,189 +423,220 @@ impl AuthFlows {
         method_id: Option<String>,
         updates: mpsc::UnboundedSender<ProviderAuthState>,
     ) -> Result<ProviderAuthState, EngineError> {
-        if method_id.as_deref().is_some_and(|m| m != METHOD_ID) {
-            return Err(EngineError::Unsupported(
-                "The provider did not advertise this sign-in method.".into(),
-            ));
+        match method_id.as_deref() {
+            Some(METHOD_SETUP_TOKEN) => {
+                return self.start_credentials_flow(launch, target, METHOD_SETUP_TOKEN, updates);
+            }
+            Some(METHOD_API_KEY) => {
+                return self.start_credentials_flow(launch, target, METHOD_API_KEY, updates);
+            }
+            None | Some(METHOD_ID) => {}
+            Some(_) => {
+                return Err(EngineError::Unsupported(
+                    "The provider did not advertise this sign-in method.".into(),
+                ));
+            }
         }
-        let instance = target.instance_id.to_string();
-        let capture = Capture::new();
-        let browser: Vec<(&str, String)> = capture
-            .iter()
-            .map(|c| ("BROWSER", c.browser.clone()))
-            .collect();
-        let terminal =
-            pty::Terminal::spawn(&launch, &["auth", "login"], &browser).map_err(|_| {
-                EngineError::StartFailed("Could not open the provider sign-in terminal.".into())
-            })?;
-        let id = format!("claude-auth-{}", crate::util::uuid());
-        let expires = chrono_like_now_plus(FLOW_TIMEOUT);
-        let mut state = base_state(target);
-        state.phase = ProviderAuthPhase::Waiting;
-        state.flow_id = Some(id.clone());
-        state.expires_at = Some(expires);
-        state.message = Some("Complete sign-in to continue.".into());
-        state.interaction = Some(Some(ProviderAuthInteraction::Terminal {
-            id: INTERACTION_ID.into(),
-            output: String::new(),
-            output_offset: Some(0),
-        }));
-        let flow = Arc::new(Flow {
-            id: id.clone(),
-            state: Mutex::new(state.clone()),
-            updates: Mutex::new(Some(updates)),
-            terminal,
-            capture,
-            printed: Mutex::new(None),
-            linked: std::sync::atomic::AtomicBool::new(false),
-            typed: Mutex::new(Default::default()),
-        });
-        // The new flow replaces a running one in one step, so two starts for the same instance
-        // never leave a sign-in nobody can answer or cancel; the replaced one is stopped.
-        let previous = self
-            .flows
-            .lock()
-            .ok()
-            .and_then(|mut flows| flows.insert(instance.clone(), flow.clone()));
-        if let Some(previous) = previous {
-            previous.publish(cancelled);
-            previous.terminal.kill();
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (launch, target, updates);
+            return Err(EngineError::Unsupported("auth_start".into()));
         }
-        // Output: each chunk replaces the transcript (last 16,384 UTF-16 units, as v1 measures a
-        // JavaScript string) and moves the offset by the same units.
-        let reader = flow.terminal.reader();
-        let output_flow = flow.clone();
-        let (output_done, output_closed) = tokio::sync::oneshot::channel::<()>();
-        std::thread::spawn(move || {
-            let mut transcript = String::new();
-            let mut offset: u64 = 0;
-            let mut pending: Vec<u8> = Vec::new();
-            // Lines are scanned for the printed sign-in page until one is found.
-            let mut line_buf = String::new();
-            let mut seen_printed = false;
-            let mut buffer = [0u8; 4096];
-            while let Ok(read) = reader.read(&mut buffer) {
-                if read == 0 {
-                    break;
-                }
-                pending.extend_from_slice(&buffer[..read]);
-                // Keep an incomplete UTF-8 sequence for the next read.
-                let valid = match std::str::from_utf8(&pending) {
-                    Ok(_) => pending.len(),
-                    Err(error) if error.error_len().is_none() => error.valid_up_to(),
-                    Err(_) => pending.len(),
-                };
-                let chunk = String::from_utf8_lossy(&pending[..valid]).into_owned();
-                pending.drain(..valid);
-                if chunk.is_empty() {
-                    continue;
-                }
-                offset += append_output(&mut transcript, &chunk);
-                if !seen_printed && output_flow.nothing_typed() {
-                    line_buf.push_str(&chunk);
-                    while let Some(pos) = line_buf.find(['\n', '\r']) {
-                        let line: String = line_buf.drain(..=pos).collect();
-                        if let Some(url) = line_sign_in_url(&line) {
-                            if let Ok(mut printed) = output_flow.printed.lock() {
-                                *printed = Some((url, Instant::now()));
+        #[cfg(any(unix, windows))]
+        {
+            let instance = target.instance_id.to_string();
+            let capture = Capture::new();
+            let browser: Vec<(&str, String)> = capture
+                .iter()
+                .map(|c| ("BROWSER", c.browser.clone()))
+                .collect();
+            let terminal =
+                pty::Terminal::spawn(&launch, &["auth", "login"], &browser).map_err(|_| {
+                    EngineError::StartFailed("Could not open the provider sign-in terminal.".into())
+                })?;
+            let id = format!("claude-auth-{}", crate::util::uuid());
+            let expires = chrono_like_now_plus(FLOW_TIMEOUT);
+            let mut state = base_state(target);
+            state.phase = ProviderAuthPhase::Waiting;
+            state.flow_id = Some(id.clone());
+            state.expires_at = Some(expires);
+            state.message = Some("Complete sign-in to continue.".into());
+            state.interaction = Some(Some(ProviderAuthInteraction::Terminal {
+                id: INTERACTION_ID.into(),
+                output: String::new(),
+                output_offset: Some(0),
+                accepts_callback: None,
+            }));
+            let flow = Arc::new(Flow {
+                id: id.clone(),
+                state: Mutex::new(state.clone()),
+                updates: Mutex::new(Some(updates)),
+                kind: FlowKind::Terminal {
+                    terminal,
+                    capture,
+                    printed: Mutex::new(None),
+                    linked: AtomicBool::new(false),
+                    typed: Mutex::new(Default::default()),
+                    callback: Mutex::new(None),
+                    completing: AtomicBool::new(false),
+                },
+            });
+            self.install_flow(instance.clone(), flow.clone());
+
+            let reader = match &flow.kind {
+                FlowKind::Terminal { terminal, .. } => terminal.reader(),
+                FlowKind::Credentials { .. } => unreachable!(),
+            };
+            let output_flow = flow.clone();
+            let (output_done, output_closed) = tokio::sync::oneshot::channel::<()>();
+            std::thread::spawn(move || {
+                let mut transcript = String::new();
+                let mut offset: u64 = 0;
+                let mut pending: Vec<u8> = Vec::new();
+                let mut line_buf = String::new();
+                let mut seen_printed = false;
+                let mut buffer = [0u8; 4096];
+                while let Ok(read) = reader.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&buffer[..read]);
+                    let valid = match std::str::from_utf8(&pending) {
+                        Ok(_) => pending.len(),
+                        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                        Err(_) => pending.len(),
+                    };
+                    let chunk = String::from_utf8_lossy(&pending[..valid]).into_owned();
+                    pending.drain(..valid);
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    offset += append_output(&mut transcript, &chunk);
+                    if !seen_printed && output_flow.nothing_typed() {
+                        line_buf.push_str(&chunk);
+                        while let Some(pos) = line_buf.find(['\n', '\r']) {
+                            let line: String = line_buf.drain(..=pos).collect();
+                            if let Some(url) = line_sign_in_url(&line) {
+                                if let FlowKind::Terminal { printed, .. } = &output_flow.kind
+                                    && let Ok(mut slot) = printed.lock()
+                                {
+                                    *slot = Some((url, Instant::now()));
+                                }
+                                seen_printed = true;
+                                break;
                             }
-                            seen_printed = true;
-                            break;
+                        }
+                        if line_buf.len() > 2 * MAX_SIGN_IN_URL_BYTES {
+                            let cut =
+                                line_buf.ceil_char_boundary(line_buf.len() - MAX_SIGN_IN_URL_BYTES);
+                            line_buf.drain(..cut);
                         }
                     }
-                    if line_buf.len() > 2 * MAX_SIGN_IN_URL_BYTES {
-                        let cut =
-                            line_buf.ceil_char_boundary(line_buf.len() - MAX_SIGN_IN_URL_BYTES);
-                        line_buf.drain(..cut);
-                    }
+                    let text = output_flow.masked(&transcript, offset);
+                    output_flow.publish(|s| {
+                        if s.phase == ProviderAuthPhase::Waiting {
+                            let prev_accepts = match &s.interaction {
+                                Some(Some(ProviderAuthInteraction::Terminal {
+                                    accepts_callback,
+                                    ..
+                                })) => *accepts_callback,
+                                _ => None,
+                            };
+                            s.interaction = Some(Some(ProviderAuthInteraction::Terminal {
+                                id: INTERACTION_ID.into(),
+                                output: text,
+                                output_offset: Some(offset),
+                                accepts_callback: prev_accepts,
+                            }));
+                        }
+                    });
                 }
-                let text = output_flow.masked(&transcript, offset);
-                output_flow.publish(|s| {
-                    if s.phase == ProviderAuthPhase::Waiting {
-                        s.interaction = Some(Some(ProviderAuthInteraction::Terminal {
-                            id: INTERACTION_ID.into(),
-                            output: text,
-                            output_offset: Some(offset),
-                        }));
-                    }
-                });
-            }
-            let _ = output_done.send(());
-        });
-        // The task holds the flows weakly and waits without a blocking-pool thread, so neither a
-        // dropped factory nor a runtime shutting down waits on an open sign-in.
-        let flows = Arc::downgrade(self);
-        let remove = move |instance: &str, id: &str| {
-            if let Some(flows) = flows.upgrade() {
-                flows.remove(instance, id);
-            }
-        };
-        let finish_flow = flow.clone();
-        tokio::spawn(async move {
-            let exit = tokio::time::timeout(FLOW_TIMEOUT, async {
-                loop {
-                    if let Some(code) = finish_flow.terminal.try_wait() {
-                        return code;
-                    }
-                    finish_flow.offer_link();
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = output_done.send(());
+            });
+
+            let flows = Arc::downgrade(self);
+            let remove = move |instance: &str, id: &str| {
+                if let Some(flows) = flows.upgrade() {
+                    flows.remove(instance, id);
                 }
-            })
-            .await;
-            let code = match exit {
-                Ok(code) => code,
-                Err(_) => {
-                    finish_flow.terminal.kill();
-                    finish_flow.publish(|s| failed(s, "Sign-in expired. Start again."));
+            };
+            let finish_flow = flow.clone();
+            tokio::spawn(async move {
+                let exit = tokio::time::timeout(FLOW_TIMEOUT, async {
+                    loop {
+                        if let FlowKind::Terminal { terminal, .. } = &finish_flow.kind
+                            && let Some(code) = terminal.try_wait()
+                        {
+                            return code;
+                        }
+                        finish_flow.offer_link();
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await;
+                let code = match exit {
+                    Ok(code) => code,
+                    Err(_) => {
+                        finish_flow.kill_if_terminal();
+                        finish_flow.publish(|s| failed(s, "Sign-in expired. Start again."));
+                        remove(&instance, &finish_flow.id);
+                        return;
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(5), output_closed).await;
+                if finish_flow.ended() {
                     remove(&instance, &finish_flow.id);
                     return;
                 }
-            };
-            // The last output lands before the result; something the CLI left holding the
-            // terminal does not keep the flow waiting.
-            let _ = tokio::time::timeout(Duration::from_secs(5), output_closed).await;
-            if finish_flow.ended() {
-                remove(&instance, &finish_flow.id);
-                return;
-            }
-            if code != Some(0) {
-                finish_flow.publish(|s| {
-                    failed(s, "The provider login command did not finish successfully.")
-                });
-                remove(&instance, &finish_flow.id);
-                return;
-            }
-            finish_flow.publish(|s| {
-                s.phase = ProviderAuthPhase::Verifying;
-                s.interaction = Some(None);
-                s.authorization_url = None;
-                s.message = Some("Checking provider sign-in.".into());
-            });
-            let signed_in = match crate::probe::run(&launch, &["auth", "status"]).await {
-                Ok((_, stdout)) => {
-                    crate::probe::parse_auth_status(&stdout).status
-                        == goat2_contracts::ServerProviderAuthStatus::Authenticated
+                if code != Some(0) {
+                    let transcript = finish_flow.current_terminal_output();
+                    let failure_msg = classify_headless_auth_error(&transcript)
+                        .map(|g| {
+                            format!(
+                                "{} You can also sign in with a Claude setup token or Anthropic API key.",
+                                g.message
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            "The provider login command did not finish successfully.".to_owned()
+                        });
+                    finish_flow.publish(|s| failed(s, &failure_msg));
+                    remove(&instance, &finish_flow.id);
+                    return;
                 }
-                Err(_) => false,
-            };
-            finish_flow.publish(|s| {
-                if signed_in {
-                    s.phase = ProviderAuthPhase::Succeeded;
+                finish_flow.publish(|s| {
+                    s.phase = ProviderAuthPhase::Verifying;
                     s.interaction = Some(None);
                     s.authorization_url = None;
-                    s.expires_at = None;
-                    s.message = Some("Sign-in complete.".into());
-                } else {
-                    failed(s, "Claude could not confirm the authentication change.");
-                }
+                    s.message = Some("Checking provider sign-in.".into());
+                });
+                let signed_in = match crate::probe::run(&launch, &["auth", "status"]).await {
+                    Ok((_, stdout)) => {
+                        crate::probe::parse_auth_status(&stdout).status
+                            == ServerProviderAuthStatus::Authenticated
+                    }
+                    Err(_) => false,
+                };
+                finish_flow.publish(|s| {
+                    if signed_in {
+                        s.phase = ProviderAuthPhase::Succeeded;
+                        s.interaction = Some(None);
+                        s.authorization_url = None;
+                        s.expires_at = None;
+                        s.message = Some("Sign-in complete.".into());
+                    } else {
+                        failed(s, "Claude could not confirm the authentication change.");
+                    }
+                });
+                remove(&instance, &finish_flow.id);
             });
-            remove(&instance, &finish_flow.id);
-        });
-        Ok(state)
+            Ok(state)
+        }
     }
 
-    /// Terminal input and size for the running flow. The data is written to the terminal only.
-    pub fn respond(
+    /// Answer a running flow: terminal input/resize for `claude-login`, or verified credential
+    /// submission for `setup-token` / `api-key`.
+    pub async fn respond(
         &self,
         target: &ProviderTarget,
         flow_id: &str,
@@ -437,49 +644,215 @@ impl AuthFlows {
         response: ProviderAuthResponse,
     ) -> Result<ProviderAuthState, EngineError> {
         let flow = self.flow(target, flow_id)?;
-        if interaction_id != INTERACTION_ID {
-            return Err(EngineError::Unsupported(
-                "This sign-in is not waiting for that answer.".into(),
-            ));
-        }
-        let ProviderAuthResponse::Terminal { data, size } = response else {
-            return Err(EngineError::Unsupported(
-                "This sign-in takes terminal input only.".into(),
-            ));
-        };
-        // Recorded before it reaches the terminal, with the output offset at that moment, so its
-        // echo is masked from the first character.
-        let at = match flow.current().interaction {
-            Some(Some(ProviderAuthInteraction::Terminal { output_offset, .. })) => {
-                output_offset.unwrap_or(0)
+        match &flow.kind {
+            #[cfg(any(unix, windows))]
+            FlowKind::Terminal {
+                terminal, typed, ..
+            } => {
+                if interaction_id != INTERACTION_ID {
+                    return Err(EngineError::Unsupported(
+                        "This sign-in is not waiting for that answer.".into(),
+                    ));
+                }
+                let ProviderAuthResponse::Terminal { data, size } = response else {
+                    return Err(EngineError::Unsupported(
+                        "This sign-in takes terminal input only.".into(),
+                    ));
+                };
+                let at = match flow.current().interaction {
+                    Some(Some(ProviderAuthInteraction::Terminal { output_offset, .. })) => {
+                        output_offset.unwrap_or(0)
+                    }
+                    _ => 0,
+                };
+                match typed.lock() {
+                    Ok(mut typed) => typed.push(&data, at),
+                    Err(poisoned) => poisoned.into_inner().push(&data, at),
+                }
+                let unavailable = || {
+                    EngineError::Unavailable(
+                        "The provider sign-in terminal is no longer available.".into(),
+                    )
+                };
+                if let Some(size) = size {
+                    terminal
+                        .resize(size.cols, size.rows)
+                        .map_err(|_| unavailable())?;
+                }
+                if !data.is_empty() {
+                    terminal.write(data.as_bytes()).map_err(|_| unavailable())?;
+                }
+                Ok(flow.current())
             }
-            _ => 0,
-        };
-        match flow.typed.lock() {
-            Ok(mut typed) => typed.push(&data, at),
-            Err(poisoned) => poisoned.into_inner().push(&data, at),
+            FlowKind::Credentials {
+                env_name,
+                field_name,
+                launch,
+                submitting,
+            } => {
+                if interaction_id != CREDENTIALS_INTERACTION_ID {
+                    return Err(EngineError::Unsupported(
+                        "This sign-in is not waiting for that answer.".into(),
+                    ));
+                }
+                let ProviderAuthResponse::Credentials { values } = response else {
+                    return Err(EngineError::Unsupported(
+                        "This sign-in takes credentials only.".into(),
+                    ));
+                };
+                let secret = values
+                    .get(*field_name)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        EngineError::Unavailable("Enter a credential value to continue.".into())
+                    })?;
+                if secret.chars().count() < 6 {
+                    return Err(EngineError::Unavailable(
+                        "The credential is too short to be valid.".into(),
+                    ));
+                }
+                let Some(store) = self.env_store.get() else {
+                    return Err(EngineError::Unavailable(
+                        "This GOAT 2 host cannot save sign-in credentials.".into(),
+                    ));
+                };
+                if submitting
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    return Err(EngineError::Unavailable(
+                        "Credentials are already being verified.".into(),
+                    ));
+                }
+                flow.publish(|s| {
+                    s.phase = ProviderAuthPhase::Verifying;
+                    s.interaction = Some(None);
+                    s.message = Some("Verifying credentials with Claude…".into());
+                });
+                // Verify in-memory BEFORE committing to provider-secrets.json (P1-4).
+                let mut verify_launch = launch.clone();
+                verify_launch.env.retain(|(k, _)| k != env_name);
+                verify_launch
+                    .env
+                    .push(((*env_name).to_owned(), secret.clone()));
+                let verified = match crate::probe::run(&verify_launch, &["auth", "status"]).await {
+                    Ok((_, stdout)) => {
+                        crate::probe::parse_auth_status(&stdout).status
+                            == ServerProviderAuthStatus::Authenticated
+                    }
+                    Err(_) => false,
+                };
+                if !verified {
+                    drop(secret);
+                    let end = flow
+                        .publish(|s| {
+                            failed(
+                                s,
+                                "Claude rejected the provided credentials. Check the value and try again.",
+                            );
+                        })
+                        .unwrap_or_else(|| flow.current());
+                    self.remove(target.instance_id.as_str(), flow_id);
+                    return Ok(end);
+                }
+                let mut to_store = BTreeMap::new();
+                to_store.insert((*env_name).to_owned(), secret);
+                let end = match store.store(target.instance_id.as_str(), to_store) {
+                    Ok(()) => flow
+                        .publish(|s| {
+                            s.phase = ProviderAuthPhase::Succeeded;
+                            s.interaction = Some(None);
+                            s.authorization_url = None;
+                            s.expires_at = None;
+                            s.message = Some("Sign-in complete.".into());
+                        })
+                        .unwrap_or_else(|| flow.current()),
+                    Err(msg) => flow
+                        .publish(|s| failed(s, &msg))
+                        .unwrap_or_else(|| flow.current()),
+                };
+                self.remove(target.instance_id.as_str(), flow_id);
+                Ok(end)
+            }
+        }
+    }
+
+    /// Complete a running `claude-login` flow by delivering a validated loopback callback URL
+    /// directly to the child CLI's verified socket (P1-1).
+    pub async fn complete(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        callback_url: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let flow = self.flow(target, flow_id)?;
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = callback_url;
+            return Err(EngineError::Unsupported("auth_complete".into()));
         }
         #[cfg(any(unix, windows))]
         {
-            let unavailable = || {
-                EngineError::Unavailable(
-                    "The provider sign-in terminal is no longer available.".into(),
-                )
+            let FlowKind::Terminal {
+                terminal,
+                callback,
+                completing,
+                ..
+            } = &flow.kind
+            else {
+                return Err(EngineError::Unsupported(
+                    "This sign-in method does not accept a browser callback URL.".into(),
+                ));
             };
-            if let Some(size) = size {
-                flow.terminal
-                    .resize(size.cols, size.rows)
-                    .map_err(|_| unavailable())?;
+            let cb = callback
+                .lock()
+                .ok()
+                .and_then(|c| c.clone())
+                .ok_or_else(|| {
+                    EngineError::Unavailable(
+                        "This sign-in flow is not waiting for a browser callback URL.".into(),
+                    )
+                })?;
+            let request_target = checked_target(callback_url, &cb).ok_or_else(|| {
+                EngineError::Unavailable(
+                    "That address does not belong to this Claude sign-in. Paste the full callback URL from your browser."
+                        .into(),
+                )
+            })?;
+            if completing
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(EngineError::Unavailable(
+                    "A callback is already being delivered for this sign-in.".into(),
+                ));
             }
-            if !data.is_empty() {
-                flow.terminal
-                    .write(data.as_bytes())
-                    .map_err(|_| unavailable())?;
+            let pid = terminal.pid();
+            let owner = ListenerOwner {
+                pid,
+                pgid: (pid != 0).then_some(pid),
+            };
+            if deliver_to_owned_listener(&cb, &request_target, owner)
+                .await
+                .is_err()
+            {
+                completing.store(false, Ordering::SeqCst);
+                return Err(EngineError::Unavailable(
+                    "GOAT could not reach Claude's local sign-in listener. Paste the code in the terminal or try again."
+                        .into(),
+                ));
             }
+            let verifying = flow
+                .publish(|s| {
+                    if s.phase == ProviderAuthPhase::Waiting {
+                        s.phase = ProviderAuthPhase::Verifying;
+                        s.message = Some("Checking provider sign-in.".into());
+                    }
+                })
+                .unwrap_or_else(|| flow.current());
+            Ok(verifying)
         }
-        #[cfg(not(any(unix, windows)))]
-        let _ = (data, size);
-        Ok(flow.current())
     }
 
     pub fn cancel(
@@ -489,28 +862,37 @@ impl AuthFlows {
     ) -> Result<ProviderAuthState, EngineError> {
         let flow = self.flow(target, flow_id)?;
         let state = flow.publish(cancelled).unwrap_or_else(|| flow.current());
-        #[cfg(any(unix, windows))]
-        flow.terminal.kill();
+        flow.kill_if_terminal();
         self.remove(target.instance_id.as_str(), flow_id);
         Ok(state)
     }
 
-    /// v1 logout: stop a running sign-in, run `claude auth logout`, answer idle ("Signed out.").
+    /// Logout: stop a running sign-in, remove any GOAT-managed `sign_in_environment` credentials
+    /// (never touching user-configured environment variables), and run `claude auth logout`.
     pub async fn logout(
         &self,
         launch: &LaunchOptions,
         target: &ProviderTarget,
     ) -> Result<ProviderAuthState, EngineError> {
         self.stop(target.instance_id.as_str());
-        match crate::probe::run(launch, &["auth", "logout"]).await {
-            Ok((true, _)) => {
-                let mut state = base_state(target);
-                state.message = Some("Signed out.".into());
-                Ok(state)
-            }
-            _ => Err(EngineError::Unavailable(
+        let forgotten = match self.env_store.get() {
+            Some(store) => store
+                .forget(target.instance_id.as_str())
+                .map_err(EngineError::Unavailable)?,
+            None => Vec::new(),
+        };
+        let cli_logged_out = matches!(
+            crate::probe::run(launch, &["auth", "logout"]).await,
+            Ok((true, _))
+        );
+        if cli_logged_out || !forgotten.is_empty() {
+            let mut state = base_state(target);
+            state.message = Some("Signed out.".into());
+            Ok(state)
+        } else {
+            Err(EngineError::Unavailable(
                 "Could not sign out. Try again.".into(),
-            )),
+            ))
         }
     }
 }
@@ -533,6 +915,7 @@ fn cancelled(state: &mut ProviderAuthState) {
 
 /// Appends terminal output and keeps the last [TRANSCRIPT_CHARS] UTF-16 units (v1 slices a
 /// JavaScript string, whose length counts UTF-16 units); returns the chunk's length in those units.
+#[cfg(any(unix, windows))]
 fn append_output(transcript: &mut String, chunk: &str) -> u64 {
     transcript.push_str(chunk);
     let excess = transcript

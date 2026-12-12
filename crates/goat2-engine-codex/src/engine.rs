@@ -116,6 +116,10 @@ pub struct CodexEngineOptions {
     /// SB-04: how often a running Codex background terminal is asked about again; the process
     /// counts as busy meanwhile.
     pub terminal_recheck: Duration,
+    /// Require kernel post-connect socket ownership proof (child PID/pgid) before delivering an
+    /// OAuth callback to Codex's loopback listener. Always `true` in production; tests using an
+    /// in-process mock HTTP server may opt out explicitly.
+    pub verify_callback_owner: bool,
 }
 
 impl Default for CodexEngineOptions {
@@ -138,6 +142,7 @@ impl Default for CodexEngineOptions {
             auth_timeout: Duration::from_secs(300),
             diagnostics: None,
             terminal_recheck: terminal_watch::RECHECK,
+            verify_callback_owner: true,
         }
     }
 }

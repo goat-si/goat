@@ -1457,7 +1457,10 @@ async fn a_pasted_callback_address_finishes_a_chatgpt_browser_sign_in() {
         }
         seen
     });
-    let f = CodexEngineFactory::new(options(entries));
+    let mut opts = options(entries);
+    // This test binds its mock HTTP server inside the test runner rather than fake_codex.
+    opts.verify_callback_owner = false;
+    let f = CodexEngineFactory::new(opts);
     let (tx, mut updates) = mpsc::unbounded_channel();
     let started = f
         .auth_start(&default_target(), Some("chatgpt".into()), tx)
@@ -1509,6 +1512,65 @@ async fn a_pasted_callback_address_finishes_a_chatgpt_browser_sign_in() {
         ]
     );
     f.auth_cancel(&target, &flow).await.unwrap();
+}
+
+/// Production default (`verify_callback_owner: true`) refuses to write any OAuth code to a
+/// loopback listener owned by another process, even while the Codex child is still alive (P1-1).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn auth_complete_refuses_foreign_listener_with_zero_bytes_written() {
+    use tokio::io::AsyncReadExt;
+
+    // Bound by the test runner process (different PID/pgid from fake_codex child).
+    let foreign_server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = foreign_server.local_addr().unwrap().port();
+    let auth_url = format!(
+        "https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fauth%2Fcallback&state=s1"
+    );
+    let mut entries = session(vec![
+        expect(json!({"id": 2, "method": "account/login/start", "params": {"type": "chatgpt"}})),
+        emit(json!({"id": 2, "result": {"type": "chatgpt", "loginId": "l1", "authUrl": auth_url}})),
+    ]);
+    entries.push(expect(json!({"id": 99, "method": "never", "params": {}})));
+
+    let received_bytes = tokio::spawn(async move {
+        let Ok(Ok((mut stream, _))) =
+            tokio::time::timeout(Duration::from_secs(5), foreign_server.accept()).await
+        else {
+            return 0usize;
+        };
+        let mut buf = [0u8; 64];
+        match tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await {
+            Ok(Ok(n)) => n,
+            _ => 0,
+        }
+    });
+
+    // Production default: verify_callback_owner == true.
+    let f = CodexEngineFactory::new(options(entries));
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let started = f
+        .auth_start(&default_target(), Some("chatgpt".into()), tx)
+        .await
+        .unwrap();
+    let flow = started.flow_id.clone().unwrap();
+    let _waiting = next(&mut updates).await.unwrap();
+
+    let pasted = format!("http://localhost:{port}/auth/callback?code=secret-code&state=s1");
+    let err = f
+        .auth_complete(&default_target(), &flow, &pasted)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("could not finish"),
+        "expected refusal for foreign listener, got: {err}"
+    );
+    assert_eq!(
+        received_bytes.await.unwrap(),
+        0,
+        "zero bytes of the OAuth code may be written to a foreign listener"
+    );
+    f.auth_cancel(&default_target(), &flow).await.unwrap();
 }
 
 /// A refresh during a running sign-in on the same instance would start a second Codex on the
@@ -1568,7 +1630,10 @@ async fn a_pasted_address_never_sends_verifying_after_the_sign_in_ended() {
         json!({"type": "chatgpt", "loginId": "login-1", "authUrl": url}),
     ));
     entries.push(expect(json!({"id": 99, "method": "never", "params": {}})));
-    let f = Arc::new(CodexEngineFactory::new(options(entries)));
+    let mut opts = options(entries);
+    // This test binds its mock HTTP server inside the test runner rather than fake_codex.
+    opts.verify_callback_owner = false;
+    let f = Arc::new(CodexEngineFactory::new(opts));
     let target = default_target();
     let (tx, mut updates) = mpsc::unbounded_channel();
     let started = f

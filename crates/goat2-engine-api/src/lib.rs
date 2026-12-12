@@ -13,7 +13,9 @@ pub mod brain_deadline;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
+pub mod headless_auth;
 pub mod install_lock;
+pub mod loopback_callback;
 pub mod node_inspector;
 pub mod owned_groups;
 #[cfg(windows)]

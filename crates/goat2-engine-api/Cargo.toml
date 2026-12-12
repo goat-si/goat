@@ -14,9 +14,10 @@ async-trait = "0.1"
 base64.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# rt and time: fs_gate's bounded probes (spawn_blocking, deadlines).
-tokio = { version = "1", features = ["io-util", "macros", "sync", "process", "rt", "time"] }
+# rt, time and net: fs_gate's bounded probes and loopback_callback's verified loopback delivery.
+tokio = { version = "1", features = ["io-util", "macros", "net", "sync", "process", "rt", "time"] }
 unicode-general-category = "1"
+url.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

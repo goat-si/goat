@@ -47,6 +47,45 @@ fn frozen_provider_schemas_accept_additive_inventories() {
 }
 
 #[test]
+fn frozen_provider_schema_accepts_remote_loopback_relay_and_terminal_callback() {
+    let mut entry = provider_entry_with_inventories();
+    entry["authFlow"] = json!({
+        "instanceId": "claudeAgent",
+        "phase": "waiting",
+        "flowId": "flow-relay-1",
+        "authorizationUrl": "https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A45678%2Fcallback&state=s1",
+        "expiresAt": "2026-12-13T00:05:00Z",
+        "message": "Complete sign-in to continue.",
+        "interaction": {
+            "type": "terminal",
+            "id": "terminal",
+            "output": "Waiting for browser sign-in...",
+            "outputOffset": 31,
+            "acceptsCallback": true
+        },
+        "credentialOwner": "provider",
+        "loopbackRelay": "active"
+    });
+    let parsed: ServerProviderEntry = serde_json::from_value(entry.clone()).unwrap();
+    let roundtripped = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(roundtripped["authFlow"]["loopbackRelay"], "active");
+    assert_eq!(
+        roundtripped["authFlow"]["interaction"]["acceptsCallback"],
+        true
+    );
+    let baseline: Value = serde_json::from_str(include_str!(
+        "fixtures/baseline_provider_schemas/ServerProviderEntry.schema.json"
+    ))
+    .unwrap();
+    assert!(
+        jsonschema::validator_for(&baseline)
+            .unwrap()
+            .is_valid(&roundtripped),
+        "frozen baseline ServerProviderEntry schema must accept additive loopbackRelay & terminal acceptsCallback"
+    );
+}
+
+#[test]
 fn refresh_providers_accepts_bounded_nonempty_cwd() {
     let mut frame = json!({"type":"refresh_providers","reqId":"r","clientRequestId":"c","instanceId":"codex","cwd":"/work"});
     let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();

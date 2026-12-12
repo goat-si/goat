@@ -199,7 +199,12 @@ checkpointRevert?: CheckpointRevertResult,
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState,
+/**
+ * True when `provider_auth_start` started a brand-new flow; false when returning an
+ * already-running flow on that instance.
+ */
+authFlowCreated?: boolean, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult,
 /**
  * Result of `uninstall_acp_registry_managed_binary`.
  */

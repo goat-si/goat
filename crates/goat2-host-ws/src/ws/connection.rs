@@ -33,6 +33,7 @@ pub(super) async fn connection(
         host: app.host.clone(),
         conn_id,
         alive: conn_alive.clone(),
+        provider_oauth_relay: app.provider_oauth_relay.clone(),
     };
     let (mut sink, mut stream) = socket.split();
     let (raw_tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
@@ -337,7 +338,8 @@ pub(super) async fn connection(
                         // Machine-scoped settings and provider frames route to the named peer over Pen 2.
                         if remote_settings::is_settings_frame(&frame) {
                             let mut taken = Some(frame);
-                            let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs)) else { continue };
+                            let local_ui = phone.is_none();
+                            let Some(next) = with_authority(&mut || remote_settings::handle_ui_frame(taken.take()?, &app.host, &tx, &mut remote_settings_conn, &mut subs, conn_id, local_ui, &app.provider_oauth_relay)) else { continue };
                             frame = next;
                         }
                         // A person's Add project on another machine goes to that machine (lane RP), and another

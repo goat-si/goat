@@ -747,6 +747,7 @@ fn state(
         methods: Some(methods(None)),
         interaction: Some(interaction),
         credential_owner: Some(CredentialOwner::Provider),
+        loopback_relay: None,
     }
 }
 
@@ -1281,6 +1282,7 @@ impl AuthFlows {
     /// is refused and the flow keeps waiting. The address carries the sign-in code: never logged.
     pub async fn complete(
         &self,
+        options: &CodexEngineOptions,
         target: &ProviderTarget,
         flow_id: &str,
         callback_url: &str,
@@ -1288,7 +1290,7 @@ impl AuthFlows {
         let refuse = |message: &str| Err(EngineError::Unavailable(message.into()));
         let instance = target.instance_id.clone();
         let slot = self.slot(&instance);
-        let (callback, request) = {
+        let (callback, request, owner) = {
             let _op = slot.op.lock().await;
             let mut flow = lock(&slot.flow);
             let Some(active) = flow.as_mut().filter(|f| f.id == flow_id) else {
@@ -1304,10 +1306,22 @@ impl AuthFlows {
             else {
                 return refuse(WRONG_CALLBACK);
             };
+            let owner = if options.verify_callback_owner {
+                let pgid = active.group.load(std::sync::atomic::Ordering::SeqCst);
+                if pgid == 0 {
+                    return refuse(CALLBACK_FAILED);
+                }
+                Some(crate::auth_callback::ListenerOwner {
+                    pid: pgid,
+                    pgid: Some(pgid),
+                })
+            } else {
+                None
+            };
             active.completing = true;
-            (callback, request)
+            (callback, request, owner)
         };
-        if crate::auth_callback::deliver(&callback, &request)
+        if crate::auth_callback::deliver(&callback, &request, owner)
             .await
             .is_err()
         {

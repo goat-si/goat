@@ -165,7 +165,9 @@ mod lifecycle;
 pub mod mcp_list;
 mod refresh;
 pub mod routes;
+mod secrets_wal;
 pub mod settings;
+use secrets_wal::{SECRETS_WAL_FILE, SecretsWal, recover_secrets_wal, sha256_hex};
 mod usage;
 mod usage_account;
 pub mod usage_ledger;
@@ -471,9 +473,15 @@ pub struct State {
     auth_barriers: HashMap<String, usize>,
     /// Sign-in flows `(instance_id, flow_id)` currently holding an auth-transition barrier.
     auth_flow_barriers: std::collections::HashSet<(String, String)>,
+    /// Sign-in flows `(instance_id, flow_id)` currently executing `auth_complete` (enforces
+    /// single-completion admission across manual paste and automatic loopback relay).
+    auth_completing: std::collections::HashSet<(String, String)>,
     /// Instances whose external account switch/sign-out still has sessions that failed to stop
     /// before deadline: keeps admission blocked and retries session recycling on subsequent probes.
     pending_session_recycle: std::collections::HashSet<String>,
+    /// Set when two-phase WAL recovery failed or a rollback write failed: blocks further sign-in
+    /// credential writes until recovery succeeds (fail-closed).
+    secrets_recovery_blocked: bool,
     /// Durable per-instance model catalog cache on disk (`provider-catalog-cache.json`).
     catalog_cache: catalog_cache::ProviderCatalogCache,
 }
@@ -491,6 +499,7 @@ pub struct Providers {
     data_dir: PathBuf,
     path: PathBuf,
     secrets_path: PathBuf,
+    secrets_wal_path: PathBuf,
     /// `<dataDir>/provider-homes`: one private folder per non-default instance.
     homes: PathBuf,
     factories: BTreeMap<String, Arc<dyn EngineFactory>>,
@@ -574,30 +583,36 @@ impl Providers {
                 instances.push(ProviderInstance::default_slot(driver));
             }
         }
-        // Variable values. An unreadable file is kept aside (never overwritten, its content
-        // never logged); the instances then start without values.
+        // Variable values. Reconcile any interrupted two-phase WAL before loading secrets so an
+        // uncommitted write never leaves `provider-secrets.json` ahead of `provider-instances.json`.
         let secrets_path = data_dir.join(SECRETS_FILE);
-        let secrets: BTreeMap<String, BTreeMap<String, String>> = match std::fs::read(&secrets_path)
-        {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-                let aside = secrets_path.with_extension(format!(
-                    "json.unreadable-{}",
-                    crate::util::now_rfc3339().replace(':', "-")
-                ));
-                tracing::error!("provider environment values unreadable; kept aside");
-                let _ = std::fs::rename(&secrets_path, &aside);
-                BTreeMap::new()
-            }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(_) => {
-                // Unreadable (permissions, I/O): kept aside too, never overwritten.
-                let aside = secrets_path.with_extension(format!(
-                    "json.unreadable-{}",
-                    crate::util::now_rfc3339().replace(':', "-")
-                ));
-                tracing::error!("provider environment values unreadable; kept aside");
-                let _ = std::fs::rename(&secrets_path, &aside);
-                BTreeMap::new()
+        let secrets_wal_path = data_dir.join(SECRETS_WAL_FILE);
+        let secrets_recovery_blocked =
+            recover_secrets_wal(&path, &secrets_path, &secrets_wal_path).is_err();
+        let secrets: BTreeMap<String, BTreeMap<String, String>> = if secrets_recovery_blocked {
+            BTreeMap::new()
+        } else {
+            match std::fs::read(&secrets_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                    let aside = secrets_path.with_extension(format!(
+                        "json.unreadable-{}",
+                        crate::util::now_rfc3339().replace(':', "-")
+                    ));
+                    tracing::error!("provider environment values unreadable; kept aside");
+                    let _ = std::fs::rename(&secrets_path, &aside);
+                    BTreeMap::new()
+                }),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+                Err(_) => {
+                    // Unreadable (permissions, I/O): kept aside too, never overwritten.
+                    let aside = secrets_path.with_extension(format!(
+                        "json.unreadable-{}",
+                        crate::util::now_rfc3339().replace(':', "-")
+                    ));
+                    tracing::error!("provider environment values unreadable; kept aside");
+                    let _ = std::fs::rename(&secrets_path, &aside);
+                    BTreeMap::new()
+                }
             }
         };
         for instance in &instances {
@@ -620,6 +635,7 @@ impl Providers {
             data_dir: data_dir.to_path_buf(),
             path,
             secrets_path,
+            secrets_wal_path,
             managed: Mutex::new(lifecycle::load_managed(
                 &data_dir.join(lifecycle::MANAGED_FILE),
             )),
@@ -655,7 +671,9 @@ impl Providers {
                 host_skills: HashMap::new(),
                 auth_barriers: HashMap::new(),
                 auth_flow_barriers: std::collections::HashSet::new(),
+                auth_completing: std::collections::HashSet::new(),
                 pending_session_recycle: std::collections::HashSet::new(),
+                secrets_recovery_blocked,
                 catalog_cache: catalog_cache::ProviderCatalogCache::open(data_dir),
             }),
             writer: Mutex::new(()),
@@ -671,6 +689,18 @@ impl Providers {
 
     pub fn subscribe(&self) -> watch::Receiver<ProviderList> {
         self.list.subscribe()
+    }
+
+    /// Attach the host's sign-in environment store to every registered built-in engine factory so
+    /// credential sign-in methods (Claude `setup-token`/`api-key`, Cursor `api-key`, etc.) can
+    /// persist verified tokens into `provider-secrets.json` and remove them on sign-out.
+    pub fn set_sign_in_environment_store(
+        &self,
+        store: Arc<dyn goat2_engine_api::SignInEnvironmentStore>,
+    ) {
+        for factory in self.factories.values() {
+            factory.set_sign_in_environment_store(Arc::clone(&store));
+        }
     }
 
     /// Serve `acpRegistry` instances from `registry`. Set once, and before the first probe, as
