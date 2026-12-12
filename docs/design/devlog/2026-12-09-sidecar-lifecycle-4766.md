@@ -88,6 +88,7 @@ goat2-host-terminal`, `-p goat2-host-mesh --lib pen_node`, `-p goat2-host --lib 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat2_sidecars-4766` | lane SIDECARS-4766 | crates above, this entry | see PR |
+| `goat2_sidecars-4766-closeout` | lane #4766 close-out | U1, U2, this entry's close-out | code head `447b7fcb204`, see PR (2026-12-13) |
 
 ## Verification Proofs
 
@@ -240,3 +241,40 @@ issue stayed open. Each finding of #4766 against that tip:
 - **#4791 P2s:** unchanged. A failed restart whose core then does not answer drops `.hc.prev`, and #4767's reactive
   restart covers that core. A quit during `catch_up_node` is aborted at the 8 s budget, after the reload in the normal
   case.
+
+### Verification (code head `447b7fcb204`, branch `goat2_sidecars-4766-closeout`)
+
+- Red first. U1: the #4766 case in `windowsUpdateInstaller.test.ts` failed on the unchanged helper ("the sidecars are named
+  by their path in the install folder"), and again for each later step of the list, then passed. U2: with the refusal in
+  `refresh_service_with` disabled, `a_systemd_unit_is_never_pointed_at_the_appimage_mount` and
+  `a_launchd_job_is_never_pointed_at_a_translocated_or_disk_image_copy` FAILED (the unit was rewritten, `launchctl` ran);
+  restored, 17/17 `pen_node` tests passed.
+- Real Windows (DESKTOP-7ITA50E, a scratch clone at `447b7fcb204`, Node 22.14 with `--experimental-strip-types`, portable
+  NSIS 3.10, started through WMI `Win32_Process.Create` so the helper runs outside GOAT's job):
+  `scripts/release/windows-update-e2e.ts` exited 0 with PASS 0, 1, 2, 3, 4, 6, 7, 8, 9, 5, including "PASS 9 #4766 shipped hc
+  and OpenConsole ended by path, a nested hc.exe left and named, then installed"; probe, its uninstall key and the scratch
+  folders were removed. Earlier attempts: inside GOAT's job (an agent shell, a scheduled task) case 1 is refused by the
+  launcher's own job check, as designed; the first run outside it (`3bef3285e1b`) failed case 4 on the result record's current
+  shape, which cases 4 and 8 now expect.
+- Local, macOS, at `447b7fcb204`: `cargo fmt --all --check` exit 0; `cargo clippy -p goat2-host-mesh -p goat2-host --all-targets -- -D warnings`
+  exit 0; `cargo test -p goat2-host-mesh` 290 passed, 1 ignored (with
+  `--skip a_short_write_can_be_followed_by_shutdown_at_once`, below); `cargo test -p goat2-host --lib pen_supervisor` 16 passed;
+  `cargo test -p goat2-host --test pen_supervisor_public` 2 passed; `pnpm typecheck` exit 0; `pnpm check:ratchets` exit 0;
+  `pnpm check:i18n` exit 0; `pnpm check:frontend --changed origin/goat2` exit 0; `pnpm check:parity` exit 0;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings; `node --test` of `windowsUpdateInstaller`, `sliceU1`,
+  `updaterHardening` 67 passed.
+- `pnpm --filter ./apps/desktop test`: 1758 tests, 1744 passed, 8 failed, none in a file this change touches or that imports
+  the helper. Run alone, four pass (load timing) and four fail in this environment: `hostSupervisor.test.ts` (allocator
+  settings; this shell inherits the live host's variables), `compileCache.test.ts` (changed on `goat2` since the base),
+  `ScreenTabPdf.test.ts` (a time budget) and `DesktopShellEnvironment.test.ts` (a real `zsh -ilc` probe).
+- `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` hangs on this Mac at the base `bd5406ab426` as well
+  (over 3 min, stopped); unrelated (no path from `pen_node`).
+- Reviews: A-Gate gpt-6.1-terra xhigh, two rounds (`thr_bb2e86ed`). C-Gate anthropic/claude-opus-5-5 xhigh (`thr_e975ef95`):
+  round 1 PASS (P2 cua helpers, P3s folded), round 2 PASS. C-Gate xai/grok-4.7 xhigh (`thr_a476f382`): round 1 FAIL (P1
+  hold-back deadlock on host-job children, P2 culture-sensitive compare, P3 statvfs init; all fixed), round 2 PASS.
+- A sweep before an update that then stays blocked (an unknown process in the folder) has already ended a legacy core
+  and its terminals, as it ends the host, Pen and cua-driver today; case 9 shows it.
+
+NOT RUN: a Windows build of `goat2-host-mesh` (its `cfg(not(unix))` branch; no Windows target on this Mac, toolchains
+are owner-only; the coordinator's full CI covers it); a real AppImage, App Translocation or disk-image run of U2; a
+Linux run; a real legacy herdr-core on Windows (probe copies at the shipped paths stand in).
