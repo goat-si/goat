@@ -2612,10 +2612,6 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
             "http://127.0.0.1:4242/api/channels/oauth/callback",
         ),
         (
-            "http://0.0.0.0:5173",
-            "http://127.0.0.1:4242/api/channels/oauth/callback",
-        ),
-        (
             "http://[::ffff:127.0.0.1]:3875",
             "http://127.0.0.1:4242/api/channels/oauth/callback",
         ),

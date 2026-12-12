@@ -1512,11 +1512,9 @@ fn is_remote_web_origin(raw: &str) -> bool {
         return false;
     }
     match url.host() {
-        Some(url::Host::Ipv4(ip)) => !(ip.is_loopback() || ip.is_unspecified()),
+        Some(url::Host::Ipv4(ip)) => !ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => {
-            !(ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
+            !(ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
         }
         Some(url::Host::Domain(d)) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();

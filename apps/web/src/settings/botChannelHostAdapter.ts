@@ -101,9 +101,7 @@ function isThisMachineHostname(host: string): boolean {
     name === "localhost" ||
     name.endsWith(".localhost") ||
     /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(name) ||
-    name === "0.0.0.0" ||
     name === "[::1]" ||
-    name === "[::]" ||
     /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(name)
   );
 }

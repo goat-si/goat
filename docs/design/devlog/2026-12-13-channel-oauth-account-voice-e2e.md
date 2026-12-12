@@ -90,12 +90,14 @@ by manual paste (the banner holds the raw state) or by starting again.
 
 9. C-gate round 1 on `df904ac238`: xai/grok-4.7 xhigh PASS (0 P0/P1), anthropic/claude-opus-5-5 xhigh PASS (0 P0/P1).
    Fixed forward in this PR: (P2, grok) a slow refusal from an earlier Account tap could bring the blocked notice
-   back after a later tap opened the page: an attempt counter now lets only the latest start/reopen raise it, with a
+   back after a later tap opened the page: each start/reopen tap now owns a fresh token in state and only the latest
+   tap's answer may raise the notice (a ref counter made React Compiler bail out on `AccountSettingsMain`), with a
    test that fails without the guard; (P3, opus) a Slack/Discord start whose bridge init has no `stateJti` and a
    browser callback (loopback or deep link) is refused and its pending entry removed (manual still works), with a
    test that fails without the check (the bridge has sent `stateJti` since it shipped in #5436); (P3, opus) other
-   spellings of this machine (`127.0.0.0/8`, `0.0.0.0`, `::ffff:127.x`, `*.localhost`, `localhost.`) keep the host
-   loopback on both the host and web sides; (P3, opus) the route test's fake host returns the real
+   spellings of this machine (`127.0.0.0/8`, `::ffff:127.x`, `*.localhost`, `localhost.`) keep the host loopback on
+   both the host and web sides (the unspecified `0.0.0.0`/`::` stay remote, i.e. manual, on both: Chrome blocks such
+   pages and the `os-side-effect-apis` ratchet reserves those literals for listeners); (P3, opus) the route test's fake host returns the real
    "Missing OAuth state" request error for a bare `error=`. Left as is: (P3, grok) the desktop deep-link parser
    (`apps/desktop/src/app/deepLinks.ts`) still requires `state`; desktop asks for the loopback callback, so that
    path is unused (Open Gaps).
