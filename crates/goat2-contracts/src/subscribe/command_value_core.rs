@@ -30,7 +30,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactTextValue")]
-            pub artifact_text: Option<crate::ArtifactTextValue>,
+            pub artifact_text: Option<Box<crate::ArtifactTextValue>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
