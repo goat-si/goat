@@ -7,6 +7,7 @@ import {
   encodeQueuedThreadMessage,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
+import { loadFileSystem } from "../native/lazyNativeModules";
 
 const THREAD_OUTBOX_DIRECTORY = "thread-outbox";
 
@@ -61,14 +62,14 @@ function messageFileName(messageId: MessageId): string {
 }
 
 async function getOutboxDirectory() {
-  const { Directory, Paths } = await import("expo-file-system");
+  const { Directory, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, THREAD_OUTBOX_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   return directory;
 }
 
 async function getMessageFile(messageId: MessageId) {
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   return new File(await getOutboxDirectory(), messageFileName(messageId));
 }
 
@@ -77,7 +78,7 @@ export const expoThreadOutboxStorage: ThreadOutboxStorage = {
     const messages: QueuedThreadMessage[] = [];
     const errors: ThreadOutboxStorageError[] = [];
     try {
-      const { File } = await import("expo-file-system");
+      const { File } = await loadFileSystem();
       const directory = await getOutboxDirectory();
 
       const entries = directory

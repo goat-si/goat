@@ -170,15 +170,15 @@
       "description": "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain"
     },
     "mobile-unsafe-dynamic-imports": {
-      "max": 92,
-      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json"
+      "max": 1,
+      "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package"
     },
     "frontend-layer-violations": {
       "max": 0,
       "description": "Frontend layer violations not in scripts/frontend-layer-allowlist.json (or past its import sites), stale allowlist entries and workspace packages without a layer (scripts/check-frontend-layers.py)"
     },
     "frontend-layer-allowlist": {
-      "max": 1948,
+      "max": 1947,
       "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
     },
     "web-runtime-overrides": {

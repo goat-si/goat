@@ -843,7 +843,6 @@
     "layer apps/web/src/lib/tickTextContent.ts -> web:shell": 1,
     "layer apps/web/src/lib/utils.ts -> web:shell": 1,
     "layer apps/web/src/lib/windowControlsOverlay.ts -> web:shell": 1,
-    "layer apps/web/src/lib/workspaceFocus.ts -> web:shell": 2,
-    "layer packages/provider-icons/src/Icons.tsx -> @goat2/client": 1
+    "layer apps/web/src/lib/workspaceFocus.ts -> web:shell": 2
   }
 }

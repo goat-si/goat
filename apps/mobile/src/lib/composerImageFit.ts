@@ -5,6 +5,7 @@ import {
 } from "@goat2/client/image-attachment-size";
 import { IMAGE_DIMENSIONS_HEADER_BYTES, readImageDimensions } from "@goat2/client/image-dimensions";
 import { estimateBase64ByteSize } from "./base64";
+import { loadFileSystem, loadImageManipulator } from "../native/lazyNativeModules";
 
 const PHOTO_JPEG_QUALITY = 0.85;
 const MAX_BYTE_LIMIT_SHRINKS = 3;
@@ -27,7 +28,7 @@ export async function renderPhoto(
   uri: string,
   format: "jpeg" | "png" = "jpeg",
 ): Promise<{ base64: string; uri: string }> {
-  const { ImageManipulator, SaveFormat } = await import("expo-image-manipulator");
+  const { ImageManipulator, SaveFormat } = await loadImageManipulator();
   let image = await ImageManipulator.manipulate(uri).renderAsync();
   try {
     let size = fitImageAttachmentSize(image);
@@ -52,7 +53,7 @@ export async function renderPhoto(
           : null;
       if (size === null) return { base64: saved.base64, uri: saved.uri };
       try {
-        const { File } = await import("expo-file-system");
+        const { File } = await loadFileSystem();
         const discarded = new File(saved.uri);
         if (discarded.exists) discarded.delete();
       } catch (error) {

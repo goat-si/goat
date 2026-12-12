@@ -319,6 +319,19 @@ const ROOT_SUBSYSTEM_LEAKS = [
   "apps/mobile/src/features/settings/Goat2Memory.ts",
 ];
 const ROOT_SUBSYSTEM_PACKAGES = ["expo-keep-awake", "expo-sharing"];
+// Native modules that load on first use through src/native/lazyNativeModules.ts (expo-sharing is listed above).
+const LAZY_NATIVE_PACKAGES = [
+  "expo-document-picker",
+  "expo-image-manipulator",
+  "expo-image-picker",
+  "expo-sqlite",
+  "expo-web-browser",
+];
+const LAZY_NATIVE_FILES = [
+  // @goat/mobile-pen-native: requireNativeModule("GoatPen") runs when this module loads.
+  "apps/mobile/modules/goat-pen/index.ts",
+  "apps/mobile/src/native/lazy/penNative.ts",
+];
 // These still start through other modules: expo-audio through the audio session that video previews
 // in Markdown use (workspace Library -> artifacts -> goat-bot Markdown), composerImages through the
 // composer draft and upload state and the Android camera recovery App.tsx runs at launch. Voice input
@@ -375,6 +388,14 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
     expect(packages.has(name), chain(name)).toBe(false);
   });
 
+  it.each(LAZY_NATIVE_PACKAGES)("loads native package %s on first use, not at app start", (name) => {
+    expect(packages.has(name), chain(name)).toBe(false);
+  });
+
+  it.each(LAZY_NATIVE_FILES)("loads %s on first use, not at app start", (file) => {
+    expect(files.has(file), chain(file)).toBe(false);
+  });
+
   it.each(SHARED_STARTUP_IMPORTERS)(
     "loads %s at app start only through its known importers",
     (target, known) => {
@@ -399,11 +420,21 @@ describe("mobile startup module graph", { timeout: 120_000 }, () => {
 });
 
 describe("Android startup module graph", { timeout: 120_000 }, () => {
+  const graph = startupGraph(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"], "android");
+
   it("defers workspace extra tabs and the terminal sheet", () => {
-    const graph = startupGraph(["apps/mobile/index.ts", "apps/mobile/src/App.tsx"], "android");
     expect(graph.files.has("apps/mobile/src/features/workspace/WorkspaceRootScreen.android.tsx")).toBe(true);
     for (const file of ["apps/mobile/src/features/workspace/WorkspaceExtraTab.tsx", "apps/mobile/src/features/terminal/NewTerminalSheet.tsx"]) {
       expect(graph.files.has(file), graph.chain(file)).toBe(false);
     }
+  });
+
+  // expo-video starts on iOS through the inline players; on Android only video thumbnails load it, on first use.
+  it.each([...LAZY_NATIVE_PACKAGES, "expo-sharing", "expo-video"])("loads native package %s on first use, not at app start", (name) => {
+    expect(graph.packages.has(name), graph.chain(name)).toBe(false);
+  });
+
+  it.each(LAZY_NATIVE_FILES)("loads %s on first use, not at app start", (file) => {
+    expect(graph.files.has(file), graph.chain(file)).toBe(false);
   });
 });

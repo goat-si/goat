@@ -24,13 +24,13 @@ vi.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA-256" },
   digestStringAsync: vi.fn(async (_algorithm: string, text: string) => "digest-" + text.length),
 }));
-vi.mock("expo-secure-store", () => ({ getItemAsync: vi.fn(async () => "K".repeat(43)) }));
 vi.mock("../../persistence/imperative", () => ({ loadOrCreateAgentAwarenessDeviceId: vi.fn(async () => "device-1") }));
 vi.mock("../../persistence/namespaced-secure-store", () => ({
   secureStore: {
     getItem: async (key: string) => mocks.store.get(key) ?? null,
     setItem: async (key: string, value: string) => void mocks.store.set(key, value),
   },
+  nativeSecretStore: { getItemAsync: vi.fn(async () => "K".repeat(43)) },
 }));
 vi.mock("./registrationPayload", () => ({ resolveApsEnvironment: () => "production" }));
 vi.mock("@goat/mobile-pen-native", () => ({

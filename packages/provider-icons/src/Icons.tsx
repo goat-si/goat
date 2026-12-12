@@ -1,9 +1,9 @@
 // Excerpt from goat-si/goat origin/dev (437f5b9d38d) apps/web/src/components/Icons.tsx:
 // OpenAI, ClaudeAI (verbatim). `cn` from ~/lib/utils replaced by a local join. AntigravityIcon draws the shared
-// vector mark (@goat2/client provider-meta antigravityMark) in place of goat's 128x128 PNG, which blurred at 14-24px.
+// vector mark (./antigravityMark.ts) in place of goat's 128x128 PNG, which blurred at 14-24px.
 import type React from "react";
 import { useId, type SVGProps } from "react";
-import { antigravityMark } from "@goat2/client/provider-meta";
+import { antigravityMark } from "./antigravityMark.ts";
 
 export type Icon = React.FC<SVGProps<SVGSVGElement>>;
 const cn = (...parts: Array<string | undefined | false>) => parts.filter(Boolean).join(" ");

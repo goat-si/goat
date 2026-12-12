@@ -13,6 +13,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { loadSharing } from "../../native/lazyNativeModules";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { GoatBotMarkdown } from "../goat-bot/GoatBotMarkdown";
@@ -100,7 +101,7 @@ function failureMessage(cause: Cause.Cause<unknown>): string | null {
 
 async function saveArtifactFile(artifact: ArtifactRecord, text: string) {
   // Loaded on use: expo-sharing stays out of app start (startupModuleGraph.test.ts).
-  const Sharing = await import("expo-sharing");
+  const Sharing = await loadSharing();
   if (!(await Sharing.isAvailableAsync())) throw new Error("Sharing unavailable");
   const extension = ({ html: "html", markdown: "md", svg: "svg", mermaid: "mmd", chart_json: "json", code: "txt" } as Record<string, string>)[artifact.kind] ?? "txt";
   const name = artifact.title.replace(/[^\p{L}\p{N}._-]+/gu, "_").slice(0, 100) || "artifact";

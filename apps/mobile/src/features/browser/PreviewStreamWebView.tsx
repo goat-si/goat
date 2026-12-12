@@ -34,6 +34,7 @@ import { AppText } from "../../components/ui/AppText";
 import { PdfPreview } from "../../components/PdfPreview";
 import { downloadAndShareAttachment } from "../../lib/attachmentDownload";
 import { beginForegroundHandoff } from "../../lib/foreground-handoff";
+import { loadDocumentPicker } from "../../native/lazyNativeModules";
 import {
   GOAT2_PHONE_CAPABILITY_BROWSER_PREVIEW_FRAMES,
   GOAT2_PHONE_CAPABILITY_LIVE_VIEW_CONTROL,
@@ -86,7 +87,7 @@ type NativeStreamBridge = {
 async function sendFilesToPage(chooser: PreviewStreamFileChooser, pick: boolean) {
   const body = new FormData();
   if (pick) {
-    const { getDocumentAsync } = await import("expo-document-picker");
+    const { getDocumentAsync } = await loadDocumentPicker();
     const endHandoff = beginForegroundHandoff();
     let result: Awaited<ReturnType<typeof getDocumentAsync>>;
     try {

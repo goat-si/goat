@@ -25,6 +25,7 @@ import { fitComposerImage, renderPhoto } from "./composerImageFit";
 import { beginForegroundHandoff } from "./foreground-handoff";
 import { uuidv4 } from "./uuid";
 import { writeFileAtomically } from "./atomic-file";
+import { loadClipboard, loadDocumentPicker, loadFileSystem, loadImagePicker } from "../native/lazyNativeModules";
 
 export interface DraftComposerImageAttachment extends Omit<UploadChatImageAttachment, "dataUrl"> {
   readonly id: string;
@@ -60,7 +61,7 @@ export async function createPastedTextComposerAttachment(input: {
     throw new Error(fileAttachmentTooLargeMessage(input.name, input.maxBytes));
   }
 
-  const { Directory, File, Paths } = await import("expo-file-system");
+  const { Directory, File, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, COMPOSER_ATTACHMENT_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   const file = new File(directory, `${uuidv4()}-${input.name}`);
@@ -127,7 +128,7 @@ export async function persistComposerAttachmentFile(
   name: string,
   maxBytes?: number,
 ): Promise<string> {
-  const { Directory, File, FileMode, Paths } = await import("expo-file-system");
+  const { Directory, File, FileMode, Paths } = await loadFileSystem();
   const directory = new Directory(Paths.document, COMPOSER_ATTACHMENT_DIRECTORY);
   directory.create({ idempotent: true, intermediates: true });
   // Android's java.net.URI rejects characters expo-file-system leaves unencoded, such as `[` and `]`.
@@ -208,7 +209,7 @@ export async function persistComposerAttachmentFile(
 
 export async function removePersistedComposerAttachmentFile(uri: string): Promise<void> {
   try {
-    const { File, Paths } = await import("expo-file-system");
+    const { File, Paths } = await loadFileSystem();
     const ownedUri = resolveOwnedComposerAttachmentFileUri(uri, Paths.document.uri);
     if (ownedUri === null || isComposerAttachmentFileRetained(ownedUri)) {
       return;
@@ -232,7 +233,7 @@ export async function createComposerFileAttachment(input: {
   if (input.sizeBytes !== null && input.sizeBytes > input.maxBytes) {
     throw new Error(fileAttachmentTooLargeMessage(input.name, input.maxBytes));
   }
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   const fileUri = await persistComposerAttachmentFile(input.uri, input.name, input.maxBytes);
   try {
     const sizeBytes = new File(fileUri).size ?? input.sizeBytes ?? 0;
@@ -289,7 +290,7 @@ export async function pickComposerFiles(input: {
     };
   }
 
-  const { getDocumentAsync } = await import("expo-document-picker");
+  const { getDocumentAsync } = await loadDocumentPicker();
   const endHandoff = beginForegroundHandoff();
   let result: DocumentPickerResult;
   try {
@@ -336,7 +337,7 @@ export async function pickComposerFiles(input: {
         continue;
       }
       try {
-        const { File } = await import("expo-file-system");
+        const { File } = await loadFileSystem();
         const original = await new File(attachment.fileUri).base64();
         const candidate = await fitComposerImage({
           uri: attachment.fileUri,
@@ -376,9 +377,9 @@ export async function pickComposerFiles(input: {
   return { files: attachments, error };
 }
 
-async function loadImagePicker() {
+async function loadPhotoPicker() {
   try {
-    return await import("expo-image-picker");
+    return await loadImagePicker();
   } catch (error) {
     throw new Error("The photo library is unavailable right now.", { cause: error });
   }
@@ -445,11 +446,11 @@ const CAMERA_PERMISSION_ERROR_CODES = new Set([
 ]);
 const PENDING_CAPTURE_FILE = "composer-camera-pending.json";
 
-type ImagePickerModule = Awaited<ReturnType<typeof loadImagePicker>>;
+type ImagePickerModule = Awaited<ReturnType<typeof loadPhotoPicker>>;
 type CameraPickerResult = Awaited<ReturnType<ImagePickerModule["launchCameraAsync"]>>;
 
 async function pendingCaptureFile() {
-  const { File, Paths } = await import("expo-file-system");
+  const { File, Paths } = await loadFileSystem();
   return new File(Paths.document, PENDING_CAPTURE_FILE);
 }
 
@@ -538,7 +539,7 @@ async function attachCameraShot(asset: {
       error: null,
     };
   } finally {
-    const { File } = await import("expo-file-system");
+    const { File } = await loadFileSystem();
     for (const uri of renderedUri === null ? [asset.uri] : [asset.uri, renderedUri]) {
       try {
         const file = new File(uri);
@@ -625,7 +626,7 @@ async function captureComposerPhotoWithImagePicker(
 ): Promise<ComposerCameraCaptureResult> {
   let imagePicker: ImagePickerModule;
   try {
-    imagePicker = await loadImagePicker();
+    imagePicker = await loadPhotoPicker();
   } catch {
     return { attachments: [], error: null, refusal: "camera-unavailable" };
   }
@@ -715,7 +716,7 @@ export async function takePendingComposerCameraPhoto(): Promise<{
   } finally {
     await forgetPendingCapture();
   }
-  const imagePicker = await loadImagePicker();
+  const imagePicker = await loadPhotoPicker();
   const pending = await imagePicker.getPendingResultAsync();
   const asset = isPickedResult(pending) && !pending.canceled ? pending.assets[0] : undefined;
   if (asset === undefined) return null;
@@ -729,7 +730,7 @@ export async function takePendingComposerCameraPhoto(): Promise<{
 
 async function removeCameraFile(uri: string): Promise<void> {
   try {
-    const { File } = await import("expo-file-system");
+    const { File } = await loadFileSystem();
     const file = new File(uri);
     if (file.exists) file.delete();
   } catch (error) {
@@ -737,9 +738,9 @@ async function removeCameraFile(uri: string): Promise<void> {
   }
 }
 
-async function loadClipboard() {
+async function loadPasteClipboard() {
   try {
-    return await import("expo-clipboard");
+    return await loadClipboard();
   } catch (error) {
     throw new Error("Clipboard paste is unavailable right now.", { cause: error });
   }
@@ -771,9 +772,9 @@ export async function pickComposerMedia(input: {
     };
   }
 
-  let imagePicker: Awaited<ReturnType<typeof loadImagePicker>>;
+  let imagePicker: Awaited<ReturnType<typeof loadPhotoPicker>>;
   try {
-    imagePicker = await loadImagePicker();
+    imagePicker = await loadPhotoPicker();
   } catch (error) {
     return {
       attachments: [],
@@ -825,7 +826,7 @@ export async function pickComposerMedia(input: {
         continue;
       }
       try {
-        const { File } = await import("expo-file-system");
+        const { File } = await loadFileSystem();
         const file = new File(asset.uri);
         const videoName = asset.fileName?.trim() || file.name || "video";
         attachments.push(
@@ -852,7 +853,7 @@ export async function pickComposerMedia(input: {
     // Android content streams can exceed their reported size; measure the file before loading bytes into JS.
     let sourceBytes: number | null = null;
     try {
-      const { File } = await import("expo-file-system");
+      const { File } = await loadFileSystem();
       sourceBytes = new File(asset.uri).size;
     } catch {
       sourceBytes = null;
@@ -870,7 +871,7 @@ export async function pickComposerMedia(input: {
     let image: { base64: string; mimeType: string; name: string; previewUri: string };
     try {
       if (originalMimeType !== null) {
-        const { File } = await import("expo-file-system");
+        const { File } = await loadFileSystem();
         const base64 = await new File(asset.uri).base64();
         const fitted = await fitComposerImage({
           uri: asset.uri,
@@ -917,9 +918,9 @@ export async function pasteComposerClipboard(input: { readonly existingCount: nu
       readonly error: null;
     }
 > {
-  let clipboard: Awaited<ReturnType<typeof loadClipboard>>;
+  let clipboard: Awaited<ReturnType<typeof loadPasteClipboard>>;
   try {
-    clipboard = await loadClipboard();
+    clipboard = await loadPasteClipboard();
   } catch (error) {
     return {
       images: [],
@@ -1039,7 +1040,7 @@ export function isOwnedPastedImageUri(uri: string): boolean {
 export async function discardPastedImages(uris: ReadonlyArray<string>): Promise<void> {
   const owned = uris.filter(isOwnedPastedImageUri);
   if (owned.length === 0) return;
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   for (const uri of owned) {
     try {
       const file = new File(uri);
@@ -1057,7 +1058,7 @@ export async function convertPastedImagesToAttachments(input: {
   readonly attachments: ReadonlyArray<DraftComposerImageAttachment>;
   readonly error: string | null;
 }> {
-  const { File } = await import("expo-file-system");
+  const { File } = await loadFileSystem();
   const remainingSlots =
     input.existingCount === undefined
       ? Number.POSITIVE_INFINITY

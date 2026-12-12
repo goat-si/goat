@@ -1,6 +1,7 @@
 import type { EnvironmentCheckOutcome } from "@goat2/client-runtime/state/connections";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { loadHaptics } from "../native/lazyNativeModules";
 
 import { createPullRefreshController, type PullRefreshOutcome } from "./pullRefreshController";
 
@@ -35,7 +36,7 @@ export interface PullRefreshDeps {
 
 /** One light tap when a pull starts. Lazy-loaded so jsdom tests and unsupported devices never throw. */
 export function triggerPullRefreshHaptic(): void {
-  void import("expo-haptics")
+  void loadHaptics()
     .then((Haptics) => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light))
     .catch(() => {});
 }

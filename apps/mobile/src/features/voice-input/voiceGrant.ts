@@ -2,17 +2,17 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Device from "expo-device";
-import * as SecureStore from "expo-secure-store";
 import { File, Paths } from "expo-file-system";
 import { Platform } from "react-native";
 import { whenProtectedDataAvailable } from "../../lib/protectedData";
+import { nativeSecretStore, WHEN_UNLOCKED_THIS_DEVICE_ONLY } from "../../persistence/namespaced-secure-store";
 import { isMissingKeychainEntitlementError } from "../../persistence/simulator-keychain-fallback";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { uuidv4 } from "../../lib/uuid";
 import { createVoiceGrantStorage, type VoiceGrant } from "./voiceGrantStorage";
 
 const key = "goat.voice.environment-grant.v1";
-const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const options = { keychainAccessible: WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const marker = () => new File(Paths.document, "goat-voice-grant-id");
 const isIosSimulator = () => Platform.OS === "ios" && Device.isDevice === false;
 let simulatorGrantFallback: string | null = null;
@@ -22,7 +22,7 @@ const storage = createVoiceGrantStorage({
   readSecret: async () => {
     if (simulatorFallbackActive) return simulatorGrantFallback;
     try {
-      return await SecureStore.getItemAsync(key, options);
+      return await nativeSecretStore.getItemAsync(key, options);
     } catch (error) {
       if (isIosSimulator() && isMissingKeychainEntitlementError(error)) {
         simulatorFallbackActive = true;
@@ -37,7 +37,7 @@ const storage = createVoiceGrantStorage({
       return;
     }
     try {
-      SecureStore.setItem(key, value, options);
+      nativeSecretStore.setItem(key, value, options);
     } catch (error) {
       if (isIosSimulator() && isMissingKeychainEntitlementError(error)) {
         simulatorFallbackActive = true;
