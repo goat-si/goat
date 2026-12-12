@@ -15,6 +15,7 @@ const s = vi.hoisted(() => ({
   client: null as unknown,
   pausePhysicalIos: vi.fn().mockResolvedValue({ ok: true }),
   pauseDevice: vi.fn().mockResolvedValue({ ok: true }),
+  touches: [] as string[],
 }));
 vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ cards: s.cards, desktopActive: false, stopped: s.stopped, client: s.client }) }));
 vi.mock("../state/device.ts", async (importOriginal) => {
@@ -24,13 +25,13 @@ vi.mock("../state/device.ts", async (importOriginal) => {
 vi.mock("./PreviewSessionPicture.tsx", () => ({
   PreviewSessionPicture: (props: { card: PreviewCard; interactiveLiveView?: boolean; liveControlToggle?: boolean }) => (
     <div data-test-picture={props.card.kind} data-interactive={String(props.interactiveLiveView)} data-toggle={String(props.liveControlToggle)}>
-      <div data-fitted-screen="true" />
+      <div data-fitted-screen="true" data-live-view-interactive="true" tabIndex={0} />
     </div>
   ),
 }));
 vi.mock("../device/DeviceLiveView.tsx", () => ({
   DeviceLiveView: (props: { deviceId: string; hostId: string; escapeLayer?: boolean }) => (
-    <div data-test-device-live={props.deviceId} data-host={props.hostId} data-escape-layer={String(props.escapeLayer)}><div data-device-screen="" /></div>
+    <div data-test-device-live={props.deviceId} data-host={props.hostId} data-escape-layer={String(props.escapeLayer)} onPointerDown={() => { s.touches.push(props.deviceId); }}><div data-device-screen="" /></div>
   ),
 }));
 
@@ -39,6 +40,7 @@ const { HostProvider } = await import("../host/HostProvider.tsx");
 const { releaseDesktopThread, useDesktopHolds } = await import("./desktopHolds.ts");
 const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
 const { emptyState } = await import("../host/store.ts");
+const { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } = await import("../browser/personHold.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,8 +65,8 @@ function makeClient(take: (input: unknown) => Promise<unknown>) {
     command: vi.fn().mockResolvedValue({ ok: true }),
   };
 }
-async function render() {
-  await act(async () => root.render(<HostProvider value={{ client: s.client as never, now: () => new Date(), desktop: false, build: null } as never}><StageModeSurface threadId="t1" /></HostProvider>));
+async function render(threads: readonly string[] = ["t1"]) {
+  await act(async () => root.render(<HostProvider value={{ client: s.client as never, now: () => new Date(), desktop: false, build: null } as never}>{threads.map((id) => <StageModeSurface key={id} threadId={id} />)}</HostProvider>));
 }
 const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector);
 const viewport = () => q<HTMLDivElement>("[data-stage-viewport]");
@@ -88,13 +90,19 @@ afterEach(() => {
   s.device = { hostStatus: "ready", sessions: [], devices: [], hosts: [], bootedBy: [], bootingDevices: [] };
   s.pausePhysicalIos.mockClear();
   s.pauseDevice.mockClear();
+  s.touches = [];
+  reloadPersonHoldsForTests();
 });
 
 const desktopCard: PreviewCard = { id: "desk", threadId: "t1", target: "Notes", thread: "T", status: "working", kind: "desktop", runId: "run" };
 
 it("yields the shown app on the first press within 50 ms, shows pending until the host grants it, then Resume hands back", async () => {
   let grant: (value: unknown) => void = () => {};
-  const client = makeClient(() => new Promise((resolve) => { grant = resolve; }));
+  let calledAt = Number.NaN;
+  const client = makeClient(() => {
+    calledAt = performance.now();
+    return new Promise((resolve) => { grant = resolve; });
+  });
   s.client = client;
   s.cards = [desktopCard];
   await render();
@@ -103,7 +111,8 @@ it("yields the shown app on the first press within 50 ms, shows pending until th
   const started = performance.now();
   await act(async () => { viewport()?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
   expect(client.liveViewTakeControl).toHaveBeenCalledWith({ threadId: "t1", surface: "desktop" });
-  expect(performance.now() - started).toBeLessThan(50);
+  // The host command leaves inside the press's own dispatch, before React renders the pending state.
+  expect(calledAt - started).toBeLessThan(50);
   expect(q("[data-stage-status]")?.getAttribute("data-stage-status")).toBe("yielding");
   expect(q("[data-stage-resume]")).toBeNull();
   await press();
@@ -173,14 +182,14 @@ it("leaves the agent alone with AppLock off: view only, nothing yields", async (
   await render();
   await act(async () => q<HTMLButtonElement>("[data-stage-applock]")?.click());
   expect(q("[data-stage-applock]")?.getAttribute("aria-checked")).toBe("false");
-  expect(q("[data-stage-view-only]")).not.toBeNull();
+  expect(q("[data-stage-picture]")?.hasAttribute("inert")).toBe(true);
   expect(q("[data-test-picture]")?.getAttribute("data-interactive")).toBe("false");
   await press();
   await act(async () => { viewport()?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })); });
   expect(client.liveViewTakeControl).not.toHaveBeenCalled();
 });
 
-it("shows a phone's interactive stream with its owner badge and pauses it on its own host", async () => {
+it("co-drives a physical phone, holds a simulator with its first press, and shows each one's owner", async () => {
   s.client = makeClient(() => Promise.resolve({ ok: true }));
   s.device = {
     hostStatus: "ready",
@@ -201,17 +210,72 @@ it("shows a phone's interactive stream with its owner badge and pauses it on its
   expect(q("[data-stage-boot-badge]")?.getAttribute("data-stage-boot-badge")).toBe("yourDevice");
   expect(q("[data-stage-boot-badge]")?.textContent).toContain("Your device — GOAT will not shut it down");
   expect(q("[data-stage-device-kind]")?.getAttribute("data-stage-device-kind")).toBe("physical");
-  await press();
-  expect(s.pauseDevice).toHaveBeenCalledWith({ deviceId: "UDID", hostId: "studio-host" }, expect.anything());
+  expect(q("[data-stage-meta]")?.textContent).toContain("Studio");
+  // A physical phone gets the press itself (the host yields on the person's touch); it is never paused by a press.
+  await act(async () => { q("[data-device-screen]")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  expect(s.touches).toEqual(["UDID"]);
+  expect(s.pauseDevice).not.toHaveBeenCalled();
   expect(s.pausePhysicalIos).not.toHaveBeenCalled();
+  // A simulator is held: the first press pauses it on its own host and never reaches it.
   const tabs = host.querySelectorAll<HTMLButtonElement>("[data-stage-surface-tab]");
   expect(tabs).toHaveLength(2);
   await act(async () => tabs[1]?.click());
   expect(q("[data-test-device-live='SIM-1']")).not.toBeNull();
   expect(q("[data-stage-boot-badge]")?.textContent).toContain("Booted by you — GOAT will not shut down");
+  await act(async () => { q("[data-device-screen]")?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  expect(s.pauseDevice).toHaveBeenCalledWith({ deviceId: "SIM-1", hostId: "local" }, expect.anything());
+  expect(s.touches).toEqual(["UDID"]);
   s.device = { ...s.device, bootedBy: [{ hostId: "local", deviceId: "SIM-1", deviceName: "iPhone 17", threadId: "t1" }] };
   await render();
   expect(q("[data-stage-boot-badge]")).toBeNull();
+});
+
+it("reads a paused physical phone as Paused, never as the person's control", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  s.device = {
+    hostStatus: "ready", hosts: [], bootedBy: [], bootingDevices: [],
+    devices: [{ hostId: "local", id: "UDID", name: "iPhone", platform: "ios", physical: true, booted: true, paused: true }],
+    sessions: [{ threadId: "t1", hostId: "local", deviceId: "UDID", platform: "ios", openedAt: "2026-12-12T00:00:00Z" }],
+  };
+  await render();
+  expect(q("[data-stage-status]")?.textContent).toBe("Paused");
+  expect(q("[data-stage-in-control]")).toBeNull();
+  expect(q("[data-stage-resume]")).not.toBeNull();
+});
+
+it("leaves Escape to the surface the person holds, and stops only the stage whose pane has focus", async () => {
+  const client = makeClient(() => Promise.resolve({ ok: true }));
+  s.client = client;
+  s.cards = [
+    { id: "tab-a", threadId: "t1", target: "a.example", thread: "A", status: "working", kind: "browser", tabId: "tab-a" },
+    { id: "tab-b", threadId: "t2", target: "b.example", thread: "B", status: "working", kind: "browser", tabId: "tab-b" },
+  ];
+  await render(["t1", "t2"]);
+  const panes = host.querySelectorAll<HTMLElement>("[data-stage-surface-pane]");
+  expect([...panes].map((pane) => pane.getAttribute("data-stage-pane-key"))).toEqual(["t1", "t2"]);
+  const second = panes[1]!.querySelector<HTMLElement>("[data-stage-viewport]")!;
+  second.focus();
+  await act(async () => { second.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  const held = Object.keys(usePersonHeldBrowserTabs.getState().explicitTakeovers);
+  expect(held.some((id) => id.includes("tab-b"))).toBe(true);
+  expect(held.some((id) => id.includes("tab-a"))).toBe(false);
+  // The first stage's person takes the tab; Escape typed into it then belongs to the page.
+  reloadPersonHoldsForTests();
+  await act(async () => { for (const cb of controlListeners) cb({ threadId: "t1", surface: "browser", tabId: "tab-a", controller: "you", canOperate: true, generation: 1 } as Control); });
+  const inside = panes[0]!.querySelector<HTMLElement>("[data-live-view-interactive]")!;
+  inside.focus();
+  await act(async () => { inside.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({});
+  expect(client.liveViewReleaseControl).not.toHaveBeenCalled();
+});
+
+it("moves focus into the live view once the host grants the yield", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  s.cards = [desktopCard];
+  await render();
+  await press();
+  await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
+  expect(document.activeElement).toBe(q("[data-live-view-interactive]"));
 });
 
 it("exits back to the standard view", async () => {

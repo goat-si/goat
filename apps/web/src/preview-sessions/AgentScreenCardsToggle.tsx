@@ -25,6 +25,22 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import { preloadStageMode } from "./stageModeSurfaces.ts";
 
+// One ref function per thread, so the stage button's availability flag is set once per mount (a new ref function each
+// render would clear and set it again on every commit).
+const stageAvailabilityRefs = new Map<string, (node: HTMLButtonElement | null) => (() => void) | undefined>();
+function stageAvailabilityRef(threadId: string): (node: HTMLButtonElement | null) => (() => void) | undefined {
+  let ref = stageAvailabilityRefs.get(threadId);
+  if (!ref) {
+    ref = (node) => {
+      if (!node) return undefined;
+      usePreviewSessionStack.getState().setStageAvailable(threadId, true);
+      return () => usePreviewSessionStack.getState().setStageAvailable(threadId, false);
+    };
+    stageAvailabilityRefs.set(threadId, ref);
+  }
+  return ref;
+}
+
 export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
   const { cards, desktopActive, stopped, client } = useComputerUseSessions();
@@ -35,7 +51,6 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   const setShown = usePreviewSessionStack((s) => s.setShown);
   const stageOpen = usePreviewSessionStack((s) => s.stage[threadId] === true);
   const setStage = usePreviewSessionStack((s) => s.setStage);
-  const setStageAvailable = usePreviewSessionStack((s) => s.setStageAvailable);
   const own = cards.filter((card) => card.threadId === threadId);
   const allDeviceSessions = devices.hostStatus === "disabled" ? [] : devices.sessions;
   const deviceSessions = allDeviceSessions.filter((session) => session.threadId === threadId);
@@ -126,11 +141,7 @@ export function AgentScreenCardsToggle({ threadId }: { readonly threadId: string
   if (!own.length && !hasDevice && !canStop) return null;
   // Stage Mode (P15-4) is offered while this thread has a live surface; the button's lifetime is that availability,
   // which the command palette reads for its Enter / Exit stage mode entry (a React 19 ref with cleanup, no effect).
-  const trackStageAvailable = (node: HTMLButtonElement | null) => {
-    if (!node) return;
-    setStageAvailable(threadId, true);
-    return () => setStageAvailable(threadId, false);
-  };
+  const trackStageAvailable = stageAvailabilityRef(threadId);
   return <span className="flex shrink-0 items-center gap-1" data-agent-screen-controls="">
     {canStop && <HintTooltip label={stopHint} describe><button type="button" data-agent-screen-stop-all="" className="flex size-7 items-center justify-center rounded-lg text-destructive hover:bg-accent" aria-label={stopLabel} onClick={handleStopAll}><SquareIcon className="size-3.5 fill-current" /></button></HintTooltip>}
     {(own.length > 0 || hasDevice) && <HintTooltip label={t(pressed ? "previewSessions.hide" : "previewSessions.show")}><button type="button" data-agent-screen-toggle="" className="flex size-7 items-center justify-center rounded-lg hover:bg-accent" aria-label={t("previewSessions.title")} aria-pressed={pressed} onClick={() => setShown(threadId, !pressed)}><ListIcon className="size-4" /></button></HintTooltip>}

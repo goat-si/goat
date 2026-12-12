@@ -2,11 +2,12 @@
 //
 // AppLock (on by default): the person's press, or a typed key (stageKeyYields), inside the viewport yields the surface
 // at once. The yield is dispatched in the capture-phase handler of that very event, before any await, so the host
-// command leaves in the same task; the stage shows "you're in control" until the host answers and reverts if it
-// refused. Once the person holds the surface, input passes through to the picture's live-view control. Resume hands
-// it back; the shell's Escape layer runs Stop while focus is in this pane. With AppLock off the viewport is view only: a
-// clear layer over the picture takes the pointer, so nothing reaches the surface and nothing yields.
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+// command leaves in the same task; that press or key goes no further, and the stage says "Pausing the agent…" until
+// the host answers, then whatever the host reports. Once the person holds the surface, focus moves into the picture and
+// input passes through to its live-view control or the phone's stream. Resume hands it back; the shell's Escape layer
+// stops the agent while it drives. A co-driven physical phone gets the press itself: the host yields the agent on the
+// person's touch. With AppLock off the picture is inert: view only, nothing reaches the surface and nothing yields.
+import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { STAGE_SURFACE_SHARE, pickStageSurface, stageKeyYields, stageSurfaceYields } from "./stageModel.ts";
 import { followStagePictureRect } from "./stagePictureRect.ts";
@@ -30,6 +31,8 @@ export interface StageViewportProps {
   readonly onExit: () => void;
   /** Lets the shell attach host subscriptions to the pane's lifetime (a React 19 ref with cleanup). */
   readonly paneRef?: ((node: HTMLElement | null) => void | (() => void)) | undefined;
+  /** Names this pane (data-stage-pane-key), so a shell with several stages open can tell which one has focus. */
+  readonly paneKey?: string | undefined;
 }
 
 const ICON_BUTTON =
@@ -59,25 +62,44 @@ export function StageViewport({
   onStop,
   onExit,
   paneRef,
+  paneKey,
 }: StageViewportProps) {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [rect, setRect] = useState<StageRect | null>(null);
+  // The viewport element, for moving focus in handlers (never read during render).
+  const [viewport] = useState<{ node: HTMLDivElement | null }>(() => ({ node: null }));
   const selected = pickStageSurface(surfaces, selectedId);
-  // Pending: the yield left but the host has not answered; confirmed: the host reports the person holds the surface.
-  // Resume appears only once confirmed, so a release can never overtake the yield it would undo.
+  // Pending: the yield left but the host has not answered; confirmed: the host reports the agent held off the surface.
+  // Resume appears only once confirmed, so a release can never overtake the yield it would undo. A held co-driven phone
+  // is paused (its Stop), which refuses the person's touches too, so it reads "Paused", never "you're in control".
   const confirmed = selected !== null && selected.yielded;
   const pending = selected !== null && !confirmed && pendingId === selected.id;
   const agentDriving = selected !== null && !confirmed && !pending && (selected.status === "working" || selected.status === "waiting");
-  const statusLabel = selected === null ? null : confirmed ? copy.inControl : pending ? copy.yielding : copy.status[selected.status];
+  const statusLabel =
+    selected === null
+      ? null
+      : confirmed
+        ? selected.yieldMode === "hold" ? copy.inControl : copy.status.paused
+        : pending ? copy.yielding : copy.status[selected.status];
 
   const yieldNow = (): boolean => {
     if (selected === null || !stageSurfaceYields(selected, appLock, pending)) return false;
     const id = selected.id;
     setPendingId(id);
     // The host applies what it granted (a desktop hold, live-view control, a paused device) before onYield settles, so
-    // once settled the surface's own yielded flag is the truth, granted or refused.
-    void onYield(selected).then(() => setPendingId((current) => (current === id ? null : current)));
+    // once settled the surface's own yielded flag is the truth, granted or refused. A granted yield moves focus into
+    // the live view (it takes input only once it is the person's), so the next key reaches the surface.
+    void onYield(selected).then((granted) => {
+      setPendingId((current) => (current === id ? null : current));
+      if (granted) requestAnimationFrame(() => viewport.node?.querySelector<HTMLElement>("[data-live-view-interactive]")?.focus());
+    });
     return true;
+  };
+  const onPointerDownCapture = (event: PointerEvent<HTMLDivElement>) => {
+    if (!yieldNow()) return;
+    // The yielding press stays here: the agent may still own the surface until the host answers.
+    event.stopPropagation();
+    event.currentTarget.focus();
   };
   const onKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!stageKeyYields(event.nativeEvent)) return;
@@ -86,7 +108,10 @@ export function StageViewport({
     event.stopPropagation();
   };
   // Created once, so React attaches it once per viewport element (a new ref function each render would re-attach it).
-  const [attachViewport] = useState(() => (node: HTMLDivElement | null) => (node ? followStagePictureRect(node, setRect) : undefined));
+  const [attachViewport] = useState(() => (node: HTMLDivElement | null) => {
+    viewport.node = node;
+    return node ? followStagePictureRect(node, setRect) : undefined;
+  });
   const resume = (surface: StageSurface) => {
     setPendingId(null);
     onResume(surface);
@@ -97,6 +122,7 @@ export function StageViewport({
     <section
       ref={paneRef}
       data-stage-surface-pane=""
+      data-stage-pane-key={paneKey}
       aria-label={copy.region}
       className="flex min-h-0 min-w-0 flex-col border-l border-border"
       style={{ flex: `0 0 ${STAGE_SURFACE_SHARE * 100}%` }}
@@ -184,20 +210,19 @@ export function StageViewport({
         data-stage-viewport=""
         data-stage-applock={appLock ? "on" : "off"}
         tabIndex={0}
-        onPointerDownCapture={() => {
-          yieldNow();
-        }}
+        onPointerDownCapture={onPointerDownCapture}
         onKeyDownCapture={onKeyDownCapture}
         className="relative min-h-0 flex-1 overflow-hidden p-4 outline-none"
       >
         {selected ? (
-          <div data-stage-picture="" className="size-full">{renderPicture(selected)}</div>
+          <div data-stage-picture="" data-stage-view-only={appLock ? undefined : ""} inert={!appLock} className="size-full">
+            {renderPicture(selected)}
+          </div>
         ) : (
           <p data-stage-empty="" className="flex size-full items-center justify-center text-center text-muted-foreground text-xs">{copy.empty}</p>
         )}
-        {!appLock && selected ? <div data-stage-view-only="" aria-hidden="true" className="absolute inset-0" /> : null}
         <StageGlowHud rect={rect} hud={hud} active={agentDriving} typingLabel={copy.typing} />
-        {confirmed || pending ? (
+        {(confirmed && selected.yieldMode === "hold") || pending ? (
           <span data-stage-in-control={confirmed ? "confirmed" : "pending"} role="status" className="pointer-events-none absolute top-2 left-4 rounded-md border border-border bg-popover px-2 py-0.5 text-popover-foreground text-xs">
             {statusLabel}
           </span>

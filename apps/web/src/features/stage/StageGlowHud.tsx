@@ -2,10 +2,10 @@
 // with the shared cursor spec the native helper uses on screen (@goat2/agent-cursor windowBorderLook, ripple, label).
 //
 // Compositor budget: one absolutely positioned layer element holding one <svg> and at most one chip, with no filter,
-// backdrop-filter, box-shadow, will-change, 3D transform or animation, so it never asks the compositor for a layer of its
-// own. It draws nothing while the document is hidden (an occluded or minimised window) or while the person holds the
-// surface. Capture: it is a sibling above the picture, never inside it; agent screenshots come from the host's window,
-// tab or device capture, which never includes this page.
+// backdrop-filter, box-shadow, will-change, transform, translate or animation, so it never asks the compositor for a
+// layer of its own. It draws nothing while the document is hidden (an occluded or minimised window) or while the person
+// holds the surface. Capture: it is a sibling above the picture, never inside it; agent screenshots come from the
+// host's window, tab or device capture, which never includes this page.
 import { cursorSpec, windowBorderLook, withAlpha } from "@goat2/agent-cursor";
 import { useSyncExternalStore } from "react";
 import type { StageHudState } from "./stageTypes.ts";
@@ -55,6 +55,7 @@ export function StageGlowHud({
       ? { x: rect.left + clampFraction(hud.point.fx) * rect.width, y: rect.top + clampFraction(hud.point.fy) * rect.height }
       : null;
   const chip = hud.keystroke === null ? null : hud.keystroke.kind === "shortcut" ? hud.keystroke.text : typingLabel;
+  const chipHeight = cursorSpec.label.heightPx + 4;
   return (
     <div data-stage-glow-hud="" data-capture-excluded="true" aria-hidden="true" className="pointer-events-none absolute inset-0">
       <svg className="absolute inset-0 size-full overflow-visible" focusable="false">
@@ -84,19 +85,18 @@ export function StageGlowHud({
         ) : null}
       </svg>
       {chip !== null ? (
-        <span
-          data-stage-hud-keystroke=""
-          className="absolute rounded-md border border-border bg-popover px-2 font-mono text-popover-foreground text-xs tabular-nums"
-          style={{
-            left: rect.left + rect.width / 2,
-            top: rect.top + rect.height - CHIP_INSET_PX,
-            height: cursorSpec.label.heightPx + 4,
-            lineHeight: `${cursorSpec.label.heightPx + 2}px`,
-            translate: "-50% -100%",
-          }}
+        <div
+          className="absolute flex justify-center"
+          style={{ left: rect.left, width: rect.width, top: rect.top + rect.height - CHIP_INSET_PX - chipHeight, height: chipHeight }}
         >
-          {chip}
-        </span>
+          <span
+            data-stage-hud-keystroke=""
+            className="rounded-md border border-border bg-popover px-2 font-mono text-popover-foreground text-xs tabular-nums"
+            style={{ height: chipHeight, lineHeight: `${chipHeight - 2}px` }}
+          >
+            {chip}
+          </span>
+        </div>
       ) : null}
     </div>
   );

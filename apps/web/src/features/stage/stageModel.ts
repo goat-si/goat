@@ -122,9 +122,12 @@ export function stageKeyYields(event: Pick<KeyboardEvent, "key" | "metaKey" | "c
   return event.key.length === 1 || EDIT_KEYS.has(event.key);
 }
 
-/** Whether the person's input on `surface` should yield it now: the agent drives it and nobody holds it yet. */
+/**
+ * Whether the person's press or key on `surface` should send cua.yield now: the agent drives it, nobody holds it yet,
+ * and the stage takes it on a press (a co-driven physical phone yields on the host when the press reaches it).
+ */
 export function stageSurfaceYields(surface: StageSurface | null, appLock: boolean, pending: boolean): boolean {
-  if (!appLock || pending || !surface || surface.yielded) return false;
+  if (!appLock || pending || !surface || surface.yielded || surface.yieldMode !== "hold") return false;
   return surface.status === "working" || surface.status === "waiting";
 }
 

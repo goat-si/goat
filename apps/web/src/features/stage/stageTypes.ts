@@ -19,8 +19,14 @@ export interface StageSurface {
   readonly kind: StageSurfaceKind;
   readonly title: string;
   readonly status: StageSurfaceStatus;
-  /** The person holds this surface now (the host granted the yield, or a device is paused). */
+  /** The agent is held off this surface now, as the host reports it (a granted live-view lease, a paused device). */
   readonly yielded: boolean;
+  /**
+   * How the person's press yields it. hold: the stage takes the surface (live-view lease, or a simulator's pause) and
+   * the person hands it back with Resume. codrive: the press goes straight to the surface and the host yields the agent
+   * on the person's input itself (a physical phone: pausing one would also refuse the person's own touches).
+   */
+  readonly yieldMode: "hold" | "codrive";
   readonly device?: StageDeviceInfo | undefined;
   /** Where the surface runs when that is not this machine: another machine, or another device host. */
   readonly place?: string | undefined;

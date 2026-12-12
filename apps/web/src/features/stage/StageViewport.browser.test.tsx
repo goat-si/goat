@@ -21,7 +21,7 @@ const copy: StageCopy = {
 };
 const icon = <svg viewBox="0 0 16 16" className="size-4"><circle cx="8" cy="8" r="5" /></svg>;
 const icons: StageIcons = { stage: icon, exit: icon, stop: icon, resume: icon, lock: icon, desktop: icon, browser: icon, device: icon };
-const working: StageSurface = { id: "tab", kind: "browser", title: "example.com", status: "working", yielded: false };
+const working: StageSurface = { id: "tab", kind: "browser", title: "example.com", status: "working", yielded: false, yieldMode: "hold" };
 const acting: StageHudState = { point: { fx: 0.25, fy: 0.5 }, phase: "acting", needsYou: false, keystroke: { kind: "shortcut", text: "⌘S" } };
 
 /** A 16:10 picture box centred in the viewport, as PreviewSessionPicture's FittedScreen draws it. */
@@ -83,9 +83,11 @@ it("splits the main well 38 / 62 between the transcript column and the stage", a
 });
 
 it("draws the target box, action ring and keystroke chip on the picture, outside it, without a compositor layer", async () => {
-  await act(async () => root.render(view({ hud: { ...acting, phase: "resting" } })));
+  // Baseline: the same stage with the HUD gone (the person holds the surface), then the full HUD (box, ring, chip).
+  await act(async () => root.render(view({ surfaces: [{ ...working, status: "paused", yielded: true }] })));
   await frames(3);
-  const withoutRing = await layerCount();
+  expect(q("[data-stage-glow-hud]")).toBeNull();
+  const withoutHud = await layerCount();
   await act(async () => root.render(view()));
   await frames(3);
   const fitted = q("[data-fitted-screen]")!.getBoundingClientRect();
@@ -107,7 +109,9 @@ it("draws the target box, action ring and keystroke chip on the picture, outside
   }
   expect(document.getAnimations().filter((animation) => hud.contains((animation.effect as KeyframeEffect | null)?.target as Node))).toEqual([]);
   // At most one compositor layer for the whole HUD (PRD budget; IOSurface on macOS).
-  expect((await layerCount()) - withoutRing).toBeLessThanOrEqual(1);
+  const withHud = await layerCount();
+  console.info("stage HUD compositor layers: without " + withoutHud + ", with " + withHud);
+  expect(withHud - withoutHud).toBeLessThanOrEqual(1);
 });
 
 it("hides the HUD while the window is hidden or occluded and while the person holds the surface", async () => {
@@ -148,8 +152,8 @@ it("yields in the same task as the person's press or key, under 50 ms after the 
 });
 
 it("shows who owns a device the stage shows", async () => {
-  const phone: StageSurface = { id: "p", kind: "device", title: "iPhone", status: "working", yielded: false, device: { platform: "ios", physical: true }, ownership: "yourDevice" };
-  const sim: StageSurface = { id: "s", kind: "device", title: "GOAT Dev iPhone", status: "working", yielded: false, device: { platform: "ios", physical: false }, ownership: "bootedByYou" };
+  const phone: StageSurface = { id: "p", kind: "device", title: "iPhone", status: "working", yielded: false, yieldMode: "codrive", device: { platform: "ios", physical: true }, ownership: "yourDevice" };
+  const sim: StageSurface = { id: "s", kind: "device", title: "GOAT Dev iPhone", status: "working", yielded: false, yieldMode: "hold", device: { platform: "ios", physical: false }, ownership: "bootedByYou" };
   await act(async () => root.render(view({ surfaces: [phone] })));
   expect(q("[data-stage-boot-badge]")?.textContent).toContain(copy.yourDevice);
   await act(async () => root.render(view({ surfaces: [sim] })));
@@ -157,4 +161,40 @@ it("shows who owns a device the stage shows", async () => {
   expect(q("[data-stage-device-kind]")?.textContent).toBe("Simulator");
   await act(async () => root.render(view({ surfaces: [{ ...sim, ownership: undefined }] })));
   expect(q("[data-stage-boot-badge]")).toBeNull();
+});
+
+it("keeps the yielding press away from the surface, then moves focus into the live view once granted", async () => {
+  let reached = 0;
+  const live = () => (
+    <div className="size-full" onPointerDown={() => { reached++; }}>
+      <div data-live-view-interactive="true" tabIndex={0} data-fitted-screen="true" style={{ width: 320, height: 200 }} />
+    </div>
+  );
+  await act(async () => root.render(view({ renderPicture: live, onYield: () => Promise.resolve(true) })));
+  const viewport = q<HTMLDivElement>("[data-stage-viewport]")!;
+  const target = q<HTMLElement>("[data-live-view-interactive]")!;
+  await act(async () => { target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); });
+  expect(reached).toBe(0);
+  await act(async () => root.render(view({ renderPicture: live, surfaces: [{ ...working, status: "paused", yielded: true }] })));
+  await frames(2);
+  expect(document.activeElement).toBe(q("[data-live-view-interactive]"));
+  target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+  expect(reached).toBe(1);
+  expect(viewport.contains(document.activeElement)).toBe(true);
+});
+
+it("lets a co-driven phone take the press itself and makes the picture inert with AppLock off", async () => {
+  let reached = 0;
+  const onYield = vi.fn(() => Promise.resolve(true));
+  const phone: StageSurface = { id: "p", kind: "device", title: "iPhone", status: "working", yielded: false, yieldMode: "codrive", device: { platform: "ios", physical: true } };
+  const screen = () => <div className="size-full" onPointerDown={() => { reached++; }}><div data-device-screen="" style={{ width: 200, height: 400 }} /></div>;
+  await act(async () => root.render(view({ surfaces: [phone], renderPicture: screen, onYield })));
+  await act(async () => { q("[data-device-screen]")!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); });
+  expect(onYield).not.toHaveBeenCalled();
+  expect(reached).toBe(1);
+  await act(async () => root.render(view({ surfaces: [{ ...phone, status: "paused", yielded: true }], renderPicture: screen })));
+  expect(q("[data-stage-status]")?.textContent).toBe("Paused");
+  expect(q("[data-stage-in-control]")).toBeNull();
+  await act(async () => root.render(view({ appLock: false, renderPicture: screen, onYield })));
+  expect(q("[data-stage-picture]")?.hasAttribute("inert")).toBe(true);
 });

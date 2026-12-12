@@ -103,7 +103,7 @@ describe("AppLock rules", () => {
     expect(stageKeyYields(key("a", { altKey: true }))).toBe(false);
     for (const k of ["Tab", "Escape", "Shift", "Meta", "Control", "Alt", "F5"]) expect(stageKeyYields(key(k))).toBe(false);
   });
-  const surface = (status: StageSurface["status"], yielded = false): StageSurface => ({ id: status, kind: "desktop", title: "Notes", status, yielded });
+  const surface = (status: StageSurface["status"], yielded = false): StageSurface => ({ id: status, kind: "desktop", title: "Notes", status, yielded, yieldMode: "hold" });
   it("yields only a surface the agent drives, with AppLock on and no yield pending", () => {
     expect(stageSurfaceYields(surface("working"), true, false)).toBe(true);
     expect(stageSurfaceYields(surface("waiting"), true, false)).toBe(true);
@@ -112,6 +112,9 @@ describe("AppLock rules", () => {
     expect(stageSurfaceYields(surface("paused", true), true, false)).toBe(false);
     expect(stageSurfaceYields(surface("stopped"), true, false)).toBe(false);
     expect(stageSurfaceYields(null, true, false)).toBe(false);
+  });
+  it("never sends cua.yield for a co-driven physical phone: the host yields on the person's own touch", () => {
+    expect(stageSurfaceYields({ ...surface("working"), kind: "device", yieldMode: "codrive" }, true, false)).toBe(false);
   });
   it("keeps the chosen surface, else shows the first one the agent works on", () => {
     const list = [surface("stopped"), surface("working"), surface("waiting")];

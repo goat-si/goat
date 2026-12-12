@@ -24,6 +24,7 @@ export interface CuaYieldDeps {
   readonly pauseDevice?: typeof stopDeviceTarget;
 }
 
+const NO_LIVE_CONTROL = "Live control is not available on this connection.";
 const failed = (res: unknown): boolean => Boolean(res && typeof res === "object" && "ok" in res && res.ok === false);
 
 function granted(pending: unknown, onError: (error: unknown) => void, fallback: string): Promise<boolean> {
@@ -71,21 +72,31 @@ export function cuaYield(
         platform: card.devicePlatform,
         physical: card.devicePhysical,
       });
-      return pending ? granted(pending, onError, "Failed to pause device.") : Promise.resolve(false);
+      if (pending) return granted(pending, onError, "Failed to pause device.");
+      onError(NO_LIVE_CONTROL);
+      return Promise.resolve(false);
     } catch (error) {
       onError(error);
       return Promise.resolve(false);
     }
   }
   const threadId = card.threadId;
-  if (!client || !threadId) return Promise.resolve(false);
+  if (!client || !threadId) {
+    onError(NO_LIVE_CONTROL);
+    return Promise.resolve(false);
+  }
   if (card.kind === "browser") {
-    if (typeof client.liveViewTakeControl !== "function") return Promise.resolve(false);
+    if (typeof client.liveViewTakeControl !== "function") {
+      onError(NO_LIVE_CONTROL);
+      return Promise.resolve(false);
+    }
     return granted(client.liveViewTakeControl(browserTarget(card, threadId)), onError, "Failed to take over the browser tab.");
   }
   if (card.kind !== "desktop") return Promise.resolve(false);
   return new Promise<boolean>((resolve) => {
-    if (!holdDesktopThread(threadId, client, onError, resolve, card.machine)) resolve(false);
+    if (holdDesktopThread(threadId, client, onError, resolve, card.machine)) return;
+    onError(NO_LIVE_CONTROL);
+    resolve(false);
   });
 }
 

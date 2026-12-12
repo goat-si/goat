@@ -76,7 +76,8 @@ function useThreadActivity(client: HostClient | null, threadId: string) {
 function actedOn(row: StageActionRow, card: PreviewCard): boolean {
   const target = row.target;
   if (target === null) return false;
-  if (card.kind === "device") return target.kind === "phone";
+  // A phone cell's label is the device's name, then the app (host-written, e.g. "GOAT Dev iPhone · Settings").
+  if (card.kind === "device") return target.kind === "phone" && (target.label === card.target || target.label.startsWith(card.target + " "));
   if (card.kind === "desktop") return target.kind === "app" && target.label === card.target;
   if (card.kind !== "browser" || target.kind !== "tab") return false;
   if (target.tabId && card.tabId) return (extractRuntimeTabId(target.tabId) ?? target.tabId) === card.tabId;
@@ -193,6 +194,10 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
       title: card.target,
       status: yielded && card.status !== "stopped" ? "paused" : card.status,
       yielded,
+      // A physical phone is co-driven: pausing it would also refuse the person's own touches (the physical-iOS stream
+      // refuses input while paused), and the host already yields the agent on the person's touch (hub_human_input.rs,
+      // physical_ios/stream_proxy.rs note_human_device_input). Everything else the stage holds with explicit Resume.
+      yieldMode: card.kind === "device" && card.devicePhysical === true ? "codrive" : "hold",
       ...(card.kind === "device"
         ? {
             device: { platform: card.devicePlatform ?? "ios", physical: card.devicePhysical === true },
@@ -238,25 +243,26 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const desktopCount = stageCards.filter((card) => card.kind === "desktop" && card.status !== "stopped").length;
   const reportYieldError = (error: unknown) => controls.reportError(t("handoff.action.takeOver"), error);
   const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
-  // Esc stops the shown surface, as its Stop button does, but only while focus is in the stage pane: bare Escape
-  // anywhere else never stops computer use (#4688).
+  // Esc stops the shown surface while the agent drives it, as its Stop button does, and only while focus is in this
+  // stage's own pane: bare Escape anywhere else never stops computer use (#4688). While the person holds the surface,
+  // Escape typed into it is theirs (the app's or phone's own Escape); elsewhere in the pane it does nothing.
+  const shownHeld = surfaces.find((surface) => surface.id === picked?.id)?.yielded === true;
   useEscapeLayer({
     tier: "overlayPanel",
     enabled: selectedCard !== null && selectedCard.status !== "stopped",
-    claims: (event) =>
-      !event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.shiftKey &&
-      event.target instanceof Element &&
-      event.target.closest("[data-stage-surface-pane]") !== null &&
-      !escapeOwnedAbove(event.target),
+    claims: (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+      if (!(event.target instanceof Element) || escapeOwnedAbove(event.target)) return false;
+      if (event.target.closest("[data-stage-surface-pane]")?.getAttribute("data-stage-pane-key") !== threadId) return false;
+      return !(shownHeld && event.target.closest("[data-stage-picture]") !== null);
+    },
     onEscape: () => {
-      if (selectedCard) controls.stop(selectedCard);
+      if (selectedCard && !shownHeld) controls.stop(selectedCard);
     },
   });
   return (
     <StageViewport
+      paneKey={threadId}
       copy={copy}
       icons={STAGE_ICONS}
       surfaces={surfaces}
