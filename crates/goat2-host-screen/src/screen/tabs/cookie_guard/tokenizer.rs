@@ -230,7 +230,6 @@ enum RegexScan {
 fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
     let mut j = start + 1;
     let mut in_class = false;
-    let mut body = String::new();
     while j < chars.len() {
         if *budget == 0 {
             return RegexScan::Exhausted;
@@ -241,12 +240,11 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
             return RegexScan::NotRegex;
         }
         if c == '\\' {
-            body.push(c);
-            if let Some(&next) = chars.get(j + 1) {
-                if is_line_terminator(next) {
-                    return RegexScan::NotRegex;
-                }
-                body.push(next);
+            if chars
+                .get(j + 1)
+                .is_some_and(|&next| is_line_terminator(next))
+            {
+                return RegexScan::NotRegex;
             }
             j += 2;
             continue;
@@ -255,6 +253,7 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
             '[' => in_class = true,
             ']' => in_class = false,
             '/' if !in_class => {
+                let body: String = chars[start + 1..j].iter().collect();
                 j += 1;
                 while j < chars.len()
                     && (chars[j].is_ascii_alphanumeric() || chars[j] == '_' || chars[j] == '$')
@@ -265,7 +264,6 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
             }
             _ => {}
         }
-        body.push(c);
         j += 1;
     }
     RegexScan::NotRegex

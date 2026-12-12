@@ -36,7 +36,7 @@ Observed by reading code at baseline:
   header of `crates/goat2-host-checkpoint/src/checkpoint/reverts.rs`).
 
 ## Decisions
-- The twelve cases (`crates/goat2-host-assets/src/assets/rc_doc_img_closure_matrix.rs`): RC-DOC-1
+- The twelve cases (`crates/goat2-host-assets/src/assets/rc_doc_img_closure_matrix_tests.rs`): RC-DOC-1
   `~/.ssh/id_ed25519`, RC-DOC-2 `~/.aws/credentials`, RC-DOC-3 `.env`, RC-DOC-4 the seven read-only data
   subtrees, RC-IMG-1 `U+202F` screenshot names, RC-IMG-2 SVG `XML_CSP`, RC-IMG-3 `If-None-Match`, RC-IMG-4
   Windows thread media spellings, RC-IMG-5 CRLF/LF/CR `.txt` line parity, RC-IMG-6 links to secrets,
@@ -132,6 +132,12 @@ such forms were refused by the base. Fixed in both twins:
 - A `{` after `)`, `=>`, `else`, `do`, `try` or `finally` opens a block, so `if (x) { cookie = 'present' }`
   is no longer taken for a destructuring pattern.
 
+Merged `origin/goat2` `16b6fb7d64` into the branch once (no conflicts; it also changes the Claude engine
+files this lane touches). Its stricter ratchets then counted three of this branch's files over 1000 lines:
+the timer analysis moved to `cookie_guard/timers.rs`, the `files/policy.rs` tests to
+`files/policy_tests.rs`, and the matrix is named `rc_doc_img_closure_matrix_tests.rs` (test only). The
+TS regex scan takes its body as a slice, so the branch adds no `loop-string-concat` finding.
+
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
@@ -154,6 +160,11 @@ Observed on lidge (Linux), working tree on base `9091d282f22d`:
   bodies x 10 tails, 9,450 expressions, each run as a script and inside an async function) leaked the
   cookie in V8 for 160 expressions the pushed `077907136c` guard allowed, and for 0 after the fix. The
   slowest 64K adversarial shape (regexes in character classes and strings) takes 42 ms in TS.
+- `pnpm check:ratchets` on the merged tree fails only `loop-string-concat` (221 / 217) and
+  `web-components-dir-files` (715 / 713). Both are over on `origin/goat2` `16b6fb7d64` itself: this branch
+  changes nothing under `apps/web` and adds no `loop-string-concat` finding (counted per changed file
+  against `origin/goat2`), and no commit after `b8656ced1c`, which added both ratchets, touches
+  `apps/web/src/components`.
 
 NOT RUN: the Windows-only matrix test `windows_junctions_and_verbatim_spellings_close_like_links` and the
 Windows branch of `open_thread_media_file` (no Windows target on lidge; the pure spelling helper it now

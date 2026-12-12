@@ -192,30 +192,24 @@ type RegexScan =
 function scanRegex(expression: string, start: number, budget: { left: number }): RegexScan {
   let j = start + 1;
   let inClass = false;
-  let body = "";
   while (j < expression.length) {
     if (budget.left === 0) return { kind: "exhausted" };
     budget.left -= 1;
     const c = expression[j] as string;
     if (isLineTerminator(c)) return { kind: "notRegex" };
     if (c === "\\") {
-      body += c;
-      const next = expression[j + 1];
-      if (next !== undefined) {
-        if (isLineTerminator(next)) return { kind: "notRegex" };
-        body += next;
-      }
+      if (isLineTerminator(expression[j + 1])) return { kind: "notRegex" };
       j += 2;
       continue;
     }
     if (c === "[") inClass = true;
     else if (c === "]") inClass = false;
     else if (c === "/" && !inClass) {
+      const body = expression.slice(start + 1, j);
       j += 1;
       while (j < expression.length && isAsciiWordPart(expression[j])) j += 1;
       return { kind: "literal", end: j, body };
     }
-    body += c;
     j += 1;
   }
   return { kind: "notRegex" };
