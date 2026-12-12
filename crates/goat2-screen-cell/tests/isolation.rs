@@ -244,15 +244,23 @@ fn isolation_thread_probe_child() {
     if std::env::var_os("GOAT2_TEST_ISOLATION_PROBE").is_none() {
         return;
     }
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let (result_tx, result_rx) = std::sync::mpsc::channel();
     let early = std::thread::spawn(move || {
+        // Proof the thread ran before apply(). A thread created but not yet scheduled would do
+        // its libc start-up under the filter, and glibc aborts a thread whose rseq registration
+        // is refused.
+        started_tx.send(()).unwrap();
         go_rx.recv().unwrap();
         // getppid is outside the allowlist, has no side effect and no resource limit.
         let rc = unsafe { libc::syscall(libc::SYS_getppid) };
         let errno = std::io::Error::last_os_error().raw_os_error();
         result_tx.send((rc, errno)).unwrap();
     });
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the early thread never started");
     isolation::apply().unwrap();
     go_tx.send(()).unwrap();
     let (rc, errno) = result_rx.recv().unwrap();
