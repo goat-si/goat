@@ -344,7 +344,7 @@ impl Harness {
     fn refused(&self, what: &str, err: &ConversationCacheError) {
         if is_lifecycle_refusal(err) {
             self.refusals.fetch_add(1, Ordering::SeqCst);
-            thread::sleep(Duration::from_millis(1));
+            thread::yield_now();
         } else {
             lock(&self.unexpected).push(format!("{what}: {err:?}"));
         }
@@ -508,8 +508,10 @@ fn reader_loop(h: &Harness, id: usize) {
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + PROOF;
     while !done() {
-        assert!(Instant::now() < deadline, "never: {what}");
-        thread::sleep(Duration::from_millis(1));
+        if Instant::now() >= deadline {
+            panic!("never: {what}");
+        }
+        thread::yield_now();
     }
 }
 
