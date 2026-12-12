@@ -183,6 +183,18 @@ origin thread, 2026-12-12). Inferred from reading code at the baseline:
     `prove-electron-fuses` `release-audit` also runs `codesign --verify --strict`.
   - Not changed (R1 P3, inferred): a sentinel cannot be found twice across a chunk overlap (a match in chunk i starts
     before chunk i+1); the dedupe and a straddling-sentinel test pin it anyway.
+- **C-gate round 2** on `56895d9134`: R1 PASS, R2 PASS, no P0/P1. Fixed forward in `97e162b680`: R1 P2, the stray
+  process-group harness test now gives the app a bounded 10 s stop grace (on a loaded machine the 1 s grace turned the
+  app's clean exit into a group kill, so the sample still failed but named the app pid instead of the stray group);
+  R2 P3, the live-host refusal reads `host.json` synchronously when `main.ts` starts (`bench/liveHost.ts`), before this
+  app starts its own host. R2 P3 "a page that loads before the bench load settles keeps the probe" left as is (reviewer:
+  acceptable; its listeners are bounded and main drops its reports).
+- **Merge of `origin/goat2` `e4d2a513d2`** (`faaab390e1`): `verify-release-artifacts.ts` conflicted with P14-7's
+  `checkPreparedCompileCache` line; both kept, with this slice's two fuse calls back on single lines (999 lines). The
+  merge also added a line to `main.ts`, so its `bench?.watchWindow(win)` line moved into `mainBench.ts`: the bench
+  attaches to the app window that sends the first trusted report, and marks the first BrowserWindow's ready-to-show
+  through `app.once("browser-window-created")` (`main.ts` 1000 lines, 4 bench lines).
+
 
 ## Active Branches/SHAs
 
@@ -192,16 +204,19 @@ origin thread, 2026-12-12). Inferred from reading code at the baseline:
 
 ## Verification Proofs
 
-Observed on `2d766a42f4` plus the `origin/goat2` merge (`07e6e95de6`), macOS 26 arm64:
+Observed on `faaab390e1` (round-2 fix-forwards plus the `origin/goat2` `e4d2a513d2` merge; the devlog commit after it
+changes no code), macOS 26 arm64:
 
 - `node --test scripts/bench/ademark/*.test.ts`: 88 pass, 0 fail (v1 fixture diff byte for byte; dry-run launches
   through a real FIFO; host and process-group reaping; calibration miss; regular-file refusal; ABAB and soak runs).
 - `node --test scripts/release/*.test.ts scripts/verify-electron-fuses.test.ts`: 247 tests, 238 pass, 0 fail, 9 skipped
   (existing Windows-only, `pwsh`, `actionlint` and scratch-binary skips).
 - `apps/desktop`: `node --test src/bench/*.test.ts` plus the IPC, startup-graph, boot, post-paint, preload and boot-bundle
-  suites: 89 pass, 0 fail. Full `pnpm --filter @goat2/desktop test` on `9a2d58ba41`: 1759 pass, 3 fail, 6 skipped; the
-  3 (`ScreenTabChromium` real-Chrome timing, two `applyVerifiedUpdate` macOS swap end-to-end) pass when rerun alone
-  (39/0 and green) and touch nothing this slice changed.
+  suites: 89 pass, 0 fail. Full `pnpm --filter @goat2/desktop test`: 1786 tests, 1779 pass, 1 fail, 6 skipped. The
+  failure (`src/runtime/compileCache.test.ts` "a launch uses the shipped entry as it is", from P14-7 #5580) fails the
+  same way on a pristine export of `origin/goat2` `e4d2a513d2` on this machine; this slice does not touch
+  `src/runtime`. `ScreenTabChromium` (real Chrome) hit `ENOTEMPTY` removing its profile folder once; alone its 4 tests
+  pass. Earlier on `9a2d58ba41`: 1759 pass, 3 timing failures, all green when rerun alone.
 - RED before GREEN: the universal-slice and post-sign `desktop-fuses` tests failed on the baseline `desktop-fuses.ts`; the
   Windows workflow test failed without the new step; the first-word body test failed on the pre-fix probe; the
   symlink/missing-folder bench test failed on the pre-fix controller.
@@ -210,8 +225,9 @@ Observed on `2d766a42f4` plus the `origin/goat2` merge (`07e6e95de6`), macOS 26 
   `codesign --verify --strict`) and `control-audit` (0/7).
 - `node scripts/bench/ademark/run.ts --mode app --dry-run --scenario first-word --gate` and `--ab --scenario typing`:
   schema-valid v2 runs, gate PASS (trend), ABAB table.
-- `pnpm -r typecheck`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`: see the PR description
-  for the final-head results.
+- `pnpm -r typecheck`: exit 0. `pnpm check:ratchets`: exit 0 (`file-lines-over-1000` 0/0: `main.ts` and `preload.cts`
+  1000 lines, `verify-release-artifacts.ts` 999). `pnpm check:frontend --changed origin/goat2`: exit 0.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 
 NOT RUN: a packaged GOAT 2 app in `--mode app` (no release build on this lane machine, and launching a GUI app here would
 take over the person's screen); the Windows named-pipe path and the Windows/Linux packaged audits outside their unit
