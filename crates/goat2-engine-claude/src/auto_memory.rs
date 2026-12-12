@@ -239,9 +239,17 @@ fn apply_edit(original: &str, old: &str, new: &str, replace_all: bool) -> Option
     })
 }
 
-/// What one `tool_use_result` did to a file: (path as Claude wrote it, before, after); `Err` with
-/// the path when it names a file but its shape cannot be followed.
-fn trace_result(result: &Value) -> Option<Result<(String, Option<String>, String), String>> {
+/// What one traced write did to a file.
+struct TracedWrite {
+    /// The path as Claude wrote it.
+    file: String,
+    before: Option<String>,
+    after: String,
+}
+
+/// What one `tool_use_result` did to a file; `Err` with the path when it names a file but its shape
+/// cannot be followed.
+fn trace_result(result: &Value) -> Option<Result<TracedWrite, String>> {
     let file = result.get("filePath").and_then(Value::as_str)?.to_owned();
     let original = match result.get("originalFile") {
         Some(Value::String(text)) => Some(text.clone()),
@@ -280,7 +288,11 @@ fn trace_result(result: &Value) -> Option<Result<(String, Option<String>, String
             if after.len() <= MAX_IMAGE_BYTES
                 && before.as_ref().is_none_or(|b| b.len() <= MAX_IMAGE_BYTES) =>
         {
-            Ok((file, before, after))
+            Ok(TracedWrite {
+                file,
+                before,
+                after,
+            })
         }
         _ => Err(file),
     })
@@ -336,7 +348,11 @@ impl Journal {
             return;
         };
         match trace_result(result) {
-            Some(Ok((file, before, after))) => {
+            Some(Ok(TracedWrite {
+                file,
+                before,
+                after,
+            })) => {
                 if let Some(relative) = relative_markdown(&dir, &file) {
                     self.record(relative, FileTrace::Traced { before, after });
                 }
