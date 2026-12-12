@@ -125,7 +125,7 @@ const PROBE_SOURCE = [
   "  static int Main(string[] args) {",
   '    string role = args.Length > 0 ? args[0] : "app";',
   '    int pid = System.Diagnostics.Process.GetCurrentProcess().Id;',
-  '    File.WriteAllText(Path.Combine(@"MARKERS", role + "-VERSION-" + pid + ".txt"), "VERSION");',
+  '    File.WriteAllText(Path.Combine(@"MARKERS", role + "-VERSION-" + pid + ".txt"), Environment.GetEnvironmentVariable("GOAT2_DATA_DIR") ?? "");',
   "    Thread.Sleep(600000);",
   "    return 0;",
   "  }",
@@ -170,6 +170,7 @@ async function main(): Promise<void> {
   const installedExe = join(installDir, IDENTITY.exeName);
   const markerDir = join(scratch, "markers");
   const updatesDir = join(scratch, "user data (x)", "updates");
+  const dataDir = join(scratch, "GOAT data [QA]");
   const started: number[] = [];
 
   const cleanup = async () => {
@@ -254,6 +255,7 @@ async function main(): Promise<void> {
         hostProcessId: hostV1,
         execPath: installedExe,
         identity: IDENTITY,
+        relaunchDataDir: dataDir,
         env: helperEnvironment(process.env),
         waitSeconds: 120,
       },
@@ -267,13 +269,14 @@ async function main(): Promise<void> {
     assert.deepEqual(await listTree(installDir), v1Files, "nothing changes while the host runs");
     kill(hostV1);
     const appV2 = await waitForNewMarker(markerDir, "app-v2", [], 120_000);
+    assert.equal(await readFile(join(markerDir, "app-v2-" + appV2 + ".txt"), "utf8"), dataDir);
     await waitFor("the helper to exit", async () => (alive(handoff.helperPid as number) ? undefined : true), 30_000);
     assert.deepEqual(await listTree(installDir), v2Files, "no file of v1 survives");
     assert.equal(existsSync(installDir + ".update-new") || existsSync(installDir + ".update-old"), false);
     assert.equal(await regValue("DisplayVersion"), "2.0.0");
     assert.equal(await regValue("InstallLocation"), installDir);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /update installed; starting the new version/);
-    console.log("PASS 1 update: waited for app and host, installed v2 silently, started v2");
+    console.log("PASS 1 update: waited for app and host, installed v2 silently, started v2 in the original data folder");
 
     // 2. The installer refuses while the app runs and changes nothing.
     assert.equal(await run(setups["1"] as string, ["/S"]), 4, "installer exit code while the app runs");
@@ -305,6 +308,7 @@ async function main(): Promise<void> {
           lockPath: join(updatesDir, WINDOWS_HELPER_LOCK_FILENAME),
           resultPath: join(updatesDir, WINDOWS_HELPER_RESULT_FILENAME),
           waitSeconds,
+          relaunchDataDir: dataDir,
         }),
       );
       await waitFor("the helper's ready marker", async () => (existsSync(readyPath) ? true : undefined), 60_000);
@@ -329,6 +333,7 @@ async function main(): Promise<void> {
     kill(relaunched);
     assert.equal(await failed.exit, 5, "helper exit code when the installer fails");
     const afterFailure = await waitForNewMarker(markerDir, "app-v2", [appV2, relaunched], 30_000);
+    assert.equal(await readFile(join(markerDir, "app-v2-" + afterFailure + ".txt"), "utf8"), dataDir);
     kill(afterFailure);
     assert.deepEqual(await listTree(installDir), v2Files);
     assert.match(await readFile(join(updatesDir, WINDOWS_HELPER_LOG_FILENAME), "utf8"), /exit code 7/);
@@ -338,7 +343,7 @@ async function main(): Promise<void> {
       helperExitCode: 5,
       reason: "installer",
     });
-    console.log("PASS 4 failed installer: install kept, previous app started again");
+    console.log("PASS 4 failed installer: install kept, previous app started again in the original data folder");
 
     // 6. #4262: files no uninstaller knows (left in the helper folders by an earlier in-place install) never leave a
     //    folder beside the install, and the next update runs.
@@ -474,4 +479,3 @@ async function main(): Promise<void> {
 }
 
 await main();
-
