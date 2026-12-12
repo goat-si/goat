@@ -574,3 +574,81 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect((await replayRes.json() as { error: string }).error).toBe("handoff_replayed");
   });
 });
+
+describe("OAuth callback state checks before provider errors (#5554) and the state_ref contract (#5583)", () => {
+  async function init(platform: "slack" | "discord", callbackTarget: string) {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ accountId: `acct_${platform}_err`, sub: `acct_${platform}_err`, nodeId: `node_${platform}_err` });
+    let tokenCalls = 0;
+    ctx.setFetchMock(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://slack.com/api/oauth.v2.access") {
+        tokenCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, access_token: "xoxb-err-test", bot_user_id: "U_B", scope: "chat:write", team: { id: "T_ERR", name: "Err" } }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://discord.com/api/v10/oauth2/token") {
+        tokenCalls += 1;
+        return new Response(JSON.stringify({ access_token: "never-forwarded", guild: { id: "G_ERR", name: "Err Guild" } }), { status: 200 });
+      }
+      return new Response("", { status: 418 });
+    });
+    const initRes = await handleFetch(
+      new Request(`https://channels.trygoat.ai/v1/channels/${platform}/oauth/init`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ connectionId: `${platform}-err`, hostState: `${platform}-host-state-0123456789abcdef`, callbackTarget }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(initRes.status).toBe(200);
+    const body = (await initRes.json()) as { authorizeUrl: string; stateJti: string };
+    const outerState = new URL(body.authorizeUrl).searchParams.get("state") ?? "";
+    const callback = (query: string) =>
+      handleFetch(new Request(`https://channels.trygoat.ai/v1/channels/${platform}/oauth/callback?${query}`), ctx.env, ctx.runtime);
+    return { outerState, stateJti: body.stateJti, callback, tokenCalls: () => tokenCalls };
+  }
+
+  for (const platform of ["slack", "discord"] as const) {
+    it(`${platform}: a provider error with a forged or missing state is a state failure, not a cancellation`, async () => {
+      const { outerState, callback, tokenCalls } = await init(platform, "http://127.0.0.1:45555/api/channels/oauth/callback");
+
+      const forged = await callback("error=access_denied&state=qa-wrong-state");
+      expect(forged.status).toBe(400);
+      expect(((await forged.json()) as { error: string }).error).toBe("invalid_state");
+
+      const tampered = await callback(`error=access_denied&state=${encodeURIComponent(`${outerState.split(".")[0]}.AAAA`)}`);
+      expect(((await tampered.json()) as { error: string }).error).toBe("invalid_state");
+
+      const missing = await callback("error=access_denied");
+      expect(missing.status).toBe(400);
+      expect(((await missing.json()) as { error: string }).error).toBe("missing_oauth_params");
+
+      // A verified state with a provider error is the real cancellation, and it does not spend the transaction.
+      const denied = await callback(`error=access_denied&state=${encodeURIComponent(outerState)}`);
+      expect(denied.status).toBe(400);
+      expect(((await denied.json()) as { error: string }).error).toBe("oauth_denied");
+      expect(tokenCalls(), "no provider call happens on any error").toBe(0);
+
+      const completed = await callback(`code=provider-code&state=${encodeURIComponent(outerState)}`);
+      expect(completed.status).toBe(302);
+    });
+  }
+
+  it("redirects loopback and hosted targets with state_ref equal to the init response's stateJti", async () => {
+    for (const target of ["http://127.0.0.1:45555/api/channels/oauth/callback", "https://nightly.app.trygoat.ai/"]) {
+      const { outerState, stateJti, callback } = await init("slack", target);
+      expect(stateJti.length).toBeGreaterThanOrEqual(16);
+      const res = await callback(`code=provider-code&state=${encodeURIComponent(outerState)}`);
+      expect(res.status).toBe(302);
+      const location = new URL(res.headers.get("location") ?? "");
+      const params = target.startsWith("https://") ? new URLSearchParams(location.hash.slice(1)) : location.searchParams;
+      expect(params.get("state_ref")).toBe(stateJti);
+      expect(params.has("state"), "the raw host state never appears in a browser-visible URL").toBe(false);
+    }
+  });
+});
+
