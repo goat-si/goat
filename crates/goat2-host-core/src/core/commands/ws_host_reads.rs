@@ -217,34 +217,15 @@ impl Host {
         Some(Ok(machines))
     }
 
-    /// This machine as the fleet feeds show it (#5795): its once-read MachineRef, named by the machine name the
-    /// person chose in Pen once they confirmed one (the OS label until then). The node id never changes.
+    /// This machine as the fleet feeds show it: named by the machine name chosen in Pen (#5795).
     fn fleet_machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
-        let machine = match self.inner.mesh.machine().get()? {
-            Ok(machine) => machine.clone(),
-            Err(reason) => return Some(Err(reason.clone())),
-        };
-        let chosen = self
-            .inner
-            .mesh
-            .machine_name()
-            .and_then(|name| goat2_fleet::machine_ref(&machine.node_id, &name));
-        Some(Ok(chosen.unwrap_or(machine)))
+        let machine = self.inner.mesh.machine().get()?.clone();
+        Some(machine.map(|m| self.inner.mesh.machine_name().name(m)))
     }
 
-    /// A ticket to take before a Pen identity read whose answer goes to [Self::note_machine_identity].
-    pub(crate) fn machine_name_ticket(&self) -> u64 {
-        self.inner.mesh.machine_name_ticket()
-    }
-
-    /// Shows the machine name a Pen read confirmed (`identity::chosen_machine_name`) on this machine's fleet rows,
-    /// or the OS label again when the name is not confirmed; a Pen that did not answer changes nothing. Open fleet
-    /// feeds wake when the name changes.
+    /// Shows a Pen read's chosen machine name (taken under `ticket`) on the fleet rows; open fleet feeds wake on a change.
     pub(crate) fn note_machine_identity(&self, ticket: u64, chosen: Option<Option<String>>) {
-        let Some(name) = chosen else {
-            return;
-        };
-        if self.inner.mesh.apply_machine_name(ticket, name) {
+        if self.inner.mesh.machine_name().apply(ticket, chosen) {
             self.inner.sched.touch();
         }
     }

@@ -374,3 +374,57 @@ async fn a_rename_refused_after_the_owner_was_signed_says_so() {
         "nothing renamed on an older Pen"
     );
 }
+
+/// #5795: a Pen read that started before another one never overwrites the later answer, an unanswered read changes
+/// nothing, and only a change reports a change (each change wakes the fleet feeds).
+#[test]
+fn a_later_pen_read_names_the_fleet_row() {
+    let chosen = ChosenMachineName::default();
+    let os_label = || MachineRef {
+        node_id: "dev-1".into(),
+        name: "devin-box".into(),
+    };
+    assert_eq!(chosen.name(os_label()).name, "devin-box");
+    let startup = chosen.ticket();
+    let set = chosen.ticket();
+    assert!(chosen.apply(set, Some(Some("nightly-maple-qa".into()))));
+    assert!(!chosen.apply(startup, Some(Some("nightly-cedar-qa".into()))));
+    assert_eq!(chosen.name(os_label()).name, "nightly-maple-qa");
+    assert_eq!(chosen.name(os_label()).node_id, "dev-1");
+    assert!(!chosen.apply(chosen.ticket(), None), "Pen did not answer");
+    assert!(!chosen.apply(chosen.ticket(), Some(Some("nightly-maple-qa".into()))));
+    assert!(
+        chosen.apply(chosen.ticket(), Some(None)),
+        "an unconfirmed name shows the OS label again"
+    );
+    assert_eq!(chosen.name(os_label()).name, "devin-box");
+}
+
+/// #5795: the host's start keeps reading until its Pen answers (bounded), so a Pen that comes up after the host
+/// still names the fleet row; a Pen that never answers ends the reads.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_start_read_waits_for_a_pen_that_comes_up_later() {
+    let pen = fake_pen("nightly-maple-qa", Some("Jun"), &[], false);
+    std::fs::write(pen.data.join(CONFIRMED_FILE), "{}").unwrap();
+    let socket = pen.data.join("pen/control.sock");
+    let hidden = pen.data.join("pen/control.sock.hidden");
+    std::fs::rename(&socket, &hidden).unwrap();
+    assert_eq!(
+        confirmed_machine_name_once_up(&pen.data, &[Duration::from_millis(10); 2]).await,
+        None,
+        "a Pen that never answers ends the reads"
+    );
+    let reveal = tokio::spawn({
+        let (hidden, socket) = (hidden.clone(), socket.clone());
+        async move {
+            // discipline-allow: test-fixed-sleep the Pen comes up late on purpose (no child process)
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            std::fs::rename(hidden, socket).unwrap();
+        }
+    });
+    let chosen =
+        confirmed_machine_name_once_up(&pen.data, &[Duration::from_millis(100); 100]).await;
+    reveal.await.unwrap();
+    assert_eq!(chosen, Some(Some("nightly-maple-qa".into())));
+}

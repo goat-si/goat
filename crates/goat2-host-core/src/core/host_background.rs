@@ -629,10 +629,13 @@ impl Host {
             }
             let _ = named.inner.mesh.machine().set(machine);
             named.inner.sched.touch();
-            // The machine name the person chose in Pen names the fleet row from the start (#5795); a later
-            // identity_read or identity_set wins over this read.
-            let ticket = named.machine_name_ticket();
-            let chosen = crate::identity::confirmed_machine_name(&pen_dir).await;
+            // The machine name chosen in Pen names the fleet row from the start (#5795).
+            let ticket = named.inner.mesh.machine_name().ticket();
+            let chosen = crate::identity::confirmed_machine_name_once_up(
+                &pen_dir,
+                crate::identity::STARTUP_PEN_WAITS,
+            )
+            .await;
             named.note_machine_identity(ticket, chosen);
         });
         self.track(&label);

@@ -111,6 +111,9 @@ export interface InstallJavaScriptDialogsOptions {
   readonly tabId?: string;
   /** Returns true when this guest is an agent/background tab (default: true when omitted). */
   readonly isAgentOrBackground?: () => boolean;
+  /** Whether the agent drives this guest now, whatever has focus (default: isAgentOrBackground). Only such a tab
+   * leaves a page without asking; a person's tab asks even while GOAT's toolbar or a popup has focus (#5783). */
+  readonly isAgentDriven?: () => boolean;
   /** Presenter callback invoked when a person-owned tab triggers a JS dialog. */
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
   /** Leave/Cancel prompt for a person-owned tab's beforeunload; without one the page is kept. */
@@ -391,8 +394,8 @@ export function createBrowserJavaScriptDialogs(deps?: {
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {
-      // BR-DIALOG-01: agent/background tabs never block on beforeunload.
-      if (isAgentOrBackground()) {
+      // BR-DIALOG-01: a tab the agent drives never blocks on beforeunload.
+      if ((activeOptions?.isAgentDriven ?? isAgentOrBackground)()) {
         if (typeof event?.preventDefault === "function") event.preventDefault();
         return;
       }
@@ -481,6 +484,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
         activeOptions = {
           ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
           ...(activeOptions?.isAgentOrBackground !== undefined ? { isAgentOrBackground: activeOptions.isAgentOrBackground } : {}),
+          ...(activeOptions?.isAgentDriven !== undefined ? { isAgentDriven: activeOptions.isAgentDriven } : {}),
           ...(activeOptions?.onPersonDialog !== undefined ? { onPersonDialog: activeOptions.onPersonDialog } : {}),
           ...(activeOptions?.onBeforeUnload !== undefined ? { onBeforeUnload: activeOptions.onBeforeUnload } : {}),
           ...next,

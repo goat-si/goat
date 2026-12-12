@@ -219,6 +219,15 @@ describe("#5783: a person-owned tab's beforeunload asks Leave or Cancel", () => 
     assert.equal(unload(), 1);
     assert.deepEqual(asked, [202, 202]);
 
+    // A person's tab that is only in the background (focus elsewhere) still asks; only the agent driving it leaves.
+    const backgroundPerson = makeFakeGuest(204);
+    dialogs.install(backgroundPerson.guest, { tabId: "tab-person", isAgentOrBackground: () => true, isAgentDriven: () => false });
+    leave = false;
+    let backgroundLeft = 0;
+    backgroundPerson.emit("will-prevent-unload", { preventDefault: () => { backgroundLeft += 1; } });
+    assert.equal(backgroundLeft, 0);
+    assert.deepEqual(asked, [202, 202, 204]);
+
     const bare = createBrowserJavaScriptDialogs();
     const unprompted = makeFakeGuest(203);
     bare.install(unprompted.guest, { isAgentOrBackground: () => false });

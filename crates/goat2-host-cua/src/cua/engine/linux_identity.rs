@@ -41,7 +41,7 @@ pub(super) fn bound_executable(
         )
     };
     let proc_root = Path::new("/proc");
-    if pid == 0 || own_lineage(proc_root).contains(&pid) {
+    if pid == 0 || goat_processes(proc_root).contains(&pid) {
         return Err(excluded());
     }
     let instance = process_instance
@@ -70,20 +70,12 @@ pub(super) fn bound_executable(
     Ok(exe)
 }
 
-/// This process and every process above it, nearest first (at most 64).
-fn own_lineage(proc_root: &Path) -> Vec<u64> {
-    let mut lineage = vec![u64::from(std::process::id())];
-    while lineage.len() < 64 {
-        let Some(parent) = lineage
-            .last()
-            .and_then(|pid| parent_of(proc_root, *pid))
-            .filter(|p| *p > 0 && !lineage.contains(p))
-        else {
-            break;
-        };
-        lineage.push(parent);
-    }
-    lineage
+/// This host process and the process that started it: the GOAT desktop spawns the host itself, and its main process
+/// owns GOAT's windows. Processes further up (the terminal or launcher that started GOAT) stay bindable, as in GOAT 1.
+fn goat_processes(proc_root: &Path) -> Vec<u64> {
+    let own = u64::from(std::process::id());
+    let parent = parent_of(proc_root, own).filter(|p| *p > 1);
+    std::iter::once(own).chain(parent).collect()
 }
 
 /// `PPid` from `/proc/<pid>/status`.
@@ -108,16 +100,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_host_and_the_processes_above_it_are_never_bound() {
+    fn the_host_and_the_process_that_started_it_are_never_bound() {
+        let proc_root = Path::new("/proc");
         let own = u64::from(std::process::id());
-        let lineage = own_lineage(Path::new("/proc"));
-        assert_eq!(lineage.first(), Some(&own));
-        let parent = parent_of(Path::new("/proc"), own).unwrap();
-        assert!(lineage.contains(&parent), "{lineage:?}");
+        let parent = parent_of(proc_root, own).unwrap();
+        assert_eq!(goat_processes(proc_root), [own, parent]);
         for pid in [own, parent] {
-            let start = start_time(Path::new("/proc"), pid);
+            let start = start_time(proc_root, pid);
             let error = bound_executable(pid, start.as_deref(), &[]).unwrap_err();
             assert_eq!(error.code(), "app_excluded");
+        }
+        // The terminal or launcher above the desktop is not GOAT.
+        if let Some(grandparent) = parent_of(proc_root, parent).filter(|p| *p > 1) {
+            assert!(!goat_processes(proc_root).contains(&grandparent));
         }
     }
 

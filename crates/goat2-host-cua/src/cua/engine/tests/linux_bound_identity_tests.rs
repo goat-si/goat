@@ -195,7 +195,8 @@ async fn linux_bind_asks_approval_for_the_executable_and_honours_a_denial() {
     let waiting = driver.bind(args.clone()).await.expect_err("no answer yet");
     assert!(waiting.nothing_sent(), "{waiting:?}");
     let asked = driver.desk.asked.lock().unwrap().clone();
-    assert_eq!(asked, ["/usr/bin/sleep"], "the person is asked about the program, never the cell's name");
+    let program = std::fs::canonicalize("/bin/sleep").unwrap();
+    assert_eq!(asked, [program.to_str().unwrap()], "the person is asked about the program, never the cell's name");
     *driver.desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
     // The driver from the first bind is still running: no new start to wait for.
     let denied = driver
@@ -219,5 +220,6 @@ async fn a_refused_tree_read_says_it_was_refused() {
     assert_eq!(error.code(), "unsupported", "{error:?}");
     assert!(error.nothing_sent());
 }
+
 
 
