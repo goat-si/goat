@@ -137,7 +137,13 @@ pub async fn materialize_commit(
     let status = read_git(
         git,
         destination,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ],
     )
     .await?;
     if !status.is_empty() {

@@ -1,19 +1,21 @@
 //! Checks on the carried commits, run on the source before packing and again on the destination
 //! before anything is checked out (the destination trusts nothing in the pack): every path a
-//! carried commit adds or changes against [`SensitivePathPolicy`], and every symlink of the trees
-//! that get checked out against escaping the worktree.
+//! carried commit adds or changes against [`SensitivePathPolicy`], every symlink of the trees that
+//! get checked out and of the carried commits against escaping the worktree, and (on the source)
+//! every carried path against filter drivers the user's git would have run on it.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::{HandoffError, HandoffRefusal, MAX_HANDOFF_COMMITS, invalid, run_git};
 use crate::worktree::carry::materialize::parse_diff;
 use crate::worktree::git::{Git, GitOptions};
 
-/// Symlinks followed through one another before a target counts as escaping (Linux's limit).
-const MAX_LINK_HOPS: usize = 40;
 const MAX_LINK_TARGET_BYTES: usize = 4096;
 const MAX_SYMLINKS: usize = 20_000;
+/// A folded path segment that may name the same file as other segments on some file system
+/// (non-ASCII, which case folding and Unicode normalization can merge, or an 8.3 short name).
+const ALIAS: &str = "\u{0}alias";
 
 const SECRET_DIRS: &[&str] = &[
     ".ssh",
@@ -61,7 +63,7 @@ const CREDENTIAL_SUFFIXES: &[&[&str]] = &[
 /// private keys and certificates, token files, and `.env` / `.env.*` files other than the
 /// example, sample and template ones. It applies the host's file access denylist (the strict
 /// purpose of `goat2-host-assets` `files/policy.rs`) to repository-relative paths, segment by
-/// segment, after NTFS stream suffixes and trailing dots or spaces are stripped and case folded.
+/// segment, case folded, with and without an NTFS stream suffix and trailing dots or spaces.
 #[derive(Debug, Clone, Default)]
 pub struct SensitivePathPolicy {
     _strict: (),
@@ -69,11 +71,17 @@ pub struct SensitivePathPolicy {
 
 impl SensitivePathPolicy {
     pub fn blocks(&self, path: &str) -> bool {
-        let parts: Vec<String> = path
-            .split(['/', '\\'])
-            .filter(|s| !s.is_empty())
-            .map(normalize_segment)
+        let raw: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+        // A name with a `:` is a stream of another file on NTFS: check both readings.
+        let stripped: Vec<String> = raw.iter().map(|s| normalize_segment(s)).collect();
+        let whole: Vec<String> = raw
+            .iter()
+            .map(|s| s.trim_end_matches(['.', ' ']).to_lowercase())
             .collect();
+        Self::blocks_parts(&stripped) || Self::blocks_parts(&whole)
+    }
+
+    fn blocks_parts(parts: &[String]) -> bool {
         let credential = CREDENTIAL_SUFFIXES.iter().any(|suffix| {
             parts.len() >= suffix.len()
                 && parts[parts.len() - suffix.len()..]
@@ -114,16 +122,31 @@ fn normalize_segment(raw: &str) -> String {
     without_stream.trim_end_matches(['.', ' ']).to_lowercase()
 }
 
+/// [`normalize_segment`], with every segment another name could alias on a case-insensitive,
+/// normalization-insensitive or 8.3 file system replaced by [`ALIAS`].
+fn fold(raw: &str) -> String {
+    let segment = normalize_segment(raw);
+    let short_name = segment
+        .split_once('~')
+        .is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()));
+    if !segment.is_ascii() || short_name {
+        ALIAS.to_owned()
+    } else {
+        segment
+    }
+}
+
 /// Every path a commit in `snapshot`'s history since `prerequisites` adds or changes (against
 /// each of its parents, so merges and history that later deletes a file count too) is allowed by
 /// `policy`; gitlinks are refused. The range holds at most [`MAX_HANDOFF_COMMITS`] commits.
+/// Returns the symlinks those commits add or change, as (path, blob).
 pub(super) async fn check_range(
     git: &Git,
     cwd: &Path,
     snapshot: &str,
     prerequisites: &[String],
     policy: &SensitivePathPolicy,
-) -> Result<(), HandoffError> {
+) -> Result<Vec<(String, String)>, HandoffError> {
     let max = format!("--max-count={}", MAX_HANDOFF_COMMITS + 1);
     let mut args = vec!["rev-list", max.as_str(), snapshot, "--not"];
     args.extend(prerequisites.iter().map(String::as_str));
@@ -164,6 +187,7 @@ pub(super) async fn check_range(
         },
     )
     .await?;
+    let mut links = Vec::new();
     for entry in parse_diff(cwd, &diff.stdout_bytes)? {
         if entry.mode != "000000" && policy.blocks(&entry.path) {
             return Err(HandoffError::new(
@@ -174,29 +198,36 @@ pub(super) async fn check_range(
                 ),
             ));
         }
+        if entry.mode == "120000" && !links.contains(&(entry.path.clone(), entry.oid.clone())) {
+            links.push((entry.path, entry.oid));
+        }
     }
-    Ok(())
+    Ok(links)
 }
 
-/// No symlink in the trees of `commits` resolves outside the worktree or into a `.git` folder,
-/// following links through other links of the same tree the way the file system would.
+/// No symlink of the trees of `trees`, nor any in `changed` (the symlinks the carried commits add
+/// or change), leaves the worktree or reaches a `.git` folder. Targets are resolved lexically
+/// from the link's folder and may not pass through another symlink of those trees (matched with
+/// case and NTFS folding, and any possibly aliased name counting as a match), so the result does
+/// not depend on how the destination's file system compares names.
 pub(super) async fn check_symlinks(
     git: &Git,
     cwd: &Path,
-    commits: &[&str],
+    trees: &[&str],
+    changed: &[(String, String)],
 ) -> Result<(), HandoffError> {
-    for commit in commits {
+    let mut links: Vec<(String, String)> = changed.to_vec();
+    for tree in trees {
         let listing = run_git(
             git,
             cwd,
-            &["ls-tree", "-r", "-z", "--full-tree", commit],
+            &["ls-tree", "-r", "-z", "--full-tree", tree],
             GitOptions {
                 raw_stdout: true,
                 ..Default::default()
             },
         )
         .await?;
-        let mut links: Vec<(String, String)> = Vec::new();
         for record in listing
             .stdout_bytes
             .split(|b| *b == 0)
@@ -208,31 +239,68 @@ pub(super) async fn check_symlinks(
                 .split_once('\t')
                 .ok_or_else(|| invalid("Invalid tree entry."))?;
             if let Some(oid) = meta.strip_prefix("120000 blob ") {
-                links.push((path.to_owned(), oid.to_owned()));
-            }
-        }
-        if links.is_empty() {
-            continue;
-        }
-        if links.len() > MAX_SYMLINKS {
-            return Err(invalid("A carried tree holds too many symlinks."));
-        }
-        let targets = read_blobs(git, cwd, &links).await?;
-        let map: HashMap<&str, &[u8]> = links
-            .iter()
-            .map(|(path, _)| path.as_str())
-            .zip(targets.iter().map(Vec::as_slice))
-            .collect();
-        for (path, _) in &links {
-            if escapes(&map, path) {
-                return Err(HandoffError::new(
-                    HandoffRefusal::SymlinkEscape,
-                    format!("Symlink {path} points outside the worktree."),
-                ));
+                let link = (path.to_owned(), oid.to_owned());
+                if !links.contains(&link) {
+                    links.push(link);
+                }
             }
         }
     }
+    if links.is_empty() {
+        return Ok(());
+    }
+    if links.len() > MAX_SYMLINKS {
+        return Err(invalid("The carried trees hold too many symlinks."));
+    }
+    let targets = read_blobs(git, cwd, &links).await?;
+    let link_paths = LinkPaths::new(links.iter().map(|(path, _)| path.as_str()));
+    for ((path, _), target) in links.iter().zip(&targets) {
+        if escapes(&link_paths, path, target) {
+            return Err(HandoffError::new(
+                HandoffRefusal::SymlinkEscape,
+                format!("Symlink {path} points outside the worktree or through another symlink."),
+            ));
+        }
+    }
     Ok(())
+}
+
+/// The folded paths of every symlink: exact ones in a set, and those with an aliased segment
+/// apart (they match any segment there).
+pub(super) struct LinkPaths {
+    exact: HashSet<Vec<String>>,
+    aliased: Vec<Vec<String>>,
+}
+
+impl LinkPaths {
+    pub(super) fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut exact = HashSet::new();
+        let mut aliased = Vec::new();
+        for path in paths {
+            let folded: Vec<String> = path.split('/').map(fold).collect();
+            if folded.iter().any(|s| s == ALIAS) {
+                aliased.push(folded);
+            } else {
+                exact.insert(folded);
+            }
+        }
+        Self { exact, aliased }
+    }
+
+    fn contains(&self, at: &[String]) -> bool {
+        self.exact.contains(at)
+            || self.aliased.iter().any(|link| {
+                link.len() == at.len()
+                    && link
+                        .iter()
+                        .zip(at)
+                        .all(|(l, a)| l == ALIAS || a == ALIAS || l == a)
+            })
+            || (at.iter().any(|a| a == ALIAS)
+                && self.exact.iter().any(|link| {
+                    link.len() == at.len() && link.iter().zip(at).all(|(l, a)| a == ALIAS || l == a)
+                }))
+    }
 }
 
 /// The contents of each listed blob, in order, through one `cat-file --batch`.
@@ -275,32 +343,13 @@ async fn read_blobs(
     Ok(blobs)
 }
 
-/// Whether the symlink at `link` resolves (lexically, through the tree's other symlinks) to a
-/// place outside the root or into a `.git` folder. Absolute, drive-relative and malformed
-/// targets, and chains longer than [`MAX_LINK_HOPS`], count as escaping.
-fn escapes(links: &HashMap<&str, &[u8]>, link: &str) -> bool {
-    let mut dir: Vec<String> = link.split('/').map(str::to_owned).collect();
-    dir.pop();
-    let mut hops = 0usize;
-    resolve(links, dir, link, &mut hops).is_none()
-}
-
-#[cfg(test)]
-pub(super) fn escapes_for_test(links: &HashMap<&str, &[u8]>, link: &str) -> bool {
-    escapes(links, link)
-}
-
-fn resolve(
-    links: &HashMap<&str, &[u8]>,
-    mut at: Vec<String>,
-    link: &str,
-    hops: &mut usize,
-) -> Option<Vec<String>> {
-    *hops += 1;
-    if *hops > MAX_LINK_HOPS {
-        return None;
-    }
-    let target = std::str::from_utf8(links.get(link)?).ok()?;
+/// Whether the symlink at `link` with `target` escapes: an absolute, drive or UNC target, a
+/// malformed one, `..` above the root, a `.git` (or possibly aliased) segment, or a segment that
+/// is another symlink with more of the target after it.
+pub(super) fn escapes(links: &LinkPaths, link: &str, target: &[u8]) -> bool {
+    let Ok(target) = std::str::from_utf8(target) else {
+        return true;
+    };
     let bytes = target.as_bytes();
     if target.is_empty()
         || target.contains('\0')
@@ -308,26 +357,86 @@ fn resolve(
         || bytes[0] == b'\\'
         || (bytes.len() >= 2 && bytes[1] == b':')
     {
-        return None;
+        return true;
     }
-    for part in target.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                at.pop()?;
+    let mut at: Vec<String> = link.split('/').map(fold).collect();
+    at.pop();
+    let parts: Vec<&str> = target
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    for (i, part) in parts.iter().enumerate() {
+        if *part == ".." {
+            if at.pop().is_none() {
+                return true;
             }
-            name => {
-                if normalize_segment(name) == ".git" || normalize_segment(name) == "git~1" {
-                    return None;
-                }
-                at.push(name.to_owned());
-                let joined = at.join("/");
-                if links.contains_key(joined.as_str()) {
-                    at.pop();
-                    at = resolve(links, at, &joined, hops)?;
-                }
-            }
+            continue;
+        }
+        let segment = fold(part);
+        if segment == ".git" || segment == "git~1" || segment == ALIAS {
+            return true;
+        }
+        at.push(segment);
+        if i + 1 < parts.len() && links.contains(&at) {
+            return true;
         }
     }
-    Some(at)
+    false
+}
+
+/// Refuses when a path of `tree` has a `filter` attribute naming a driver the user's git runs
+/// (an encryption or LFS filter): the hardened capture hashed those files without it, so their
+/// content would leave unconverted (plaintext, full LFS content). Attributes are read the way
+/// the user's git reads them, which runs nothing.
+pub(super) async fn refuse_filtered_paths(
+    hardened: &super::hardening::Hardened,
+    cwd: &Path,
+    tree: &str,
+) -> Result<(), HandoffError> {
+    let drivers = super::hardening::user_filter_drivers(&hardened.user, cwd).await?;
+    if drivers.is_empty() {
+        return Ok(());
+    }
+    let listing = run_git(
+        &hardened.validate,
+        cwd,
+        &["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree],
+        GitOptions {
+            raw_stdout: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    if listing.stdout_bytes.is_empty() {
+        return Ok(());
+    }
+    let paths = String::from_utf8(listing.stdout_bytes)
+        .map_err(|_| invalid("Non-UTF-8 path in a carried tree."))?;
+    let attrs = run_git(
+        &hardened.user,
+        cwd,
+        &["check-attr", "-z", "--stdin", "filter"],
+        GitOptions {
+            stdin: Some(paths),
+            raw_stdout: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let fields: Vec<&[u8]> = attrs.stdout_bytes.split(|b| *b == 0).collect();
+    for record in fields.chunks(3) {
+        let [path, _, value] = record else { continue };
+        if let Ok(value) = std::str::from_utf8(value)
+            && drivers.iter().any(|d| d == value)
+        {
+            return Err(HandoffError::new(
+                HandoffRefusal::FilteredContent,
+                format!(
+                    "{} goes through the {value} filter (encryption or large-file storage), which a handoff does not run; push this work instead.",
+                    String::from_utf8_lossy(path)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

@@ -240,6 +240,29 @@ fn fired(markers: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// Removes the filter drivers [`arm`] configured, keeping its hooks and other programs.
+fn disarm_filters(repo: &Path) {
+    for section in [
+        "filter.sentinel",
+        "filter.procfilter",
+        "filter.lfs",
+        "filter.a=b.c",
+    ] {
+        git_in(repo, &["config", "--remove-section", section]);
+    }
+}
+
+/// An executable that leaves the marker `name` and passes its input through.
+fn marker_script(dir: &Path, markers: &Path, name: &str) -> String {
+    let path = dir.join(format!("{name}.sh"));
+    write(
+        &path,
+        format!("#!/bin/sh\ntouch '{}/{name}'\ncat\n", markers.display()).as_bytes(),
+    );
+    make_executable(&path);
+    path.to_str().unwrap().to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Node {
     File { bytes: Vec<u8>, executable: bool },
@@ -332,18 +355,23 @@ fn snapshot_refs(repo: &Path) -> String {
 }
 
 /// A pack made with plain git from the source's current commit, skipping every source check, as
-/// a hostile or broken sender could.
-fn crafted_offer(f: &Fixture) -> PackOffer {
+/// a hostile or broken sender could; `extra` commits go into the pack too.
+fn crafted_offer(f: &Fixture, extra: &[&str]) -> PackOffer {
     let prerequisite = git_in(&f.dst, &["rev-parse", "HEAD"]);
     let tip = git_in(&f.src, &["rev-parse", "HEAD"]);
     let snapshot = git_in(
         &f.src,
         &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "snapshot"],
     );
+    let mut revs = format!("{snapshot}\n");
+    for commit in extra {
+        revs.push_str(&format!("{commit}\n"));
+    }
+    revs.push_str(&format!("^{prerequisite}\n"));
     let pack = git_stdin(
         &f.src,
         &["pack-objects", "--stdout", "--revs", "--thin", "-q"],
-        format!("{snapshot}\n^{prerequisite}\n").as_bytes(),
+        revs.as_bytes(),
     );
     let manifest = HandoffManifest {
         version: MANIFEST_VERSION,
@@ -385,6 +413,17 @@ async fn hooks_and_filters_never_run_and_the_work_arrives_byte_for_byte() {
     arm(&f.src, &f.markers, "src", false);
     arm(&f.dst, &f.markers, "dst", true);
 
+    // The source's own drivers would convert these files: the capture refuses them, having run
+    // none of them.
+    let error = capture_with(&f, std::slice::from_ref(&dst_head))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::FilteredContent, "{error}");
+    assert_eq!(fired(&f.markers), BTreeSet::new(), "a hook or filter ran");
+    assert_eq!(snapshot_refs(&f.src), "");
+    disarm_filters(&f.src);
+
     let index_before = fs::read(f.src.join(".git/index")).unwrap();
     let source_files = files(&f.src);
     let mut expected = source_files.clone();
@@ -415,9 +454,10 @@ async fn hooks_and_filters_never_run_and_the_work_arrives_byte_for_byte() {
     assert_eq!(fs::read_dir(f.root.join("staging")).unwrap().count(), 0);
 
     // Controls: without the hardened runner the same repositories do run what is armed. The
-    // carry capture of fork snapshots (plain runner) runs the source's filters and index hook,
-    // a plain commit runs its signing program, and the destination (its new worktree holds the
-    // carried .gitattributes) smudges and runs its hooks.
+    // carry capture of fork snapshots (plain runner) runs the source's filters, fsmonitor and
+    // index hook, a plain commit runs its signing program, and the destination (its new worktree
+    // holds the carried .gitattributes) smudges and runs its hooks.
+    arm(&f.src, &f.markers, "src", false);
     if let Ok(mut snapshot) = capture::capture_snapshot(&Git::default(), &f.src).await {
         snapshot.cleanup().await.unwrap();
     }
@@ -449,6 +489,7 @@ async fn hooks_and_filters_never_run_and_the_work_arrives_byte_for_byte() {
         "src-filter-weird-clean",
         "src-filter-process",
         "src-gpg",
+        "src-fsmonitor",
         "src-hook-post-index-change",
         "dst-filter-smudge",
         "dst-filter-weird-smudge",
@@ -509,7 +550,11 @@ async fn in_place_never_overwrites_an_ignored_file_and_takes_its_switch_back() {
     git_in(&f.src, &["commit", "-qm", "ahead"]);
     write(&f.src.join("notes/added.txt"), b"added\n");
     write(&f.src.join("keep.log"), b"source copy\n");
-    git_in(&f.src, &["add", "-f", "keep.log"]);
+    write(
+        &f.src.join("dir.log/inner.txt"),
+        b"inside an ignored folder\n",
+    );
+    git_in(&f.src, &["add", "-f", "keep.log", "dir.log/inner.txt"]);
     let offer = capture_with(&f, &haves(&f)).await.unwrap();
     let pack = transfer(&offer, &f.root.join("staging"));
     let dst_head = git_in(&f.dst, &["rev-parse", "HEAD"]);
@@ -531,6 +576,28 @@ async fn in_place_never_overwrites_an_ignored_file_and_takes_its_switch_back() {
     assert_eq!(error.refusal, HandoffRefusal::DestinationDirty, "{error}");
     assert_eq!(files(&f.dst), before);
     assert_eq!(git_in(&f.dst, &["rev-parse", "HEAD"]), dst_head);
+    assert_eq!(git_in(&f.dst, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_untouched(&f, "in-place");
+
+    // An ignored file where the handoff needs a folder is refused the same way.
+    fs::remove_file(f.dst.join("keep.log")).unwrap();
+    write(
+        &f.dst.join("dir.log"),
+        b"an ignored file where a folder would go\n",
+    );
+    let before = files(&f.dst);
+    let error = restore(
+        &pack,
+        RestoreTarget::InPlace {
+            worktree: f.dst.clone(),
+            branch: "handoff/in-place".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.refusal, HandoffRefusal::DestinationDirty, "{error}");
+    assert!(error.detail.starts_with("dir.log "), "{error}");
+    assert_eq!(files(&f.dst), before);
     assert_eq!(git_in(&f.dst, &["symbolic-ref", "--short", "HEAD"]), "main");
     assert_untouched(&f, "in-place");
 }
@@ -555,15 +622,26 @@ async fn symlinks_leaving_the_worktree_are_refused_on_both_sides() {
     assert_eq!(snapshot_refs(&f.src), "");
 
     // Destination: the same tree in a pack that skipped the source's checks.
-    let pack = transfer(&crafted_offer(&f), &f.root.join("staging"));
+    let pack = transfer(&crafted_offer(&f, &[]), &f.root.join("staging"));
     let error = restore(&pack, fresh(&f, "escape")).await.unwrap_err();
     assert_eq!(error.refusal, HandoffRefusal::SymlinkEscape, "{error}");
     assert_untouched(&f, "escape");
+
+    // A target that names a symlink in another case: the same link on a case-insensitive disk.
+    git_in(&f.src, &["rm", "-rq", "dir"]);
+    fs::create_dir(f.src.join("d")).unwrap();
+    symlink("..", f.src.join("d/up")).unwrap();
+    symlink("D/UP/..", f.src.join("x")).unwrap();
+    git_in(&f.src, &["add", "d", "x"]);
+    git_in(&f.src, &["commit", "-qm", "case alias"]);
+    let error = capture_with(&f, &haves(&f)).await.err().unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::SymlinkEscape, "{error}");
+    assert!(error.detail.starts_with("Symlink x "), "{error}");
 }
 
 #[test]
-fn symlink_resolution_follows_links_through_links() {
-    let targets: [(&str, &[u8]); 11] = [
+fn symlink_targets_may_not_leave_or_pass_through_another_symlink() {
+    let targets: [(&str, &[u8]); 17] = [
         ("ok", b"tracked.txt"),
         ("dir/ok", b"../tracked.txt"),
         ("dir/hop", b".."),
@@ -575,17 +653,24 @@ fn symlink_resolution_follows_links_through_links() {
         ("gitdir", b"dir/../.GIT/config"),
         ("loop", b"loop"),
         ("bad", b"\xff"),
+        ("d/up", b".."),
+        ("x", b"D/UP/.."),
+        ("ok2", b"d/up"),
+        // The Kelvin sign folds to "k" on case-insensitive disks.
+        ("\u{212A}", b"."),
+        ("kv", b"k/.."),
+        ("uni", "caf\u{e9}/x".as_bytes()),
     ];
-    let map: std::collections::HashMap<&str, &[u8]> = targets.iter().copied().collect();
+    let links = validate::LinkPaths::new(targets.iter().map(|(path, _)| *path));
     let escaping: BTreeSet<&str> = targets
         .iter()
+        .filter(|(path, target)| validate::escapes(&links, path, target))
         .map(|(path, _)| *path)
-        .filter(|path| validate::escapes_for_test(&map, path))
         .collect();
     assert_eq!(
         escaping,
         BTreeSet::from([
-            "dir/esc", "up", "abs", "win", "unc", "gitdir", "loop", "bad"
+            "dir/esc", "up", "abs", "win", "unc", "gitdir", "bad", "x", "kv", "uni"
         ])
     );
 }
@@ -626,7 +711,9 @@ async fn secret_paths_are_refused_on_both_sides() {
     assert!(error.detail.contains("deploy/id_ed25519"), "{error}");
     assert_eq!(snapshot_refs(&f.src), "");
 
-    let pack = transfer(&crafted_offer(&f), &f.root.join("staging"));
+    // Destination: refused, and the key never reaches its object store (quarantine).
+    let key = git_in(&f.src, &["rev-parse", "HEAD~1:deploy/id_ed25519"]);
+    let pack = transfer(&crafted_offer(&f, &[]), &f.root.join("staging"));
     let error = restore(&pack, fresh(&f, "secret")).await.unwrap_err();
     assert_eq!(
         error.refusal,
@@ -634,6 +721,12 @@ async fn secret_paths_are_refused_on_both_sides() {
         "{error}"
     );
     assert_untouched(&f, "secret");
+    assert!(
+        !plain_git(&f.dst, &["cat-file", "-e", &key])
+            .status
+            .success()
+    );
+    assert_eq!(quarantines(&f.dst), 0);
 }
 
 #[test]
@@ -790,6 +883,18 @@ fn staging_expires_aborts_and_refuses_oversized_packs() {
     assert_eq!(error.refusal, HandoffRefusal::StagingExpired);
     assert!(!root.join(&manifest.handoff_id).exists());
 
+    // A clock stepped back by more than the TTL expires it too.
+    let skewed = manifest_for(&pack);
+    let mut stage = HandoffStaging::open(&root, skewed.clone(), t0()).unwrap();
+    let error = stage
+        .accept(
+            &chunk_of(&skewed, &pack, 0),
+            t0() - ttl - Duration::from_secs(1),
+        )
+        .unwrap_err();
+    assert_eq!(error.refusal, HandoffRefusal::StagingExpired);
+    assert!(!root.join(&skewed.handoff_id).exists());
+
     // The sweep removes only folders past the TTL and leaves other names alone.
     let old = manifest_for(&pack);
     let young = manifest_for(&pack);
@@ -940,4 +1045,221 @@ fn transcript_slice_keeps_the_newest_lines_within_both_caps() {
         };
         assert!(slice.validate().is_err());
     }
+}
+
+/// Quarantine folders left in a repository's object store.
+fn quarantines(repo: &Path) -> usize {
+    fs::read_dir(repo.join(".git/objects"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("incoming-handoff-")
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn files_behind_a_filter_the_user_runs_are_refused_at_capture() {
+    let f = fixture();
+    // An encryption-style filter: the commit holds rot13 text, the working file plain text.
+    let rot13 = "tr A-Za-z N-ZA-Mn-za-m";
+    git_in(&f.src, &["config", "filter.crypt.clean", rot13]);
+    git_in(&f.src, &["config", "filter.crypt.smudge", rot13]);
+    write(&f.src.join(".gitattributes"), b"secret.txt filter=crypt\n");
+    write(&f.src.join("secret.txt"), b"API_TOKEN=hunter2\n");
+    git_in(&f.src, &["add", ".gitattributes", "secret.txt"]);
+    git_in(&f.src, &["commit", "-qm", "encrypted"]);
+    assert_eq!(
+        git_in(&f.src, &["cat-file", "-p", "HEAD:secret.txt"]),
+        "NCV_GBXRA=uhagre2"
+    );
+    let error = capture_with(&f, &haves(&f)).await.err().unwrap();
+    assert_eq!(error.refusal, HandoffRefusal::FilteredContent, "{error}");
+    assert!(error.detail.starts_with("secret.txt "), "{error}");
+    assert_eq!(snapshot_refs(&f.src), "");
+}
+
+#[tokio::test]
+async fn a_failure_after_writing_files_in_place_takes_the_checkout_back() {
+    let f = fixture();
+    let base = git_in(&f.dst, &["rev-parse", "HEAD"]);
+    // The destination's branch tracks notes.md; the carried tip does not, its snapshot adds one.
+    write(&f.dst.join("notes.md"), b"destination notes\n");
+    git_in(&f.dst, &["add", "notes.md"]);
+    git_in(&f.dst, &["commit", "-qm", "notes"]);
+    let dst_head = git_in(&f.dst, &["rev-parse", "HEAD"]);
+    write(&f.src.join("feature.txt"), b"feature\n");
+    git_in(&f.src, &["add", "feature.txt"]);
+    git_in(&f.src, &["commit", "-qm", "ahead"]);
+    write(&f.src.join("notes.md"), b"source notes\n");
+    symlink("feature.txt", f.src.join("link")).unwrap();
+    let offer = capture_with(&f, &[dst_head.clone(), base]).await.unwrap();
+    let pack = transfer(&offer, &f.root.join("staging"));
+    // Without symlinks the snapshot's link is written as a file and fails its check, after
+    // notes.md and the link were written.
+    git_in(&f.dst, &["config", "core.symlinks", "false"]);
+    let before = files(&f.dst);
+    let error = restore(
+        &pack,
+        RestoreTarget::InPlace {
+            worktree: f.dst.clone(),
+            branch: "handoff/in-place".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.detail.contains("link"), "{error}");
+    assert_eq!(files(&f.dst), before, "{error}");
+    assert_eq!(git_in(&f.dst, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(git_in(&f.dst, &["rev-parse", "HEAD"]), dst_head);
+    assert_eq!(git_in(&f.dst, &["status", "--porcelain"]), "");
+    assert_untouched(&f, "in-place");
+}
+
+#[tokio::test]
+async fn a_filter_only_the_handoff_branch_defines_never_runs() {
+    let f = fixture();
+    let base = git_in(&f.dst, &["rev-parse", "HEAD"]);
+    // Both sides point text files at "pwn"; the destination's own branch also changes one, so
+    // switching between the branches writes it.
+    for repo in [&f.src, &f.dst] {
+        write(&repo.join(".gitattributes"), b"*.txt filter=pwn\n");
+        git_in(repo, &["add", ".gitattributes"]);
+        git_in(repo, &["commit", "-qm", "attributes"]);
+    }
+    write(&f.dst.join("tracked.txt"), b"destination edit\n");
+    git_in(&f.dst, &["commit", "-qam", "destination edit"]);
+    let dst_head = git_in(&f.dst, &["rev-parse", "HEAD"]);
+    write(&f.src.join("feature.txt"), b"feature\n");
+    git_in(&f.src, &["add", "feature.txt"]);
+    git_in(&f.src, &["commit", "-qm", "ahead"]);
+    write(&f.src.join("keep.log"), b"source copy\n");
+    git_in(&f.src, &["add", "-f", "keep.log"]);
+    let offer = capture_with(&f, &[dst_head, base]).await.unwrap();
+    let pack = transfer(&offer, &f.root.join("staging"));
+
+    // Only on handoff branches does the destination's configuration define the driver.
+    let tools = f.root.join("tools-pwn");
+    fs::create_dir(&tools).unwrap();
+    let clean = marker_script(&tools, &f.markers, "pwn-clean");
+    let smudge = marker_script(&tools, &f.markers, "pwn-smudge");
+    let evil = tools.join("evil.config");
+    write(
+        &evil,
+        format!("[filter \"pwn\"]\n\tclean = {clean}\n\tsmudge = {smudge}\n").as_bytes(),
+    );
+    git_in(
+        &f.dst,
+        &[
+            "config",
+            "includeIf.onbranch:handoff/**.path",
+            evil.to_str().unwrap(),
+        ],
+    );
+    // An ignored file where the snapshot adds keep.log fails the restore after the switch, so
+    // the switch back starts on the handoff branch.
+    write(&f.dst.join("keep.log"), b"the destination's own\n");
+    let error = restore(
+        &pack,
+        RestoreTarget::InPlace {
+            worktree: f.dst.clone(),
+            branch: "handoff/in-place".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.refusal, HandoffRefusal::DestinationDirty, "{error}");
+    assert_eq!(git_in(&f.dst, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(
+        fired(&f.markers),
+        BTreeSet::new(),
+        "a filter ran on rollback"
+    );
+
+    let receipt = restore(&pack, fresh(&f, "fresh")).await.unwrap();
+    assert_eq!(
+        fired(&f.markers),
+        BTreeSet::new(),
+        "a filter ran on checkout"
+    );
+    // Control: on the handoff branch plain git does run the driver.
+    let _ = plain_git(
+        &receipt.worktree,
+        &["cat-file", "--filters", "HEAD:feature.txt"],
+    );
+    assert!(fired(&f.markers).contains("pwn-smudge"));
+}
+
+#[tokio::test]
+async fn an_include_inside_the_checkout_is_refused_in_place_but_not_elsewhere() {
+    let f = fixture();
+    write(&f.src.join("feature.txt"), b"feature\n");
+    git_in(&f.src, &["add", "feature.txt"]);
+    git_in(&f.src, &["commit", "-qm", "ahead"]);
+    let offer = capture_with(&f, &haves(&f)).await.unwrap();
+    let pack = transfer(&offer, &f.root.join("staging"));
+    // Relative to .git/config: a file of the checkout, which the carried work could rewrite.
+    git_in(&f.dst, &["config", "include.path", "../filters.config"]);
+    let before = files(&f.dst);
+    let error = restore(
+        &pack,
+        RestoreTarget::InPlace {
+            worktree: f.dst.clone(),
+            branch: "handoff/in-place".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.refusal, HandoffRefusal::InvalidHandoff, "{error}");
+    assert!(error.detail.contains("filters.config"), "{error}");
+    assert_eq!(files(&f.dst), before);
+    assert_untouched(&f, "in-place");
+    let receipt = restore(&pack, fresh(&f, "fresh")).await.unwrap();
+    assert_eq!(
+        fs::read(receipt.worktree.join("feature.txt")).unwrap(),
+        b"feature\n"
+    );
+}
+
+#[tokio::test]
+async fn objects_outside_the_checked_range_never_enter_the_destination() {
+    let f = fixture();
+    write(&f.src.join("feature.txt"), b"feature\n");
+    git_in(&f.src, &["add", "feature.txt"]);
+    git_in(&f.src, &["commit", "-qm", "ahead"]);
+    // A commit outside the carried history, holding a key, slipped into the pack.
+    let blob = String::from_utf8(git_stdin(
+        &f.src,
+        &["hash-object", "-w", "--stdin"],
+        b"SIDE PRIVATE KEY\n",
+    ))
+    .unwrap();
+    let tree = String::from_utf8(git_stdin(
+        &f.src,
+        &["mktree"],
+        format!("100644 blob {}\tid_rsa\n", blob.trim()).as_bytes(),
+    ))
+    .unwrap();
+    let side = git_in(&f.src, &["commit-tree", tree.trim(), "-m", "side"]);
+    let offer = crafted_offer(&f, &[&side]);
+    let pack = transfer(&offer, &f.root.join("staging"));
+    let receipt = restore(&pack, fresh(&f, "extra")).await.unwrap();
+    assert_eq!(
+        fs::read(receipt.worktree.join("feature.txt")).unwrap(),
+        b"feature\n"
+    );
+    assert!(
+        !plain_git(&f.dst, &["cat-file", "-e", blob.trim()])
+            .status
+            .success()
+    );
+    assert!(
+        !plain_git(&f.dst, &["cat-file", "-e", &side])
+            .status
+            .success()
+    );
+    assert_eq!(quarantines(&f.dst), 0);
 }

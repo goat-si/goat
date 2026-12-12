@@ -2,7 +2,8 @@
 //! id that holds the manifest and every chunk that passed its SHA-256 check. A restart resumes
 //! from [`HandoffStaging::missing`]; [`HandoffStaging::abort`] removes the folder, a finished
 //! transfer removes it too, and any folder older than [`HANDOFF_STAGING_TTL`] is removed on the
-//! next open or sweep. Time comes from the caller, so the expiry is tested without waiting.
+//! next open or sweep. Time comes from the caller, so the expiry is tested without waiting. The
+//! caller serializes the operations on one handoff id (as for handoff receipts).
 
 use std::fs;
 use std::io;
@@ -85,9 +86,12 @@ fn millis(at: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
+/// Older than the TTL, or recorded more than the TTL ahead of `now` (the clock stepped back).
 fn expired(created_at: SystemTime, now: SystemTime) -> bool {
-    now.duration_since(created_at)
-        .is_ok_and(|age| age > HANDOFF_STAGING_TTL)
+    match now.duration_since(created_at) {
+        Ok(age) => age > HANDOFF_STAGING_TTL,
+        Err(ahead) => ahead.duration() > HANDOFF_STAGING_TTL,
+    }
 }
 
 fn private_dir(path: &Path) -> io::Result<()> {
@@ -145,18 +149,22 @@ pub fn sweep_expired(root: &Path, now: SystemTime) -> io::Result<usize> {
     };
     let mut removed = 0;
     for entry in entries {
-        let entry = entry?;
+        // A folder another open removed meanwhile is simply gone.
+        let Ok(entry) = entry else { continue };
         let name = entry.file_name();
         let is_staging = name
             .to_str()
             .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok_and(|id| id.to_string() == n));
-        if !is_staging || !entry.file_type()?.is_dir() {
+        if !is_staging || !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let dir = entry.path();
         let started = match read_meta(&dir) {
             Some(meta) => UNIX_EPOCH + Duration::from_millis(meta.created_at_ms),
-            None => entry.metadata()?.modified()?,
+            None => match entry.metadata().and_then(|m| m.modified()) {
+                Ok(modified) => modified,
+                Err(_) => continue,
+            },
         };
         if expired(started, now) {
             remove_dir(&dir)?;

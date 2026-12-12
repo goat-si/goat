@@ -15,27 +15,29 @@
 //! Flow: the destination names commits it already has; the source runs [`capture_pack`] and
 //! serves [`PackOffer::chunk`]; the destination feeds the chunks to a [`HandoffStaging`]
 //! (resumable, removed on abort, on success and after [`HANDOFF_STAGING_TTL`]), then calls
-//! [`restore_pack`] with the [`VerifiedPack`] it returns.
+//! [`restore_pack`] with the [`VerifiedPack`] it returns. The destination indexes and checks
+//! the pack in a quarantine object folder and keeps only the objects of the checked range.
 
 pub mod hardening;
+mod restore;
 pub mod staging;
 mod validate;
 
 #[cfg(all(test, unix))]
 mod handoff_tests;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::capture;
-use super::materialize;
 use crate::worktree::git::{
     Git, GitCommandError, GitFailureReason, GitOptions, GitOutput, complete,
 };
 
+pub use restore::{RestoreReceipt, RestoreTarget, restore_pack};
 pub use staging::{HandoffChunk, HandoffStaging, VerifiedPack, staging_root, sweep_expired};
 pub use validate::SensitivePathPolicy;
 
@@ -75,6 +77,8 @@ pub enum HandoffRefusal {
     SensitivePathBlocked,
     /// The destination checkout has changes (or ignored files the handoff would overwrite).
     DestinationDirty,
+    /// A carried path goes through a filter driver the user's git runs (encryption, LFS).
+    FilteredContent,
     /// A malformed manifest or chunk, an unsupported repository state or a bad target.
     InvalidHandoff,
     /// The staging folder outlived [`HANDOFF_STAGING_TTL`] and was removed.
@@ -94,6 +98,7 @@ impl HandoffRefusal {
             Self::SymlinkEscape => "symlink_escape",
             Self::SensitivePathBlocked => "sensitive_path_blocked",
             Self::DestinationDirty => "destination_dirty",
+            Self::FilteredContent => "filtered_content",
             Self::InvalidHandoff => "invalid_handoff",
             Self::StagingExpired => "staging_expired",
             Self::WorkspaceBusy => "workspace_busy",
@@ -397,7 +402,7 @@ pub async fn capture_pack(
             "Name between 1 and {MAX_DESTINATION_HAVES} commits the destination has."
         )));
     }
-    let hardened = hardening::harden(git, request.source, hardening::Side::Source).await?;
+    let hardened = hardening::harden(git, request.source, &[]).await?;
     let source = request.source;
     let object_format = single_line(
         &hardened.run,
@@ -436,7 +441,8 @@ async fn pack_snapshot(
 ) -> Result<PackOffer, HandoffError> {
     let prerequisites =
         common_ancestors(&hardened.run, source, tip, request.destination_haves).await?;
-    validate::check_range(
+    validate::refuse_filtered_paths(hardened, source, snapshot).await?;
+    let links = validate::check_range(
         &hardened.validate,
         source,
         snapshot,
@@ -444,7 +450,7 @@ async fn pack_snapshot(
         request.policy,
     )
     .await?;
-    validate::check_symlinks(&hardened.validate, source, &[tip, snapshot]).await?;
+    validate::check_symlinks(&hardened.validate, source, &[tip, snapshot], &links).await?;
     let mut revs = format!("{snapshot}\n");
     for prerequisite in &prerequisites {
         revs.push_str(&format!("^{prerequisite}\n"));
@@ -560,407 +566,4 @@ async fn common_ancestors(
         ));
     }
     Ok(found)
-}
-
-/// Where the carried work lands on the destination.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RestoreTarget {
-    /// A new worktree of `repository` at `path` (absolute, not existing yet) on a new branch;
-    /// the repository's own checkouts are not touched, whatever their state.
-    FreshWorktree {
-        repository: PathBuf,
-        path: PathBuf,
-        branch: String,
-    },
-    /// The checkout itself switches to a new branch at the carried tip: refused with
-    /// [`HandoffRefusal::DestinationDirty`] when it has any change.
-    InPlace { worktree: PathBuf, branch: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RestoreReceipt {
-    pub worktree: PathBuf,
-    pub branch: String,
-    pub tip: String,
-    pub snapshot: String,
-}
-
-/// Unpacks a verified pack into the destination repository and checks out the carried work.
-/// The worktree, branch and files this call created are taken back when a later step fails.
-pub async fn restore_pack(
-    git: &Git,
-    pack: &VerifiedPack,
-    target: RestoreTarget,
-    policy: &SensitivePathPolicy,
-) -> Result<RestoreReceipt, HandoffError> {
-    let manifest = pack.manifest();
-    manifest.validate()?;
-    pack.verify()?;
-    let (cwd, branch) = match &target {
-        RestoreTarget::FreshWorktree {
-            repository, branch, ..
-        } => (repository.as_path(), branch.as_str()),
-        RestoreTarget::InPlace { worktree, branch } => (worktree.as_path(), branch.as_str()),
-    };
-    let hardened = hardening::harden(git, cwd, hardening::Side::Destination).await?;
-    let run = &hardened.run;
-    let object_format = single_line(run, cwd, &["rev-parse", "--show-object-format"]).await?;
-    if object_format != manifest.object_format {
-        return Err(invalid(format!(
-            "The destination repository uses {object_format} object ids; the pack uses {}.",
-            manifest.object_format
-        )));
-    }
-    for prerequisite in &manifest.prerequisites {
-        if !commit_exists(run, cwd, prerequisite).await? {
-            return Err(HandoffError::new(
-                HandoffRefusal::NoCommonAncestor,
-                format!(
-                    "The destination repository lacks commit {prerequisite} the carried work starts from; fetch the project first."
-                ),
-            ));
-        }
-    }
-    check_new_branch(run, cwd, branch).await?;
-    let hold: Box<dyn std::any::Any + Send> = match &target {
-        RestoreTarget::FreshWorktree { path, .. } => {
-            if !path.is_absolute() || path.to_str().is_none() {
-                return Err(invalid("The new worktree path must be absolute UTF-8."));
-            }
-            if std::fs::symlink_metadata(path).is_ok() {
-                return Err(invalid(format!("{} already exists.", path.display())));
-            }
-            Box::new(crate::worktree::lease::try_lease(path).ok_or_else(|| {
-                HandoffError::new(
-                    HandoffRefusal::WorkspaceBusy,
-                    "Another worktree is being created or removed there.",
-                )
-            })?)
-        }
-        RestoreTarget::InPlace { worktree, .. } => {
-            let hold = crate::worktree::lease::try_restore(worktree)
-                .map_err(|reason| HandoffError::new(HandoffRefusal::WorkspaceBusy, reason))?;
-            ensure_clean_checkout(run, worktree).await?;
-            Box::new(hold)
-        }
-    };
-    unpack(&hardened, cwd, pack, policy).await?;
-    let restored = match &target {
-        RestoreTarget::FreshWorktree {
-            repository, path, ..
-        } => restore_fresh(git, run, repository, path, branch, manifest).await,
-        RestoreTarget::InPlace { worktree, .. } => {
-            restore_in_place(git, run, worktree, branch, manifest).await
-        }
-    };
-    drop(hold);
-    let worktree = restored?;
-    Ok(RestoreReceipt {
-        worktree,
-        branch: branch.to_owned(),
-        tip: manifest.tip.clone(),
-        snapshot: manifest.snapshot.clone(),
-    })
-}
-
-async fn check_new_branch(git: &Git, cwd: &Path, branch: &str) -> Result<(), HandoffError> {
-    if branch.starts_with('-')
-        || !git_answer(git, cwd, &["check-ref-format", "--branch", branch]).await?
-    {
-        return Err(invalid(format!("{branch:?} is not a valid branch name.")));
-    }
-    let full = format!("refs/heads/{branch}");
-    if git_answer(git, cwd, &["show-ref", "--verify", "--quiet", &full]).await? {
-        return Err(invalid(format!("Branch {branch} already exists.")));
-    }
-    Ok(())
-}
-
-async fn ensure_clean_checkout(git: &Git, worktree: &Path) -> Result<(), HandoffError> {
-    let top = single_line(git, worktree, &["rev-parse", "--show-toplevel"]).await?;
-    if std::fs::canonicalize(&top).ok() != std::fs::canonicalize(worktree).ok() {
-        return Err(invalid("Restore in place needs the checkout's top folder."));
-    }
-    let status = run_git(
-        git,
-        worktree,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignore-submodules=all",
-        ],
-        GitOptions::default(),
-    )
-    .await?;
-    if !status.stdout.is_empty() {
-        return Err(HandoffError::new(
-            HandoffRefusal::DestinationDirty,
-            "The destination checkout has changes; commit or stash them, or restore into a fresh worktree.",
-        ));
-    }
-    Ok(())
-}
-
-/// Adds the pack's objects (checked by git's fsck) and checks the carried commits before any
-/// checkout: their shape, their tie to the prerequisites, secret paths and symlinks.
-async fn unpack(
-    hardened: &hardening::Hardened,
-    cwd: &Path,
-    pack: &VerifiedPack,
-    policy: &SensitivePathPolicy,
-) -> Result<(), HandoffError> {
-    let manifest = pack.manifest();
-    let max_input = format!("--max-input-size={MAX_HANDOFF_PACK_BYTES}");
-    run_git(
-        &hardened.validate,
-        cwd,
-        &[
-            "index-pack",
-            "--stdin",
-            "--fix-thin",
-            "--strict",
-            &max_input,
-        ],
-        GitOptions {
-            stdin_bytes: Some(pack.bytes().to_vec()),
-            timeout: Some(PACK_TIMEOUT),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| invalid(format!("The pack was refused: {}", e.detail)))?;
-    for oid in [&manifest.tip, &manifest.snapshot] {
-        if single_line(&hardened.validate, cwd, &["cat-file", "-t", oid]).await? != "commit" {
-            return Err(invalid("The pack's tip or snapshot is not a commit."));
-        }
-    }
-    if commit_parents(&hardened.validate, cwd, &manifest.snapshot).await? != [manifest.tip.clone()]
-    {
-        return Err(invalid(
-            "The snapshot commit must have the tip as its only parent.",
-        ));
-    }
-    for prerequisite in &manifest.prerequisites {
-        if !git_answer(
-            &hardened.validate,
-            cwd,
-            &["merge-base", "--is-ancestor", prerequisite, &manifest.tip],
-        )
-        .await?
-        {
-            return Err(invalid(
-                "A prerequisite is not part of the carried history.",
-            ));
-        }
-    }
-    validate::check_range(
-        &hardened.validate,
-        cwd,
-        &manifest.snapshot,
-        &manifest.prerequisites,
-        policy,
-    )
-    .await?;
-    validate::check_symlinks(
-        &hardened.validate,
-        cwd,
-        &[&manifest.tip, &manifest.snapshot],
-    )
-    .await
-}
-
-async fn commit_parents(git: &Git, cwd: &Path, oid: &str) -> Result<Vec<String>, HandoffError> {
-    let out = run_git(
-        git,
-        cwd,
-        &["cat-file", "commit", oid],
-        GitOptions::default(),
-    )
-    .await?;
-    Ok(out
-        .stdout
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.strip_prefix("parent "))
-        .map(str::to_owned)
-        .collect())
-}
-
-async fn restore_fresh(
-    git: &Git,
-    run: &Git,
-    repository: &Path,
-    path: &Path,
-    branch: &str,
-    manifest: &HandoffManifest,
-) -> Result<PathBuf, HandoffError> {
-    let path_arg = path
-        .to_str()
-        .ok_or_else(|| invalid("Non-UTF-8 worktree path."))?;
-    let slow = || GitOptions {
-        stall: Some(crate::worktree::git::WORKTREE_ADD_STALL),
-        ..Default::default()
-    };
-    {
-        let _admin = crate::worktree::admin::lock(run, repository).await?;
-        // No checkout here: the files are written below by a runner hardened against the new
-        // branch's own configuration (an `includeIf "onbranch:..."` may name more filter drivers).
-        run_git(
-            run,
-            repository,
-            &[
-                "worktree",
-                "add",
-                "--no-checkout",
-                "-b",
-                branch,
-                path_arg,
-                &manifest.tip,
-            ],
-            slow(),
-        )
-        .await?;
-    }
-    let written = async {
-        let inner = hardening::harden(git, path, hardening::Side::Destination).await?;
-        run_git(
-            &inner.run,
-            path,
-            &["reset", "--quiet", "--hard", "HEAD"],
-            slow(),
-        )
-        .await?;
-        write_snapshot(&inner.run, path, manifest, &mut Vec::new()).await
-    }
-    .await;
-    if let Err(mut error) = written {
-        let admin = crate::worktree::admin::lock(run, repository).await;
-        let removed = run_git(
-            run,
-            repository,
-            &["worktree", "remove", "--force", path_arg],
-            GitOptions::default(),
-        )
-        .await;
-        drop(admin);
-        let full = format!("refs/heads/{branch}");
-        let deleted = run_git(
-            run,
-            repository,
-            &["update-ref", "-d", &full, &manifest.tip],
-            GitOptions::default(),
-        )
-        .await;
-        if removed.is_err() || deleted.is_err() {
-            error.detail.push_str(&format!(
-                " The new worktree {} or branch {branch} could not be removed.",
-                path.display()
-            ));
-        }
-        return Err(error);
-    }
-    Ok(path.to_owned())
-}
-
-async fn restore_in_place(
-    git: &Git,
-    run: &Git,
-    worktree: &Path,
-    branch: &str,
-    manifest: &HandoffManifest,
-) -> Result<PathBuf, HandoffError> {
-    let current = run_git(
-        run,
-        worktree,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        GitOptions {
-            allow_non_zero_exit: true,
-            ..Default::default()
-        },
-    )
-    .await?;
-    let previous = if current.success() {
-        vec![current.stdout.trim().to_owned()]
-    } else {
-        let head = single_line(run, worktree, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
-        vec!["--detach".to_owned(), head]
-    };
-    run_git(
-        run,
-        worktree,
-        &[
-            "switch",
-            "--no-overwrite-ignore",
-            "--no-track",
-            "-c",
-            branch,
-            &manifest.tip,
-        ],
-        GitOptions {
-            stall: Some(crate::worktree::git::WORKTREE_ADD_STALL),
-            ..Default::default()
-        },
-    )
-    .await?;
-    let mut added = Vec::new();
-    let written = async {
-        let inner = hardening::harden(git, worktree, hardening::Side::Destination).await?;
-        write_snapshot(&inner.run, worktree, manifest, &mut added).await
-    }
-    .await;
-    if let Err(mut error) = written {
-        let mut args = vec!["switch", "--discard-changes"];
-        args.extend(previous.iter().map(String::as_str));
-        let back = run_git(run, worktree, &args, GitOptions::default()).await;
-        if back.is_ok() {
-            // Only paths none of which existed before the handoff wrote them (`write_snapshot`).
-            for path in &added {
-                let _ = std::fs::remove_file(worktree.join(path));
-            }
-        }
-        let full = format!("refs/heads/{branch}");
-        let deleted = run_git(
-            run,
-            worktree,
-            &["update-ref", "-d", &full, &manifest.tip],
-            GitOptions::default(),
-        )
-        .await;
-        if back.is_err() || deleted.is_err() {
-            error.detail.push_str(&format!(
-                " The checkout could not be switched back or branch {branch} removed."
-            ));
-        }
-        return Err(error);
-    }
-    Ok(worktree.to_owned())
-}
-
-/// Writes the snapshot's uncommitted changes over the tip checkout, refusing to overwrite an
-/// ignored file the carried work adds. `added` receives the paths it is about to create.
-async fn write_snapshot(
-    run: &Git,
-    worktree: &Path,
-    manifest: &HandoffManifest,
-    added: &mut Vec<String>,
-) -> Result<(), HandoffError> {
-    let entries =
-        materialize::diff_entries(run, worktree, &manifest.tip, &manifest.snapshot).await?;
-    if let Some(entry) = entries
-        .iter()
-        .find(|e| e.added && std::fs::symlink_metadata(worktree.join(&e.path)).is_ok())
-    {
-        return Err(HandoffError::new(
-            HandoffRefusal::DestinationDirty,
-            format!(
-                "{} already exists in the destination (an ignored file); the handoff does not overwrite it.",
-                entry.path
-            ),
-        ));
-    }
-    added.extend(entries.iter().filter(|e| e.added).map(|e| e.path.clone()));
-    materialize::materialize_commit(run, worktree, &manifest.tip, &manifest.snapshot).await?;
-    Ok(())
 }
