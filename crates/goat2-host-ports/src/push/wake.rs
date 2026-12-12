@@ -1,21 +1,18 @@
 //! Who woke each run, so only work a person asked for rings when it ends (owner anti-spam rule 2026-12-12), and the
-//! first line of the answer it ended with ([super::preview]). Fed from the live log lines [super::ring] sees: an
-//! input's source when it is accepted, the inputs a run starts with, and a steer the engine took into a running run.
-//! Inputs accepted before this host started (a queue that outlived a restart) are recalled from the thread's log.
+//! first line of the answer it ended with ([super::preview]). An input's source comes from its live input.accepted
+//! line and again from the durable queue just before its run.started or input.steering is written (the host's
+//! note_run_inputs), so a queue that outlived a restart keeps its sources; then the inputs a run starts with and a
+//! steer the engine took into a running run decide the run's wake.
 
 use super::preview::alert_preview;
 use goat2_contracts::{
-    DeliveryOutcome, InputAccepted, InputDelivered, InputId, InputSource, ItemCompleted, LogEvent,
-    RunId, ThreadId, TurnItemBody,
+    DeliveryOutcome, InputAccepted, InputDelivered, InputId, InputSource, ItemCompleted, RunId,
+    RunStarted, TurnItemBody,
 };
-use goat2_host_store::ThreadStore;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 /// Runs and pending inputs remembered at most; the oldest are forgotten first.
 const MAX_TRACKED: usize = 1024;
-/// Log lines read back per page, and pages at most, when recalling inputs accepted before a restart.
-const RECALL_PAGE: usize = 256;
-const RECALL_PAGES: usize = 8;
 
 /// What woke a run, weakest first: a run holds the strongest wake among its inputs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -90,25 +87,24 @@ pub struct RunWakes {
 
 impl RunWakes {
     pub fn input_accepted(&mut self, accepted: &InputAccepted) {
-        self.inputs
-            .insert(accepted.input_id.clone(), Wake::of(&accepted.from));
+        self.note_input(&accepted.input_id, &accepted.from);
     }
 
-    /// The strongest wake among a starting run's inputs this host saw accepted, and the inputs it did not see.
-    pub fn take_inputs(&mut self, inputs: &[InputId]) -> (Wake, Vec<InputId>) {
-        let mut wake = Wake::Automated;
-        let mut unseen = Vec::new();
-        for id in inputs {
-            match self.inputs.map.remove(id) {
-                Some(w) => wake = wake.max(w),
-                None => unseen.push(id.clone()),
-            }
-        }
-        (wake, unseen)
+    /// Who wrote an input, from its input.accepted line or the durable queue.
+    pub fn note_input(&mut self, input: &InputId, source: &InputSource) {
+        self.inputs.insert(input.clone(), Wake::of(source));
     }
 
-    pub fn run_started(&mut self, run: &RunId, wake: Wake) {
-        self.runs.insert(run.clone(), RunNote { wake, reply: None });
+    /// A run holds the strongest wake among its inputs; one with none (a continuation) is automated.
+    pub fn run_started(&mut self, started: &RunStarted) {
+        let wake = started
+            .input_ids
+            .iter()
+            .filter_map(|id| self.inputs.map.remove(id))
+            .max()
+            .unwrap_or_default();
+        self.runs
+            .insert(started.run_id.clone(), RunNote { wake, reply: None });
     }
 
     /// A steer the engine took joins the run it went into: a person's steer makes it the person's run. A declined
@@ -154,36 +150,4 @@ impl RunWakes {
     pub fn reply(&self, run: &RunId) -> Option<String> {
         self.runs.map.get(run).and_then(|r| r.reply.clone())
     }
-}
-
-/// The strongest wake among inputs this host did not see accepted (it started after they were queued): their
-/// input.accepted lines, read back from the end of the thread's log, at most RECALL_PAGES pages. Runs only for such
-/// inputs, so a host that saw them live never reads the log here. Inputs not found count as automated.
-pub fn recall_wake(store: &dyn ThreadStore, thread: &ThreadId, inputs: &[InputId]) -> Wake {
-    let mut wanted: HashSet<&InputId> = inputs.iter().collect();
-    let mut wake = Wake::Automated;
-    let Some(head) = store.last_seq(thread) else {
-        return wake;
-    };
-    let mut before = head.saturating_add(1);
-    for _ in 0..RECALL_PAGES {
-        let Ok((lines, more, first)) = store.read_page_cursor(thread, before, RECALL_PAGE) else {
-            return wake;
-        };
-        for line in lines.iter().rev() {
-            if let LogEvent::InputAccepted(accepted) = &line.event
-                && wanted.remove(&accepted.input_id)
-            {
-                wake = wake.max(Wake::of(&accepted.from));
-            }
-        }
-        if wanted.is_empty() {
-            return wake;
-        }
-        match first {
-            Some(first) if more && first < before => before = first,
-            _ => return wake,
-        }
-    }
-    wake
 }

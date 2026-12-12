@@ -32,6 +32,18 @@ impl Host {
         }
     }
 
+    /// Tells the doorbell who wrote the inputs a run starts with or a steer carries, read from the durable queue
+    /// just before run.started or input.steering is written. Live input.accepted lines teach it too, but a queue
+    /// can outlive a host restart; this keeps a person's queued message a person's (push/wake.rs).
+    pub(crate) fn note_run_inputs(&self, inputs: &[goat2_contracts::QueuedInput]) {
+        if let Some(doorbell) = self.inner.doorbell.get() {
+            let mut wakes = doorbell.wakes();
+            for input in inputs {
+                wakes.note_input(&input.input_id, &input.source);
+            }
+        }
+    }
+
     pub fn doorbell_gate(&self) -> crate::push::doorbell::HostOutputGate {
         crate::push::doorbell::HostOutputGate(Arc::downgrade(&self.inner))
     }
@@ -463,23 +475,13 @@ impl Host {
                     crate::thread_actions::rules::parse_ms(until)
                         .is_some_and(|ms| ms > crate::thread_actions::rules::now_ms())
                 });
-            ring_for_lines(
-                doorbell,
-                id,
-                card,
-                &appended.lines,
-                quiet,
-                |request| {
-                    request.item_id.as_ref().is_some_and(|item| {
-                        item.as_str()
-                            .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
-                    }) || crate::bot::decisions::human_required(&request.kind)
-                        || request.kind == goat2_contracts::RequestKind::Resend
-                },
-                |inputs| {
-                    goat2_host_ports::push::wake::recall_wake(self.inner.store.as_ref(), id, inputs)
-                },
-            );
+            ring_for_lines(doorbell, id, card, &appended.lines, quiet, |request| {
+                request.item_id.as_ref().is_some_and(|item| {
+                    item.as_str()
+                        .starts_with(actor::SESSION_REQUEST_ITEM_PREFIX)
+                }) || crate::bot::decisions::human_required(&request.kind)
+                    || request.kind == goat2_contracts::RequestKind::Resend
+            });
         }
         if ring
             && appended.lines.iter().any(|line| match &line.event {

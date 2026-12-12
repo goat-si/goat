@@ -714,6 +714,7 @@ impl Actor {
         }
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        self.host.note_run_inputs(&batch);
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
