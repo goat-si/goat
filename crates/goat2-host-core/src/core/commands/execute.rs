@@ -287,7 +287,9 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabReply { .. }
         | Command::PermissionGuideReply { .. }
         | Command::ScreenTabEvent { .. }
-        | Command::ScreenTabFavicon { .. } => 10,
+        | Command::ScreenTabFavicon { .. }
+        | Command::SubscribeThreadGroups { .. }
+        | Command::OrchestrationChange { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }

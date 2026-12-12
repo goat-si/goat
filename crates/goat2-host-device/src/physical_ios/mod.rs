@@ -95,6 +95,33 @@ use tokio::sync::{Mutex, RwLock, watch};
 /// Longest an idle reclaim pass waits for in-flight requests before deferring to the next sweep.
 const RECLAIM_GATE_WAIT: Duration = Duration::from_secs(2);
 
+/// A step a person takes on this machine when physical iPhone and iPad discovery cannot run here.
+/// It travels as the additive `recovery` id next to the unchanged `sidecar_unavailable` code: in the
+/// 503 body of the local routes and in `CommandError.details` of a `device_settings` reply over Pen 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhysicalIosRecovery {
+    /// The Linux usbmuxd probe could not connect, timed out or read no answer.
+    UsbmuxdUnreachable,
+}
+
+impl PhysicalIosRecovery {
+    /// The public id the clients allowlist.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::UsbmuxdUnreachable => "usbmuxd_unreachable",
+        }
+    }
+
+    /// Fixed public text: never a socket path or the probe's own error.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::UsbmuxdUnreachable => {
+                "usbmuxd is not reachable on this Linux machine: install usbmuxd, check that it is running and that GOAT can use it, connect the iPhone or iPad by USB, then retry."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhysicalIosError {
     NotFound,
@@ -115,6 +142,8 @@ pub enum PhysicalIosError {
     SensorConflict9022,
     RemoteVpnBlocked,
     SidecarUnavailable(String),
+    /// Discovery cannot run until a person fixes this machine (`sidecar_unavailable`, 503).
+    NeedsSetup(PhysicalIosRecovery),
     Timeout,
     /// The device is busy with another capture or lifecycle step (bounded wait expired).
     /// Retryable; never a statement about the device's lock state.
@@ -127,6 +156,27 @@ pub enum PhysicalIosError {
     SettingsFailed(String),
 }
 impl PhysicalIosError {
+    /// An unreachable usbmuxd probe on a host running `os` (`std::env::consts::OS`). Only Linux names
+    /// the usbmuxd step: macOS runs usbmuxd itself and Windows reaches Apple Mobile Device Service
+    /// over TCP, so both keep the generic answer until their own step is verified.
+    pub fn usbmuxd_unreachable(os: &str) -> Self {
+        if os == "linux" {
+            Self::NeedsSetup(PhysicalIosRecovery::UsbmuxdUnreachable)
+        } else {
+            Self::SidecarUnavailable(
+                "usbmuxd is not reachable, so attached iPhones cannot be seen".into(),
+            )
+        }
+    }
+
+    /// The step a person can take here, when this error has one.
+    pub fn recovery(&self) -> Option<PhysicalIosRecovery> {
+        match self {
+            Self::NeedsSetup(recovery) => Some(*recovery),
+            _ => None,
+        }
+    }
+
     /// Whether retrying the same request shortly can succeed without a person acting.
     pub fn retryable(&self) -> bool {
         matches!(
@@ -153,7 +203,7 @@ impl PhysicalIosError {
             Self::UnsupportedIosVersion => "unsupported_ios_version",
             Self::SensorConflict9022 => "sensor_conflict_9022",
             Self::RemoteVpnBlocked => "remote_vpn_blocked",
-            Self::SidecarUnavailable(_) => "sidecar_unavailable",
+            Self::SidecarUnavailable(_) | Self::NeedsSetup(_) => "sidecar_unavailable",
             Self::Timeout => "timeout",
             Self::DeviceBusy => "device_busy",
             Self::LockStateUnknown => "lock_state_unknown",
@@ -171,9 +221,10 @@ impl PhysicalIosError {
                 StatusCode::FORBIDDEN
             }
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            Self::SidecarUnavailable(_) | Self::DeviceBusy | Self::LockStateUnknown => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::SidecarUnavailable(_)
+            | Self::NeedsSetup(_)
+            | Self::DeviceBusy
+            | Self::LockStateUnknown => StatusCode::SERVICE_UNAVAILABLE,
             Self::UpstreamError(_) => StatusCode::BAD_GATEWAY,
             Self::SettingsFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LaunchRejected => StatusCode::CONFLICT,
@@ -203,7 +254,7 @@ impl PhysicalIosError {
                 "Device media sensor is busy (error 9022); call stop-all-streams"
             }
             Self::RemoteVpnBlocked => LAN_WIFI_HOST_DIAGNOSTIC,
-            Self::SidecarUnavailable(_) => "Device service unavailable",
+            Self::SidecarUnavailable(_) | Self::NeedsSetup(_) => "Device service unavailable",
             Self::Timeout => "Device operation timed out",
             Self::DeviceBusy => "Device is busy; retry shortly",
             Self::LockStateUnknown => "Device lock state could not be confirmed; retry shortly",

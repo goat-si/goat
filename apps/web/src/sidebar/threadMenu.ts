@@ -28,8 +28,11 @@ import {
 } from "../components/threadActionMenu.logic.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { loadThreadSectionMenu } from "../orchestration/lazy.ts";
+import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialogHost.tsx";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
+import type { ThreadGroup } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { forkOperation } from "../forkOperation.ts";
 import { remoteCardGroupOf } from "./sidebarProjects.ts";
@@ -570,6 +573,16 @@ export async function stopDelegatedChildThread(input: {
   }
 }
 
+/**
+ * The row menu with "Move to section" (P15-6) at the end of its working-with-the-chat group, before Copy. Its pick never
+ * reaches runThreadMenuPick (runThreadSectionPick takes it first), so it rides along under the menu's id type.
+ */
+export function withSectionItem<T extends string>(items: ReadonlyArray<ContextMenuItem<T>>, item: ContextMenuItem): ReadonlyArray<ContextMenuItem<T>> {
+  const at = items.findIndex((entry) => entry.id === "copy");
+  const placed = item as ContextMenuItem<T>;
+  return at < 0 ? [...items, placed] : [...items.slice(0, at), placed, ...items.slice(at)];
+}
+
 /** Shows the sidebar thread context menu for a card and executes the picked action (v1 Sidebar.tsx:2436-2690). */
 export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
@@ -596,6 +609,8 @@ export function openSidebarThreadMenu(input: {
   readonly onArchive: (threadId: string) => void;
   readonly onError: (message: string) => void;
   readonly onOpenProjectSettings: (projectId: string | null) => void;
+  /** P15-6 (#5498): the host's thread groups, for "Move to section"; null when the host keeps none. */
+  readonly threadSections?: { readonly groups: ReadonlyArray<ThreadGroup>; readonly port: SectionCommandPort } | null;
 }): void {
   const { card, position, projectGroups, scopeKeys, setScopeKeys, hostClient, forkingRef } = input;
   const threadProjectGroup = threadMenuProjectGroup(card, projectGroups);
@@ -619,8 +634,14 @@ export function openSidebarThreadMenu(input: {
   });
   // The machine-scoped key for a remote card: HostClient sends it to that machine (a local same-id thread never wins).
   const id = card.machine ? threadKey(card.id, card.machine) : card.id;
-  void showContextMenuFallback(items, position).then((picked) => {
+  // "Move to section" comes with its own chunk; one that fails or takes longer than 400 ms leaves the menu without it.
+  // A host without thread groups shows the menu at once, as before.
+  const sections = input.threadSections ?? null;
+  const show = (menu: Awaited<ReturnType<typeof loadThreadSectionMenu>> | null) => void (async () => {
+    const sectionItem = menu && sections ? menu.threadSectionMenuItem(card, sections.groups) : null;
+    const picked = await showContextMenuFallback(sectionItem ? withSectionItem(items, sectionItem) : items, position);
     if (picked === null) return;
+    if (menu && sections && menu.runThreadSectionPick(picked, card, sections.groups, sections.port, input.onError)) return;
     runThreadMenuPick(picked, card, snoozePresets, new Date(), {
       fork: (mode) => {
         if (forkingRef.current) return;
@@ -655,5 +676,10 @@ export function openSidebarThreadMenu(input: {
       copy: (text, what) => copySidebarText(text, what, input.onError),
       openProjectSettings: input.onOpenProjectSettings,
     }, { remoteThreadCommands, remoteSideChatFork });
-  });
+  })();
+  if (!sections) return show(null);
+  void Promise.race([
+    loadThreadSectionMenu().catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 400)),
+  ]).then(show);
 }

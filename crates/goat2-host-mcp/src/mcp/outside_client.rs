@@ -132,6 +132,13 @@ pub(crate) fn check_outside_client_policy(
             | "ssh.host_prepare"
             | "ssh.host_add"
             | "ssh.host_forget"
+            | "thread_group.create"
+            | "thread_group.list"
+            | "thread_group.read"
+            | "thread_group.update"
+            | "thread_group.delete"
+            | "thread_group.spawn"
+            | "thread.force_stop"
     ) {
         return Err(outside_client_thread_required(path));
     }

@@ -12,6 +12,7 @@ import { demoForgePullRequests } from "./demoPullRequests.ts";
 import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
+import { withOrchestration } from "./demoOrchestration.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
@@ -44,8 +45,11 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   }
   if (frozen && typeof window !== "undefined") (window as unknown as { __goat2FakeProviders?: FakeProviders }).__goat2FakeProviders = world.providers; // tests finish demo sign-ins
   const latency = Number(params.get("latency") ?? 0) || 0; // verification only: slow host replies
+  // P15-6: one thread group across three machines and a person's section (the board and the sidebar sections).
+  const orchestrationGroups = scene === "orchestration" ? withOrchestration(world) : null;
   const fake = new FakeHost(world, { connect: scene === "12P-1" || scene === "1N65-1" ? "never" : "open", latency, now: () => (frozen && scene !== "composer-attachments" ? DEMO_NOW : new Date()).toISOString() });
   if (scene === "composer-attachments") fake.enableComposerAttachments();
+  if (orchestrationGroups) fake.serveThreadGroups(orchestrationGroups);
   if (scene === "disk-usage") fake.enableDiskUsageScene();
   if (scene === "pr-watch") {
     // The billing thread with an open pull request linked: the ≡ details card's PR popover offers Watch for changes.

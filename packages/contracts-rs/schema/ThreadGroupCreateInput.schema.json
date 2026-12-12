@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ThreadGroupMemberInput": {
+      "additionalProperties": false,
+      "description": "A member to add. Without `machineId` the thread is on the owner machine; without `role` it is a `member`.",
+      "properties": {
+        "machineId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadGroupRoleKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRoleKnown": {
+      "enum": [
+        "parent",
+        "child",
+        "member"
+      ],
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`thread_group.create` and the `create` op of the `thread_group` frame.",
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/ThreadGroupMemberInput"
+      },
+      "maxItems": 256,
+      "type": "array"
+    },
+    "projectId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rollbackOnEmpty": {
+      "description": "Default: true for an agent (a batch), false for a person (a sidebar section).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "title": {
+      "maxLength": 120,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ThreadGroupCreateInput",
+  "type": "object"
+}

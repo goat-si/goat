@@ -79,9 +79,7 @@ pub(super) fn refuse(msg: Msg, gone: &dyn Fn() -> Refusal) {
         }
         Msg::StopForCapabilityChange(_, reply) => drop(reply.send(Err(gone()))),
         Msg::StartQueued(_, reply) => drop(reply.send(Err(gone()))),
-        Msg::AutoResumeUsageLimited { reply, .. } => {
-            let _ = reply.send(AutoResumeOutcome::Done);
-        }
+        Msg::AutoResumeUsageLimited { reply, .. } => _ = reply.send(AutoResumeOutcome::Done),
         _ => {}
     }
 }

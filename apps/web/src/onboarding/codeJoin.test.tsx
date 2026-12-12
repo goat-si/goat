@@ -15,6 +15,7 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
 import { CodeJoinDock } from "./CodeJoinDock.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
 // The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
 beforeAll(() => prefetchAddMachineDialog(), 30_000);
@@ -254,5 +255,19 @@ describe("code join without an account (Part 10 #2b)", () => {
     await settle();
     expect(fake.codeJoinCalls).toEqual([expect.objectContaining({ type: "code_join_answer", id: "AAAAAAAAAAAAAAAA", accept: true })]);
     expect(container.querySelector("[data-code-join-dock]")).toBeNull();
+  });
+});
+
+describe("code join and IME composition (issue 5566)", () => {
+  it("an IME composition's Escape leaves the join list open; a plain Escape closes it", async () => {
+    const container = await mount(newMac("joined"));
+    const overlay = container.querySelector<HTMLElement>("[data-code-join-overlay]");
+    expect(overlay).not.toBeNull();
+    for (const shape of IME_ESCAPE_SHAPES) act(() => overlay!.dispatchEvent(imeEscape(shape)));
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).not.toBeNull();
+    act(() => overlay!.dispatchEvent(plainEscape()));
+    await settle();
+    expect(container.querySelector("[data-code-join-overlay]")).toBeNull();
   });
 });

@@ -381,6 +381,9 @@
       "client:memory_sync_now": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): memory maintenance and review (sync, compact, reindex, dream runs, pending approvals) stay with the desktop's Settings > Memory"
       },
+      "client:orchestration_change": {
+        "mobile": "tracked:https://github.com/goat-si/goat/issues/5498"
+      },
       "client:permission_guide_reply": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",

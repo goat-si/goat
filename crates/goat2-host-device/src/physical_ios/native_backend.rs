@@ -73,6 +73,15 @@ pub(super) enum DaemonLink {
     Fixed(DaemonWsEndpoint),
 }
 
+/// Answers whether usbmuxd lists an attached iPhone (`None` when usbmuxd cannot be reached).
+pub(super) type UsbmuxdProbe =
+    fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>>;
+
+fn system_usbmuxd_probe()
+-> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + Send>> {
+    Box::pin(crate::device::usbmuxd_attached_ios_devices())
+}
+
 /// [`PhysicalIosBackend`] implementation backed by [`Goat2PhoneAdapter`].
 ///
 /// Supports both the default `PhysicalIosDriver` (via [`Self::new`] / [`Self::with_config`])
@@ -92,6 +101,8 @@ pub struct NativeRustIosBackend {
     block_sensitive_apps: AtomicBool,
     shutting_down: AtomicBool,
     obs_seq: AtomicU64,
+    /// The real usbmuxd probe; tests swap in a fixed answer.
+    usbmuxd_probe: UsbmuxdProbe,
 }
 
 impl Default for NativeRustIosBackend {
@@ -120,7 +131,15 @@ impl NativeRustIosBackend {
             block_sensitive_apps: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             obs_seq: AtomicU64::new(0),
+            usbmuxd_probe: system_usbmuxd_probe,
         }
+    }
+
+    /// Answers the no-daemon listing gate from `probe` instead of the real usbmuxd.
+    #[cfg(test)]
+    pub(super) fn with_usbmuxd_probe(mut self, probe: UsbmuxdProbe) -> Self {
+        self.usbmuxd_probe = probe;
+        self
     }
 
     pub fn new() -> Self {
@@ -251,17 +270,13 @@ impl NativeRustIosBackend {
 
     /// Without an attached device, a supervised daemon that is not running yet stays down:
     /// listing must not provision (download) or spawn agent-iphone on hosts with no iPhone.
-    /// An unreachable usbmuxd is an error, not "no iPhone".
+    /// An unreachable usbmuxd is an error, not "no iPhone"; on Linux it names the usbmuxd step.
     async fn should_list_from_daemon(&self) -> Result<bool, PhysicalIosError> {
         match &self.link {
             Some(DaemonLink::Supervised(daemon)) if daemon.current().await.is_none() => {
-                crate::device::usbmuxd_attached_ios_devices()
+                (self.usbmuxd_probe)()
                     .await
-                    .ok_or_else(|| {
-                        PhysicalIosError::SidecarUnavailable(
-                            "usbmuxd is not reachable, so attached iPhones cannot be seen".into(),
-                        )
-                    })
+                    .ok_or_else(|| PhysicalIosError::usbmuxd_unreachable(std::env::consts::OS))
             }
             _ => Ok(true),
         }

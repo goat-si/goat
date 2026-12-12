@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeOnboardingCheckpoint } from "@goat2/client";
 import { OnboardingDiagnosticsBanner } from "./OnboardingDiagnosticsBanner.tsx";
+import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../../test/imeKeyEvents.ts";
 import { SetupChecklistSection } from "./SetupChecklistSection.tsx";
 import {
   clearWebOnboardingCheckpoint,
@@ -196,5 +197,21 @@ describe("SetupChecklistSection", () => {
     act(() => toggle?.click());
     expect(container.querySelector("[data-setup-checklist-rows]")).not.toBeNull();
     expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("OnboardingDiagnosticsBanner and IME composition (issue 5566)", () => {
+  it("keeps technical details open for an IME composition's Escape and collapses them on a plain one", () => {
+    act(() => {
+      root.render(<OnboardingDiagnosticsBanner error="UNABLE_TO_VERIFY_LEAF_SIGNATURE" stage="auth" onRetry={vi.fn()} />);
+    });
+    const banner = container.querySelector<HTMLElement>("[data-onboarding-diagnostics-banner]")!;
+    const toggle = container.querySelector<HTMLButtonElement>("[data-onboarding-diag-toggle]")!;
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    for (const shape of IME_ESCAPE_SHAPES) act(() => banner.dispatchEvent(imeEscape(shape)));
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    act(() => banner.dispatchEvent(plainEscape()));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 });

@@ -3918,6 +3918,10 @@
           "$ref": "#/$defs/FleetUpdateCheckResult",
           "description": "Result of `fleet_update_check`."
         },
+        "forceStop": {
+          "$ref": "#/$defs/ThreadForceStopResult",
+          "description": "Result of `orchestration_change` force_stop."
+        },
         "forgeGithubApp": {
           "$ref": "#/$defs/ForgeGithubAppStatus",
           "description": "Result of `forge_github_app` (forge lane L2). Absent-only; null is invalid."
@@ -4678,6 +4682,14 @@
             "array",
             "null"
           ]
+        },
+        "threadGroup": {
+          "$ref": "#/$defs/ThreadGroup",
+          "description": "Result of `orchestration_change` create_group and update_group: the group as it is now."
+        },
+        "threadGroupDeleted": {
+          "$ref": "#/$defs/ThreadGroupDeleteResult",
+          "description": "Result of `orchestration_change` delete_group (or an update that left a batch empty)."
         },
         "threadId": {
           "anyOf": [
@@ -30391,6 +30403,228 @@
       ],
       "type": "object"
     },
+    "ThreadForceStopAudit": {
+      "description": "One line of the force-stop audit (`<dataDir>/thread-groups/force-stop-audit.jsonl`), also returned by the call.\nA `pending` stop gets a second line with the same `auditId` once the thread takes it (`stopped` or\n`already_stopped`); the last line of an `auditId` is its outcome.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "auditId": {
+          "type": "string"
+        },
+        "by": {
+          "description": "[THREAD_GROUP_CREATED_BY_PERSON] or the id of the calling thread.",
+          "type": "string"
+        },
+        "hadRun": {
+          "description": "A run was active when the stop arrived.",
+          "type": "boolean"
+        },
+        "hadSession": {
+          "description": "A run, a starting run or an engine process was live.",
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadForceStopStatus"
+        },
+        "stoppedRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "auditId",
+        "at",
+        "threadId",
+        "by",
+        "status",
+        "hadRun",
+        "hadSession"
+      ],
+      "type": "object"
+    },
+    "ThreadForceStopResult": {
+      "description": "`thread.force_stop`'s answer.",
+      "properties": {
+        "audit": {
+          "$ref": "#/$defs/ThreadForceStopAudit"
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadForceStopStatus"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "status",
+        "audit"
+      ],
+      "type": "object"
+    },
+    "ThreadForceStopStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "stopped",
+            "already_stopped",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadGroup": {
+      "description": "A thread group as its owner machine keeps it.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "createdBy": {
+          "description": "[THREAD_GROUP_CREATED_BY_PERSON] or the id of the thread that made the group.",
+          "type": "string"
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroupMember"
+          },
+          "type": "array"
+        },
+        "ownerMachine": {
+          "description": "Pen node id of the machine that keeps this group.",
+          "type": "string"
+        },
+        "position": {
+          "description": "Sidebar order, lower first.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project whose sidebar shows this group as a section; absent: shown under every project that holds\na member."
+        },
+        "revision": {
+          "description": "Bumped by every change; `expectedRevision` on an update or delete compares against it.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rollbackOnEmpty": {
+          "description": "Delete the group as soon as it has no member besides its parent (a batch whose children all failed or\nwere removed). A person's sidebar section keeps this off, so an empty section stays.",
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "groupId",
+        "ownerMachine",
+        "members",
+        "createdBy",
+        "rollbackOnEmpty",
+        "position",
+        "revision",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupDeleteResult": {
+      "description": "What `thread_group.delete` (or a rollback) did.",
+      "properties": {
+        "deleted": {
+          "description": "False when the group was already gone (a repeat answers the same way).",
+          "type": "boolean"
+        },
+        "groupId": {
+          "$ref": "#/$defs/ThreadGroupId"
+        }
+      },
+      "required": [
+        "groupId",
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupId": {
+      "description": "A thread group's id (`tg_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadGroupMember": {
+      "description": "One thread of a group, named by the machine it runs on and its id there.",
+      "properties": {
+        "machineId": {
+          "description": "Pen node id of the machine the thread runs on ([THREAD_GROUP_LOCAL_MACHINE] when the owner has none).",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/ThreadGroupRole"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "machineId",
+        "threadId",
+        "role"
+      ],
+      "type": "object"
+    },
+    "ThreadGroupRole": {
+      "anyOf": [
+        {
+          "enum": [
+            "parent",
+            "child",
+            "member"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
@@ -35499,6 +35733,10 @@
           "description": "True when this host answers `tailnet_peers_list` (this tailnet's machines not in this fleet yet). Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
         },
+        "threadGroups": {
+          "description": "This host keeps thread groups and serves `subscribe_thread_groups`, `orchestration_change` and the\n`thread_group.*` and `thread.force_stop` agent tools (capability\n[crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.",
+          "type": "boolean"
+        },
         "threadPrTracking": {
           "description": "True when this host supports host-side unlink tombstones, `watch_thread_pull_request`,\n`subscribe_pull_request_refreshes`, and card PR/watch state projection. Omitted when false.",
           "type": "boolean"
@@ -35772,6 +36010,30 @@
         "type",
         "subId",
         "projects"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each\nchange to a group (never on member progress; a member's status is on its card).",
+      "properties": {
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/ThreadGroup"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "thread_groups",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "groups"
       ],
       "type": "object"
     },
