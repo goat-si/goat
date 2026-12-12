@@ -23,6 +23,11 @@ import {
   type ResolvedAppearance,
 } from "../../../lib/appearancePreferences";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
+import {
+  readCachedHostAppearanceSync,
+  readCachedSyncHostThemeSync,
+  writeCachedSyncHostThemeAsync,
+} from "../../../persistence/host-appearance-cache";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import { isSystemColorsAvailable, readSystemColorPalettes } from "../../../lib/materialYouPalette";
 import { materialYouPaletteToMobileThemeVariables } from "../../../lib/materialYouTheme";
@@ -76,6 +81,9 @@ interface AppearancePreferencesContextValue {
   readonly setCodeWordBreak: (value: boolean) => void;
   readonly mathRenderingEnabled: boolean;
   readonly setMathRenderingEnabled: (value: boolean) => void;
+  /** Whether custom colors and layout from the connected computer apply on this phone. */
+  readonly syncHostTheme: boolean;
+  readonly setSyncHostTheme: (value: boolean) => void;
   /** The focused machine's appearance (HostAppearanceBridge), or null. */
   readonly hostAppearance: ClientAppearanceSettings | null;
   /** Layout slots an agent set on the focused machine, as mobile tokens. */
@@ -113,10 +121,18 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const themeId = themeIds[themeAppearance];
   const systemColorsActive = themeId === "material-you" && isSystemColorsAvailable;
   const [systemColorPalettes, setSystemColorPalettes] = useState(readSystemColorPalettes);
+  const [cachedSyncHostTheme, setCachedSyncHostTheme] = useState(readCachedSyncHostThemeSync);
+  const syncHostTheme =
+    storedPreferences?.syncHostTheme !== undefined
+      ? storedPreferences.syncHostTheme
+      : cachedSyncHostTheme;
   const [host, setHost] = useState<{
     readonly settings: ClientAppearanceSettings | null;
     readonly act: (action: AppearanceThemeAction) => Promise<boolean>;
-  }>({ settings: null, act: NO_HOST_ACTION });
+  }>(() => ({
+    settings: readCachedHostAppearanceSync(),
+    act: NO_HOST_ACTION,
+  }));
   const setHostAppearance = useCallback(
     (settings: ClientAppearanceSettings | null, act: (action: AppearanceThemeAction) => Promise<boolean>) =>
       setHost((previous) =>
@@ -125,10 +141,17 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     [],
   );
   const hostSettings = host.settings;
+  const effectiveHostSettings = syncHostTheme ? hostSettings : null;
   const layoutTokens = useMemo(
-    () => resolveMobileLayoutTokens(hostSettings?.layout),
-    [hostSettings],
+    () => resolveMobileLayoutTokens(effectiveHostSettings?.layout),
+    [effectiveHostSettings],
   );
+  // oxlint-disable-next-line goat/react-effect-budget -- Keep the Frame-0 syncHostTheme mirror aligned with stored preferences.
+  useEffect(() => {
+    if (storedPreferences?.syncHostTheme === undefined) return;
+    setCachedSyncHostTheme(storedPreferences.syncHostTheme);
+    void writeCachedSyncHostThemeAsync(storedPreferences.syncHostTheme);
+  }, [storedPreferences?.syncHostTheme]);
   useEffect(() => {
     if (!isSystemColorsAvailable) return;
     const refresh = () => {
@@ -149,7 +172,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const themeVariablesByAppearance = useMemo(() => {
     const resolve = (appearance: MobileThemeAppearance) => {
       // An agent theme the focused machine shows (appearance.theme_set) wins while its themeId names it.
-      const hostVariables = resolveHostThemeVariables(hostSettings, appearance);
+      const hostVariables = resolveHostThemeVariables(effectiveHostSettings, appearance);
       if (hostVariables) return hostVariables;
       const base = getMobileThemeRuntimeVariables(themeIds[appearance], appearance, Platform.OS);
       return themeIds[appearance] === "material-you" && systemColorPalettes
@@ -161,7 +184,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
         : base;
     };
     return { light: resolve("light"), dark: resolve("dark") };
-  }, [themeIds, systemColorPalettes, hostSettings]);
+  }, [themeIds, systemColorPalettes, effectiveHostSettings]);
   const themeVariables = themeVariablesByAppearance[themeAppearance];
   const activeThemeName = getMobileUniwindThemeName(themeId, themeAppearance);
   const { baseFontSize, codeFontSize, codeWordBreak, terminalFontSize } = preferences;
@@ -305,6 +328,11 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     (value: boolean) => updatePreferences({ mathRenderingEnabled: value }),
     [updatePreferences],
   );
+  const setSyncHostTheme = (value: boolean) => {
+    setCachedSyncHostTheme(value);
+    void writeCachedSyncHostThemeAsync(value);
+    updateThemePreferences({ syncHostTheme: value });
+  };
 
   const value = useMemo(
     (): AppearancePreferencesContextValue => ({
@@ -328,6 +356,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setCodeWordBreak,
       mathRenderingEnabled,
       setMathRenderingEnabled,
+      syncHostTheme,
+      setSyncHostTheme,
       hostAppearance: hostSettings,
       layoutTokens,
       hostAppearanceAction: host.act,
@@ -357,6 +387,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setCodeWordBreak,
       mathRenderingEnabled,
       setMathRenderingEnabled,
+      syncHostTheme,
+      setSyncHostTheme,
     ],
   );
 
