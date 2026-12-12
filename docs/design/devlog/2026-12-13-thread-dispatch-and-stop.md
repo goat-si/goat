@@ -16,8 +16,8 @@ from `65621485a32b`.
   stop a run even when the sidebar card has not caught up with the run feed.
 - The main composer's `/side` draft can show Send while the main turn is
 running. Stop availability follows the run, so Escape still stops it.
-- Fast CI found the host-core line count was already 119811 against a 119810
-  limit on `12a55f7e54`. The Stop admission comment now takes one fewer line.
+- Updated through `868bcae59b7c` after #5732 fixed the host-core budget.
+  Restored the original Stop comment so the PR only changes web behavior.
 
 ## Verification
 
@@ -29,5 +29,7 @@ running. Stop availability follows the run, so Escape still stops it.
   interrupted.
 - The `/side` draft regression reproduced before the correction. After it,
   124 focused web tests passed and web typecheck passed.
+- After the base update, 124 focused web tests, 15 Chromium tests, typecheck,
+  discipline and ratchets passed. The host-core source count was 119678 / 119810.
 - NOT RUN: macOS desktop, native IME candidate UI, or a real headless
   Tailscale/Pen pair with Claude. Browser flows used an isolated fake host.
