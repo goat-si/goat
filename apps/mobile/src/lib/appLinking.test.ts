@@ -69,6 +69,26 @@ describe("pairing links", () => {
     });
     expect(next?.routes.at(-1)?.params).not.toHaveProperty("routeFor");
   });
+  it("marks identical warm pairing-link deliveries as distinct route openings (#5790)", () => {
+    const link = {
+      routes: [{ name: "ConnectionsNew", params: { pen: "same-payload" } }],
+    } as never;
+    const current = {
+      key: "root",
+      index: 0,
+      routes: [{ key: "pair-1", name: "ConnectionsNew", params: { pen: "same-payload" } }],
+    } as never;
+    const first = pairingFormLinkAction(link, current);
+    const second = pairingFormLinkAction(link, current);
+    const firstParams = (first?.payload as { params: Record<string, unknown> }).params;
+    const secondParams = (second?.payload as { params: Record<string, unknown> }).params;
+    expect(first?.type).toBe("REPLACE_PARAMS");
+    expect(firstParams.pen).toBe("same-payload");
+    expect(firstParams.linkDelivery).toEqual(expect.any(String));
+    expect(secondParams.linkDelivery).toEqual(expect.any(String));
+    expect(secondParams.linkDelivery).not.toBe(firstParams.linkDelivery);
+  });
+
   it.each([
     ["pair", "Pair", ""],
     ["connections/new", "ConnectionsNew", "?pairingUrl=example&autoConnect=1"],

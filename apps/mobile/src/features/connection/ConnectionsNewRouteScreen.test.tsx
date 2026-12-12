@@ -1082,6 +1082,29 @@ it("shows a calm error without dialing when params.pen is malformed", async () =
   expect(screen.container.textContent).toContain("Invalid pairing link");
 });
 
+it("handles the same malformed pen deep link again when a redelivery retargets the open form (#5790)", async () => {
+  using screen = setup({ intent: "add-server" }, false);
+  const params = { intent: "add-server" as const, pen: "not a valid pen payload!!" };
+  await act(async () => {
+    screen.rerender({ ...params, linkDelivery: "1" });
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Invalid pairing link");
+
+  act(() => {
+    Array.from(screen.container.querySelectorAll("button"))
+      .find((el) => el.textContent === "Scan again")
+      ?.click();
+  });
+  expect(screen.container.textContent).not.toContain("Invalid pairing link");
+
+  await act(async () => {
+    screen.rerender({ ...params, linkDelivery: "2" });
+    await Promise.resolve();
+  });
+  expect(screen.container.textContent).toContain("Invalid pairing link");
+});
+
 it("shows the invalid-link error without dialing for an empty goat2://pair?pen= (#5673)", async () => {
   using screen = setup({ intent: "add-server" }, false);
   expect(screen.container.textContent).not.toContain("Invalid pairing link");

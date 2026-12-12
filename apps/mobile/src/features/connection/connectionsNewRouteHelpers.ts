@@ -15,6 +15,8 @@ export type ConnectionsNewRouteParams = {
   readonly preferRoute?: boolean;
   readonly intent?: "hub" | "change-hub" | "add-server";
   readonly replaceEnvironmentId?: EnvironmentId;
+  /** Internal delivery marker added when a link retargets the already-open pairing form. */
+  readonly linkDelivery?: string;
 };
 
 export function deriveCameraPermissionState(
@@ -37,6 +39,7 @@ export function connectRouteIdentity(params: ConnectionsNewRouteParams): string 
     params.routeFor,
     params.intent,
     params.replaceEnvironmentId,
+    params.linkDelivery,
   ]);
 }
 

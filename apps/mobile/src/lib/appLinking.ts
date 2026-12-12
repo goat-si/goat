@@ -180,6 +180,8 @@ export function findLinkedRoute(
   return undefined;
 }
 
+let pairingFormLinkDelivery = 0;
+
 export function pairingFormLinkAction(
   link: LinkState | undefined,
   current: NavigationState | undefined,
@@ -188,9 +190,15 @@ export function pairingFormLinkAction(
   const linked = findLinkedRoute(withoutPairingTarget(link), names);
   const open = current?.routes[current.index];
   if (!linked || !current || !open || !names.includes(open.name)) return undefined;
+  pairingFormLinkDelivery += 1;
   return {
     type: "REPLACE_PARAMS" as const,
-    payload: { params: linked.params ?? {} },
+    payload: {
+      params: {
+        ...(linked.params ?? {}),
+        linkDelivery: String(pairingFormLinkDelivery),
+      },
+    },
     source: open.key,
     target: current.key,
   };
