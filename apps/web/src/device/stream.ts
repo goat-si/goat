@@ -1,7 +1,7 @@
 // @effect-diagnostics globalFetch:off globalTimers:off - This browser and WebView transport runs without an Effect runtime.
 // Seam (devlog 2026-12-08-v1-packages-mirror-cleanup-phase3): the web's version of v1 packages/client-runtime/src/device/stream.ts,
 // moved unchanged from the former web copy of packages/client-runtime (src/device/stream.ts) except its imports, which
-// name @goat2/client-runtime subpaths (the web uses that package in place) or a sibling module.
+// name @goat2/client or @goat2/client-runtime subpaths (the web uses those packages in place) or a sibling module.
 // Web only: prefer-hardware decode, GOP replay, iOS text input and WebRTC level raise; the phone's WebView bundles packages/client-runtime's stream.ts, which keeps its own (042f5c42eb) fixes.
 // Part 13 P13-3 moved it beside the WebGL frame renderer it draws with: web files import ~/device/stream.ts; files inside
 // packages/client-runtime keep the package's own module (Stage 3 PR-5).
@@ -11,7 +11,7 @@ import {
   type DuoCommand,
   type DuoControlState,
 } from "@goat2/client-runtime/device/duo-control";
-import { doubleTapHome } from "@goat2/client-runtime/device/home-button";
+import { doubleTapHome } from "@goat2/client/device-home-button";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";

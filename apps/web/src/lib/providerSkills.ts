@@ -28,7 +28,7 @@ import {
 import { Atom } from "effect/reactivity";
 
 import { deadlineStore } from "@goat2/client/clock";
-import { providerWorkspaceRefreshKey } from "@goat2/client/provider-workspace-refresh-key";
+import { providerWorkspaceRefreshKey } from "@goat2/client/runtime/providerWorkspaceRefreshKey";
 import { type AtomCommand, runAtomCommand } from "./atomCommands.ts";
 
 export type ProviderSkillSourceKind =

@@ -592,10 +592,6 @@
       "types": "./src/shared/providerSkills.ts",
       "import": "./src/shared/providerSkills.ts"
     },
-    "./provider-workspace-refresh-key": {
-      "types": "./src/shared/providerWorkspaceRefreshKey.ts",
-      "import": "./src/shared/providerWorkspaceRefreshKey.ts"
-    },
     "./client-ws-zstd": {
       "types": "./src/clientWsZstd.ts",
       "import": "./src/clientWsZstd.ts"

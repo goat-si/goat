@@ -143,10 +143,6 @@
       "types": "./src/device/hubAccess.ts",
       "default": "./src/device/hubAccess.ts"
     },
-    "./device/home-button": {
-      "types": "./src/device/homeButton.ts",
-      "default": "./src/device/homeButton.ts"
-    },
     "./preview/server-browser-stream": {
       "types": "./src/preview/serverBrowserStream.ts",
       "default": "./src/preview/serverBrowserStream.ts"
