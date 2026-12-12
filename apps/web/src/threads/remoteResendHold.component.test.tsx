@@ -19,6 +19,8 @@ vi.mock("../surfaces.ts", async (importOriginal) => {
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ThreadColumn } from "./ThreadMode.tsx";
+import { V1StartedThreadCanvas, V1StartedThreadDetailsProvider, V1ThreadDetailsPopover } from "../details/V1ThreadDetailsPopover.tsx";
+import { useWorktreeHandoffFeedback } from "./WorktreeHandoff.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
@@ -72,6 +74,7 @@ beforeEach(() => {
 let cleanup: (() => void) | null = null;
 afterEach(() => {
   cleanup?.();
+  useWorktreeHandoffFeedback.getState().dismiss();
   resetNewThreadWorkspace();
   editor = null;
   cleanup = null;
@@ -166,7 +169,7 @@ function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
   } as ThreadCard;
 }
 
-function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean }) {
+function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean; details?: true }) {
   const transport = new ScriptedTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const port = hostProviderPort(client);
@@ -178,6 +181,15 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
 
   const renderCard = (nextCard: ThreadCard | null) => {
     currentCard = nextCard;
+    const column = <ThreadColumn key={currentCard?.id ?? "new"} card={currentCard} onStarted={vi.fn()} />;
+    // With details: the started thread's canvas and its details card around the column, as ThreadMode draws them.
+    const key = currentCard ? threadKey(currentCard.id, currentCard.machine) : null;
+    const body = opts.details && currentCard && key ? (
+      <V1StartedThreadDetailsProvider>
+        <V1ThreadDetailsPopover threadId={key} card={currentCard} cards={{ [key]: currentCard }} />
+        <V1StartedThreadCanvas threadId={key} card={currentCard} cards={{ [key]: currentCard }}>{column}</V1StartedThreadCanvas>
+      </V1StartedThreadDetailsProvider>
+    ) : column;
     act(() => {
       root.render(
         <HostProvider
@@ -189,7 +201,7 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
           }}
         >
           <ProvidersProvider port={port}>
-            <ThreadColumn key={currentCard?.id ?? "new"} card={currentCard} onStarted={vi.fn()} />
+            {body}
           </ProvidersProvider>
         </HostProvider>,
       );
@@ -241,19 +253,29 @@ it.each([
 ])("keeps the handoff setup failure after the workspace card changes", async (setupScript, detail) => {
   const workspace = { mode: "root", root: "/tmp/demo", worktreePath: null, branch: "main", baseRef: null, managed: false, preparation: null } as NonNullable<ThreadCard["workspace"]>;
   const card = startedCard({ workspace });
-  const { host, transport, renderCard } = mountThreadColumn({ card });
-  const input = host.querySelector<HTMLInputElement>("input");
+  const { host, transport, renderCard } = mountThreadColumn({ card, details: true });
+  // The handoff is a row in the thread's details (#5447), never a form above the composer.
+  expect(host.querySelector("[data-chat-composer-area] [data-worktree-handoff]")).toBeNull();
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]')!.click());
+  const row = document.querySelector<HTMLButtonElement>("[data-worktree-handoff-row]");
+  if (!row) throw new Error("missing handoff row in the thread details");
+  await act(async () => row.click());
+  const input = document.querySelector<HTMLInputElement>("[data-worktree-handoff] input");
   if (!input) throw new Error("missing handoff branch input");
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "topic"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => { input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   const request = transport.sent.find(frame => frame.type === "handoff_worktree");
   if (!request || request.type !== "handoff_worktree") throw new Error("missing handoff request");
   renderCard({ ...card, workspace: { ...workspace, mode: "worktree", worktreePath: "/tmp/demo/topic", branch: "topic", managed: true } });
+  // The thread has its worktree: the row (and the form with it) leaves the details before the answer arrives.
+  expect(document.querySelector("[data-worktree-handoff]")).toBeNull();
+  expect(host.querySelector("[data-worktree-handoff-result]")).toBeNull();
   await act(async () => { transport.emit({ type: "command_result", reqId: request.reqId, ok: true, value: { worktreeHandoff: { worktreePath: "/tmp/demo/topic", branch: "topic", baseRef: "main", startedFromOrigin: false, setupScript, continuation: { status: "not-requested" }, note: null } } } as unknown as HostFrame); await Promise.resolve(); });
-  expect(host.textContent).toContain("Worktree created");
-  expect(host.textContent).toContain("setup");
-  expect(host.textContent).toContain(detail);
-  if (setupScript.status === "completed") expect(host.textContent).toContain("17");
+  const result = host.querySelector("[data-chat-composer-area] [data-worktree-handoff-result]");
+  expect(result?.textContent).toContain("Worktree created");
+  expect(result?.textContent).toContain("setup");
+  expect(result?.textContent).toContain(detail);
+  if (setupScript.status === "completed") expect(result?.textContent).toContain("17");
 });
 
 it("a remote thread's resend hold shows Resend and Drop, and Drop is answered on its machine", async () => {
