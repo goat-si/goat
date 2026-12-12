@@ -67,6 +67,8 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
   const [confirmWifiOff, setConfirmWifiOff] = useState(false);
   const [pending, setPending] = useState<"wifi" | "pair" | "connect" | "disable-control" | "refresh" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The message the last failed scan showed, so a scan that later reads the list can retire it. */
+  const scanErrorRef = useRef<string | null>(null);
   const [invalidField, setInvalidField] = useState<"address" | "code" | "connect" | null>(null);
   const [pairedStatus, setPairedStatus] = useState<PairedStatus | null>(null);
   const [duplicate, setDuplicate] = useState(false);
@@ -112,8 +114,18 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       await runThenCleanup(async () => {
         const result = await physicalList({ environmentId, input: {} });
         if (!active) return;
-        if (result._tag === "Success") setPhysicalDevices(result.value);
-        else setError(physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable")));
+        if (result._tag === "Success") {
+          setPhysicalDevices(result.value);
+          // A later scan that reads the list retires the scan's own message (say, the usbmuxd step once usbmuxd runs),
+          // never a pairing or save error the person still has to read.
+          const scanError = scanErrorRef.current;
+          scanErrorRef.current = null;
+          if (scanError !== null) setError((current) => (current === scanError ? null : current));
+        } else {
+          const message = physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable"));
+          scanErrorRef.current = message;
+          setError(message);
+        }
       }, () => { inFlight = false; });
       if (rescan && active) {
         rescan = false;
@@ -141,7 +153,9 @@ export function DeviceAuthModal({ open, onOpenChange, environmentId, state, canC
       if (result._tag === "Success") {
         setPhysicalDevices(result.value);
       } else {
-        setError(physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable")));
+        const message = physicalScanError(result.cause, t("settings.deviceSettings.physicalRecoveryUsbmuxd"), t("settings.deviceSettings.physicalScanUnavailable"));
+        scanErrorRef.current = message;
+        setError(message);
       }
     }, () => setPending(null));
   };
