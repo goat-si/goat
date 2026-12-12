@@ -15,6 +15,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
@@ -29,6 +30,7 @@ class FeedWebViewPool(private val context: Context) {
   private val rows = HashMap<String, FeedRow>()
   private val main = Handler(Looper.getMainLooper())
   private var lastTouchAt = 0L
+  private var renderProfileCleared = false
   var onEvicted: ((String) -> Unit)? = null
   var onMessage: ((String, String) -> Unit)? = null
   var onOpenLink: ((String, String) -> Unit)? = null
@@ -37,15 +39,17 @@ class FeedWebViewPool(private val context: Context) {
 
   fun noteTouch() { lastTouchAt = SystemClock.uptimeMillis() }
 
-  /** A live WebView for the row, or null while the pool cannot grant one. */
+  /** A live WebView for the row, or null while the pool cannot grant one (or cannot isolate it). */
   fun acquire(row: FeedRow): WebView? {
+    val isolation = FeedWebViewIsolation.plan(row.kind, WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+    if (isolation == WebViewIsolation.Unavailable) return null
     val touch = lru.touch(row.id)
     evict(touch.evicted)
     if (!touch.granted) return null
     val existing = views[row.id]
     if (existing != null && rows[row.id] == row) return existing
     existing?.let { tearDown(it) }
-    val view = create(row)
+    val view = create(row, isolation)
     views[row.id] = view
     rows[row.id] = row
     load(row, view)
@@ -81,9 +85,11 @@ class FeedWebViewPool(private val context: Context) {
   }
 
   @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
-  private fun create(row: FeedRow): WebView {
+  private fun create(row: FeedRow, isolation: WebViewIsolation): WebView {
     val view = WebView(context)
     val rowId = row.id
+    // The profile must be set before the view does anything else.
+    if (isolation is WebViewIsolation.Profile) isolate(view, isolation.name)
     view.setBackgroundColor(Color.TRANSPARENT)
     view.isVerticalScrollBarEnabled = false
     with(view.settings) {
@@ -142,6 +148,22 @@ class FeedWebViewPool(private val context: Context) {
       }
     }
     return view
+  }
+
+  /**
+   * Moves the view into the renders' own profile: no app cookies, storage or cache reach a render, and
+   * renders start empty once per feed (like the RN incognito view) without touching the app's jar.
+   */
+  private fun isolate(view: WebView, name: String) {
+    WebViewCompat.setProfile(view, name)
+    val profile = ProfileStore.getInstance().getOrCreateProfile(name)
+    if (!renderProfileCleared) {
+      renderProfileCleared = true
+      profile.cookieManager.removeAllCookies(null)
+      profile.webStorage.deleteAllData()
+    }
+    profile.cookieManager.setAcceptThirdPartyCookies(view, false)
+    view.settings.cacheMode = WebSettings.LOAD_NO_CACHE
   }
 
   /** The render's http(s) origin, or null (no document-start script without a known origin). */

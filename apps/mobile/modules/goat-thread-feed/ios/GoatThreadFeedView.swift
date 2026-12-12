@@ -127,16 +127,18 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     guard let decoded else {
       return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
     }
+    // Copy-on-write: holds the pre-batch rows only so a reset can tell which kept ids changed kind.
+    let previous = model.rows
     switch model.apply(decoded) {
     case .rejected(let revision, let reason, let opIndex):
       return ["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex]
     case .applied(let revision, let diff):
-      update(with: diff)
+      update(with: diff, previous: previous)
       return ["accepted": true, "revision": revision]
     }
   }
 
-  private func update(with diff: FeedDiff) {
+  private func update(with diff: FeedDiff, previous: [FeedRow]) {
     var snapshot = dataSource.snapshot()
     var structural = false
     if diff.reset {
@@ -144,12 +146,17 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       let kept = Set(snapshot.itemIdentifiers).intersection(ids)
       let gone = Set(snapshot.itemIdentifiers).subtracting(ids)
       gone.forEach(forgetRow)
-      kept.forEach { markdownCaches[$0] = nil }
+      kept.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }
       snapshot = NSDiffableDataSourceSnapshot<Int, String>()
       snapshot.appendSections([0])
       snapshot.appendItems(ids)
-      // Same id, possibly a different row: keep the cell, configure it again.
-      snapshot.reconfigureItems(Array(kept))
+      // Same id and kind: keep the cell and configure it again. A new kind needs a new cell class, which
+      // only a reload dequeues (reconfiguring would hand the new row to the old class).
+      let oldKinds = Dictionary(previous.map { ($0.id, $0.kind) }, uniquingKeysWith: { first, _ in first })
+      let changedKind = kept.filter { id in oldKinds[id] != model.row(id: id)?.kind }
+      changedKind.forEach(forgetRow)
+      snapshot.reconfigureItems(Array(kept.subtracting(changedKind)))
+      snapshot.reloadItems(Array(changedKind))
       structural = true
     } else {
       if !diff.removed.isEmpty {
@@ -170,6 +177,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
           snapshot.appendItems([id], toSection: 0)
         }
       }
+      // Delete + insert of one identifier is no change to the diffable source: reload those items so a
+      // fresh cell (of the row's possibly new kind) shows the new row.
+      if !diff.reloaded.isEmpty { snapshot.reloadItems(diff.reloaded) }
       if !diff.updated.isEmpty {
         diff.updated.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }
         snapshot.reconfigureItems(diff.updated)

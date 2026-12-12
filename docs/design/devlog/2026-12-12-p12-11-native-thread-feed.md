@@ -174,3 +174,23 @@ inside the app (not linked until P12-12/13); a real device frame-time trace.
 
 Verification after the fixes: TS 20/20; iOS harness 269/269 (simulator SDK compile ok); Kotlin core 269/269;
 Android sources compile (11 files).
+
+## C-gate round 2 (Codex gpt-6.1-terra; Grok returned HTTP 402): FAIL, fixed
+
+1. P1 (iOS): a row removed and inserted again in one batch kept its diffable identifier, so the old cell stayed on
+   screen with the old content and kind; `resetWindow` reconfigured kept ids even when their kind changed, which
+   UIKit aborts on (the harness crashed with an NSException). Red first (`0a281a5546`: 3 failed checks plus the
+   abort). Fix: reloaded ids are `reloadItems` after their reinsert; on reset, kept ids whose kind changed are
+   reloaded (fresh cell of the new class), same-kind ids are still reconfigured.
+2. P1 (Android): html renders shared the app's default WebView cookie jar and storage, while the RN view runs them
+   incognito. The RN `incognito` prop clears every cookie in the app, so the native pool instead puts renders in their
+   own WebView profile (`goat-thread-feed-render`, cleared once per feed, third-party cookies off, no cache) and gives
+   no WebView (restore control) on a WebView without profile support. MCP apps keep the default profile, as their RN
+   view does. `FeedWebViewIsolation.plan` is covered by the Kotlin core test; its red (`0a281a5546`) is a compile
+   failure because the policy did not exist yet.
+
+Verification after the fixes: iOS harness 276/276 (simulator SDK compile ok); Kotlin core 274/274; Android sources
+compile (11 files).
+
+NOT RUN: profile isolation on a real Android WebView (no emulator on this Mac).
+

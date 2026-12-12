@@ -3,6 +3,31 @@ package expo.modules.goatthreadfeed
 import java.net.URI
 import java.net.URISyntaxException
 
+/** Which cookie jar and storage a feed WebView may use. */
+sealed class WebViewIsolation {
+  /** A WebView profile of its own: cookies, storage and cache apart from the app's default profile. */
+  data class Profile(val name: String) : WebViewIsolation()
+  /** The default profile, as the existing React Native WebView for this kind uses. */
+  object Shared : WebViewIsolation() { override fun toString() = "Shared" }
+  /** No safe isolation on this device: the row gets no WebView. */
+  object Unavailable : WebViewIsolation() { override fun toString() = "Unavailable" }
+}
+
+/**
+ * Html renders run in incognito in the RN view (no shared cookies or storage). Android has no per-view
+ * incognito, and the RN prop clears every cookie in the app, so the native feed gives renders their own
+ * WebView profile instead; without profile support it shows no render rather than share the app's jar.
+ */
+object FeedWebViewIsolation {
+  const val RENDER_PROFILE = "goat-thread-feed-render"
+
+  fun plan(kind: FeedKind, multiProfileSupported: Boolean): WebViewIsolation = when {
+    kind != FeedKind.HTML_RENDER -> WebViewIsolation.Shared
+    multiProfileSupported -> WebViewIsolation.Profile(RENDER_PROFILE)
+    else -> WebViewIsolation.Unavailable
+  }
+}
+
 /** WebView navigation rules, the same as the TS reference and the current RN WebViews. */
 object FeedNavigationPolicy {
   private val HTTPS_FRAME_DOMAIN = Regex("^https://(\\*\\.)?([a-z0-9-]+(?:\\.[a-z0-9-]+)*)(?::(\\d{1,5}))?$", RegexOption.IGNORE_CASE)
