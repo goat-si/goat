@@ -314,8 +314,9 @@ pub fn project_error(error: ProjectsError) -> CommandError {
             operation: "dispatch-project-command",
             ..
         } => refusal(Code::Conflict, "idempotency_conflict", message),
-        ProjectsError::Workspace(super::WorkspaceRootError::NotExists { .. }) =>
-            refusal(Code::NotFound, "workspace_root_not_found", message),
+        ProjectsError::Workspace(super::WorkspaceRootError::NotExists { .. }) => {
+            refusal(Code::NotFound, "workspace_root_not_found", message)
+        }
         ProjectsError::Workspace(_)
         | ProjectsError::Unreadable { .. }
         | ProjectsError::Busy { .. }
