@@ -1,7 +1,7 @@
 import type { MachineRef, RequestOpened, ThreadCard } from "@goat2/contracts-rs";
 import type * as Effect from "effect/Effect";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
-import { launcherChange, makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
+import { makeLauncherOwnerIndex, type LauncherOwnerIndex } from "./launcherOwner.ts";
 import type { makeGoat2Wire } from "./wire.ts";
 
 export type Goat2Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -34,30 +34,65 @@ interface WireRegistry {
   readonly threads: Map<string, Goat2ThreadContext>;
   readonly projectRoots: Map<string, string>;
   readonly attachmentThreads: Map<string, string>;
+  /** cardsByKey: every held card under its registry key (`cardRegistryKey`), in arrival order. */
   readonly cards: Map<string, ThreadCard>;
   readonly childCardListeners: Map<string, Set<() => void>>;
   readonly ownCardListeners: Map<string, Set<() => void>>;
   /** Where launchers live, over the cards held (launcherOwner.ts); kept current as cards arrive and leave. */
-  launchers: LauncherOwnerIndex | null;
+  launcherOwners: LauncherOwnerIndex;
   /** The host's environment id from phone_hello, matching shellMethod.ts launcher ownership resolution. */
   environmentId: string | undefined;
+  /** Each held card's arrival ordinal: child lists keep the card map's order. */
+  readonly cardOrder: Map<string, number>;
+  nextCardOrder: number;
+  /** parentsByChild: the child list (canonical parent key) each card is listed in now; a card is in at most one. */
+  readonly parentsByChild: Map<string, string>;
+  /** childrenByParent: the members of each child list, by registry key. */
+  readonly childrenByParent: Map<string, Map<string, ThreadCard>>;
+  /** The last `getGoat2ChildCards` answer per list, dropped whenever a member changes. */
+  readonly childSelections: Map<string, ReadonlyArray<ThreadCard>>;
+  /** Held cards per remote machine: a launcher machine's first or last card changes who owns its launches. */
+  readonly nodeCardCounts: Map<string, number>;
+  /** delegatedChildrenByLauncher: delegated cards naming a launcher machine, by launcher thread id. */
+  readonly delegatedChildrenByLauncher: Map<string, Set<string>>;
+  /** The same cards by the launcher machine they name (trimmed `launchedBy.environmentId`). */
+  readonly delegatedChildrenByEnv: Map<string, Set<string>>;
 }
 
 const wireRegistries = new WeakMap<Goat2Wire, WireRegistry>();
 
+const NO_CHILD_CARDS: ReadonlyArray<ThreadCard> = Object.freeze([]);
+
+function makeLauncherOwners(wire: Goat2Wire, reg: WireRegistry): LauncherOwnerIndex {
+  // Built from the live card map on its first question, then kept current by add/remove.
+  return makeLauncherOwnerIndex(
+    { [Symbol.iterator]: () => reg.cards.values() },
+    { hostNodeId: wire.hostNodeId, environmentId: reg.environmentId },
+  );
+}
+
 function registryFor(wire: Goat2Wire): WireRegistry {
   let reg = wireRegistries.get(wire);
   if (reg === undefined) {
-    reg = {
+    const created: Omit<WireRegistry, "launcherOwners"> & { launcherOwners?: LauncherOwnerIndex } = {
       threads: new Map(),
       projectRoots: new Map(),
       attachmentThreads: new Map(),
       cards: new Map(),
       childCardListeners: new Map(),
       ownCardListeners: new Map(),
-      launchers: null,
       environmentId: undefined,
+      cardOrder: new Map(),
+      nextCardOrder: 0,
+      parentsByChild: new Map(),
+      childrenByParent: new Map(),
+      childSelections: new Map(),
+      nodeCardCounts: new Map(),
+      delegatedChildrenByLauncher: new Map(),
+      delegatedChildrenByEnv: new Map(),
     };
+    created.launcherOwners = makeLauncherOwners(wire, created as WireRegistry);
+    reg = created as WireRegistry;
     wireRegistries.set(wire, reg);
   }
   return reg;
@@ -68,7 +103,13 @@ export function recordGoat2EnvironmentId(wire: Goat2Wire, environmentId: string 
   const normalized = environmentId?.trim() || undefined;
   if (reg.environmentId === normalized) return;
   reg.environmentId = normalized;
-  reg.launchers = null;
+  // Which launches are this host's own depends on its environment id: place every such launch again.
+  reg.launcherOwners = makeLauncherOwners(wire, reg);
+  const changes = newChildListChanges();
+  const delegatedKeys = new Set<string>();
+  for (const keys of reg.delegatedChildrenByLauncher.values()) for (const key of keys) delegatedKeys.add(key);
+  for (const key of delegatedKeys) placeAgain(reg, key, changes);
+  tellChildListReaders(reg, changes);
 }
 
 const cardRegistryKey = (threadId: string, machine?: MachineRef | null): string =>
@@ -113,48 +154,179 @@ function delegatedLauncherOwner(card: ThreadCard, owners: LauncherOwnerIndex): s
   return card.launchedBy?.environmentId?.trim() ? owners.ownerOf(card.launchedBy, { machine: null }) : null;
 }
 
-function launcherOwnersOf(wire: Goat2Wire, reg: WireRegistry): LauncherOwnerIndex {
-  return (reg.launchers ??= makeLauncherOwnerIndex(reg.cards.values(), {
-    hostNodeId: wire.hostNodeId,
-    environmentId: reg.environmentId,
-  }));
+/** The child-list key a reader's parent id names: a remote id in its one canonical encoding. */
+function childListKey(parentThreadId: string): string {
+  const remote = decodeRemoteMachineThreadId(parentThreadId);
+  return remote ? encodeRemoteMachineThreadId(remote.nodeId, remote.threadId) : parentThreadId;
 }
 
 /**
- * A card that arrives or leaves can move remote cards to another launcher (their launcher's machine may come from
- * where its thread is held): readers of every child list they were or are now in read again (launcherOwner.ts
- * launcherChange). Only lists someone reads, so with none open a card arriving costs nothing.
+ * The list key whose reader `selectGoat2ChildCards` answers with children of thread `threadId` on machine `nodeId`
+ * (null: this host), or null when no parent id reads back as that pair (a local id that itself decodes as remote).
  */
-function launcherChangeKeys(reg: WireRegistry, card: ThreadCard): ReadonlyArray<string> {
-  if (reg.childCardListeners.size === 0) return [];
-  const keys = new Set<string>();
-  for (const parent of launcherChange(reg.cards.values(), [card]).parents) {
-    const key = parent.nodeId === null ? parent.threadId : encodeRemoteMachineThreadId(parent.nodeId, parent.threadId);
-    if ((reg.childCardListeners.get(key)?.size ?? 0) > 0) keys.add(key);
-  }
-  return [...keys];
+function childListKeyOf(nodeId: string | null, threadId: string): string | null {
+  if (nodeId === null) return decodeRemoteMachineThreadId(threadId) === null ? threadId : null;
+  const key = encodeRemoteMachineThreadId(nodeId, threadId);
+  const decoded = decodeRemoteMachineThreadId(key);
+  return decoded !== null && decoded.nodeId === nodeId && decoded.threadId === threadId ? key : null;
 }
 
-function parentKeysForCard(
-  wire: Goat2Wire,
+/** The child list a held card belongs in, by the rules of `selectGoat2ChildCards`; null when in none. */
+function childListOf(reg: WireRegistry, card: ThreadCard): string | null {
+  const nodeId = card.machine?.nodeId ?? null;
+  if (card.parent) {
+    return typeof card.parent.threadId === "string" ? childListKeyOf(nodeId, card.parent.threadId) : null;
+  }
+  if (!isRemoteDelegatedChild(card)) return null;
+  const launcherId = card.launchedBy!.threadId;
+  const owner = delegatedLauncherOwner(card, reg.launcherOwners);
+  if (owner === undefined) return null;
+  // The launcher's own card on its machine is never its own child.
+  if (nodeId === owner && card.id === launcherId) return null;
+  return childListKeyOf(owner, launcherId);
+}
+
+/** A delegated card whose owner other cards decide (it names a launcher machine): its launcher id and machine. */
+function launcherDependency(card: ThreadCard): { readonly launcherId: string; readonly env: string } | null {
+  if (!isRemoteDelegatedChild(card)) return null;
+  const env = card.launchedBy!.environmentId?.trim();
+  return env ? { launcherId: card.launchedBy!.threadId, env } : null;
+}
+
+function addToSetIndex(index: Map<string, Set<string>>, at: string, key: string): void {
+  let keys = index.get(at);
+  if (keys === undefined) {
+    keys = new Set();
+    index.set(at, keys);
+  }
+  keys.add(key);
+}
+
+function deleteFromSetIndex(index: Map<string, Set<string>>, at: string, key: string): void {
+  const keys = index.get(at);
+  if (!keys) return;
+  keys.delete(key);
+  if (keys.size === 0) index.delete(at);
+}
+
+function indexLauncherDependency(reg: WireRegistry, key: string, card: ThreadCard): void {
+  const dependency = launcherDependency(card);
+  if (!dependency) return;
+  addToSetIndex(reg.delegatedChildrenByLauncher, dependency.launcherId, key);
+  addToSetIndex(reg.delegatedChildrenByEnv, dependency.env, key);
+}
+
+function unindexLauncherDependency(reg: WireRegistry, key: string, card: ThreadCard): void {
+  const dependency = launcherDependency(card);
+  if (!dependency) return;
+  deleteFromSetIndex(reg.delegatedChildrenByLauncher, dependency.launcherId, key);
+  deleteFromSetIndex(reg.delegatedChildrenByEnv, dependency.env, key);
+}
+
+/**
+ * The child lists one registry change told about, and each one's members before the change first touched it: a list
+ * that ends the change with the same card objects (a card that joined and left within one batch) is not told.
+ */
+interface ChildListChanges {
+  readonly told: Set<string>;
+  readonly before: Map<string, ReadonlyMap<string, ThreadCard> | undefined>;
+}
+
+function newChildListChanges(): ChildListChanges {
+  return { told: new Set(), before: new Map() };
+}
+
+function touchChildList(reg: WireRegistry, changes: ChildListChanges, parentKey: string): void {
+  if (changes.before.has(parentKey)) return;
+  const members = reg.childrenByParent.get(parentKey);
+  changes.before.set(parentKey, members ? new Map(members) : undefined);
+}
+
+function sameMembers(a: ReadonlyMap<string, ThreadCard> | undefined, b: ReadonlyMap<string, ThreadCard> | undefined): boolean {
+  if ((a?.size ?? 0) !== (b?.size ?? 0)) return false;
+  if (!a || !b) return true;
+  for (const [key, card] of a) if (b.get(key) !== card) return false;
+  return true;
+}
+
+function tellChildListReaders(reg: WireRegistry, changes: ChildListChanges): void {
+  if (changes.told.size === 0) return;
+  const keys = [...changes.told].filter(
+    (parentKey) => !sameMembers(changes.before.get(parentKey), reg.childrenByParent.get(parentKey)),
+  );
+  if (keys.length > 0) notifyListenersForKeys(reg.childCardListeners, keys);
+}
+
+function detachChild(reg: WireRegistry, changes: ChildListChanges, parentKey: string, key: string): void {
+  touchChildList(reg, changes, parentKey);
+  const members = reg.childrenByParent.get(parentKey);
+  members?.delete(key);
+  if (members?.size === 0) reg.childrenByParent.delete(parentKey);
+  reg.childSelections.delete(parentKey);
+  reg.parentsByChild.delete(key);
+  changes.told.add(parentKey);
+}
+
+function attachChild(reg: WireRegistry, changes: ChildListChanges, parentKey: string, key: string, card: ThreadCard): void {
+  touchChildList(reg, changes, parentKey);
+  let members = reg.childrenByParent.get(parentKey);
+  if (members === undefined) {
+    members = new Map();
+    reg.childrenByParent.set(parentKey, members);
+  }
+  members.set(key, card);
+  reg.childSelections.delete(parentKey);
+  reg.parentsByChild.set(key, parentKey);
+  changes.told.add(parentKey);
+}
+
+/**
+ * Lists the card under `key` where it belongs now. A move changes two lists (both told); staying, the list holds the
+ * newest card object and is told only when what a child row shows changed (`childCardViewEqual`).
+ */
+function placeCard(
   reg: WireRegistry,
+  key: string,
   card: ThreadCard,
-): ReadonlyArray<string> {
-  if (card.parent?.threadId) {
-    return [
-      card.machine
-        ? encodeRemoteMachineThreadId(card.machine.nodeId, card.parent.threadId)
-        : card.parent.threadId,
-    ];
+  previous: ThreadCard | undefined,
+  changes: ChildListChanges,
+): void {
+  const from = reg.parentsByChild.get(key);
+  const to = childListOf(reg, card) ?? undefined;
+  if (from !== to) {
+    if (from !== undefined) detachChild(reg, changes, from, key);
+    if (to !== undefined) attachChild(reg, changes, to, key, card);
+    return;
   }
-  if (isRemoteDelegatedChild(card) && card.launchedBy?.threadId) {
-    const launcherId = card.launchedBy.threadId;
-    const owner = delegatedLauncherOwner(card, launcherOwnersOf(wire, reg));
-    if (owner === undefined) return [];
-    if (owner === null) return !card.machine && card.id === launcherId ? [] : [launcherId];
-    return card.machine?.nodeId === owner && card.id === launcherId ? [] : [encodeRemoteMachineThreadId(owner, launcherId)];
-  }
-  return [];
+  if (to === undefined || previous === card) return;
+  touchChildList(reg, changes, to);
+  reg.childrenByParent.get(to)?.set(key, card);
+  reg.childSelections.delete(to);
+  if (!childCardViewEqual(previous, card)) changes.told.add(to);
+}
+
+/** Lists a held card again after other cards changed who owns its launcher. */
+function placeAgain(reg: WireRegistry, key: string, changes: ChildListChanges): void {
+  const card = reg.cards.get(key);
+  if (card) placeCard(reg, key, card, card, changes);
+}
+
+/**
+ * A card with id `threadId` arrived or left, and when `flippedNode` is set it was that machine's first or last card:
+ * the only launches whose owner can change are those naming that launcher id or that machine (launcherOwner.ts).
+ */
+function placeLaunchesAgain(
+  reg: WireRegistry,
+  threadId: string,
+  flippedNode: string | null,
+  changes: ChildListChanges,
+): void {
+  const byLauncher = reg.delegatedChildrenByLauncher.get(threadId);
+  const byEnv = flippedNode === null ? undefined : reg.delegatedChildrenByEnv.get(flippedNode);
+  if (!byLauncher && !byEnv) return;
+  const keys = new Set<string>(byLauncher);
+  if (byEnv) for (const key of byEnv) keys.add(key);
+  for (const key of keys) placeAgain(reg, key, changes);
 }
 
 function goalEqual(a: unknown, b: unknown): boolean {
@@ -246,7 +418,7 @@ export function recordGoat2ThreadCards(wire: Goat2Wire, cards: ReadonlyArray<Thr
   if (cards.length === 0) return;
   const reg = registryFor(wire);
   const changedOwn = new Set<string>();
-  const changedParents = new Set<string>();
+  const changes = newChildListChanges();
   for (const card of cards) {
     const key = cardRegistryKey(card.id, card.machine);
     const previous = reg.cards.get(key);
@@ -254,20 +426,26 @@ export function recordGoat2ThreadCards(wire: Goat2Wire, cards: ReadonlyArray<Thr
     if (!ownCardViewEqual(previous, card)) {
       changedOwn.add(cardOwnKey(card));
     }
+    let flippedNode: string | null = null;
     if (previous === undefined) {
-      reg.launchers?.add(card);
-      for (const childKey of launcherChangeKeys(reg, card)) changedParents.add(childKey);
+      // Index the arrival before anything asks the owner index (it builds from the live map on its first question).
+      reg.cardOrder.set(key, reg.nextCardOrder++);
+      reg.launcherOwners.add(card);
+      if (card.machine) {
+        const held = (reg.nodeCardCounts.get(card.machine.nodeId) ?? 0) + 1;
+        reg.nodeCardCounts.set(card.machine.nodeId, held);
+        if (held === 1) flippedNode = card.machine.nodeId;
+      }
+    } else {
+      unindexLauncherDependency(reg, key, previous);
     }
-    if (childCardViewEqual(previous, card)) {
-      continue;
-    }
-    for (const parentKey of parentKeysForCard(wire, reg, card)) changedParents.add(parentKey);
-    if (previous) {
-      for (const parentKey of parentKeysForCard(wire, reg, previous)) changedParents.add(parentKey);
-    }
+    indexLauncherDependency(reg, key, card);
+    placeCard(reg, key, card, previous, changes);
+    // The same key keeps its id and machine, so only an arrival changes who owns other cards' launchers.
+    if (previous === undefined) placeLaunchesAgain(reg, card.id, flippedNode, changes);
   }
   if (changedOwn.size > 0) notifyListenersForKeys(reg.ownCardListeners, changedOwn);
-  if (changedParents.size > 0) notifyListenersForKeys(reg.childCardListeners, changedParents);
+  tellChildListReaders(reg, changes);
 }
 
 export function recordGoat2ThreadCard(wire: Goat2Wire, card: ThreadCard): void {
@@ -285,23 +463,41 @@ export function removeGoat2ThreadCard(
   const previous = reg.cards.get(key);
   if (!previous) return;
   reg.cards.delete(key);
-  reg.launchers?.remove(previous);
+  reg.cardOrder.delete(key);
+  reg.launcherOwners.remove(previous);
+  let flippedNode: string | null = null;
+  if (previous.machine) {
+    const held = (reg.nodeCardCounts.get(previous.machine.nodeId) ?? 0) - 1;
+    if (held > 0) reg.nodeCardCounts.set(previous.machine.nodeId, held);
+    else {
+      reg.nodeCardCounts.delete(previous.machine.nodeId);
+      flippedNode = previous.machine.nodeId;
+    }
+  }
+  unindexLauncherDependency(reg, key, previous);
+  const changes = newChildListChanges();
+  const from = reg.parentsByChild.get(key);
+  if (from !== undefined) detachChild(reg, changes, from, key);
+  placeLaunchesAgain(reg, previous.id, flippedNode, changes);
   notifyListenersForKeys(reg.ownCardListeners, [cardOwnKey(previous)]);
-  const parents = new Set<string>([...parentKeysForCard(wire, reg, previous), ...launcherChangeKeys(reg, previous)]);
-  if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
+  tellChildListReaders(reg, changes);
 }
 
 export function clearGoat2ThreadCards(wire: Goat2Wire): void {
   const reg = wireRegistries.get(wire);
   if (!reg || reg.cards.size === 0) return;
-  const parents = new Set<string>();
+  const parents = new Set<string>(reg.childrenByParent.keys());
   const ownKeys = new Set<string>();
-  for (const card of reg.cards.values()) {
-    ownKeys.add(cardOwnKey(card));
-    for (const parentKey of parentKeysForCard(wire, reg, card)) parents.add(parentKey);
-  }
+  for (const card of reg.cards.values()) ownKeys.add(cardOwnKey(card));
   reg.cards.clear();
-  reg.launchers = null;
+  reg.cardOrder.clear();
+  reg.parentsByChild.clear();
+  reg.childrenByParent.clear();
+  reg.childSelections.clear();
+  reg.nodeCardCounts.clear();
+  reg.delegatedChildrenByLauncher.clear();
+  reg.delegatedChildrenByEnv.clear();
+  reg.launcherOwners = makeLauncherOwners(wire, reg);
   if (ownKeys.size > 0) notifyListenersForKeys(reg.ownCardListeners, ownKeys);
   if (parents.size > 0) notifyListenersForKeys(reg.childCardListeners, parents);
 }
@@ -339,8 +535,47 @@ export function onGoat2ThreadCardChange(
 
 export function getGoat2ChildCards(wire: Goat2Wire, parentThreadId: string): ReadonlyArray<ThreadCard> {
   const reg = wireRegistries.get(wire);
-  if (!reg || reg.cards.size === 0) return [];
-  return selectGoat2ChildCards(reg.cards, parentThreadId, wire.hostNodeId, reg.environmentId);
+  if (!reg) return NO_CHILD_CARDS;
+  const key = childListKey(parentThreadId);
+  const cached = reg.childSelections.get(key);
+  if (cached) return cached;
+  const members = reg.childrenByParent.get(key);
+  if (!members) return NO_CHILD_CARDS;
+  // The same list and order as `selectGoat2ChildCards` over the card map, built from this parent's members only.
+  const order = (memberKey: string) => reg.cardOrder.get(memberKey) ?? 0;
+  const selection = Object.freeze(
+    [...members].sort(([a], [b]) => order(a) - order(b)).map(([, card]) => card),
+  );
+  reg.childSelections.set(key, selection);
+  return selection;
+}
+
+/** Sizes of the child-card indexes (tests compare an incrementally kept registry with one rebuilt from its cards). */
+export function inspectGoat2ChildCardIndex(wire: Goat2Wire): {
+  readonly cards: number;
+  readonly ordered: number;
+  readonly placed: number;
+  readonly parents: number;
+  readonly members: number;
+  readonly selections: number;
+  readonly nodeCardCounts: ReadonlyArray<readonly [string, number]>;
+  readonly delegatedByLauncher: number;
+  readonly delegatedByEnv: number;
+} {
+  const reg = wireRegistries.get(wire);
+  const total = (index: ReadonlyMap<string, { readonly size: number }> | undefined) =>
+    [...(index?.values() ?? [])].reduce((sum, entry) => sum + entry.size, 0);
+  return {
+    cards: reg?.cards.size ?? 0,
+    ordered: reg?.cardOrder.size ?? 0,
+    placed: reg?.parentsByChild.size ?? 0,
+    parents: reg?.childrenByParent.size ?? 0,
+    members: total(reg?.childrenByParent),
+    selections: reg?.childSelections.size ?? 0,
+    nodeCardCounts: [...(reg?.nodeCardCounts ?? [])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    delegatedByLauncher: total(reg?.delegatedChildrenByLauncher),
+    delegatedByEnv: total(reg?.delegatedChildrenByEnv),
+  };
 }
 
 /** `getGoat2ChildCards` over any card map, such as one a single read collected. */
@@ -388,18 +623,19 @@ export function onGoat2ChildCardsChange(
   listener: () => void,
 ): () => void {
   const reg = registryFor(wire);
-  let listeners = reg.childCardListeners.get(parentThreadId);
+  const key = childListKey(parentThreadId);
+  let listeners = reg.childCardListeners.get(key);
   if (listeners === undefined) {
     listeners = new Set();
-    reg.childCardListeners.set(parentThreadId, listeners);
+    reg.childCardListeners.set(key, listeners);
   }
   listeners.add(listener);
   return () => {
-    const current = wireRegistries.get(wire)?.childCardListeners.get(parentThreadId);
+    const current = wireRegistries.get(wire)?.childCardListeners.get(key);
     if (!current) return;
     current.delete(listener);
     if (current.size === 0) {
-      wireRegistries.get(wire)?.childCardListeners.delete(parentThreadId);
+      wireRegistries.get(wire)?.childCardListeners.delete(key);
     }
   };
 }
