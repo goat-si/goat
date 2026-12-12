@@ -85,7 +85,7 @@ rounds, disk preflight refusal.
   suffix of its path inside the web root (`/threads/assets/x.js` -> `/assets/x.js`); HTML is never resolved this way, so
   the sandboxed `/live-visual-shell.html` keeps its own CSP path rule. Thread-shaped app links go through
   `deliverThreadDeepLink` (no reload); other same-origin links still load, now with their assets.
-- D3 logging: one line per received URL-shaped value, `deep link <scheme>://<host>: <decision>` for this app's schemes and
+- D3 logging: one line per URL-shaped value that reaches `open-url` or `openIncomingUrl`, `deep link <scheme>://<host>: <decision>` for this app's schemes and
   `deep link <scheme>: ignored` otherwise; never the path, query or fragment (OAuth `state`/`handoff` live there), never
   non-URL argv values.
 - D4 renderer: the workspace reads a `/threads/<id>[?machine=]` start path once, replaces it with `/` (keeping other query
@@ -111,6 +111,39 @@ rounds, disk preflight refusal.
   wrong user codes per source with 429 and `Retry-After` after a small number while keeping the generic 404 before it
   (#5659, RFC 8628 5.1).
 - Architect consultation: folded into the A-gate (the dispatch names one independent A-gate review before build).
+- D1-D8 below are amended by the A-gate folds that follow.
+
+### A-gate round 1 (Codex gpt-6.1-terra xhigh, 2026-12-13): FAIL, folded
+
+- P1 remote keys through `onDeepLink`: folded. Links carry the machine as its own field: `DesktopThreadDeepLink` gains
+  optional `machineId` (desktop `deepLinks.ts`, `preload.cts` passes it through after a string check, web `env.d.ts`).
+  Main validates thread id and machine id separately (each <=256, no separators, whitespace or control characters) and
+  never builds a cards key; the renderer validates both with `sanitizeDeepLinkThreadId` and builds the key itself with
+  `threadKey(id, {nodeId})`. Popout dock-back keeps sending its cards key as before. Tests: classifier returns
+  `{threadId, machineId}`; a renderer test delivers a remote link over the IPC listener with two 256-character ids.
+- P1 born-live evidence: folded. D6 now requires all of: a card of this host (no `machine`), first seen in a live pass
+  (not the first pass, not after an outage, not a recreated epoch), named by the card watcher as an incremental change
+  (`changes` present, not `all`, its key in `changes.ids`; a snapshot, reset or machine replay wakes with `all`),
+  `createdAt >= liveSince` with no slack (client and host clocks are one clock on the desktop; on a remote host a clock
+  behind ours only keeps today's silence), and no completion before `createdAt`. Tests: remote card, snapshot-wide pass,
+  created before the first live pass, forked completion and a reconnect all stay quiet.
+- P1 IME latch: folded. D8 arms only when `compositionend` fires while a key is down (keydown seen, keyup not yet), and
+  swallows only a non-composing Enter keydown whose `timeStamp` is at most 40 ms after that `compositionend` (the same
+  press). keyup, `focusout`, `pointerdown` and any other keydown disarm it. Blur-ended compositions never arm; a missed
+  keyup cannot swallow a later press. Safari's order (`compositionend`, then a keydown with keyCode 229) is caught by
+  `isImeComposingEvent`. Tests cover Chrome, Safari, blur and missed-keyup sequences, and a later Enter submitting once.
+- P2 module identity (D2): kept. One page resolves every relative import against its own base, so a page loaded under
+  `/threads/` never mixes `/assets/` and `/threads/assets/` for the same module; HTML is never aliased. Tests add traversal
+  and the shell path. GOAT 1 `ElectronProtocol.ts:243-270` has the same index fallback and no nested-asset rule.
+- P2 copied links on mobile: the shared parser change gives mobile chips for channel-scheme links too; same-origin web
+  links stay text on mobile (no origin). Documented, no mobile code change.
+- P2 second-instance argv: `main.ts` opens the first recognised value (`argv.some`); D3 now reads "every value that
+  reaches `open-url` or `openIncomingUrl`". Fix forward if needed.
+- P2 Send with no provider: added to `apps/web/src/bot-home/BotWelcomeModel.test.tsx` ("retains a starter draft and opens
+  the picker on Enter"): the open picker shows the provider panel and Add a provider; the old
+  `ModelChip.test.tsx` all-disabled expectation (star hint) encoded #5664 and changes to the panel; a remote picker shows
+  no Add action.
+- P2 ratchet: count-based like the other perf-safety ratchets, with fixture cases for spread and inline `onSubmit`.
 
 ### File change map
 
@@ -118,13 +151,15 @@ rounds, disk preflight refusal.
 - `apps/desktop/src/app/deepLinks.ts` (+ test): `parseAppThreadLink`, thread forms in `classifyIncomingDeepLink`,
   `describeIncomingDeepLink` (D1, D3).
 - `apps/desktop/src/mainIpcHandlers.ts`, `apps/desktop/src/main.ts`: log the decision for running and pre-ready links (D3).
+- `apps/desktop/src/preload.cts`, `apps/web/src/env.d.ts`: optional `machineId` on the deep-link payload (A-gate P1).
 - NEW `apps/web/src/lib/threadAppLinks.ts` (+ test): link base from the page, link builder, start-path parser (D1, D4, D5).
 - `apps/web/src/sidebar/threadLinkMarkdown.ts` (+ test): channel/origin link (D5).
 - `apps/web/src/desktop/useDesktopBridges.ts` (+ test): start-path thread open, also without a desktop bridge (D4).
 - `packages/goat2-client/src/shared/threadLinkPaste.ts` (+ test), `apps/web/src/composer/composerEditorPerf.ts`: parse the
   new links (D5).
 - `apps/web/src/notifications/coordinator.ts`, `apps/web/src/notifications.test.ts`: born-live priming (D6).
-- NEW `apps/web/src/providers/ModelPickerNoProviders.tsx`, `ModelChip.tsx`, `ModelChip.test.tsx`, 9 x
+- NEW `apps/web/src/providers/ModelPickerNoProviders.tsx`, `ModelChip.tsx`, `ModelChip.test.tsx`,
+  `apps/web/src/bot-home/BotWelcomeModel.test.tsx`, 9 x
   `apps/web/src/i18n/translations/<locale>/providers.json` (D7).
 - NEW `apps/web/src/ui-state/imeForm.ts` (+ test); `OnboardingIdentity.tsx`, `OnboardingJoinPeer.tsx`,
   `apps/web/src/auth/CloudAuthGate.tsx`, `FirstRunIdentity.test.tsx`; `scripts/lib/ratchet-perf-safety.ts` (+ test),
