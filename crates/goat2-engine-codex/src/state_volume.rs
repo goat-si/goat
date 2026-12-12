@@ -810,7 +810,7 @@ sqlite_home = "/tmp/ignored"
 
     #[test]
     fn record_and_clear_volume_issue_notifies_watchers() {
-        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _registry = REGISTRY_TESTS.blocking_lock();
         clear_all_volume_issues_for_tests();
         let rx = watch_changes();
         let issue = StateVolumeIssue {
@@ -837,7 +837,8 @@ sqlite_home = "/tmp/ignored"
     }
 
     /// The issue registry is one per process: tests that record into it or recheck it run one at a time.
-    static REGISTRY_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static REGISTRY_TESTS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     #[test]
     fn keeps_a_volume_name_with_spaces_whole() {
@@ -870,7 +871,7 @@ sqlite_home = "/tmp/ignored"
 
     #[tokio::test]
     async fn recheck_clears_an_issue_recorded_on_a_state_file_once_its_folder_opens() {
-        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _registry = REGISTRY_TESTS.lock().await;
         // Codex names the sqlite file it failed to open; once its folder opens again the issue goes.
         let dir = std::env::temp_dir().join(format!("goat2-5635-recheck-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("state folder");
@@ -902,7 +903,7 @@ sqlite_home = "/tmp/ignored"
     #[tokio::test]
     async fn recheck_keeps_an_issue_on_a_state_file_that_still_refuses_to_open() {
         use std::os::unix::fs::PermissionsExt;
-        let _registry = REGISTRY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _registry = REGISTRY_TESTS.lock().await;
         // The folder opens but the file itself does not: the issue stays.
         let dir = std::env::temp_dir().join(format!("goat2-5635-denied-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("state folder");
