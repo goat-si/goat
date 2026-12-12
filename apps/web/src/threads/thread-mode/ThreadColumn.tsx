@@ -18,6 +18,7 @@ import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.
 import { botChatRows } from "../../bot-home/botChatRows.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, NewThreadHero, NewThreadToolbar, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, sideChat, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
+import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import type { ChatAttachmentInput, ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../../providers/context.tsx";
@@ -158,6 +159,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             });
           },
           onReleasePasteUpload: uploads.removeByPasteChipId,
+          pasteUploadsAvailable: uploads.available,
         }
       : {}),
   });
@@ -393,6 +395,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const sentAttachments = editing !== null ? [] : uploads.attachments;
     const uploadedPasteChipIds = editing !== null ? undefined : uploads.readyPasteChipIdsFor?.(sentAttachments);
     const expanded = editing !== null ? expandV1CapabilityChipsForSend(trimComposerMessage(inputRef.current?.getValue() ?? editingDraft)) : trimComposerMessage(composer.buildSubmitPayload(snapshot.text, uploadedPasteChipIds));
+    // Pasted text going inline (failed or no upload) that would pass the host's message limit: say why, send nothing.
+    const inlineRefusal = editing !== null ? null : pastedTextInlineSendRefusal(expanded, snapshot.largePastes, uploadedPasteChipIds, locale);
+    if (inlineRefusal) { setError(inlineRefusal); return; }
     if (!editing && isPlainCompactCommand(expanded, sentAttachments, snapshot.contextRecords, activeProviderDriver) && reviewComments.length === 0 && browserAnnotations.length === 0 && !hasCompactableConversation(view, card)) {
       setError(webT(card && card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startFirst", undefined, locale));
       return;
@@ -432,7 +437,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         setError(null);
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-        if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+        if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
         lineComments.remove(card.id, sentComments.map((comment) => comment.id));
         previewAnnotations.remove(card.id, sentAnnotations.map((annotation) => annotation.id));
       } else {
@@ -454,7 +459,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
-      if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
+      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       resetNewThreadWorkspace();
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
@@ -825,7 +830,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
-            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, pasteUploadItems: uploads.items, onRetryPasteUpload: uploads.retry } : {})} /></>}
+            {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}

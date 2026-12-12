@@ -69,11 +69,16 @@ export type ComposerUploads = {
   remove: (id: string) => void;
   removeByPasteChipId?: (pasteChipId: string) => void;
   retry: (id: string) => void;
-  clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void;
+  /**
+   * Drops what a send took. Uploads it sent go locally only (the host owns them now); the uploads of the sent pasted-text
+   * chips that went inline instead (failed, not sent) are released.
+   */
+  clearSent: (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => void;
   readyPasteChipIdsFor?: (sentAttachments: ReadonlyArray<ChatAttachmentInput>) => ReadonlySet<string>;
   items: ComposerUploadItem[];
   attachments: ChatAttachmentInput[];
   pending: boolean;
+  /** A failure that blocks sending. A failed pasted-text upload does not: its chip is sent inline (largePaste.ts). */
   hasFailed: boolean;
 };
 
@@ -406,6 +411,9 @@ export function useComposerAttachmentUploads({
     readonly contentHash: string;
   }): string | null => {
     if (!available) return null;
+    // Idempotent per chip: the composer asks again for chips restored from a saved draft (useThreadComposerState).
+    const existing = read().find((entry) => entry.pasteChipId === input.pasteChipId);
+    if (existing) return existing.attachment.id;
     const file = new File([input.text], input.fileName, { type: "text/plain;charset=utf-8" });
     return appendFiles([file], {
       pasteChipId: input.pasteChipId,
@@ -446,8 +454,9 @@ export function useComposerAttachmentUploads({
     });
   };
 
-  const clearSent = (sentAttachmentIds?: ReadonlyArray<string>) => {
+  const clearSent = (sentAttachmentIds?: ReadonlyArray<string>, sentPasteChipIds?: ReadonlyArray<string>) => {
     const sentSet = sentAttachmentIds ? new Set(sentAttachmentIds) : null;
+    const sentChips = new Set(sentPasteChipIds);
     const remaining: FileEntry[] = [];
     const current = read();
     for (const entry of current) {
@@ -460,6 +469,10 @@ export function useComposerAttachmentUploads({
       if (isSent) {
         if (entry.attachment.type === "image") URL.revokeObjectURL(entry.attachment.previewUrl);
         else if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      } else if (entry.pasteChipId !== undefined && sentChips.has(entry.pasteChipId)) {
+        // Its chip went inline in this send: the upload was never sent, so the host can drop it.
+        releaseAttachmentUpload(entry.attachment.id, GOAT2_ENVIRONMENT_ID);
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       } else {
         remaining.push(entry);
       }
@@ -542,6 +555,6 @@ export function useComposerAttachmentUploads({
     items,
     attachments,
     pending: items.some((item) => item.status === "uploading"),
-    hasFailed: items.some((item) => item.status === "failed"),
+    hasFailed: items.some((item) => item.status === "failed" && item.pasteChipId === undefined),
   };
 }

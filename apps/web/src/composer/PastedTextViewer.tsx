@@ -1,0 +1,433 @@
+// The pasted-text viewer: a .txt chip's whole body in a dialog, for pastes of 5 MB and more. Its own chunk, loaded
+// through deferredPastedTextViewer.ts (nothing of it is in the entry bundle). A worker indexes the body in 64-line
+// chunks (pastedText.worker.ts); rows are fixed-height lines on a scaled track (pastedTextIndex.ts); Cmd/Ctrl+F searches
+// in the worker and only the rows on screen draw their highlights. A line edit (double-click, or Enter on the list) makes
+// a new content-addressed revision of the chip in the composer; Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z walk the revisions made
+// while the viewer is open.
+import { useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { estimatePastedTextTokens } from "@goat2/client";
+import {
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CopyIcon,
+  FileTextIcon,
+  RedoIcon,
+  SearchIcon,
+  UndoIcon,
+  XIcon,
+} from "../components/solar";
+import { Dialog, DialogPopup, DialogTitle } from "../components/ui/dialog";
+import { HintTooltip } from "../HintTooltip.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { isMacPlatform } from "../lib/utils";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { formatLargePasteLabel, revisePastedTextChip, type LargePasteChip } from "./largePaste.ts";
+import {
+  PASTED_TEXT_CHUNK_LINES,
+  pastedTextRowMatches,
+  pastedTextSearchPattern,
+  pastedTextViewport,
+} from "./pastedTextIndex.ts";
+import { PastedTextViewerModel } from "./pastedTextViewerModel.ts";
+
+export interface PastedTextViewerProps {
+  /** The chip to show; null keeps the viewer closed. */
+  readonly chip: LargePasteChip | null;
+  /** False: read-only (no line edits, no revisions). */
+  readonly editable: boolean;
+  readonly onClose: () => void;
+  /** Swaps the chip for a revision in the composer; false when the composer refused it (a duplicate). */
+  readonly onReplace: (id: string, next: LargePasteChip) => boolean;
+}
+
+/** Revisions kept for undo and redo while the viewer is open, by total characters (always at least one step). */
+const HISTORY_MAX_CHARS = 32_000_000;
+const ICON_BUTTON =
+  "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
+
+interface RevisionHistory {
+  readonly past: ReadonlyArray<LargePasteChip>;
+  readonly future: ReadonlyArray<LargePasteChip>;
+}
+
+function boundHistory(chips: ReadonlyArray<LargePasteChip>): ReadonlyArray<LargePasteChip> {
+  let total = 0;
+  let from = chips.length;
+  while (from > 0) {
+    total += chips[from - 1]?.text.length ?? 0;
+    if (total > HISTORY_MAX_CHARS && from < chips.length) break;
+    from -= 1;
+  }
+  return from === 0 ? chips : chips.slice(from);
+}
+
+function keyIs(event: ReactKeyboardEvent, letter: string, code: string): boolean {
+  const key = event.key.toLowerCase();
+  return /^[a-z]$/u.test(key) ? key === letter : event.code === code;
+}
+
+export function PastedTextViewer(props: PastedTextViewerProps) {
+  const { chip, onClose } = props;
+  return (
+    <Dialog
+      open={chip !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPopup
+        data-pasted-text-viewer=""
+        showCloseButton={false}
+        bottomStickOnMobile={false}
+        className="h-[min(80vh,760px)] max-w-5xl overflow-hidden"
+      >
+        {chip ? (
+          <PastedTextViewerBody chip={chip} editable={props.editable} onClose={onClose} onReplace={props.onReplace} />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function PastedTextViewerBody(props: {
+  readonly chip: LargePasteChip;
+  readonly editable: boolean;
+  readonly onClose: () => void;
+  readonly onReplace: (id: string, next: LargePasteChip) => boolean;
+}) {
+  const t = useWebT();
+  const { chip, editable, onClose, onReplace } = props;
+  // One model per open viewer: it follows the chip through its revisions (the chip id changes, the viewer stays).
+  const [model] = useState(() => new PastedTextViewerModel(chip.text, chip.lineCount));
+  const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  const [history, setHistory] = useState<RevisionHistory>({ past: [], future: [] });
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const macPlatform = typeof navigator !== "undefined" ? isMacPlatform(navigator.platform) : false;
+  const view = pastedTextViewport(state.lineCount, state.viewportHeight, state.scrollTop);
+  const pattern = pastedTextSearchPattern(state.query);
+  const tokens = chip.estimatedTokens > 0 ? chip.estimatedTokens : estimatePastedTextTokens(chip.byteLength);
+
+  const swapTo = (next: LargePasteChip, nextHistory: RevisionHistory): void => {
+    if (!onReplace(chip.id, next)) return;
+    model.load(next.text, next.lineCount);
+    setHistory(nextHistory);
+  };
+  const undo = () => {
+    const previous = history.past.at(-1);
+    if (!editable || !previous || state.busy) return;
+    swapTo(previous, { past: history.past.slice(0, -1), future: [chip, ...history.future] });
+  };
+  const redo = () => {
+    const next = history.future[0];
+    if (!editable || !next || state.busy) return;
+    swapTo(next, { past: boundHistory([...history.past, chip]), future: history.future.slice(1) });
+  };
+  const commitEdit = () => {
+    if (!model.getSnapshot().editing) return;
+    // The chip of this event: edits run one at a time (busy), so it is still the one on screen when the worker answers.
+    const previous = chip;
+    const pending = model.commitEdit();
+    model.focusList();
+    void pending.then((result) => {
+      if (!result) return;
+      const next = revisePastedTextChip(previous, result.text, result.meta);
+      if (next.id !== previous.id && onReplace(previous.id, next)) {
+        setHistory((current) => ({ past: boundHistory([...current.past, previous]), future: [] }));
+      } else {
+        // Refused (the same text is another chip already) or unchanged: the viewer shows the chip's body again.
+        model.load(previous.text, previous.lineCount);
+      }
+    });
+  };
+  const beginEdit = (line: number) => {
+    if (!editable || state.busy) return;
+    model.beginEdit(line);
+  };
+  const copy = () => {
+    const blob = model.copy();
+    blob.catch(() => undefined);
+    if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+      // The promise goes into the ClipboardItem inside the click, so the write keeps the click's user activation.
+      void navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]).then(() => model.markCopied(), () => undefined);
+    } else if (typeof navigator.clipboard?.writeText === "function") {
+      void blob.then((value) => value.text()).then((value) => navigator.clipboard.writeText(value)).then(() => model.markCopied(), () => undefined);
+    }
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event) || event.altKey) return;
+    const mod = macPlatform ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (!mod) return;
+    if (keyIs(event, "f", "KeyF")) {
+      // The viewer's own find: the thread's find bar stays closed (threadFindShortcut.ts skips prevented events).
+      event.preventDefault();
+      event.stopPropagation();
+      searchRef.current?.focus();
+      searchRef.current?.select();
+      return;
+    }
+    // Text fields keep their own undo.
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+    if (keyIs(event, "z", "KeyZ")) {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+    } else if (!macPlatform && !event.shiftKey && keyIs(event, "y", "KeyY")) {
+      event.preventDefault();
+      redo();
+    }
+  };
+
+  const { search } = state;
+  const matchLabel =
+    state.query.length === 0
+      ? null
+      : search.count === 0
+        ? search.done
+          ? t("composer.pastedTextNoMatches")
+          : t("composer.pastedTextSearching")
+        : t("composer.pastedTextMatchCount", {
+            current: (search.current + 1).toLocaleString(),
+            total: search.count.toLocaleString() + (search.capped ? "+" : ""),
+          });
+
+  const rows = [];
+  for (let line = view.first; line < view.last; line += 1) {
+    const chunk = state.chunks.get(Math.floor(line / PASTED_TEXT_CHUNK_LINES));
+    const local = line % PASTED_TEXT_CHUNK_LINES;
+    const editing = state.editing?.line === line ? state.editing : null;
+    rows.push(
+      <PastedTextRow
+        key={line}
+        line={line}
+        text={chunk?.lines[local] ?? null}
+        clipped={chunk?.clipped.includes(local) === true}
+        pattern={pattern}
+        activeColumn={search.active?.line === line ? search.active.column : null}
+        editing={editing ? { text: editing.text } : null}
+        editorWidth={Math.max(240, state.viewportWidth - 72)}
+        editLabel={t("composer.pastedTextEditLine", { line: line + 1 })}
+        onBeginEdit={editable ? beginEdit : null}
+        onEditText={(text) => model.setEditText(text)}
+        onCommit={commitEdit}
+        onCancel={() => {
+          model.cancelEdit();
+          model.focusList();
+        }}
+      />,
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-pasted-text-viewer-body="" onKeyDown={onKeyDown}>
+      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
+        <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <DialogTitle className="min-w-0 truncate font-mono text-sm font-medium leading-5">{chip.fileName}</DialogTitle>
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+          {formatLargePasteLabel(chip.byteLength, chip.lineCount)} · {t("composer.pastedTextTokens", { tokens })}
+        </span>
+        <div className="ms-auto flex min-w-0 items-center gap-1">
+          <div className="flex h-7 min-w-0 items-center gap-1 rounded-md border border-border/80 px-2 focus-within:ring-1 focus-within:ring-ring">
+            <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              data-pasted-text-search=""
+              value={state.query}
+              placeholder={t("composer.pastedTextFind")}
+              aria-label={t("composer.pastedTextFind")}
+              className="w-40 min-w-0 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+              onChange={(event) => model.setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || isImeComposingEvent(event)) return;
+                event.preventDefault();
+                model.stepMatch(event.shiftKey ? -1 : 1);
+              }}
+            />
+            {matchLabel !== null ? (
+              <span role="status" data-pasted-text-match-count="" className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {matchLabel}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label={t("composer.pastedTextPreviousMatch")}
+              disabled={search.count === 0}
+              onClick={() => model.stepMatch(-1)}
+            >
+              <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={ICON_BUTTON}
+              aria-label={t("composer.pastedTextNextMatch")}
+              disabled={search.count === 0}
+              onClick={() => model.stepMatch(1)}
+            >
+              <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          <button
+            type="button"
+            data-pasted-text-copy=""
+            className="inline-flex h-7 items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={copy}
+          >
+            <CopyIcon className="size-3.5" aria-hidden="true" />
+            <span>{state.copied ? t("composer.pastedTextCopied") : t("composer.pastedTextCopy")}</span>
+          </button>
+          <button type="button" className={ICON_BUTTON} aria-label={t("composer.pastedTextCloseViewer")} onClick={onClose}>
+            <XIcon className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      {state.failed ? (
+        <div role="alert" className="border-b border-border/60 px-3 py-2 text-xs text-destructive">
+          {t("composer.pastedTextViewerFailed")}
+        </div>
+      ) : null}
+      <div
+        ref={model.attachScroller}
+        role="region"
+        tabIndex={0}
+        aria-label={chip.fileName}
+        data-pasted-text-list=""
+        className="relative min-h-0 flex-1 overflow-auto font-mono text-xs focus-visible:outline-none"
+        onScroll={(event) => model.setViewport(event.currentTarget.scrollTop, event.currentTarget.clientHeight, event.currentTarget.clientWidth)}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget || event.key !== "Enter" || isImeComposingEvent(event)) return;
+          event.preventDefault();
+          beginEdit(search.active?.line ?? view.first);
+        }}
+      >
+        <span data-pasted-text-char-probe="" aria-hidden="true" className="pointer-events-none invisible absolute whitespace-pre">
+          0000000000
+        </span>
+        <div className="relative" style={{ height: view.trackHeight }}>
+          <div className="absolute top-0 left-0 min-w-full" style={{ transform: "translateY(" + String(view.rowsTop) + "px)" }}>
+            {rows}
+          </div>
+        </div>
+      </div>
+      {editable ? (
+        <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1.5 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">{t("composer.pastedTextEditHint")}</span>
+          {history.past.length > 0 ? (
+            <span data-pasted-text-edited="" className="shrink-0 rounded border border-border/80 px-1">
+              {t("composer.pastedTextEdited")}
+            </span>
+          ) : null}
+          <div className="ms-auto flex items-center gap-1">
+            <HintTooltip label={t("composer.pastedTextUndoEdit")}>
+              <button
+                type="button"
+                data-pasted-text-undo=""
+                className={ICON_BUTTON}
+                aria-label={t("composer.pastedTextUndoEdit")}
+                disabled={history.past.length === 0 || state.busy}
+                onClick={undo}
+              >
+                <UndoIcon className="size-3.5" aria-hidden="true" />
+              </button>
+            </HintTooltip>
+            <HintTooltip label={t("composer.pastedTextRedoEdit")}>
+              <button
+                type="button"
+                data-pasted-text-redo=""
+                className={ICON_BUTTON}
+                aria-label={t("composer.pastedTextRedoEdit")}
+                disabled={history.future.length === 0 || state.busy}
+                onClick={redo}
+              >
+                <RedoIcon className="size-3.5" aria-hidden="true" />
+              </button>
+            </HintTooltip>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PastedTextRow(props: {
+  readonly line: number;
+  /** null while its chunk is on its way from the worker. */
+  readonly text: string | null;
+  readonly clipped: boolean;
+  readonly pattern: RegExp | null;
+  readonly activeColumn: number | null;
+  readonly editing: { readonly text: string | null } | null;
+  readonly editorWidth: number;
+  readonly editLabel: string;
+  readonly onBeginEdit: ((line: number) => void) | null;
+  readonly onEditText: (text: string) => void;
+  readonly onCommit: () => void;
+  readonly onCancel: () => void;
+}) {
+  const { line, text, pattern, activeColumn, editing, onBeginEdit } = props;
+  const content = text ?? "";
+  const segments = [];
+  let at = 0;
+  for (const match of pastedTextRowMatches(content, pattern)) {
+    if (match.start > at) segments.push(content.slice(at, match.start));
+    const active = match.start === activeColumn;
+    segments.push(
+      <mark
+        key={match.start}
+        data-pasted-text-match=""
+        data-pasted-text-match-active={active ? "" : undefined}
+        className={
+          active
+            ? "rounded-[2px] bg-foreground text-background"
+            : "rounded-[2px] bg-foreground/15 text-foreground"
+        }
+      >
+        {content.slice(match.start, match.end)}
+      </mark>,
+    );
+    at = match.end;
+  }
+  if (at < content.length) segments.push(content.slice(at));
+  return (
+    <div
+      data-pasted-text-row={line}
+      className="relative flex h-5 w-max min-w-full leading-5"
+      onDoubleClick={onBeginEdit ? () => onBeginEdit(line) : undefined}
+    >
+      <span className="sticky left-0 z-1 w-14 shrink-0 pr-3 text-right text-muted-foreground tabular-nums select-none [background:var(--v1-overlay-dialog-surface)]">
+        {line + 1}
+      </span>
+      <span className="whitespace-pre pr-6 pl-3 text-foreground">
+        {segments}
+        {props.clipped ? <span className="text-muted-foreground">…</span> : null}
+      </span>
+      {editing ? (
+        <textarea
+          // Mounted by a double-click or Enter: the line is edited at once.
+          autoFocus
+          data-pasted-text-editor=""
+          aria-label={props.editLabel}
+          value={editing.text ?? ""}
+          disabled={editing.text === null}
+          spellCheck={false}
+          className="absolute top-0 left-14 z-10 max-h-60 min-h-5 resize-none overflow-auto rounded-sm border border-ring bg-background px-3 font-mono text-xs leading-5 text-foreground outline-none field-sizing-content"
+          style={{ width: props.editorWidth }}
+          onChange={(event) => props.onEditText(event.target.value)}
+          onBlur={props.onCommit}
+          onKeyDown={(event) => {
+            if (isImeComposingEvent(event)) return;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              props.onCancel();
+            } else if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              props.onCommit();
+            }
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}

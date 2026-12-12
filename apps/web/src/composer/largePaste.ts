@@ -2,14 +2,16 @@ import {
   buildPastedTextChipMeta,
   canUnwrapPastedTextInline,
   classifyComposerPaste,
+  COMPOSER_PASTE_MAX_INPUT_CHARS,
   countPastedTextLines,
   formatComposerByteSize,
   unwrapPastedTextInline,
   utf8Length,
   type ComposerPasteClassification,
+  type PastedTextChipMeta,
   type UnwrapPastedTextResult,
 } from "@goat2/client";
-import { webT } from "../i18n/index.ts";
+import { webT, type WebLocale } from "../i18n/index.ts";
 
 // Unified long-paste auto-collapse (>= 5 KiB UTF-8 or >= 25 lines) and Cmd/Ctrl+Shift+V paste-as-plain-text helpers.
 // Core thresholds, metadata, smart bypasses, and reverse-state unwrap live in @goat2/client so Web and Mobile stay in parity.
@@ -191,6 +193,67 @@ export function expandComposerPayload(
     return pasteBodies.join("\n\n");
   }
   return [text.trimEnd(), ...pasteBodies].join("\n\n");
+}
+
+/** True when a chip's body alone fits in one message (the host's 120,000-char limit), so it can be sent inline. */
+export function canSendPastedTextInline(chip: Pick<LargePasteChip, "text">): boolean {
+  return chip.text.length <= COMPOSER_PASTE_MAX_INPUT_CHARS;
+}
+
+/**
+ * True when this send expands at least one chip inline (no live ready upload in the send) and the payload passes the
+ * host's message limit: the send must stop with a reason instead of reaching the host, which would refuse it.
+ */
+export function sendsPastedTextInlineOverLimit(
+  payload: string,
+  largePastes: ReadonlyArray<Pick<LargePasteChip, "id">>,
+  uploadedPasteChipIds?: ReadonlySet<string>,
+): boolean {
+  return (
+    payload.length > COMPOSER_PASTE_MAX_INPUT_CHARS &&
+    largePastes.some((chip) => uploadedPasteChipIds?.has(chip.id) !== true)
+  );
+}
+
+/** Why a send stops (sendsPastedTextInlineOverLimit), or null when it may go. */
+export function pastedTextInlineSendRefusal(
+  payload: string,
+  largePastes: ReadonlyArray<Pick<LargePasteChip, "id">>,
+  uploadedPasteChipIds: ReadonlySet<string> | undefined,
+  locale?: WebLocale,
+): string | null {
+  if (!sendsPastedTextInlineOverLimit(payload, largePastes, uploadedPasteChipIds)) return null;
+  return webT("composer.pastedTextInlineTooLong", { max: COMPOSER_PASTE_MAX_INPUT_CHARS.toLocaleString() }, locale);
+}
+
+/** Content-addressed id of a chip revision made by an edit in the pasted-text viewer. */
+export function pastedTextRevisionId(contentHash: string): string {
+  return `paste-rev-${contentHash}`;
+}
+
+/**
+ * The chip for an edited body: content-addressed id, the previous chip's file name, and metadata the viewer's worker
+ * computed (buildPastedTextChipMeta), so a 5 MB body is never measured on the composer's thread.
+ */
+export function revisePastedTextChip(
+  previous: Pick<LargePasteChip, "fileName">,
+  text: string,
+  meta: PastedTextChipMeta,
+  now: () => Date = () => new Date(),
+): LargePasteChip {
+  return {
+    id: pastedTextRevisionId(meta.contentHash),
+    text,
+    byteLength: meta.byteLength,
+    lineCount: meta.lineCount,
+    createdAt: now().toISOString(),
+    label: formatLargePasteLabel(meta.byteLength, meta.lineCount),
+    fileName: previous.fileName,
+    preview: meta.preview === meta.fileName ? previous.fileName : meta.preview,
+    estimatedTokens: meta.estimatedTokens,
+    contentHash: meta.contentHash,
+    canInlineUnwrap: meta.canInlineUnwrap,
+  };
 }
 
 /** Size-gated 1-click reverse state: unwraps a chip back into draft text via shared @goat2/client logic. */

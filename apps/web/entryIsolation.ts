@@ -58,4 +58,6 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]KeyboardShortcutsDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]chat[\\/]ExpandedImageDialog\.tsx$/,
   /[\\/]src[\\/]forge[\\/]PublishRepositoryDialog\.tsx$/,
+  // P15-2: the pasted-text viewer, its model, line index and worker (composer/deferredPastedTextViewer.ts).
+  /[\\/]src[\\/]composer[\\/](PastedTextViewer\.tsx|pastedTextViewerModel\.ts|pastedTextIndex\.ts|pastedText\.worker\.ts)$/,
 ];
