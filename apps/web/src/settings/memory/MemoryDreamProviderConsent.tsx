@@ -10,7 +10,7 @@ export function MemoryDreamProviderConsent({ disabled }: { readonly disabled: bo
   const scope = useSettingsMachineScope()?.scope;
   const machine = scope?.kind === "environment" && !scope.isLocal ? scope.remoteMachine : null;
   const controls = <ConsentControls disabled={disabled} localOnly={scope?.kind === "all"} />;
-  return machine ? <RemoteProvidersScope machine={machine}>{controls}</RemoteProvidersScope> : controls;
+  return machine ? <RemoteProvidersScope key={machine.nodeId} machine={machine}>{controls}</RemoteProvidersScope> : controls;
 }
 
 function ConsentControls({ disabled, localOnly }: { readonly disabled: boolean; readonly localOnly: boolean }) {
