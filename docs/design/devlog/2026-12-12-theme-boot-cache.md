@@ -38,3 +38,29 @@ entirely in safe mode; the applier still paints Default in safe mode and drops t
 - `pnpm --filter @goat2/web typecheck`, affected web Vitest files, `pnpm --filter @goat2/desktop typecheck` + affected
   desktop tests, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`, boot screenshot.
 
+## A-gate (Grok 4.7, review task `thr_d5b3d4a597bfda656fea631f3ddd6706`): FAIL, three P1s, all folded
+
+1. Safe mode removed `<meta name="theme-color">`; Electron then reported null and Desktop deleted
+   `window-background.json`. Fixed: the applier leaves the theme colour alone in safe mode (`appearanceThemeImport.ts`),
+   test "leaves the theme colour alone in safe mode".
+2. Another window's palette change reloaded against a stale in-memory environment theme and rewrote the boot cache
+   from it. Fixed: `applyHostAppearanceSnapshot` stores the environment theme before the palette,
+   `reloadAppearancePaletteFromStorage` reads it, and `useAppearancePrefs` reloads on `goat2:environment-theme` too.
+   Test "reads the environment theme another window stored".
+3. A pristine host's first read uploaded the local palette and kept the cached environment theme. Fixed: that branch
+   sets `environmentTheme: null`. Test "drops a kept environment theme when the first read finds a pristine host".
+
+Also folded: palettes use `oklch()`, which a theme colour may not take, so the page reports `--goat2-bg` as
+`#rrggbb` (`toHexColor`). Kept as is (P2/P3): the desktop window uses the kept colour only while the OS look matches
+the one it was kept under (no luminance test); crash-loop safe mode is decided in the page, so the window may show
+the kept colour until the default look paints; boot values are checked one property at a time; `color()` /
+`color-mix()` values wait for the app.
+
+## Evidence
+
+- RED on base (`fb8783cac07`): cold boot `environmentTheme` undefined; theme-boot restored no colours; desktop test
+  failed (no API, `#171717`).
+- Boot capture: same storage, `/src/main.tsx` refused, Chromium: base paints `rgb(14, 17, 23)` / well
+  `rgb(23, 27, 34)`, this branch `rgb(26, 31, 41)` / well `rgb(32, 38, 49)` (the kept theme).
+
+

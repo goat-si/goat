@@ -15,7 +15,11 @@ import {
   initializeAppearance,
 } from "./hooks/useAppearancePrefs.ts";
 import { __resetThemeStoreForTests } from "./hooks/useTheme.ts";
-import { getAppearancePaletteState } from "./appearanceHostSync.ts";
+import {
+  getAppearancePaletteState,
+  reloadAppearancePaletteFromStorage,
+  setActiveThemePalette,
+} from "./appearanceHostSync.ts";
 import { ENVIRONMENT_THEME_STORAGE_KEY, THEME_BOOT_CSS_PROPERTIES } from "./appearanceBootCache.ts";
 import { APPLIED_CSS_PROPERTIES, __resetThemePaletteForTests } from "./appearanceThemeImport.ts";
 
@@ -155,6 +159,50 @@ describe("appearance boot cache", () => {
     fake.pushAppearance({ themeMode: "dark", customThemes: [] });
     await settle();
     expect(themeColorMeta()).toBeNull();
+  });
+
+  it("reports an oklch palette background as #rrggbb, and leaves the theme colour alone in safe mode", async () => {
+    await connected(WITH_THEME);
+    setActiveThemePalette("ocean");
+    expect(root().style.getPropertyValue("--goat2-bg")).toMatch(/^oklch\(/);
+    expect(themeColorMeta()?.getAttribute("content")).toMatch(/^#[0-9a-f]{6}$/);
+    const reported = themeColorMeta()?.getAttribute("content");
+
+    // Safe mode paints the default look; removing the theme colour would make Desktop forget its kept window colour.
+    root().setAttribute("data-safe-appearance", "requested");
+    setActiveThemePalette("grove");
+    expect(root().hasAttribute("data-theme-palette")).toBe(false);
+    expect(themeColorMeta()?.getAttribute("content")).toBe(reported);
+    root().removeAttribute("data-safe-appearance");
+  });
+
+  it("reads the environment theme another window stored along with the palette that points at it", async () => {
+    await connected(WITH_THEME);
+    closeHosts();
+    const other = { id: "env-dune", label: "Dune", appearance: "dark", colors: { canvas: "#2b2118", text: "#f5ecd9" }, source: "host-environment" };
+    // Another window applied a host frame: environment theme first, then the palette.
+    localStorage.setItem(ENVIRONMENT_THEME_STORAGE_KEY, JSON.stringify(other));
+    localStorage.setItem("goat2:theme-palette", "env-dune");
+    reloadAppearancePaletteFromStorage();
+
+    expect(getAppearancePaletteState().environmentTheme?.id).toBe("env-dune");
+    expect(root().getAttribute("data-theme-palette")).toBe("env-dune");
+    const boot = JSON.parse(localStorage.getItem("goat2:theme-boot") ?? "null") as { palette?: string; dark?: Record<string, string> };
+    expect(boot.palette).toBe("env-dune");
+    expect(boot.dark?.["--goat2-canvas"]).toBe("#2b2118");
+  });
+
+  it("drops a kept environment theme when the first read finds a pristine host", async () => {
+    // The last session kept an environment theme; this host has since been reset to a fresh appearance.
+    await connected(WITH_THEME);
+    closeHosts();
+    resetModules();
+    initializeAppearance();
+    expect(getAppearancePaletteState().environmentTheme?.id).toBe("env-slate");
+
+    await connected({ themeMode: "system", customThemes: [] });
+    expect(getAppearancePaletteState().environmentTheme).toBeNull();
+    expect(localStorage.getItem(ENVIRONMENT_THEME_STORAGE_KEY)).toBeNull();
   });
 
   it("reads a malformed or unsafe stored environment theme as none", () => {

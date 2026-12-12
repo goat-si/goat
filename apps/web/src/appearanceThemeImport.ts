@@ -3,7 +3,7 @@
 // syncing across both lifted [data-v1] tokens and GOAT 2 --goat2-* shell chrome variables.
 import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
-import { paletteDeclarations, syncThemeColorMeta } from "./appearancePaletteTokens.ts";
+import { paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
 import {
   BUILT_IN_THEMES,
   getThemeColorsForAppearance,
@@ -847,7 +847,8 @@ export function applyThemePaletteToDom(
   if (!colors) {
     root.removeAttribute("data-theme-palette");
     syncPaletteScope([]);
-    syncThemeColorMeta(null);
+    // Safe mode leaves the theme colour alone: removing it would make Desktop forget the kept window colour.
+    if (!isSafeAppearance()) syncThemeColorMeta(null);
     return;
   }
 
@@ -861,7 +862,9 @@ export function applyThemePaletteToDom(
     }
   }
   syncPaletteScope(scoped);
-  syncThemeColorMeta(root.style.getPropertyValue("--goat2-bg") || null);
+  // As #rrggbb: palettes use oklch(), which a theme colour may not take, and Desktop keeps only #rrggbb.
+  const background = parseColorToRgba(root.style.getPropertyValue("--goat2-bg"));
+  syncThemeColorMeta(background ? toHexColor(background) : null);
 }
 
 /** Reads persisted active palette + imported themes and applies them to documentElement (or clears if default). */

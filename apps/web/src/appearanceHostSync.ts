@@ -207,9 +207,15 @@ export function reloadAppearancePaletteFromStorage(): void {
   ensureInitialized();
   const nextActive = readStoredActivePaletteId();
   const nextCustom = readStoredCustomThemes();
+  // Another window stores the environment theme before the palette (applyHostAppearanceSnapshot), so a palette change
+  // read here comes with the theme it may point at; an equal theme keeps its object.
+  const storedEnvironment = readStoredEnvironmentTheme();
+  const nextEnvironment =
+    themeKey(storedEnvironment) === themeKey(state.environmentTheme) ? state.environmentTheme : storedEnvironment;
   if (
     state.activePaletteId === nextActive &&
-    JSON.stringify(state.customThemes) === JSON.stringify(nextCustom)
+    JSON.stringify(state.customThemes) === JSON.stringify(nextCustom) &&
+    nextEnvironment === state.environmentTheme
   ) {
     triggerDomSync();
     return;
@@ -218,6 +224,7 @@ export function reloadAppearancePaletteFromStorage(): void {
     ...state,
     activePaletteId: nextActive,
     customThemes: nextCustom,
+    environmentTheme: nextEnvironment,
   });
 }
 
@@ -413,9 +420,10 @@ function reconcileInitialHostRead(
   if (isPristineHostAppearance(remote)) {
     const localPatch = readLocalAppearancePatch();
     if (localPatch) {
-      // First-sync migration: push existing local customizations rather than wiping them.
-      if (state.hostSyncStatus !== "synced") {
-        setState({ ...state, hostSyncStatus: "synced" });
+      // First-sync migration: push existing local customizations rather than wiping them. A pristine host has no
+      // environment theme, so a cached one (appearanceBootCache.ts) goes now.
+      if (state.hostSyncStatus !== "synced" || state.environmentTheme !== null) {
+        setState({ ...state, environmentTheme: null, hostSyncStatus: "synced" });
       }
       void port.save(localPatch).catch(() => {});
       return;
@@ -514,7 +522,9 @@ export function applyHostAppearanceSnapshot(remote: ClientAppearanceSettings): v
   }
 
   const nextCustomThemes = sameThemes ? state.customThemes : next.customThemes;
-  // Update localStorage cache so cold reloads start with zero flash.
+  // Update localStorage cache so cold reloads start with zero flash. The environment theme goes first: other windows
+  // reload on the palette key and read the environment theme with it (reloadAppearancePaletteFromStorage).
+  if (!sameEnvironment) writeStoredEnvironmentTheme(next.environmentTheme);
   writeStoredCustomThemes(nextCustomThemes);
   writeStoredActivePaletteId(next.activePaletteId);
 

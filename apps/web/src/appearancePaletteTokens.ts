@@ -106,6 +106,15 @@ export function paletteDeclarations(
 
 const THEME_COLOR_META_ATTRIBUTE = "data-goat2-palette";
 
+/** #rrggbb for channels in 0..1 (appearanceThemeImport.ts parseColorToRgba); alpha is dropped. */
+export function toHexColor(rgb: { readonly r: number; readonly g: number; readonly b: number }): string {
+  const channel = (value: number) =>
+    Math.round(Math.min(1, Math.max(0, value)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(rgb.r)}${channel(rgb.g)}${channel(rgb.b)}`;
+}
+
 /**
  * Keeps <meta name="theme-color"> equal to the palette's painted background (null removes it). The Desktop shell reads
  * it through did-change-theme-color to paint its next window in that colour before the page loads.
