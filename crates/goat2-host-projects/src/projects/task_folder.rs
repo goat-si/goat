@@ -376,6 +376,22 @@ pub fn member_for_path<'a>(
         .or_else(|| project.member_roots.iter().find(|m| m.primary)))
 }
 
+/// The scripts and secrets of the member `path` belongs to, with what it inherits; an error when that member cannot be
+/// told (#5662), so nothing member-specific, the primary's included, runs there.
+pub fn member_config(
+    project: &Project,
+    path: &Path,
+) -> Result<MemberConfig, UnresolvedMemberFolder> {
+    Ok(effective_config(project, member_for_path(project, path)?))
+}
+
+/// [member_config] for work that is skipped when the member cannot be told: None, with a warning naming the folder.
+pub fn member_config_or_warn(project: &Project, path: &Path) -> Option<MemberConfig> {
+    member_config(project, path)
+        .inspect_err(|err| tracing::warn!(reason = %err, "task folder work skipped"))
+        .ok()
+}
+
 /// Why a process starting in a folder gets no project secrets.
 #[derive(Debug)]
 pub enum ProcessSecretsError {
