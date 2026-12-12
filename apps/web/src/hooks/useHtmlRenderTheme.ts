@@ -15,7 +15,7 @@ import {
   type ThemeAppearance,
   type ThemeColors,
 } from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../themePaletteColors.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../lib/themePaletteColors.ts";
 import { useTheme } from "./useTheme";
 import { useAppearancePaletteState } from "../appearanceHostSync.ts";
 import {

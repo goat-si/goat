@@ -23,7 +23,7 @@ import {
   type TerminalOutputCursor,
   type TerminalOutputUpdate,
   type TerminalSessionState,
-} from "~/runtime-overrides/client-runtime/state/terminal.ts";
+} from "@goat2/client-runtime/state/terminal-session";
 import {
   PlusIcon as Plus,
   SquareIcon as Square,

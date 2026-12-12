@@ -64,6 +64,8 @@ export interface ThreadComposerState {
   readonly handleLargePaste: (pastedText: string) => void;
   readonly removeLargePaste: (chipId: string) => void;
   readonly expandLargePaste: (chipId: string) => void;
+  /** Swaps a chip for another revision in place (viewer line edit, undo, redo); false when refused (gone or a duplicate). */
+  readonly replaceLargePaste: (chipId: string, next: LargePasteChip) => boolean;
   readonly buildSubmitPayload: (
     textOverride?: string,
     uploadedPasteChipIds?: ReadonlySet<string>,
@@ -105,6 +107,12 @@ export function useThreadComposerState(input: {
   readonly onPasteUpload?: ((chip: LargePasteChip) => void) | undefined;
   /** Optional cleanup hook for unsent paste discards (remove, inline unwrap, stash, swap-restore). */
   readonly onReleasePasteUpload?: ((chipId: string) => void) | undefined;
+  /**
+   * True while this composer's pasted-text uploads can start (main and bot threads with uploads available). A chip with no
+   * upload in this page (a draft restored after a reload, a paste made while uploads were unavailable) starts its upload
+   * when this turns true, so it goes as an attachment instead of inline.
+   */
+  readonly pasteUploadsAvailable?: boolean | undefined;
 }): ThreadComposerState {
   const {
     threadId,
@@ -115,6 +123,7 @@ export function useThreadComposerState(input: {
     suspended = false,
     onPasteUpload,
     onReleasePasteUpload,
+    pasteUploadsAvailable = false,
   } = input;
   const draftKey = sideChatDraft ? null : (explicitDraftKey ?? composerDraftKeyForThread(threadId));
   const historyScopeKey = explicitDraftKey ?? threadId;
@@ -162,6 +171,7 @@ export function useThreadComposerState(input: {
     setDraft: setPersistedDraft,
     addLargePaste: addPersistedLargePaste,
     removeLargePaste: removePersistedLargePaste,
+    replaceLargePaste: replacePersistedLargePaste,
     expandLargePaste: expandPersistedLargePaste,
   } = persisted;
 
@@ -269,6 +279,35 @@ export function useThreadComposerState(input: {
     }
   };
 
+  const replaceLargePaste = (chipId: string, next: LargePasteChip): boolean => {
+    const current = pastesRef.current;
+    if (!current.some((item) => item.id === chipId)) return false;
+    const duplicate = current.find(
+      (item) =>
+        item.id !== chipId &&
+        (item.id === next.id || (item.contentHash === next.contentHash && item.byteLength === next.byteLength)),
+    );
+    if (duplicate) {
+      toastManager.add({
+        type: "info",
+        title: webT("composer.pastedTextDuplicate", { name: duplicate.fileName }),
+      });
+      return false;
+    }
+    const nextPastes = current.map((item) => (item.id === chipId ? next : item));
+    pastesRef.current = nextPastes;
+    setHistoryCursor(null);
+    // The old revision's upload was never sent: release it, then upload the new revision under its own chip id.
+    onReleasePasteUploadRef.current?.(chipId);
+    if (sideChatDraft) {
+      setSidePastes(nextPastes);
+    } else {
+      replacePersistedLargePaste(chipId, next);
+      onPasteUploadRef.current?.(next);
+    }
+    return true;
+  };
+
   const buildSubmitPayload = (
     textOverride?: string,
     uploadedPasteChipIds?: ReadonlySet<string>,
@@ -303,12 +342,18 @@ export function useThreadComposerState(input: {
   };
 
   const mountedRef = useRef(true);
+  // Mount lifecycle, per draft and while pasted-text uploads can start. It also starts the upload of every chip that has
+  // none in this page (upload entries live in memory only): a chip from a draft saved before a reload or restart, or one
+  // pasted while uploads were unavailable. onPasteUpload is idempotent per chip id, so chips already uploading are kept.
   useEffect(() => {
     mountedRef.current = true;
+    if (pasteUploadsAvailable) {
+      for (const chip of pastesRef.current) onPasteUploadRef.current?.(chip);
+    }
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [draftKey, pasteUploadsAvailable]);
 
   const restoreAfterFailedSend = (snapshot: {
     readonly text: string;
@@ -514,6 +559,7 @@ export function useThreadComposerState(input: {
     handleLargePaste,
     removeLargePaste,
     expandLargePaste,
+    replaceLargePaste,
     buildSubmitPayload,
     snapshotForSend,
     restoreAfterFailedSend,

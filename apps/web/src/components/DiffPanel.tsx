@@ -9,7 +9,7 @@ import { DiffFileCollapseToggle } from "./diffs/DiffFileCollapseToggle";
 import { useWordWrap } from "~/hooks/useWordWrap";
 import { DiffFileHeaderSuffix } from "./diffs/DiffFileHeaderSuffix";
 import { GIT_REVIEW_SCOPES, type GitReviewScope } from "~/runtime-overrides/client-runtime/state/review.ts";
-import { scopedThreadKey } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import type { FileDiffContentsLoader, FileDiffMetadata } from "@pierre/diffs";

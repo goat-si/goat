@@ -1,5 +1,5 @@
 import { ThreadId } from "@goat2/contracts";
-import { scopeThreadRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { ProjectScript } from "@goat2/contracts";
 import { compileResolvedKeybindingRule } from "@goat2/shared/keybindings";
 import type { Project } from "@goat2/contracts-rs";

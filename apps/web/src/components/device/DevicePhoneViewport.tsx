@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import type { DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
-import type { PhoneViewer } from "~/runtime-overrides/client-runtime/device/phoneViewer.ts";
-import type { DeviceAccessorySource, DeviceModelSource } from "~/runtime-overrides/client-runtime/device/model.ts";
-import type { DeviceShapeProfile } from "~/runtime-overrides/client-runtime/device/shapeProfile.ts";
-import type { createPhoneInteraction } from "~/runtime-overrides/client-runtime/device/phoneInteraction.ts";
+import { presentCanvasRgbaSnapshot, type DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import {
+  loadPhoneViewer,
+  type createPhoneInteraction,
+  type DeviceAccessorySource,
+  type DeviceModelSource,
+  type DeviceShapeProfile,
+  type PhoneViewer,
+} from "~/features/phone";
 import type { DeviceScreenSize, DeviceStreamClient } from "~/runtime-overrides/client-runtime/device/stream.ts";
 import { mountDeviceViewer } from "./mountDeviceViewer";
 
-const loadPhoneViewer = () => import("~/runtime-overrides/client-runtime/device/phoneViewer.ts");
 const sourceCanvasKeys = new WeakMap<HTMLCanvasElement, number>();
 let nextSourceCanvasKey = 1;
 function canvasKeyForSource(source: HTMLCanvasElement): number {
@@ -110,6 +113,7 @@ function DevicePhoneViewportCanvas(props: DevicePhoneViewportProps) {
                   model: modelRef.current,
                   accessory: accessoryRef.current,
                   foldAngle: foldAngleRef.current,
+                  presentRgbaSnapshot: presentCanvasRgbaSnapshot,
                 }),
           ),
         touch: (phase, point) => clientRef.current.sendTouch(phase, point.x, point.y),

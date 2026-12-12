@@ -1253,6 +1253,9 @@ importers:
 
   packages/goat2-client:
     dependencies:
+      '@goat2/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@goat2/contracts-rs':
         specifier: workspace:*
         version: link:../contracts-rs

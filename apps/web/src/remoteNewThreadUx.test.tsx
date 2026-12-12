@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, ServerProviderEntry } from "@goat2/contracts-rs";
 import { ProjectId } from "@goat2/contracts";
-import { scopeProjectRef } from "~/runtime-overrides/client-runtime/environment/index.ts";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { NewThreadHero, useNewThreadTarget } from "./NewThreadHero";
 import { NewThreadToolbar } from "./NewThreadToolbar";
