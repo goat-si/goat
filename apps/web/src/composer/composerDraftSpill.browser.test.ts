@@ -1,8 +1,9 @@
 // P14-6 pillar 1 in Chromium (real IndexedDB and requestIdleCallback): a draft over 16 KiB moves to IndexedDB and
 // localStorage keeps a compact reference; a reload reads it back without overwriting newer typing; clearing it
-// deletes its blob; a synchronous lifecycle write keeps an uncommitted big draft inline; without IndexedDB every draft
-// stays inline.
+// deletes its blob once its grace passed; a synchronous lifecycle write keeps an uncommitted big draft inline; without
+// IndexedDB every draft stays inline.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { noteIdleReclaimCandidate } from "../lib/idleMemoryReclaim.ts";
 import {
   __resetComposerDraftStoreForTests,
   clearComposerDraft,
@@ -26,14 +27,21 @@ function stored(): { raw: string; byKey: Record<string, StoredRecord> } {
   return { raw, byKey: (JSON.parse(raw) as { byKey: Record<string, StoredRecord> }).byKey };
 }
 
-/** Three minutes on: a write's sweep may now delete blobs another page wrote that no index names. */
+/** A write whose sweep runs at this page's clock (a discrete change: no quiet window to wait out on a frozen clock). */
+async function writeAnotherDraft(label: string): Promise<void> {
+  setComposerDraft(key + "-tick", { text: label });
+  await expect.poll(() => stored().byKey[key + "-tick"]?.text, { timeout: 5_000 }).toBe(label);
+}
+
+/**
+ * Blobs no index names go once this page has seen them unnamed for their grace: a write now (its sweep notes them),
+ * then one three minutes on by this page's clock.
+ */
 async function sweepAgedBlobs(): Promise<void> {
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+  await writeAnotherDraft("noted " + run);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 180_000);
   try {
-    // A discrete change: written in the next idle period, with no quiet window to wait out on a frozen clock.
-    setComposerDraft(key + "-tick", { text: "tick " + now });
-    await expect.poll(() => stored().byKey[key + "-tick"]?.text, { timeout: 5_000 }).toBe("tick " + now);
+    await writeAnotherDraft("aged " + run);
   } finally {
     clock.mockRestore();
   }
@@ -106,12 +114,35 @@ it("keeps text typed while the spilled draft is still being read back, and drops
   await expect.poll(async () => (await blobsOf(key)).length > 0, { timeout: 5_000 }).toBe(false);
 });
 
-it("deletes the blob when a spilled draft is cleared", async () => {
+it("deletes the blob of a cleared draft once its grace passed", async () => {
   setComposerDraftText(key, bigText("sent soon"));
   await expect.poll(async () => (await blobsOf(key)).length > 0, { timeout: 5_000 }).toBe(true);
   clearComposerDraft(key);
+  await expect.poll(() => stored().byKey[key], { timeout: 5_000 }).toBeUndefined();
+  // A page that read it back may still name it in a write this page has not seen yet: it stays for its grace.
+  expect(await blobsOf(key)).toHaveLength(1);
+  await sweepAgedBlobs();
   await expect.poll(async () => (await blobsOf(key)).length > 0, { timeout: 5_000 }).toBe(false);
-  expect(stored().byKey[key]).toBeUndefined();
+});
+
+it("deletes a cleared draft's blob in an idle reclaim pass once its grace passed, with no further write", async () => {
+  setComposerDraftText(key, bigText("sent, then the person left"));
+  await expect.poll(async () => (await blobsOf(key)).length > 0, { timeout: 5_000 }).toBe(true);
+  clearComposerDraft(key);
+  await expect.poll(() => stored().byKey[key], { timeout: 5_000 }).toBeUndefined();
+  expect(await blobsOf(key)).toHaveLength(1);
+  // Fifteen seconds on, the window loses focus: the page's reclaim pass sweeps.
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 15_000);
+  vi.stubGlobal("requestIdleCallback", (pass: IdleRequestCallback) => {
+    queueMicrotask(() => pass({ didTimeout: false, timeRemaining: () => 50 }));
+    return 1;
+  });
+  try {
+    noteIdleReclaimCandidate("window-blur");
+    await expect.poll(async () => (await blobsOf(key)).length > 0, { timeout: 5_000 }).toBe(false);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("keeps loading a spilled draft when the editor reports unchanged chips and records before it arrives", async () => {

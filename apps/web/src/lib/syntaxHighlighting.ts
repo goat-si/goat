@@ -28,19 +28,22 @@ const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
 
 // P14-6 idle reclaim: the shared highlighter (its WASM lexers, grammars and themes) is disposed in a reclaim pass when
 // nothing can draw with it: no turn streams, no highlighting component is mounted (each holds a lease while mounted),
-// no load is in flight (a suspended component waits on it) and no @pierre/diffs view (<diffs-container>) is on the
-// page. The next request creates it again.
+// no load is in flight (a suspended component waits on it), no @pierre/diffs view (<diffs-container>) is on the page,
+// and nothing used it for HIGHLIGHTER_RECLAIM_MIN_IDLE_MS (a lease ending, a load settling, a render asking for it).
+// So a thread switch and back keeps it, and a render React retries with a settled promise, or a component that
+// rendered but has not taken its lease yet, still finds it. The next request creates it again.
+const HIGHLIGHTER_RECLAIM_MIN_IDLE_MS = 30_000;
 let highlighterLeases = 0;
 let highlighterLoads = 0;
-// A load that settled since the last pass may still be read by a render React retries with that promise: the
-// highlighter outlives at least one more pass.
-let highlighterSettledSincePass = false;
+/** Date.now() when the highlighter was last used. */
+let highlighterUsedAt = 0;
 let reclaimRegistered = false;
 
 function subscribeHighlighterLease(): () => void {
   highlighterLeases += 1;
   return () => {
     highlighterLeases -= 1;
+    highlighterUsedAt = Date.now();
   };
 }
 
@@ -52,16 +55,15 @@ export function useSyntaxHighlighterLease(): void {
 }
 
 function releaseIdleHighlighter(pass: IdleReclaimPass): void {
-  const settledRecently = highlighterSettledSincePass;
-  highlighterSettledSincePass = false;
-  if (settledRecently) return;
   if (pass.busy || highlighterLeases > 0 || highlighterLoads > 0 || highlighterPromiseCache.size === 0) return;
+  if (pass.now - highlighterUsedAt < HIGHLIGHTER_RECLAIM_MIN_IDLE_MS) return;
   if (typeof document !== "undefined" && document.querySelector("diffs-container") !== null) return;
   highlighterPromiseCache.clear();
   void disposeHighlighter();
 }
 
 export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHighlighter> {
+  highlighterUsedAt = Date.now();
   const cached = highlighterPromiseCache.get(language);
   if (cached) return cached;
   if (!reclaimRegistered) {
@@ -85,7 +87,7 @@ export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHigh
   highlighterLoads += 1;
   const settled = () => {
     highlighterLoads -= 1;
-    highlighterSettledSincePass = true;
+    highlighterUsedAt = Date.now();
   };
   promise.then(settled, settled);
   return promise;

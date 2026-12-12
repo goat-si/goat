@@ -201,6 +201,7 @@ interface ComposerDraftStoreState {
 
 const persistence = createDraftPersistence({
   storageKey: COMPOSER_DRAFTS_STORAGE_KEY,
+  blobDatabase: "goat2-composer-drafts",
   debounceMs: COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
   storage: getLocalStorageSafe,
   snapshot: () => pruneDrafts(useComposerDraftStoreInternal.getState().byKey),

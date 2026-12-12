@@ -20,6 +20,8 @@ export class DiffWorkerError extends Schema.TaggedError<DiffWorkerError>()("Diff
 }
 
 const DIFF_WORKER_IDLE_TTL_MS = 30_000;
+/** An idle reclaim pass ends a pool no view used for this long (a view that comes back soon keeps its workers). */
+const DIFF_WORKER_RECLAIM_MIN_IDLE_MS = 10_000;
 function resolveDiffWorkerPoolSize() {
   const cores =
     typeof navigator === "undefined" ? 4 : Math.max(1, navigator.hardwareConcurrency || 4);
@@ -31,6 +33,8 @@ let sharedWorkerPool:
       readonly unsubscribeTheme: () => void;
       consumers: number;
       idleTimer: ReturnType<typeof setTimeout> | undefined;
+      /** Date.now() when the last view let go of it. */
+      idleSince: number;
     }
   | undefined;
 
@@ -82,6 +86,7 @@ function createDiffWorkerPool(poolSize: number) {
     })(),
     consumers: 0,
     idleTimer: undefined,
+    idleSince: 0,
   };
 }
 
@@ -101,11 +106,12 @@ function terminateDiffWorkerPool(entry: NonNullable<typeof sharedWorkerPool>) {
   if (sharedWorkerPool === entry) sharedWorkerPool = undefined;
 }
 
-// P14-6: an idle reclaim pass (lib/idleMemoryReclaim.ts) ends a pool no view uses now instead of waiting out its TTL;
-// the next diff view creates a new one.
-registerIdleReclaimer(() => {
+// P14-6: an idle reclaim pass (lib/idleMemoryReclaim.ts) ends a pool no view used for DIFF_WORKER_RECLAIM_MIN_IDLE_MS
+// instead of waiting out its TTL; the next diff view creates a new one.
+registerIdleReclaimer(({ now }) => {
   const entry = sharedWorkerPool;
-  if (entry !== undefined && entry.consumers === 0 && entry.idleTimer !== undefined) terminateDiffWorkerPool(entry);
+  if (entry === undefined || entry.consumers !== 0 || entry.idleTimer === undefined) return;
+  if (now - entry.idleSince >= DIFF_WORKER_RECLAIM_MIN_IDLE_MS) terminateDiffWorkerPool(entry);
 });
 
 // Plain-text views do not queue a highlight task that could retry a blank first render.
@@ -150,6 +156,7 @@ function subscribeSharedWorkerPool(onStoreChange: () => void) {
   return () => {
     entry.consumers -= 1;
     if (entry.consumers !== 0) return;
+    entry.idleSince = Date.now();
     entry.idleTimer = setTimeout(() => terminateDiffWorkerPool(entry), DIFF_WORKER_IDLE_TTL_MS);
   };
 }

@@ -11,7 +11,7 @@ One Ready PR against `goat2` (merge left to the owner) that:
    still write synchronously. A draft whose JSON is over 16 KiB (UTF-8) lives in IndexedDB and `localStorage` keeps
    a reference of a few bytes; without IndexedDB (or after it refused a write) every draft stays inline as before.
    A reload reads inline drafts at once and spilled ones from IndexedDB, never over text typed meanwhile; clearing a
-   spilled draft deletes its blob.
+   spilled draft deletes its blob once its grace passed (10 s, at the next write or idle reclaim pass).
 2. **IME.** While ProseMirror composes (Korean, Japanese, Chinese, dead keys), the composer's update handler no
    longer builds `doc.textContent` per composition step: the empty check stops at the first text.
 3. **Page idle reclaim** (`apps/web/src/lib/idleMemoryReclaim.ts`, new): the page's half of Perf-R1. With no timer,
@@ -64,12 +64,31 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   later idle write moves the big ones back. On a quota error the fallback keeps a reference to every draft a committed
   blob holds (an older but complete version rather than none), the unread references, and the newest draft's text
   without pastes when no blob holds it.
-- **Sweep by ownership and age.** After each idle write a page deletes the blobs it knows of that no reference in it
-  names and that the index in storage does not name now; a blob another page wrote only once it is 2 minutes old (a
-  page still holding it has seen the storage event by then). After a storage event a page trusts only the blobs it
-  wrote itself, so it never names one another page may delete.
+- **Sweep by grace, counted by the deleting page.** A page deletes a blob it knows of only after it has seen it
+  unnamed (by itself and by the index in storage) for a grace period counted from the first sweep that saw it so:
+  10 s for a blob it wrote, 2 minutes for another page's. An index write naming it again in between resets the count.
+  Sweeps run after idle writes, after loading and in the page's idle reclaim passes (no timer of their own), so the
+  blob of the last draft sent goes at the next pass after its grace. Counting by the blob's write time (the earlier
+  rule) let a page that opened late delete at once a blob the page that wrote it still trusted (C-gate round 2, two
+  real pages, fixed with a test that failed before).
+- **Another tab's index write distrusts every held blob.** On a storage event, and before every write when the index
+  in storage is not the one this page last wrote or read, a page stops naming every blob it held, its own included
+  (the other tab may have read it back and will delete it once it stops naming it); its idle writes put those drafts
+  under new blobs. References not read back yet follow the new index (re-pointed and read again, taken inline, or
+  dropped with the draft), so a page whose read failed never names a blob the other tab replaced (C-gate round 2,
+  fixed with a test that failed before). Blobs put during that write were never named, so they stay trusted.
+- **One blob database per draft index** (`blobDatabase`): a sweep only looks at the blobs of its own index.
 - **Read-back checks the index again.** Hydration re-reads the index after the blob read: a reference another tab
   replaced meanwhile is followed (read again), an inline record is taken as it is, a dropped key stays dropped.
+  Only a read that completed can say a blob is missing: an aborted or failed read (or an unreadable index) leaves the
+  references pending and named (C-gate round 1, fixed with a test that failed before).
+- **Blobs distrusted after a storage event** are no longer named by idle writes (they are re-put under this page's
+  own blob), but the quota fallback still names them rather than cutting the draft to its text (C-gate round 1, fixed
+  with a test that failed before).
+- **Blob writes are durable** (`durability: "strict"`): once a put resolves, localStorage may name the blob, so it
+  must survive an OS crash too. Writes are rare and run in idle time.
+- **One lifecycle write per close.** After a lifecycle write left every draft complete in storage, a second lifecycle
+  event with no change since (pagehide after visibilitychange(hidden)) writes nothing again.
 - **Hydration never clobbers typing.** Any change to a key whose spilled body is still loading supersedes that body.
   Only a real change (or a discrete clear) does: the editor reporting unchanged chips or records on mount leaves the
   body to load (A-gate finding, fixed with a test that failed before).
@@ -84,25 +103,46 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   that records every index write failed before (a reference to the older blob after the newer text was written).
 - **A reset (tests) bumps a generation**, so an idle write from before it changes nothing after it.
 - **Two tabs stay last-writer-wins**, as before P14-6: each tab writes the whole index from its own drafts. P14-6 only
-  ensures no tab names a blob that may be gone.
+  ensures no tab names a blob that may be gone (the trust and grace rules above).
 - **IndexedDB code is lazy** (`composerDraftBlobs.ts`, `import()` on the first spill or a stored reference).
 - **Terminal suspend = dispose the surface, keep the watch.** The viewport disposes its Ghostty surface (WASM
   terminal, canvas, render rows) and keeps `useAtomMount` on its session, so showing it again replays the bounded
   replay buffer into a new surface, as a drawer-to-panel move does: no `subscribe_terminal`, nothing sent again,
-  output that arrived meanwhile included. Scroll position and selection reset (the trade for the memory).
+  output that arrived meanwhile included. The trade for the memory: scroll position and selection reset, and the
+  restored surface holds only what the client's replay buffer kept (the last 512 KiB,
+  `DEFAULT_MAX_TERMINAL_BUFFER_BYTES`), where the live surface may have held up to 10 MB of scrollback. A reload
+  shows the same 512 KiB.
 - **No timers.** The 60 s rule is evaluated only in reclaim passes; a terminal hidden at a thread switch is
   suspended at the first pass a minute later. Activity in the thread (output or input) restarts the minute.
 - **Highlighter leases** use `useSyncExternalStore` subscriptions (not effect hooks) in the three components that
   highlight with the shared instance. `V2ItemInspector.tsx` is a lifted file with a byte-for-byte check: the lease
   is recorded as an adaptation in `apps/web/src/timeline/outputPanels.test.ts` and in `docs/PROVENANCE.md`.
-  A load that settled since the last pass keeps the highlighter for one more pass (React may retry a suspended render
-  with the settled promise), and releasing clears the per-language promise cache so a later render waits on a new
-  one.
+  A pass releases it only when nothing used it for 30 s (a lease ending, a load settling, a render asking for it), so
+  a thread switch and back keeps it, a render React retries with a settled promise still finds it, and so does a
+  component that rendered but has not taken its lease yet. Releasing clears the per-language promise cache so a later
+  render waits on a new one. The diff worker pool likewise ends at a pass only after no view used it for 10 s (before
+  its 30 s TTL), so going back to a diff right away keeps its workers (C-gate round 2 P2s).
 - **Reclaim pass deadline.** The pass's idle callback has a 10 s timeout (a hidden page may give no idle period until
   shown). It is a deadline on a pass a candidate event asked for, never a timer at rest.
 - **busy in every browser.** `WorkspaceCardSync` now computes the streaming state outside the desktop app too (the
   page reclaim keeps highlighters while a turn streams); `desktopIdleReclaimAvailable` had no other caller and is
   removed.
+
+## PABCD receipts
+
+- **P (plan).** Class C3 with a C4 element (persisted draft format). Scope, invariants and gates as in Goal above;
+  the IME Enter guard (`ime-enter-guard-missing`) stays with PR #5525.
+- **A (pre-build audit).** Independent audit (codex, xai/grok-4.7, xhigh) at `70877cdcf2c`: 4 P1 (late blob naming
+  older text, read-back applying a replaced blob, sweep racing another tab's reference, quota fallback dropping a
+  committed reference), all fixed with tests that failed before (`0a532342c00`, `8a1bcd75f02`).
+- **B (build).** Atomic commits on `goat/d415b506`, each with its tests; no ratchet raised.
+- **C (check).** Gate round 1 (grok-4.7 at `8a1bcd75f02`): 2 P1 (failed read dropping references; quota fallback
+  after a storage event), fixed in `4bf8a99a845`. Gate round 2 (claude-opus-5-5, two real Chromium pages): 1 P1 (a
+  page trusting its own blob after another page took the draft over, while that page aged the blob by write time),
+  fixed with the trust and grace rules above and a two-page test; its P2s (highlighter and diff pool churn, the
+  terminal scrollback statement) and P3s (blob durability, the double lifecycle write) fixed too. Final gates and the
+  final review run on the PR head (see the PR).
+- **D (done).** Ready PR against `goat2`, merge left to the owner (see the PR).
 
 ## Active Branches/SHAs
 
@@ -117,7 +157,13 @@ RED on the baseline code, GREEN on the branch (each test run with the changed so
 - `vitest --project unit src/composer/composerDraftPersistence.test.ts`: baseline 3 failed (60 timers for 60
   keystrokes; a synchronous `setItem` on a paste chip; a write in the debounce task), branch 4/4 passed.
 - `vitest --project browser src/composer/composerDraftSpill.browser.test.ts`: baseline 4 failed (no spill, no
-  blob), branch 7/7 passed; the two-tab test failed before the storage-event fix and passes after it.
+  blob), branch 16/16 passed; the simulated storage-event test failed before the storage-event fix and passes after.
+- `vitest --project browser src/composer/composerDraftTwoPages.browser.test.ts` (two pages in same-origin iframes,
+  each with its own module copy, sharing the origin's real localStorage, IndexedDB and storage events): with the
+  previous persistence (C-gate round 1 head) 2 failed (the late page deleted the blob the first page still trusted;
+  a page whose read failed named the blob the other page replaced), branch 2/2.
+- `vitest --project browser src/lib/idleMemoryReclaim.browser.test.tsx`: with the previous highlighter and diff
+  pool code, a pass right after the last view left released both (2 failed); branch 4/4.
 - `vitest --project unit src/composer/composerImeComposition.test.tsx`: baseline 6 whole-document `textContent`
   builds for 6 composition steps, branch 0.
 - `vitest --project browser src/terminal/terminalIdleSuspend.browser.test.tsx`: baseline the canvas stays after a

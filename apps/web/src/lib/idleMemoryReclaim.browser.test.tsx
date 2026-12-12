@@ -22,10 +22,16 @@ function runIdleCallbacksAsMicrotasks(): void {
   });
 }
 
-async function reclaimPass(): Promise<void> {
+/** One reclaim pass, `elapsedMs` after now by the page's clock. */
+async function reclaimPass(elapsedMs = 0): Promise<void> {
   runIdleCallbacksAsMicrotasks();
-  noteIdleReclaimCandidate("window-blur");
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + elapsedMs);
+  try {
+    noteIdleReclaimCandidate("window-blur");
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+  } finally {
+    clock.mockRestore();
+  }
 }
 
 afterEach(() => {
@@ -34,13 +40,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("disposes the shared highlighter only when no view can draw with it, and creates it again on the next use", async () => {
+it("disposes the shared highlighter only when no view drew with it for a while, and creates it again on the next use", async () => {
   const first = await getSyntaxHighlighterPromise("typescript");
   expect(first.codeToTokens("const a = 1", { lang: "typescript", theme: "goat-light" }).tokens.length).toBe(1);
 
   // A streaming turn keeps it.
   setIdleReclaimBusy(true);
-  await reclaimPass();
+  await reclaimPass(60_000);
   expect(isHighlighterLoaded()).toBe(true);
   setIdleReclaimBusy(false);
 
@@ -52,30 +58,33 @@ it("disposes the shared highlighter only when no view can draw with it, and crea
     root.render(createElement(Suspense, { fallback: null }, createElement(HighlightedTokens, { code: "let b = 2", language: "typescript", theme: "light" })));
   });
   await expect.poll(() => host.textContent).toContain("let b = 2");
-  await reclaimPass();
+  await reclaimPass(60_000);
   expect(isHighlighterLoaded()).toBe(true);
   await act(async () => root.unmount());
   const diffs = document.createElement("diffs-container");
   document.body.append(diffs);
-  await reclaimPass();
+  await reclaimPass(60_000);
   expect(isHighlighterLoaded()).toBe(true);
   diffs.remove();
 
-  // Nothing left that draws: released, and the next request builds a working one.
+  // Nothing left that draws: a pass right after the last view left (a thread switch, and maybe back) keeps it; one
+  // after it sat unused releases it, and the next request builds a working one.
   await reclaimPass();
+  expect(isHighlighterLoaded()).toBe(true);
+  await reclaimPass(60_000);
   expect(isHighlighterLoaded()).toBe(false);
   const second = await getSyntaxHighlighterPromise("typescript");
   expect(second).not.toBe(first);
   expect(second.codeToTokens("const c = 3", { lang: "typescript", theme: "goat-light" }).tokens.length).toBe(1);
-  // A load that just settled outlives the next pass (a render React retries may still read it), then goes.
+  // A load that just settled outlives a pass soon after (a render React retries may still read it), then goes.
   await reclaimPass();
   expect(isHighlighterLoaded()).toBe(true);
-  await reclaimPass();
+  await reclaimPass(60_000);
   expect(isHighlighterLoaded()).toBe(false);
   host.remove();
 });
 
-it("ends a diff worker pool no view uses at the next pass instead of after its TTL", async () => {
+it("ends a diff worker pool no view used for a while at a pass instead of after its TTL", async () => {
   const pools: unknown[] = [];
   function PoolProbe() {
     pools.push(useDiffWorkerPool());
@@ -87,11 +96,12 @@ it("ends a diff worker pool no view uses at the next pass instead of after its T
   const first = pools.at(-1);
   expect(first).toBeDefined();
   await act(async () => root.render(createElement("div")));
-  // Within the TTL a remount gets the same pool back.
+  // Within the TTL a remount gets the same pool back, even after a pass soon after the last view left.
+  await reclaimPass();
   await act(async () => root.render(createElement(PoolProbe)));
   expect(pools.at(-1)).toBe(first);
   await act(async () => root.render(createElement("div")));
-  await reclaimPass();
+  await reclaimPass(15_000);
   await act(async () => root.render(createElement(PoolProbe)));
   expect(pools.at(-1)).toBeDefined();
   expect(pools.at(-1)).not.toBe(first);
