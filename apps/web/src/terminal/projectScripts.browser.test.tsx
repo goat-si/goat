@@ -14,9 +14,22 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
-import { V1ThreadProjectScripts } from "./ThreadProjectScriptsControl";
+import { ThreadProjectScriptsControl } from "./ThreadProjectScriptsControl";
+import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
+import { V1Boundary } from "../V1Boundary";
 import { V1ThreadTerminal } from "../V1ThreadTerminal";
 import { threadRefOf } from "./projectScriptRun";
+
+/** The thread's project scripts as a thread header shows them: the control in its v1 boundary and atom registry. */
+function ProjectScripts({ threadId, cwd }: { readonly threadId: string; readonly cwd: string }) {
+  return (
+    <V1Boundary data-project-scripts="" style={{ display: "contents" }}>
+      <AppAtomRegistryProvider>
+        <ThreadProjectScriptsControl threadId={threadId} cwd={cwd} displayMode="toolbar" />
+      </AppAtomRegistryProvider>
+    </V1Boundary>
+  );
+}
 
 const paints: string[] = [];
 const fill = CanvasRenderingContext2D.prototype.fillText;
@@ -51,7 +64,7 @@ async function mount(world: FakeWorld, threadId: string) {
   root.render(
     <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
       <div data-scripts-row="" style={{ display: "flex", justifyContent: "flex-end" }}>
-        <V1ThreadProjectScripts threadId={threadId} cwd={cwd} />
+        <ProjectScripts threadId={threadId} cwd={cwd} />
       </div>
       <div style={{ flex: 1 }} />
       <V1ThreadTerminal threadId={threadId} cwd={cwd} />

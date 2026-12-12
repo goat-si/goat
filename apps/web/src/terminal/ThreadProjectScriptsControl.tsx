@@ -12,8 +12,6 @@ import { localizeHostError } from "../i18n/hostErrors";
 import { useWebT } from "../i18n/index.ts";
 import { projectScriptActions, remoteProjectScriptActions } from "../projectScriptActions";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
-import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
-import { V1Boundary } from "../V1Boundary";
 import { useProjectScriptRunner, useThreadProjectScripts } from "./projectScripts";
 
 /**
@@ -64,20 +62,5 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
       onUpdateScript={actions.update}
       onDeleteScript={actions.delete}
     />
-  );
-}
-
-/** v1's ProjectScriptsControl for the thread's project (P3-T), in its own boundary and atom registry. */
-export function V1ThreadProjectScripts({ threadId, cwd, displayMode = "toolbar" }: {
-  threadId: string | null;
-  cwd: string | null;
-  displayMode?: "toolbar" | "panel";
-}) {
-  return (
-    <V1Boundary data-project-scripts="" style={{ display: "contents" }}>
-      <AppAtomRegistryProvider>
-        <ThreadProjectScriptsControl threadId={threadId} cwd={cwd} displayMode={displayMode} />
-      </AppAtomRegistryProvider>
-    </V1Boundary>
   );
 }
