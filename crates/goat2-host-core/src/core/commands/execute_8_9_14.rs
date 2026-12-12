@@ -434,6 +434,7 @@ pub(super) async fn execute_9(
                     );
                     if let Some(next_dream_model_cfg) = memory_dream_model {
                         s.memory_dream_model = *next_dream_model_cfg;
+                        next_dream_model = Some(s.memory_dream_model.clone());
                     }
                     if let Some(ref providers) = memory_dream_authorized_providers {
                         let mut cleaned: Vec<String> = Vec::new();
@@ -459,7 +460,6 @@ pub(super) async fn execute_9(
                         s.memory_dream_require_l1_approval,
                         s.memory_semantic_enabled,
                     ));
-                    next_dream_model = Some(s.memory_dream_model.clone());
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
             if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {

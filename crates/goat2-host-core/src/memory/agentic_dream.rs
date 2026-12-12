@@ -335,4 +335,78 @@ mod tests {
 
         host.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn unrelated_update_settings_does_not_clobber_hydrated_deterministic_dream_policy() {
+        use crate::api::WsHost;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dream_dir = data.join("memory/.dream");
+        std::fs::create_dir_all(&dream_dir).unwrap();
+        // Pre-seed persisted DeterministicOnly policy while HostSettings keeps default Auto.
+        std::fs::write(
+            dream_dir.join("model_policy.json"),
+            serde_json::to_vec(&crate::memory::dream::DreamModelConsentConfig {
+                policy: crate::memory::dream::DreamModelPolicy::DeterministicOnly,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
+        let opts = crate::core::HostOptions::new(
+            data.clone(),
+            1,
+            "test".into(),
+            data.to_string_lossy().into_owned(),
+        );
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            std::collections::BTreeMap::new(),
+            crate::stall::StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            host.inner.secrets.memory().dream_model_config().mode,
+            goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+            "startup hydration must preserve persisted DeterministicOnly policy"
+        );
+
+        // Unrelated UpdateSettings (memoryDreamModel omitted) must NOT reset dream_model to Auto.
+        let cmd: goat2_contracts::ClientFrame = serde_json::from_value(json!({
+            "type": "update_settings",
+            "reqId": "req-unrelated",
+            "clientRequestId": "cr-unrelated",
+            "memorySemanticEnabled": false
+        }))
+        .unwrap();
+        let reply = host.command(cmd).await;
+        assert!(reply.is_ok(), "unexpected reply: {reply:?}");
+        assert_eq!(
+            host.inner.secrets.memory().dream_model_config().mode,
+            goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+            "unrelated UpdateSettings must not clobber DeterministicOnly policy"
+        );
+
+        // Explicit UpdateSettings with memoryDreamModel: auto DOES switch it.
+        let cmd2: goat2_contracts::ClientFrame = serde_json::from_value(json!({
+            "type": "update_settings",
+            "reqId": "req-explicit",
+            "clientRequestId": "cr-explicit",
+            "memoryDreamModel": { "mode": "auto" }
+        }))
+        .unwrap();
+        let reply2 = host.command(cmd2).await;
+        assert!(reply2.is_ok(), "unexpected reply: {reply2:?}");
+        assert_eq!(
+            host.inner.secrets.memory().dream_model_config().mode,
+            goat2_contracts::MemoryDreamModelMode::Auto
+        );
+
+        host.shutdown().await;
+    }
 }

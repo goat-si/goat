@@ -427,7 +427,19 @@ pub(super) async fn open_thread_with_strict(
             )
         })?;
         if let Some(map) = configured_map {
-            disabled_user_mcp_servers.extend(map.keys().cloned());
+            for key in map.keys() {
+                if !key.eq_ignore_ascii_case(crate::protocol::client::GOAT_MCP_SERVER)
+                    && !key.eq_ignore_ascii_case(crate::protocol::client::GOAT_DIRECT_MCP_SERVER)
+                    && (key.is_empty() || key.contains('.') || key.chars().any(char::is_whitespace))
+                {
+                    return Err((
+                        "config/read",
+                        "strict MCP sandbox cannot safely disable user MCP server with dotted/invalid key"
+                            .to_owned(),
+                    ));
+                }
+                disabled_user_mcp_servers.push(key.clone());
+            }
         }
         Vec::new()
     } else if spec.external_mcp_servers.is_empty() {

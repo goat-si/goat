@@ -1,12 +1,10 @@
 //! Unit & integration tests for GOAT 2 multi-turn Agentic Dreaming:
 //! 1. Priority Auto chain (`codex/gpt-6-luna` -> `claudeAgent/claude-haiku-5-5` ->
 //!    `antigravity/gemini-4-hydrogen` -> T3 lightweight sub-model -> Tier 0 fallback) + Pinned override.
-//! 2. Stage-1 extraction cache-hit routing (`resolve_extraction_model` prefers active session model
-//!    before falling back to the lightweight priority chain).
-//! 3. `DreamMemorySandbox`: 4 memory-only tools (`list`, `read`, `search`, `propose_edit`),
+//! 2. `DreamMemorySandbox`: 4 memory-only tools (`list`, `read`, `search`, `propose_edit`),
 //!    anti-junk slug refusal (`playbooks/할-수-있.md`), secret refusal, L1 budget enforcement,
 //!    and claim-level diff gate self-correction loop.
-//! 4. End-to-end transactional Agentic Dreaming run with `require_l1_approval = true` covering
+//! 3. End-to-end transactional Agentic Dreaming run with `require_l1_approval = true` covering
 //!    BOTH `MEMORY.md` and `USER.md`, plus clean Tier 0 fallback on agent failure.
 
 use super::*;

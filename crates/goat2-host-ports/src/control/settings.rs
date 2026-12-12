@@ -1869,6 +1869,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "worktreeCleanup"
             | "snoozePresets"
             | "providerOrder"
+            | "memoryDreamModel"
             | "memoryDreamAuthorizedProviders"
             | "blockedBrowserHosts"
             | "mcpServers"
@@ -1976,5 +1977,25 @@ mod memory_v3_external_sources_tests {
             let back = serde_json::to_value(&frame).unwrap();
             assert!(back.get("memoryExternalSources").is_none(), "{back}");
         }
+    }
+
+    #[test]
+    fn parse_human_cli_value_handles_memory_dream_model() {
+        let auto = parse_human_cli_value("memoryDreamModel", r#"{"mode":"auto"}"#)
+            .expect("auto dream model JSON should parse");
+        assert_eq!(auto, json!({"mode": "auto"}));
+
+        let det = parse_human_cli_value("memoryDreamModel", r#"{"mode":"deterministic_only"}"#)
+            .expect("deterministic_only dream model JSON should parse");
+        assert_eq!(det, json!({"mode": "deterministic_only"}));
+
+        assert!(
+            parse_human_cli_value("memoryDreamModel", "not-json").is_err(),
+            "malformed JSON must return an error, never panic"
+        );
+        assert!(
+            parse_human_cli_value("memoryDreamModel", r#"{"mode":"pinned"}"#).is_err(),
+            "pinned mode without selection must be rejected by validator"
+        );
     }
 }
