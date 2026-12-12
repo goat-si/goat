@@ -13,6 +13,7 @@ import {
 import {
   PinnedTailAnchor,
   WebViewLru,
+  classifyFeedLink,
   htmlRenderAllowsNavigation,
   mcpAppAllowsNavigation,
   type WebViewPressure,
@@ -95,6 +96,12 @@ describe("WebView navigation policy (shared fixture)", () => {
 });
 
 describe("WebView LRU pool (shared fixture)", () => {
+  it("routes tapped links like the shared markdown link rules and blocks unsafe schemes", () => {
+    for (const c of policies.linkTargets) {
+      expect(classifyFeedLink(c.href, c.image), JSON.stringify(c.href)).toEqual(c.target);
+    }
+  });
+
   it("caps live WebViews at 2, 1 after a memory warning and 0 in the background", () => {
     const pool = new WebViewLru();
     for (const step of policies.webViewLru.steps) {

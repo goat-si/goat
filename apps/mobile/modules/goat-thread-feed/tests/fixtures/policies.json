@@ -143,6 +143,248 @@
    }
   ]
  },
+ "linkTargets": [
+  {
+   "href": "https://goat.si/docs",
+   "image": false,
+   "target": {
+    "kind": "web",
+    "value": "https://goat.si/docs"
+   }
+  },
+  {
+   "href": "HTTPS://goat.si",
+   "image": false,
+   "target": {
+    "kind": "web",
+    "value": "HTTPS://goat.si"
+   }
+  },
+  {
+   "href": "mailto:hello@goat.si",
+   "image": false,
+   "target": {
+    "kind": "web",
+    "value": "mailto:hello@goat.si"
+   }
+  },
+  {
+   "href": "javascript:alert(1)",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "JavaScript:alert(1)",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "java\tscript:alert(1)",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "\u0001javascript:alert(1)",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "vbscript:msgbox",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "data:text/html,<b>x</b>",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "tel:123456",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "//evil.test/x",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "#section",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "   ",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "goat-thread://v1/thr_1",
+   "image": false,
+   "target": {
+    "kind": "thread",
+    "value": "thr_1"
+   }
+  },
+  {
+   "href": "t3-thread://v1/thr_2",
+   "image": false,
+   "target": {
+    "kind": "thread",
+    "value": "thr_2"
+   }
+  },
+  {
+   "href": "goat-thread://v1/a/b",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "goat-thread://v1/",
+   "image": false,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "goat-citation://v1/web/1",
+   "image": false,
+   "target": {
+    "kind": "goat",
+    "value": "goat-citation://v1/web/1"
+   }
+  },
+  {
+   "href": "goat-context://v1/file/2",
+   "image": false,
+   "target": {
+    "kind": "goat",
+    "value": "goat-context://v1/file/2"
+   }
+  },
+  {
+   "href": "src/app.ts:42",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "src/app.ts:42"
+   }
+  },
+  {
+   "href": "main.rs:42:7",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "main.rs:42:7"
+   }
+  },
+  {
+   "href": "main.rs:42-64",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "main.rs:42-64"
+   }
+  },
+  {
+   "href": "crates/goat2-client-core/src/stream.rs",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "crates/goat2-client-core/src/stream.rs"
+   }
+  },
+  {
+   "href": "./a.ts",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "./a.ts"
+   }
+  },
+  {
+   "href": "/tmp/a.txt#L3",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "/tmp/a.txt#L3"
+   }
+  },
+  {
+   "href": "file:///tmp/a.txt",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "/tmp/a.txt"
+   }
+  },
+  {
+   "href": "C:\\work\\a.rs",
+   "image": false,
+   "target": {
+    "kind": "file",
+    "value": "C:\\work\\a.rs"
+   }
+  },
+  {
+   "href": "https://x.test/c.png",
+   "image": true,
+   "target": {
+    "kind": "media",
+    "value": "https://x.test/c.png"
+   }
+  },
+  {
+   "href": "javascript:alert(1)",
+   "image": true,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  },
+  {
+   "href": "data:image/png;base64,AAAA",
+   "image": true,
+   "target": {
+    "kind": "blocked",
+    "value": null
+   }
+  }
+ ],
  "webViewLru": {
   "steps": [
    {

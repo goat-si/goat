@@ -73,6 +73,12 @@ private fun testPolicies() {
     val got = FeedNavigationPolicy.mcpAppAllows(url, item["isTopFrame"]?.bool, mcp["appUri"]!!.string!!, domains, platform)
     check(got == item["allow"]!!.bool) { "mcp nav " + url + " " + platform }
   }
+  for (item in policies["linkTargets"]!!.array!!) {
+    val href = item["href"]!!.string!!
+    val got = FeedLinkTarget.classify(href, item["image"]!!.bool!!)
+    val expected = item["target"]!!
+    check(got.kind == expected["kind"]!!.string && got.value == expected["value"]!!.string) { "link " + href + " -> " + got }
+  }
   val pool = WebViewLru()
   for (step in policies["webViewLru"]!!["steps"]!!.array!!) {
     val evicted = when (step["op"]!!.string) {

@@ -247,10 +247,7 @@ func runViewTests() {
   }
 
   // Links route to typed events: web links, file paths and images.
-  check(FeedLinkTarget.classify("https://goat.si/docs", image: false) == .web("https://goat.si/docs"), "web link")
-  check(FeedLinkTarget.classify("crates/goat2-client-core/src/stream.rs", image: false) == .file("crates/goat2-client-core/src/stream.rs"), "file link")
-  check(FeedLinkTarget.classify("file:///tmp/a.txt", image: false) == .file("/tmp/a.txt"), "file URL")
-  check(FeedLinkTarget.classify("https://x.test/c.png", image: true) == .media("https://x.test/c.png"), "image link")
+  // (Link classification runs on the shared fixture in FeedCoreTests.)
 
   measureStreaming()
 }

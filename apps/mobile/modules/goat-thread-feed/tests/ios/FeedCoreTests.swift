@@ -68,6 +68,11 @@ func testPolicies() {
                                                 frameDomains: domains, platform: item["platform"]!.string!)
     check(got == item["allow"]!.bool!, "mcp nav \(url) \(item["platform"]!.string!)")
   }
+  for item in fixture["linkTargets"]!.array! {
+    let href = item["href"]!.string!
+    let got = FeedLinkTarget.classify(href, image: item["image"]!.bool!).json
+    check(got == item["target"]!, "link \(href.debugDescription) -> \(got)")
+  }
   var pool = WebViewLru()
   for step in fixture["webViewLru"]!["steps"]!.array! {
     var evicted: [String] = []
@@ -147,4 +152,15 @@ func testMarkdown() {
     if incremental != FeedMarkdown.parse(prefix) { check(false, "markdown cache diverged at \(prefix.count)"); return }
   }
   check(true, "markdown cache")
+}
+
+extension FeedLinkTarget {
+  /// The shared fixture's `{ kind, value }` shape.
+  var json: JSONValue {
+    switch self {
+    case .web(let url): return .object(["kind": .string("web"), "value": .string(url)])
+    case .file(let path): return .object(["kind": .string("file"), "value": .string(path)])
+    case .media(let url): return .object(["kind": .string("media"), "value": .string(url)])
+    }
+  }
 }
