@@ -313,6 +313,12 @@ pub fn validate_mcp_server_url(raw: &str) -> Result<(), String> {
     }
 }
 
+fn has_duplicate_http_header_names<'a>(keys: impl Iterator<Item = &'a String>) -> bool {
+    let mut seen = BTreeSet::new();
+    keys.into_iter()
+        .any(|key| !seen.insert(key.to_ascii_lowercase()))
+}
+
 /// Validates external MCP server name and configuration (excluding secret values).
 pub fn validate_server_input(name: &str, input: &McpServerInput) -> Result<(), String> {
     validate_mcp_server_name(name)?;
@@ -341,6 +347,9 @@ pub fn validate_server_input(name: &str, input: &McpServerInput) -> Result<(), S
                         "Invalid HTTP header name '{key}'. Use 1 to 64 letters, numbers, or hyphens."
                     )));
                 }
+            }
+            if has_duplicate_http_header_names(headers.keys()) {
+                return Err("HTTP header names must be unique (ignoring case).".to_owned());
             }
             Ok(())
         }
@@ -580,6 +589,7 @@ impl McpServerStore {
                 McpServerConfig::Http { url, headers, .. } => {
                     if validate_mcp_server_url(url).is_err()
                         || !headers.keys().all(|k| is_valid_header_name(k))
+                        || has_duplicate_http_header_names(headers.keys())
                     {
                         skipped.push(SkippedExternalMcpServer {
                             name: name.clone(),
@@ -954,5 +964,7 @@ impl McpServerStore {
     }
 }
 
+#[cfg(test)]
+mod header_names_tests;
 #[cfg(test)]
 mod tests;

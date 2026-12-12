@@ -121,6 +121,27 @@ describe("skillsMcpLogic", () => {
     ).toBe(true);
   });
 
+  it("rejects case variants of an HTTP header while preserving case-sensitive stdio keys", () => {
+    const draft = {
+      ...draftFor("header-test"),
+      command: "mcp-server",
+      url: "https://mcp.example.test/",
+      entries: [
+        { id: "1", key: "X-Probe", value: "fixture-one", existing: false },
+        { id: "2", key: "x-probe", value: "fixture-two", existing: false },
+      ],
+    };
+    expect(inputFromDraft({ ...draft, transport: "http" }, new Set(), undefined, "en"))
+      .toEqual({ error: "Each key must be unique." });
+    expect(inputFromDraft({
+      ...draft,
+      transport: "stdio",
+      entries: draft.entries.map((entry) => ({ ...entry, key: entry.key.replace("-", "_") })),
+    }, new Set())).toMatchObject({
+      server: { transport: "stdio", env: { X_Probe: { kind: "value" }, x_probe: { kind: "value" } } },
+    });
+  });
+
   it("preserves existing secret sentinel as { kind: 'keep' } and rejects sentinel for brand-new keys", () => {
     const draft = draftFor("linear", {
       transport: "http",

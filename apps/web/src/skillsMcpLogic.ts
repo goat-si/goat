@@ -295,7 +295,7 @@ export function inputFromDraft(
     return { error: webT("settings.skillsMcp.error.duplicateName", undefined, locale) };
   }
 
-  const keys = draft.entries.map(({ key }) => key);
+  const keys = draft.entries.map(({ key }) => draft.transport === "http" ? key.toLowerCase() : key);
   if (new Set(keys).size !== keys.length) {
     return { error: webT("settings.skillsMcp.error.duplicateKey", undefined, locale) };
   }

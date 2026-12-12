@@ -9,6 +9,20 @@ let nextPreviewTabSequence = 0;
 
 export { normalizeBlockedBrowserHost };
 
+/** Removes URL userinfo while preserving addresses that have no credentials. */
+export function stripPreviewUrlUserinfo(rawUrl: string): string {
+  if (!rawUrl.includes("@")) return rawUrl;
+  try {
+    const url = new URL(rawUrl);
+    if (!url.username && !url.password) return rawUrl;
+    url.username = "";
+    url.password = "";
+    return url.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function isBlockedBrowserUrl(url: string, hosts: readonly string[]): boolean {
   try {
     const parsed = new URL(url);
@@ -84,7 +98,6 @@ export class PreviewUrlNormalizationError extends Schema.TaggedError<PreviewUrlN
     inputLength: Schema.Number,
     reason: Schema.Literals(["empty", "parse", "unsupported-protocol"]),
     protocol: Schema.optional(Schema.String),
-    cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
@@ -205,7 +218,7 @@ export function resolveAddressBarInput(
       } catch {}
     }
   }
-  return fillSearchUrlTemplate(searchUrlTemplate, trimmed);
+  return stripPreviewUrlUserinfo(fillSearchUrlTemplate(searchUrlTemplate, trimmed));
 }
 
 export function normalizePreviewUrl(rawUrl: string): string {
@@ -227,12 +240,11 @@ export function normalizePreviewUrl(rawUrl: string): string {
   let parsed: URL;
   try {
     parsed = new URL(candidate);
-  } catch (cause) {
+  } catch {
     throw new PreviewUrlNormalizationError({
       inputLength: rawUrl.length,
       reason: "parse",
       protocol: previewUrlProtocol(candidate),
-      cause,
     });
   }
   // The server preview browser reports page URLs unredacted; a data: URL would put its
@@ -250,7 +262,9 @@ export function normalizePreviewUrl(rawUrl: string): string {
     normalizeHostname(parsed.hostname).endsWith(".localhost");
   // Re-parse rather than swap the protocol so an explicit :443 survives as a non-default HTTP port.
   if (!hasExplicitScheme && !useHttp && loopback) {
-    return new URL(`http://${trimmed}`).href;
+    parsed = new URL(`http://${trimmed}`);
   }
+  parsed.username = "";
+  parsed.password = "";
   return parsed.href;
 }
