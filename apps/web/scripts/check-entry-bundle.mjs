@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+// Web entry bundle guard (P14-4a). Builds apps/web with its own vite.config.ts plus a reporter plugin and checks what the
+// page fetches and parses before its first frame:
+//   - the entry closure (the entry chunk and every chunk it imports statically) holds no module ENTRY_FORBIDDEN_MODULES
+//     (apps/web/entryIsolation.ts) names; a leak prints the static import chain that brought it in;
+//   - the entry closure stays within ENTRY_BUDGET;
+//   - the first-frame JS of each start state (the entry closure plus the route chunks main.tsx awaits before its first
+//     render for that state, with their static imports) stays within FIRST_FRAME_BUDGET.
+// The pure helpers take a plain bundle description, so check-entry-bundle.test.mjs proves each rule without a build.
+//
+//   node apps/web/scripts/check-entry-bundle.mjs                 build, check, print sizes and the largest parts
+//   node apps/web/scripts/check-entry-bundle.mjs --report <file> also write the report (chunks, modules, graph) as JSON
+//   node apps/web/scripts/check-entry-bundle.mjs --why <regex>   print the static import chain to the first matching module
+//
+// Manual for now: CI runs vite build (whose entry-isolation plugin enforces ENTRY_FORBIDDEN_MODULES), not this script.
+import { gzipSync } from "node:zlib";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(webRoot, "../..");
+
+/** Entry closure on origin/goat2 before P14-4a (vite build, final written code). */
+export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
+
+/**
+ * Ceilings from P14-4a's AFTER measurement (entry 9,505,863 / 2,885,028 B; largest first frame, threads, 9,914,614 /
+ * 3,027,252 B) plus about 1% headroom. Lower them as later slices cut more; raise them only with a reason in the devlog.
+ */
+export const ENTRY_BUDGET = Object.freeze({ raw: 9_600_000, gzip: 2_915_000 });
+export const FIRST_FRAME_BUDGET = Object.freeze({ raw: 10_015_000, gzip: 3_058_000 });
+
+/** Where the entry diet series (P14-4) is heading; printed, not enforced. */
+export const SERIES_TARGET = Object.freeze({ raw: 6_500_000, gzip: 2_000_000 });
+
+/** The route chunks main.tsx awaits before the first render, by start state (app/workspaceRoutes.tsx). */
+export const START_MODE_ROUTES = Object.freeze({
+  bots: ["apps/web/src/app/BotChat.tsx"],
+  "bots with a split thread": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/SplitThreadPane.tsx"],
+  "bots with a worker panel": ["apps/web/src/app/BotChat.tsx", "apps/web/src/bot-home/WorkerPanel.tsx"],
+  threads: ["apps/web/src/threads/ThreadMode.tsx"],
+});
+
+/**
+ * @typedef {{ type: string, fileName: string, isEntry?: boolean, facadeModuleId?: string | null, imports?: readonly string[],
+ *   dynamicImports?: readonly string[], code?: string, modules?: Readonly<Record<string, { renderedLength?: number }>> }} ChunkLike
+ */
+
+/** Chunk file names reachable from `roots` through static imports, roots first. */
+export function staticClosure(bundle, roots) {
+  const out = [];
+  const seen = new Set();
+  const visit = (fileName) => {
+    if (seen.has(fileName)) return;
+    const chunk = bundle[fileName];
+    if (!chunk || chunk.type !== "chunk") return;
+    seen.add(fileName);
+    out.push(fileName);
+    for (const next of chunk.imports ?? []) visit(next);
+  };
+  for (const root of roots) visit(root);
+  return out;
+}
+
+/** The entry chunks and every chunk they import statically. */
+export function initialChunkNames(bundle) {
+  return staticClosure(bundle, Object.keys(bundle).filter((fileName) => bundle[fileName].type === "chunk" && bundle[fileName].isEntry));
+}
+
+/** The entry closure plus the closures of the chunks whose facade module ids end with `routes` (null when one is missing). */
+export function firstFrameChunkNames(bundle, routes) {
+  const routeChunks = [];
+  for (const route of routes) {
+    const routeChunk = Object.keys(bundle).find((fileName) => bundle[fileName].type === "chunk" && normalize(bundle[fileName].facadeModuleId ?? "").endsWith(route));
+    if (!routeChunk) return null;
+    routeChunks.push(routeChunk);
+  }
+  return staticClosure(bundle, [...initialChunkNames(bundle), ...routeChunks]);
+}
+
+/**
+ * Start routes that are neither a chunk's facade nor a module of the entry closure: gone from the build, so
+ * START_MODE_ROUTES no longer names what main.tsx awaits. (A route inside the entry is the forbidden-module check's.)
+ */
+export function missingStartRoutes(bundle, routes) {
+  const initial = initialChunkNames(bundle);
+  const facades = Object.values(bundle).map((chunk) => (chunk.type === "chunk" ? normalize(chunk.facadeModuleId ?? "") : ""));
+  const entryModules = initial.flatMap((fileName) => Object.keys(bundle[fileName].modules ?? {}).map(normalize));
+  return routes.filter((route) => !facades.some((id) => id.endsWith(route)) && !entryModules.some((id) => id.endsWith(route)));
+}
+
+function normalize(id) {
+  return id.replaceAll("\\", "/");
+}
+
+/** "chunk: module id" for every entry-closure module a forbidden pattern matches. */
+export function findInitialLeaks(bundle, forbidden) {
+  const leaks = [];
+  for (const fileName of initialChunkNames(bundle)) {
+    for (const id of Object.keys(bundle[fileName].modules ?? {})) {
+      if (forbidden.some((pattern) => pattern.test(id))) leaks.push(fileName + ": " + id);
+    }
+  }
+  return leaks;
+}
+
+/** Raw and gzip bytes of the named chunks' code (gzip at zlib's default level). */
+export function measureChunks(bundle, fileNames) {
+  let raw = 0;
+  let gzip = 0;
+  for (const fileName of fileNames) {
+    const code = Buffer.from(bundle[fileName].code ?? "", "utf8");
+    raw += code.byteLength;
+    gzip += gzipSync(code).byteLength;
+  }
+  return { raw, gzip };
+}
+
+/** Raw and gzip bytes of the entry closure. */
+export function measureInitial(bundle) {
+  return measureChunks(bundle, initialChunkNames(bundle));
+}
+
+/** Budget problems as sentences; empty when within budget. */
+export function budgetProblems(what, size, budget) {
+  const problems = [];
+  if (size.raw > budget.raw) problems.push(what + " is " + size.raw + " B raw, over the " + budget.raw + " B budget");
+  if (size.gzip > budget.gzip) problems.push(what + " is " + size.gzip + " B gzip, over the " + budget.gzip + " B budget");
+  return problems;
+}
+
+/** Group key for a module id: the npm package, the workspace package, or the apps/web/src folder. */
+export function moduleGroup(id) {
+  const clean = normalize(id.replace(/^\0/, "").split("?")[0]);
+  const nm = clean.lastIndexOf("node_modules/");
+  if (nm !== -1) {
+    const parts = clean.slice(nm + "node_modules/".length).split("/");
+    return parts[0].startsWith("@") ? parts[0] + "/" + parts[1] : parts[0];
+  }
+  const pkg = /(?:^|\/)packages\/([^/]+)\//.exec(clean);
+  if (pkg) return "packages/" + pkg[1];
+  const web = /(?:^|\/)apps\/web\/src\/(.+)$/.exec(clean);
+  if (web) return "src/" + (web[1].includes("/") ? web[1].slice(0, web[1].indexOf("/")) + "/" : web[1]);
+  return clean;
+}
+
+/** Rendered (pre-minify) bytes of the entry closure's modules by group, largest first. */
+export function initialComposition(bundle) {
+  const groups = new Map();
+  for (const fileName of initialChunkNames(bundle)) {
+    for (const [id, info] of Object.entries(bundle[fileName].modules ?? {})) {
+      const group = moduleGroup(id);
+      groups.set(group, (groups.get(group) ?? 0) + (info?.renderedLength ?? 0));
+    }
+  }
+  return [...groups].map(([group, size]) => ({ group, size })).sort((a, b) => b.size - a.size);
+}
+
+/** Shortest static import chain from `from` to the first module `isTarget` accepts, or null. */
+export function importChain(graph, from, isTarget) {
+  const parent = new Map([[from, null]]);
+  const queue = [from];
+  for (let at = 0; at < queue.length; at++) {
+    const id = queue[at];
+    if (isTarget(id)) {
+      const chain = [];
+      for (let step = id; step !== null; step = parent.get(step)) chain.unshift(step);
+      return chain;
+    }
+    for (const next of graph[id] ?? []) {
+      if (!parent.has(next)) {
+        parent.set(next, id);
+        queue.push(next);
+      }
+    }
+  }
+  return null;
+}
+
+function relative(id) {
+  const clean = id.replace(/^\0/, "");
+  return clean.startsWith(repoRoot + path.sep) ? normalize(clean.slice(repoRoot.length + 1)) : normalize(clean);
+}
+
+async function buildAndCheck(argv) {
+  const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
+  const reportAt = option("--report");
+  const why = option("--why");
+  const { ENTRY_FORBIDDEN_MODULES } = await import(pathToFileURL(path.join(webRoot, "entryIsolation.ts")).href);
+  const { build } = await import("vite");
+  /** @type {Record<string, ChunkLike> | null} */
+  let bundle = null;
+  /** Static imports of every module in the build, by absolute id. */
+  const graph = {};
+  const entries = [];
+  let written = false;
+  const reporter = {
+    name: "goat2-entry-bundle-report",
+    apply: "build",
+    // Before vite-plugin-entry-isolation.ts, so a build it refuses still reports what leaked.
+    enforce: "pre",
+    generateBundle(_options, output) {
+      bundle = {};
+      // Every module, also the re-export facades tree-shaking left out of every chunk, so chains stay whole.
+      for (const id of this.getModuleIds()) graph[id] = [...(this.getModuleInfo(id)?.importedIds ?? [])];
+      for (const [fileName, chunk] of Object.entries(output)) {
+        if (chunk.type !== "chunk") continue;
+        const modules = {};
+        for (const [id, info] of Object.entries(chunk.modules)) modules[id] = { renderedLength: info.renderedLength };
+        if (chunk.isEntry && chunk.facadeModuleId) entries.push(chunk.facadeModuleId);
+        bundle[fileName] = { type: "chunk", fileName, isEntry: chunk.isEntry, facadeModuleId: chunk.facadeModuleId, imports: [...chunk.imports], dynamicImports: [...chunk.dynamicImports], code: chunk.code, modules };
+      }
+    },
+    // Later generateBundle hooks (Vite's preload helper) still rewrite code: measure what is written.
+    writeBundle(_options, output) {
+      written = true;
+      for (const [fileName, chunk] of Object.entries(output)) {
+        if (chunk.type === "chunk" && bundle?.[fileName]) bundle[fileName].code = chunk.code;
+      }
+    },
+  };
+  let buildError = null;
+  try {
+    await build({ root: webRoot, configFile: path.join(webRoot, "vite.config.ts"), logLevel: "warn", plugins: [reporter] });
+  } catch (error) {
+    buildError = error;
+  }
+  if (!bundle) throw buildError ?? new Error("vite build produced no bundle");
+  const fmt = (n) => n.toLocaleString("en-US");
+  const line = (size) => fmt(size.raw) + " B raw, " + fmt(size.gzip) + " B gzip";
+  const initial = initialChunkNames(bundle);
+  const size = measureInitial(bundle);
+  const leaks = findInitialLeaks(bundle, ENTRY_FORBIDDEN_MODULES);
+  const problems = [...leaks.map((leak) => "forbidden module in the entry closure: " + relative(leak.slice(leak.indexOf(": ") + 2)))];
+  console.log("entry closure: " + initial.join(", "));
+  console.log("entry JS: " + line(size) + (written ? "" : " (pre-final code: the build stopped before writing)"));
+  console.log("  baseline " + ENTRY_BASELINE.commit + ": " + line(ENTRY_BASELINE) + "; series target " + line(SERIES_TARGET));
+  problems.push(...budgetProblems("entry JS", size, ENTRY_BUDGET));
+  const firstFrame = {};
+  for (const [mode, routes] of Object.entries(START_MODE_ROUTES)) {
+    const names = firstFrameChunkNames(bundle, routes);
+    for (const route of missingStartRoutes(bundle, routes)) problems.push("no chunk or entry module for " + route + " (" + mode + "): update START_MODE_ROUTES");
+    const frame = names ? measureChunks(bundle, names) : size;
+    firstFrame[mode] = { chunks: names ?? initial, ...frame };
+    console.log("first-frame JS, " + mode + ": " + line(frame) + (names ? " (entry + " + (names.length - initial.length) + " route chunks)" : " (routes in the entry)"));
+    problems.push(...budgetProblems("first-frame JS (" + mode + ")", frame, FIRST_FRAME_BUDGET));
+  }
+  console.log("largest parts of the entry (rendered bytes):");
+  const composition = initialComposition(bundle);
+  for (const { group, size: bytes } of composition.slice(0, 20)) console.log("  " + fmt(bytes).padStart(11) + "  " + relative(group));
+  const chainTo = (test) => {
+    for (const entry of entries) {
+      const chain = importChain(graph, entry, test);
+      if (chain) return chain.map(relative).join("\n      -> ");
+    }
+    return "(no static chain from an entry)";
+  };
+  if (why) {
+    const pattern = new RegExp(why);
+    console.log("\nstatic import chain to /" + why + "/:\n      " + chainTo((id) => pattern.test(relative(id))));
+  }
+  for (const leak of leaks) {
+    const id = leak.slice(leak.indexOf(": ") + 2);
+    console.error("\n" + relative(id) + " reaches the entry through:\n      " + chainTo((candidate) => candidate === id));
+  }
+  if (reportAt) {
+    const chunks = Object.values(bundle).map((chunk) => ({
+      fileName: chunk.fileName, isEntry: chunk.isEntry, facade: chunk.facadeModuleId ? relative(chunk.facadeModuleId) : null,
+      raw: Buffer.byteLength(chunk.code ?? ""), imports: chunk.imports, dynamicImports: chunk.dynamicImports,
+      modules: Object.fromEntries(Object.entries(chunk.modules ?? {}).map(([id, info]) => [relative(id), info])),
+    }));
+    const relGraph = Object.fromEntries(Object.entries(graph).map(([id, next]) => [relative(id), next.map(relative)]));
+    writeFileSync(reportAt, JSON.stringify({ written, initial, size, firstFrame, leaks: leaks.map(relative), composition, entries: entries.map(relative), graph: relGraph, chunks }, null, 1));
+  }
+  if (problems.length > 0) {
+    console.error("\nentry bundle check failed:\n" + problems.map((problem) => "  - " + problem).join("\n"));
+    process.exitCode = 1;
+  } else if (buildError) {
+    throw buildError;
+  } else {
+    console.log("\nentry bundle check passed");
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  buildAndCheck(process.argv.slice(2)).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+

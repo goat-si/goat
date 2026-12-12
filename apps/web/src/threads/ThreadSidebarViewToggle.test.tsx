@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
 import type { Project } from "@goat2/contracts-rs";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
@@ -122,6 +123,9 @@ function seedCards(transport: StubTransport, cards: ReadonlyArray<ThreadCard>) {
 }
 
 let cleanup: (() => void) | null = null;
+
+// The bots and threads screens are route chunks (app/workspaceRoutes.tsx); main.tsx loads them before the first render.
+beforeAll(() => preloadWorkspaceRoutes());
 
 beforeEach(() => {
   // jsdom has no FontFaceSet; v1's BranchToolbar (mounted by the lazy-loaded thread canvas)
