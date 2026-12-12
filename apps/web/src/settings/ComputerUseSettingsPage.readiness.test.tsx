@@ -92,6 +92,45 @@ async function renderWithHost(
 }
 
 describe("ComputerUseSettingsMain readiness, offline, and scope coverage", () => {
+
+  it("shows partial Linux readiness, the installed driver and Linux reveal copy while AT-SPI needs action (#5679)", async () => {
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: { platform: "linux", revealInFinder: vi.fn().mockResolvedValue(undefined) },
+    });
+    const { grantee: _macGrantee, ...noGrantee } = BASE_PERMISSIONS;
+    const linuxSession = { displayServer: "x11", session: "ready", atspi: "ready", capture: "ready", input: "ready" } as const;
+    const linuxPerms: ComputerUsePermissions = {
+      ...noGrantee,
+      platform: "linux",
+      driverState: "installed",
+      diagnosticReason: "AT-SPI did not answer on the session bus",
+      linuxSession: { ...linuxSession, atspi: "action_needed", capture: "limited" },
+    };
+
+    const partial = await renderWithHost(
+      makeFakeClient((f) => f.enableComputerUsePermissionsScene(linuxPerms)).client,
+      <ComputerUseSettingsMain />,
+    );
+    const card = partial.container.querySelector('[data-cua-helper-card=""]')?.textContent ?? "";
+    expect(card).toContain("Partly ready");
+    expect(card).toContain("Driver installed");
+    expect(card).toContain("Some Linux desktop checks below need action or are limited");
+    expect(card).toContain("Show in Files activates once the host reports a valid driver path.");
+    for (const wrong of ["Helper not detected", "Permissions verified", "Show in Finder", "Waiting for host helper diagnostics"]) {
+      expect(card).not.toContain(wrong);
+    }
+    act(() => partial.root.unmount());
+
+    const ready = await renderWithHost(
+      makeFakeClient((f) => f.enableComputerUsePermissionsScene({ ...linuxPerms, diagnosticReason: undefined, linuxSession })).client,
+      <ComputerUseSettingsMain />,
+    );
+    const readyCard = ready.container.querySelector('[data-cua-helper-card=""]')?.textContent ?? "";
+    expect(readyCard).toContain("Ready");
+    expect(readyCard).not.toContain("Partly ready");
+    expect(readyCard).toContain("Permissions verified; ready for agent turns");
+  });
   it("disables Show in Finder when a macOS desktop is connected to a non-macOS host", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(window, "goat2Desktop", {

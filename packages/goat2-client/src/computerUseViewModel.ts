@@ -34,6 +34,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.health.identityUnverified"
   | "settings.computerUse.health.notChecked"
   | "settings.computerUse.health.notReported"
+  | "settings.computerUse.health.partlyReady"
   | "settings.computerUse.health.permissionNeeded"
   | "settings.computerUse.health.ready"
   | "settings.computerUse.health.unknown"
@@ -53,6 +54,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.linux.tipX11Compositor"
   | "settings.computerUse.source.bundled"
   | "settings.computerUse.source.checking"
+  | "settings.computerUse.source.driverInstalled"
   | "settings.computerUse.source.hostApp"
   | "settings.computerUse.source.installed"
   | "settings.computerUse.source.notDetected"
@@ -71,6 +73,7 @@ export type ComputerUseTextKey =
   | "settings.computerUse.summary.permissionMissingLinux"
   | "settings.computerUse.summary.permissionMissingWindows"
   | "settings.computerUse.summary.ready"
+  | "settings.computerUse.summary.readyLinuxPartial"
   | "settings.computerUse.summary.readyShared"
   | "settings.computerUse.summary.restart"
   | "settings.computerUse.summary.restartGeneric"
@@ -214,6 +217,10 @@ export interface ComputerUseHelperStatusView {
   readonly driverVersion: string | null;
   /** The host has no driver yet and can install the pinned one itself (`driverState: "not_installed"`). */
   readonly driverInstallable: boolean;
+  /** Not macOS, and the host reports an installed driver (`driverState: "installed"` or a driver version). */
+  readonly driverInstalled: boolean;
+  /** Linux, the driver ready, and a `linuxSession` check that needs action, is unavailable or is limited (#5679). */
+  readonly linuxGaps: boolean;
   readonly preflightItems: ReadonlyArray<PlatformPreflightItem>;
   readonly healthLabel: string;
   readonly healthTone: ComputerUseHealthTone;
@@ -422,6 +429,7 @@ function deriveHealth(
   capability: boolean | null | undefined,
   permissionsError: string | null,
   t: ComputerUseTranslate,
+  linuxGaps = false,
 ): { label: string; tone: ComputerUseHealthTone } {
   if (readinessKind === "driver_unavailable" && permissions?.driverState === "not_installed") {
     return { label: t("settings.computerUse.health.driverNotInstalled"), tone: "warn" };
@@ -438,7 +446,9 @@ function deriveHealth(
     case "unavailable":
       return { label: t("settings.computerUse.health.notReported"), tone: "muted" };
     case "ready":
-      return { label: t("settings.computerUse.health.ready"), tone: "ready" };
+      return linuxGaps
+        ? { label: t("settings.computerUse.health.partlyReady"), tone: "warn" }
+        : { label: t("settings.computerUse.health.ready"), tone: "ready" };
     case "helper_unreachable":
       return { label: t("settings.computerUse.health.unreachable"), tone: "warn" };
     case "permission_missing":
@@ -494,6 +504,7 @@ function deriveStatusSummary(input: {
   readonly permissionsError: string | null;
   readonly hasPermissions: boolean;
   readonly driverInstallable: boolean;
+  readonly linuxGaps: boolean;
   readonly t: ComputerUseTranslate;
 }): string {
   const { t, platform } = input;
@@ -517,6 +528,7 @@ function deriveStatusSummary(input: {
       : t("settings.computerUse.summary.restart");
   }
   if (input.readinessKind === "ready") {
+    if (input.linuxGaps) return t("settings.computerUse.summary.readyLinuxPartial");
     return input.isSharedHelper
       ? t("settings.computerUse.summary.readyShared")
       : t("settings.computerUse.summary.ready");
@@ -600,22 +612,29 @@ export function deriveComputerUseHelperStatus(
   const driverVersion = readTrimmedString(extended?.driverVersion ?? undefined);
   const preflightItems = Array.isArray(extended?.preflightItems) ? extended.preflightItems : [];
   const driverInstallable = permissions?.driverState === "not_installed";
+  const driverInstalled =
+    resolvedPlatform !== "macos" && (permissions?.driverState === "installed" || driverVersion !== null);
 
   const fromContract = classifySourceFromContract(permissions?.helperSource);
   const fromGrantee = classifySourceFromGrantee(name, bundleId);
-  const source = fromContract ? fromContract.source : fromGrantee.source;
+  // Linux and Windows run a driver, not a macOS helper app with a bundle identity (#5679).
+  const driverSource = !fromContract && fromGrantee.source === "unknown" && driverInstalled;
+  const source = fromContract ? fromContract.source : driverSource ? "installed" : fromGrantee.source;
   const sourceBadge = fromContract
     ? t(fromContract.badge)
-    : permissions === null && options?.capability === true && !permissionsError
-      ? t("settings.computerUse.source.checking")
-      : t(fromGrantee.badge);
+    : driverSource
+      ? t("settings.computerUse.source.driverInstalled")
+      : permissions === null && options?.capability === true && !permissionsError
+        ? t("settings.computerUse.source.checking")
+        : t(fromGrantee.badge);
   const isSharedHelper = fromContract ? fromContract.isSharedHelper : fromGrantee.isSharedHelper;
   const isHelperApp = fromContract ? fromContract.isHelperApp : helperPath !== null || fromGrantee.isHelperApp;
 
   const readinessKind = deriveReadinessKind(permissions, options?.capability, effectiveEnabled);
   const helperUnreachable = readinessKind === "helper_unreachable";
   const permissionMissing = readinessKind === "permission_missing";
-  const health = deriveHealth(readinessKind, permissions, options?.capability, permissionsError, t);
+  const linuxGaps = resolvedPlatform === "linux" && readinessKind === "ready" && hasLinuxGaps(permissions?.linuxSession);
+  const health = deriveHealth(readinessKind, permissions, options?.capability, permissionsError, t, linuxGaps);
   const statusSummary = deriveStatusSummary({
     readinessKind,
     isSharedHelper,
@@ -625,6 +644,7 @@ export function deriveComputerUseHelperStatus(
     permissionsError,
     hasPermissions: permissions !== null,
     driverInstallable,
+    linuxGaps,
     t,
   });
 
@@ -647,6 +667,8 @@ export function deriveComputerUseHelperStatus(
     inputMode,
     driverVersion,
     driverInstallable,
+    driverInstalled,
+    linuxGaps,
     preflightItems,
     healthLabel: health.label,
     healthTone: health.tone,
@@ -859,6 +881,13 @@ const PROBE_STATUSES: ReadonlySet<string> = new Set(["ready", "action_needed", "
 
 function probeStatus(value: string | undefined): PlatformPreflightStatus {
   return value !== undefined && PROBE_STATUSES.has(value) ? (value as PlatformPreflightStatus) : "waiting";
+}
+
+/** A Linux check that leaves the driver working with less; `waiting` (the desktop asks on first use) is none. */
+const LINUX_GAP_STATUSES: ReadonlySet<string> = new Set(["action_needed", "unavailable", "limited"]);
+
+function hasLinuxGaps(session: ComputerUsePermissions["linuxSession"]): boolean {
+  return session !== undefined && [session.session, session.atspi, session.capture, session.input].some((s) => LINUX_GAP_STATUSES.has(s));
 }
 
 /** The Linux checklist from the host's own session checks (`linuxSession`), which need no driver. */

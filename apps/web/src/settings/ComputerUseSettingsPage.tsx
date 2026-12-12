@@ -260,6 +260,12 @@ export function ComputerUseSettingsMain({
       : platform === "linux"
         ? "settings.computerUse.helper.showInFilesAria"
         : "settings.computerUse.helper.showInFinderAria";
+  const revealNoPathKey: WebTranslationKey =
+    platform === "windows"
+      ? "settings.computerUse.helper.revealNoPathExplorer"
+      : platform === "linux"
+        ? "settings.computerUse.helper.revealNoPathFiles"
+        : "settings.computerUse.helper.finderNoPath";
   const pageDescriptionKey: WebTranslationKey =
     platform === "macos"
       ? "settings.computerUse.description"
@@ -731,7 +737,9 @@ export function ComputerUseSettingsMain({
                   ? helper.isSharedHelper
                     ? t("settings.computerUse.helper.activeShared", { name: helper.name })
                     : t("settings.computerUse.helper.active", { name: helper.name })
-                  : t("settings.computerUse.helper.waiting")}
+                  : helper.driverInstalled
+                    ? t("settings.computerUse.helper.driverActive")
+                    : t("settings.computerUse.helper.waiting")}
               </p>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
@@ -885,7 +893,7 @@ export function ComputerUseSettingsMain({
                       : t("settings.computerUse.helper.revealLocalOnly")
                 : typeof desktopBridge?.revealInFinder !== "function"
                   ? t("settings.computerUse.helper.finderNoBridge")
-                  : t("settings.computerUse.helper.finderNoPath")}
+                  : t(revealNoPathKey)}
             </p>
           ) : null}
           {revealError ? (
