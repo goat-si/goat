@@ -596,7 +596,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
  * for a cwd-scoped frame acts on the paired host's own folder).
  */
 const REMOTE_PANEL_TYPES = new Set([
-  "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_git_status",
+  "workspace_list_entries", "workspace_read_file", "workspace_write_file", "workspace_create_directory", "workspace_git_status",
   "workspace_search_entries", "workspace_search_contents", "subscribe_workspace", "terminal_open",
   "terminal_list", "terminal_close", "terminal_clear", "terminal_restart", "terminal_input", "terminal_resize",
   "subscribe_terminal", "vcs_commits", "vcs_diff", "vcs_patch", "list_refs", "git_status", "git_run_action", "git_pull",

@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 
 export function FilesBrowserHeader(props: {
@@ -9,7 +10,10 @@ export function FilesBrowserHeader(props: {
   readonly onSearchQueryChange: (query: string) => void;
   readonly onRefresh: () => void;
   readonly onBack: () => void;
+  /** New folder in the thread's workspace; absent when the connection cannot make one. */
+  readonly onNewFolder?: () => void;
 }) {
+  const gt = useSafeGT();
   return (
     <AppBar
       title="Files"
@@ -24,13 +28,23 @@ export function FilesBrowserHeader(props: {
         closeAccessibilityLabel: "Close file search",
         clearAccessibilityLabel: "Clear file search",
       }}
+      actions={
+        Platform.OS !== "android" && props.onNewFolder
+          ? [{ accessibilityLabel: gt("New folder"), icon: "folder.badge.plus", onPress: props.onNewFolder }]
+          : undefined
+      }
       menus={
         Platform.OS === "android"
           ? [
               {
                 title: "File options",
                 icon: "ellipsis",
-                items: [{ id: "refresh", title: "Refresh files", onPress: props.onRefresh }],
+                items: [
+                  ...(props.onNewFolder
+                    ? [{ id: "new-folder", title: gt("New folder"), onPress: props.onNewFolder }]
+                    : []),
+                  { id: "refresh", title: "Refresh files", onPress: props.onRefresh },
+                ],
               },
             ]
           : undefined

@@ -23,6 +23,7 @@ import {
 
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { FilesHeader } from "./FilesHeader";
+import { useSafeGT } from "../../i18n/safeGT";
 import { nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { useEnvironmentQuery } from "../../state/query";
@@ -31,6 +32,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { FileTreeBrowser } from "./FileTreeBrowser";
 import { NativeInspectorContent } from "../../native/NativeInspectorContent";
 import { useFileTreeEntries } from "./useFileTreeEntries";
+import { useWorkspaceNewFolder } from "./useWorkspaceNewFolder";
 import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 
@@ -44,6 +46,7 @@ export function ThreadFileNavigatorPane(props: {
   readonly selectedPath: string | null;
   readonly onSelectFile: (path: string) => void;
 }) {
+  const gt = useSafeGT();
   const workspaceKey = JSON.stringify([
     props.environmentId,
     props.cwd,
@@ -90,6 +93,15 @@ export function ThreadFileNavigatorPane(props: {
     searchQuery,
     threadId: props.threadId,
   });
+  // New folder works on the thread's workspace tree; a folder opened on its own (rootDirectoryPath) has none.
+  const newFolder = useWorkspaceNewFolder({
+    environmentId: props.environmentId,
+    cwd: canReadFiles && !props.rootDirectoryPath ? props.cwd : null,
+    threadId: props.threadId ?? null,
+    location: props.projectName,
+    tree: entriesQuery,
+  });
+  const openNewFolder = newFolder.open;
   const handlePreviewFile = useCallback(
     (relativePath: string) => {
       preloadWorkspaceFileContents({
@@ -105,6 +117,19 @@ export function ThreadFileNavigatorPane(props: {
   const nativeHeaderRightBarButtonItems = useMemo(
     () =>
       [
+        ...(openNewFolder
+          ? [
+              {
+                accessibilityLabel: gt("New folder"),
+                icon: { name: "folder.badge.plus", type: "sfSymbol" as const },
+                identifier: "thread-file-navigator-new-folder",
+                onPress: openNewFolder,
+                sharesBackground: false,
+                tintColor: foregroundColor,
+                type: "button" as const,
+              },
+            ]
+          : []),
         {
           accessibilityLabel: "Close files",
           icon: { name: "xmark", type: "sfSymbol" as const },
@@ -115,7 +140,7 @@ export function ThreadFileNavigatorPane(props: {
           type: "button" as const,
         },
       ] as ComponentProps<typeof ScreenStackHeaderConfig>["headerRightBarButtonItems"],
-    [foregroundColor, toggleAuxiliaryPane],
+    [foregroundColor, gt, openNewFolder, toggleAuxiliaryPane],
   );
 
   const fileTree = (
@@ -200,6 +225,7 @@ export function ThreadFileNavigatorPane(props: {
             </ScreenStackHeaderConfig>
           </Screen>
         </ScreenStack>
+        {newFolder.sheet}
       </View>
     );
   }
@@ -220,6 +246,7 @@ export function ThreadFileNavigatorPane(props: {
             searchQuery={searchQuery}
             onSearchQueryChange={setSearchQuery}
             onRefresh={entriesQuery.refresh}
+            onNewFolder={openNewFolder ?? undefined}
           />
         ) : (
           <View className="h-12 flex-row items-center gap-2 px-3">
@@ -229,6 +256,22 @@ export function ThreadFileNavigatorPane(props: {
                 {props.projectName}
               </Text>
             </View>
+            {openNewFolder ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("New folder")}
+                hitSlop={8}
+                className="h-8 w-8 items-center justify-center rounded-full active:bg-subtle"
+                onPress={openNewFolder}
+              >
+                <SymbolView
+                  name="folder.badge.plus"
+                  size={14}
+                  tintColorClassName="accent-icon-muted"
+                  type="monochrome"
+                />
+              </Pressable>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Refresh files"
@@ -267,6 +310,7 @@ export function ThreadFileNavigatorPane(props: {
         ) : null}
       </View>
       <ScreenContent insetHorizontal>{fileTree}</ScreenContent>
+      {newFolder.sheet}
     </View>
   );
 }
