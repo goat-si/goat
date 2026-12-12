@@ -11,7 +11,8 @@ compiled in, and `load()` is a static `import()` the bundler splits into its own
 
 ## Baseline & Audit Evidence
 
-Baseline: origin/goat2 at 7b0ec1c730 (2026-12-12).
+Baseline: origin/goat2 at 7b0ec1c730 (2026-12-12). Merged forward once (no rebase) to origin/goat2 c7b8b1fd6d (2026-12-13),
+which brought P14-4b (lazy English groups, entry budget lowered to 8,118,000 / 2,460,000) and the IME Enter guard.
 
 Observed (commands run on the baseline):
 
@@ -110,7 +111,8 @@ delta is computed against the baseline above.
   lines); `components/chat/TimelineAssistantRows.tsx` renders `timeline.itemRenderer` for MCP app rows with a 320px skeleton
   in the frame's own look; `surfaces.ts` adds the slot host to the idle preload list.
 - Media Studio gets the frame insets as `layout` and opens Settings > Secrets with `openSettings(SETTINGS_SECRETS_PATH)`.
-- `budget.idleTimers: 0` made true: the codegen refuses a bare `setInterval` in a feature; the routines poll and the gallery's
+- `budget.idleTimers: 0` made true: the codegen refuses any `setInterval` identifier in a feature (read from the TypeScript AST, so
+  `window.setInterval`, `(0, setInterval)(...)` and a passed reference count, comments do not); the routines poll and the gallery's
   elapsed label kept ticking while the page was hidden and now use `lib/visibleInterval.ts` (the tasks ticker already stopped
   while hidden and uses it too). `BotOverviewRoutines.test.tsx` now fires the visibilitychange a browser fires on hide; its
   counts are unchanged (2 while hidden, 3 after showing).
@@ -119,19 +121,50 @@ delta is computed against the baseline above.
 - Baseline fact, not this slice: `node apps/web/scripts/check-web-flat.mjs` reports Tailwind classes never generated in four untouched
   files (NewFolderField, ComposerSuggestionGhost, FleetMachineSshRecovery, ForgeListViewSwitch) on origin/goat2 7b0ec1c730 too.
 
+### C-gate round 1 (2026-12-13)
+
+- codex xai/grok-4.7 xhigh: PASS, no P0/P1. P2: a remount could read a stale cached hello and `load()` a gated feature before
+  the live status; computed `import()` was invisible to `core-imports-feature`. P3: the `setInterval` text search, the chunk
+  budget measuring only the facade chunk, and slot keys colliding for one feature registered twice in a slot.
+- codex anthropic/claude-opus-5-5 xhigh: FAIL, one P1: the base was stale. origin/goat2 had moved the entry budget (P14-4b), added
+  `import "../i18n/groups/bot.ts"` to BotInspector and the IME guard to MediaGallery, both in files this slice moves. P2: the
+  hello ignored the feed's `error` and `reset` events (a refused subscription left a gated slot on its skeleton forever; a
+  reconnect unmounted a rendered feature). P3s as in round 1 plus `InspectorTab` declared twice, an unanchored entry-isolation
+  pattern, `import.meta.glob`, and a `thread.stage` with no match rendering no frame.
+- Fixed (205c5d9b50 and the merge dd1bc748f0): merged origin/goat2 once; BotInspector imports `../../i18n/groups/bot.ts`;
+  MediaGallery keeps `isImeComposingEvent` from `../../ui-state/ime.ts`, which joins the feature public files. `useHostHello`
+  reads a refused subscription as no capability and contracts 0 (the "host too old" notice), keeps the last hello across a
+  reconnect, and drops it when the last gated slot unmounts (three new FeatureSlot cases, each failing on the old hook). The ratchet
+  flags computed `import()` and `import.meta.glob` (fixture cases); the idle-timer check reads the AST; slot keys include
+  `when`; an empty selection keeps the slot frame; entry isolation is anchored to `apps/web`; BotInspector takes
+  `InspectorTab` from the SDK.
+- Left as P3: the chunk budget measures the feature's facade chunk only; MCP app rows show the 320px skeleton on the first row
+  until the mcp-app chunk loads; `HostTooOldNotice` follows `DeferredLoadFailedNotice`'s inline sizes; the registration
+  test runs four Vite builds inside the web unit suite.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat/7dac7f5b | P15-10 lane | this slice | not pushed yet |
+| goat2_p15_10_feature_slots | P15-10 lane | this slice | merged forward to origin/goat2 c7b8b1fd6d at dd1bc748f0 (2026-12-13) |
 
 ## Verification Proofs
 
-On the working tree after 82ea431179 (2026-12-13):
+On dd1bc748f0 (origin/goat2 c7b8b1fd6d merged in, 2026-12-13):
 
-- `node apps/web/scripts/check-entry-bundle.mjs`: entry JS 9,519,112 B raw / 2,888,105 B gzip, baseline 9,537,479 / 2,895,154
-  (delta -18,367 raw, -7,049 gzip); first frame (threads) 9,929,249 vs 9,947,542. Feature chunks (gzip / budget): bot-inspector
-  23,554 / 26,000, mcp-app 7,598 / 8,500, media-studio 16,615 / 18,500. Passed.
+- `node apps/web/scripts/check-entry-bundle.mjs`: entry JS 8,040,131 B raw / 2,436,648 B gzip; the same command on origin/goat2
+  c7b8b1fd6d gives 8,058,511 / 2,442,165 (delta -18,380 raw, -5,517 gzip; budget 8,118,000 / 2,460,000). First frame (threads)
+  9,401,365 vs 9,419,727 raw. Feature chunks (gzip / budget): bot-inspector 23,321 / 26,000, mcp-app 7,595 / 8,500, media-studio
+  16,685 / 18,500. Passed. `node --test apps/web/scripts/check-entry-bundle.test.mjs` 12/12.
+- `pnpm check:ratchets` exit 0 (core-imports-feature 0/0, feature-imports-core-internal 0/0, ime-enter-guard-missing 0/0, codegen
+  --check); `node --test scripts/lib/feature-index-codegen.test.ts scripts/lib/ratchet-features.test.ts` 10/10;
+  `pnpm check:frontend --changed origin/goat2` exit 0; `node scripts/check-discipline.ts` 0 findings;
+  `node scripts/check-surface-parity.ts` 0 findings; `pnpm check:i18n` 9 languages, 10,261 keys, 0 missing, 0 new hard-coded;
+  `pnpm --filter @goat2/features test` 13/13.
+- `pnpm -r --workspace-concurrency 4 typecheck` exit 0; `pnpm --filter @goat2/web build` exit 0.
+
+Before the merge, on the working tree after 82ea431179:
+
 - RED -> GREEN (`apps/web/src/feature-slots/`): with the gate bypassed in FeatureSlotHost, 4 of 8 FeatureSlot.test.tsx cases
   failed (pending, missing capability, older host, follow host); with a static index import added to FeatureSlot.tsx, the
   registration test failed (an index module in the entry closure). Restored: 10/10 pass. The registration test measures the
