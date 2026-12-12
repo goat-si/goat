@@ -54,7 +54,12 @@ data class FeedDiff(
   val updated: List<String> = emptyList(),
   /** `id:lane` keys whose text changed in place. */
   val text: List<String> = emptyList(),
-)
+) {
+  /** Any change that can move the content height: a pinned feed follows the tail after it. */
+  val changesContentSize: Boolean
+    get() = reset || inserted.isNotEmpty() || removed.isNotEmpty() || reloaded.isNotEmpty() ||
+      updated.isNotEmpty() || text.isNotEmpty()
+}
 
 enum class FeedRejection(val wire: String) {
   REVISION_GAP("revision_gap"), OFFSET_MISMATCH("offset_mismatch"), UNKNOWN_ID("unknown_id"),

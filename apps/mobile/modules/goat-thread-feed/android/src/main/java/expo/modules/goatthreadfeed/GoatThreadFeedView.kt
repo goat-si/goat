@@ -64,11 +64,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   private val memory = object : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
-      when {
-        level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && level < ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
-          webViews.setPressure(WebViewPressure.BACKGROUND)
-        level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> webViews.setPressure(WebViewPressure.MEMORY_WARNING)
-      }
+      webViewPressureForTrimLevel(level)?.let(webViews::setPressure)
     }
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
     @Deprecated("Deprecated in Java")
@@ -199,7 +195,11 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       val lane = FeedLane.of(key.substringAfterLast(':')) ?: continue
       model.position(id)?.let { adapter.notifyItemChanged(it, TailPayload(lane)) }
     }
-    if (diff.inserted.isNotEmpty()) followTailIfPinned()
+    if (diff.changesContentSize) {
+      followTailIfPinned()
+      // Rebound rows are measured in the next layout pass; follow again once their height is known.
+      list.post { followTailIfPinned() }
+    }
   }
 
   private fun forget(id: String) {

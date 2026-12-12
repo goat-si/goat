@@ -87,6 +87,17 @@ enum class WebViewPressure(val wire: String) {
   }
 }
 
+/**
+ * `ComponentCallbacks2.onTrimMemory` level -> WebView pressure (the values of `TRIM_MEMORY_UI_HIDDEN` = 20 and
+ * `TRIM_MEMORY_RUNNING_LOW` = 10, kept here so the pure core compiles without the Android SDK). Hidden or any
+ * background level releases every WebView; running low keeps one.
+ */
+fun webViewPressureForTrimLevel(level: Int): WebViewPressure? = when {
+  level >= 20 -> WebViewPressure.BACKGROUND
+  level >= 10 -> WebViewPressure.MEMORY_WARNING
+  else -> null
+}
+
 /** Live WebViews, most recently used first. Evicted rows show a restore control (no snapshots). */
 class WebViewLru {
   companion object {
