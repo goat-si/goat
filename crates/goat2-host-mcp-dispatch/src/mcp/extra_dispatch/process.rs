@@ -91,11 +91,8 @@ fn map_bg_error(err: BgProcessError) -> SurfaceResult {
     SurfaceResult::err(code, err.code, err.message, false)
 }
 
-fn resolve_process_cwd(
-    host: &Host,
-    caller: &Caller,
-    requested: Option<&str>,
-) -> Result<PathBuf, SurfaceResult> {
+/// The requested working folder, relative paths taken from the thread's folder (or the host's).
+fn resolve_process_cwd(host: &Host, caller: &Caller, requested: Option<&str>) -> PathBuf {
     let base = host
         .store()
         .card(&caller.thread_id)
@@ -109,12 +106,12 @@ fn resolve_process_cwd(
         Some(raw) => {
             let candidate = PathBuf::from(raw);
             if candidate.is_absolute() {
-                Ok(candidate)
+                candidate
             } else {
-                Ok(base.join(candidate))
+                base.join(candidate)
             }
         }
-        None => Ok(base),
+        None => base,
     }
 }
 
@@ -123,10 +120,7 @@ pub(super) async fn handle_process_run(host: &Host, caller: &Caller, args: Value
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let cwd = match resolve_process_cwd(host, caller, decoded.cwd.as_deref()) {
-        Ok(p) => p,
-        Err(res) => return res,
-    };
+    let cwd = resolve_process_cwd(host, caller, decoded.cwd.as_deref());
     let params = BgProcessStartParams {
         thread_id: caller.thread_id.clone(),
         data_dir: host.options().data_dir.clone(),
