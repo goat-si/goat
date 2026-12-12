@@ -17,8 +17,9 @@ import {
  * the thread subscription records a cursor as persisted as soon as it hands it over (threadMethod.ts).
  *
  * With "off" none of this runs: selectThreadPersistence never looks up the native module and the KV persistence
- * stays as it was. A load that fails or misses falls back to the KV baseline saved before the cache was turned on;
- * the subscription then resumes from that baseline's cursor, which the host catches up as on any cold start.
+ * stays as it was. The cache does not read the KV baselines: the first "on" launch opens each thread without one and
+ * the host sends it whole, as on a cold start; a later "off" launch resumes from the older KV baseline's cursor, which
+ * the host catches up. A removal or clear the cache could not confirm yet hides the thread's baseline until it can.
  */
 
 /** GoatConversationCacheModule (iOS and Android); present only in builds that link the Rust library. */
@@ -81,16 +82,9 @@ export interface ThreadBaselineCodec<B> {
   readonly decode: (text: string, threadId: string) => B | null;
 }
 
-/** The KV thread persistence the cache stands in for. */
-export interface FallbackThreadBaselines<B> {
-  readonly loadBaseline: (environmentId: string, threadId: string) => B | null;
-  readonly saveBaseline: (environmentId: string, threadId: string, baseline: B | null) => void;
-}
-
 export interface ConversationCacheThreadPersistenceOptions<B> {
   readonly native: ConversationCacheNative;
   readonly codec: ThreadBaselineCodec<B>;
-  readonly fallback: FallbackThreadBaselines<B>;
   /** Holds the LRU index. */
   readonly kv: HotShellKvStore;
   /** AppState.currentState: writes are optional while "active", essential otherwise (the background flush). */
@@ -108,27 +102,34 @@ export interface ConversationCacheThreadPersistence<B> {
   readonly saveCursor: (environmentId: string, threadId: string, cursor: unknown) => void;
   readonly loadBaseline: (environmentId: string, threadId: string) => Promise<B | null>;
   readonly saveBaseline: (environmentId: string, threadId: string, baseline: B | null) => Promise<void>;
-  /** Writes every baseline a lifecycle refusal held back: on the return to "active" and on the background flush. */
+  /** Writes every save and removal a refusal held back, and retries a failed clear: on the return to "active" and on the background flush. */
   readonly flushPending: () => Promise<void>;
   readonly pendingCount: () => number;
   readonly clearAll: () => Promise<void>;
   readonly clearEnvironment: (environmentId: string) => Promise<void>;
 }
 
-interface PendingBaseline {
-  readonly environmentId: string;
-  readonly threadId: string;
-  readonly seq: number;
-  readonly text: string;
-  readonly bytes: number;
-}
+/** The newest change of a scope that is not known to be stored: a baseline to write, or a removal. */
+type PendingChange =
+  | {
+      readonly kind: "save";
+      readonly environmentId: string;
+      readonly threadId: string;
+      readonly seq: number;
+      readonly text: string;
+      readonly bytes: number;
+    }
+  | { readonly kind: "remove"; readonly environmentId: string | null };
 
 export function createConversationCacheThreadPersistence<B extends { readonly cursor: { readonly seq: number } }>(
   options: ConversationCacheThreadPersistenceOptions<B>,
 ): ConversationCacheThreadPersistence<B> {
-  const { native, codec, fallback, kv } = options;
-  // Newest baseline per scope that is not known to be stored yet (being written, or refused for a lifecycle reason).
-  const pending = new Map<string, PendingBaseline>();
+  const { native, codec, kv } = options;
+  const pending = new Map<string, PendingChange>();
+  // A clear that failed: until a retry succeeds, loads it covered answer "no baseline", so nothing it should have
+  // removed comes back.
+  let clearAllFailed = false;
+  const failedEnvironmentClears = new Set<string>();
   const report = (operation: string, cause: unknown) => {
     try {
       options.onError?.(operation, cause);
@@ -154,46 +155,27 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
       report("index", cause);
     }
   };
-  const forgetFallback = (scope: string) => {
-    const ids = parseScope(scope);
-    if (ids === null) return;
-    try {
-      fallback.saveBaseline(ids[0], ids[1], null);
-    } catch (cause) {
-      report("fallback", cause);
-    }
-  };
-  /** Removes scopes from the cache, their pending writes and their KV copies (so a miss cannot bring one back). */
-  const remove = (scopes: ReadonlyArray<string>): Promise<void> => {
-    if (scopes.length === 0) return Promise.resolve();
-    for (const scope of scopes) {
-      pending.delete(scope);
-      forgetFallback(scope);
-    }
-    return native.removeScopes(scopes).catch((cause: unknown) => report("remove", cause));
-  };
   const dropFromIndex = (scope: string) => {
     const current = readIndex();
     const next = current.filter((entry) => entry.key !== scope);
     if (next.length !== current.length) writeIndex(next);
   };
-  // Opening a thread counts as use; a save records its size. Evicted threads leave the cache.
-  const touch = (scope: string, threadId: string, bytes?: number) => {
-    const current = readIndex();
-    const known = current.find((entry) => entry.key === scope);
-    if (bytes === undefined && (known === undefined || current[current.length - 1]?.key === scope)) return;
-    const { index, evicted } = touchThreadBaselineIndex(
-      current,
-      { key: scope, bytes: bytes ?? known!.bytes, bot: options.isBot(threadId) },
-      options.limits,
-    );
-    writeIndex(index);
-    if (evicted.length > 0) void remove(evicted);
-  };
 
+  /** Writes one scope's pending change. A refused one stays pending (only a newer change replaces it). */
   const submit = async (scope: string, retryNow: boolean): Promise<void> => {
     const entry = pending.get(scope);
     if (entry === undefined) return;
+    if (entry.kind === "remove") {
+      try {
+        await native.removeScopes([scope]);
+      } catch (cause) {
+        // Refused (the app is leaving or back from the background) or failed: kept, and a load sees no baseline.
+        report("remove", cause);
+        return;
+      }
+      if (pending.get(scope) === entry) pending.delete(scope);
+      return;
+    }
     let result: ConversationCacheSave;
     try {
       result = await native.saveBaseline(scope, entry.seq, entry.text, options.appState() !== "active");
@@ -216,6 +198,54 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
       await submit(scope, false);
     }
   };
+  /** Removes scopes: each becomes a pending removal until the cache confirms it. */
+  const remove = (scopes: ReadonlyArray<string>): Promise<void> =>
+    Promise.all(
+      scopes.map((scope) => {
+        pending.set(scope, { kind: "remove", environmentId: parseScope(scope)?.[0] ?? null });
+        return submit(scope, false);
+      }),
+    ).then(() => undefined);
+  // Opening a thread counts as use; a save records its size. Evicted threads leave the cache.
+  const touch = (scope: string, threadId: string, bytes?: number) => {
+    const current = readIndex();
+    const known = current.find((entry) => entry.key === scope);
+    if (bytes === undefined && (known === undefined || current[current.length - 1]?.key === scope)) return;
+    const { index, evicted } = touchThreadBaselineIndex(
+      current,
+      { key: scope, bytes: bytes ?? known!.bytes, bot: options.isBot(threadId) },
+      options.limits,
+    );
+    writeIndex(index);
+    if (evicted.length > 0) void remove(evicted);
+  };
+
+  // The native half of a clear. A retry (flushPending) runs only this half, so changes made since the failed attempt
+  // stay pending; baselines the cache stored since then go with the retried clear and the host sends them again.
+  const runClearAll = async () => {
+    clearAllFailed = true;
+    await native.clear();
+    clearAllFailed = false;
+    failedEnvironmentClears.clear();
+  };
+  const runClearEnvironment = async (environmentId: string) => {
+    failedEnvironmentClears.add(environmentId);
+    const stored = await native.listScopes();
+    await native.removeScopes(stored.filter((scope) => parseScope(scope)?.[0] === environmentId));
+    failedEnvironmentClears.delete(environmentId);
+  };
+  const clearAll = async () => {
+    pending.clear();
+    writeIndex([]);
+    await runClearAll();
+  };
+  const clearEnvironment = async (environmentId: string) => {
+    for (const [scope, entry] of pending) {
+      if (entry.environmentId === environmentId) pending.delete(scope);
+    }
+    writeIndex(readIndex().filter((entry) => parseScope(entry.key)?.[0] !== environmentId));
+    await runClearEnvironment(environmentId);
+  };
 
   return {
     loadCursor: () => null,
@@ -223,32 +253,30 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     loadBaseline: async (environmentId, threadId) => {
       const scope = conversationCacheScope(environmentId, threadId);
       const held = pending.get(scope);
-      if (held !== undefined) {
+      if (held?.kind === "remove") return null;
+      if (held?.kind === "save") {
         const decoded = codec.decode(held.text, threadId);
         if (decoded !== null) return decoded;
       }
+      if (clearAllFailed || failedEnvironmentClears.has(environmentId)) return null;
       let loaded: { readonly seq: number; readonly payload: string } | null = null;
       try {
         loaded = await native.loadBaseline(scope);
       } catch (cause) {
+        // A miss: the thread subscribes without a baseline and the host sends it whole.
         report("load", cause);
-      }
-      if (loaded !== null) {
-        const decoded = codec.decode(loaded.payload, threadId);
-        if (decoded !== null && decoded.cursor.seq === loaded.seq) {
-          touch(scope, threadId);
-          return decoded;
-        }
-        // Unreadable (an older encoding): drop it rather than read it again.
-        dropFromIndex(scope);
-        void remove([scope]);
         return null;
       }
-      try {
-        return fallback.loadBaseline(environmentId, threadId);
-      } catch {
-        return null;
+      if (loaded === null) return null;
+      const decoded = codec.decode(loaded.payload, threadId);
+      if (decoded !== null && decoded.cursor.seq === loaded.seq) {
+        touch(scope, threadId);
+        return decoded;
       }
+      // Unreadable (an older encoding): drop it rather than read it again.
+      dropFromIndex(scope);
+      void remove([scope]);
+      return null;
     },
     saveBaseline: (environmentId, threadId, baseline) => {
       const scope = conversationCacheScope(environmentId, threadId);
@@ -259,6 +287,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
         return remove([scope]);
       }
       pending.set(scope, {
+        kind: "save",
         environmentId,
         threadId,
         seq: baseline.cursor.seq,
@@ -268,22 +297,17 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
       return submit(scope, true);
     },
     flushPending: async () => {
+      const retries: Array<Promise<void>> = [];
+      if (clearAllFailed) retries.push(runClearAll().catch((cause: unknown) => report("clear", cause)));
+      for (const environmentId of failedEnvironmentClears) {
+        retries.push(runClearEnvironment(environmentId).catch((cause: unknown) => report("clear", cause)));
+      }
+      await Promise.all(retries);
       await Promise.all([...pending.keys()].map((scope) => submit(scope, true)));
     },
     pendingCount: () => pending.size,
-    clearAll: async () => {
-      pending.clear();
-      writeIndex([]);
-      await native.clear();
-    },
-    clearEnvironment: async (environmentId) => {
-      for (const [scope, entry] of pending) {
-        if (entry.environmentId === environmentId) pending.delete(scope);
-      }
-      writeIndex(readIndex().filter((entry) => parseScope(entry.key)?.[0] !== environmentId));
-      const stored = await native.listScopes();
-      await native.removeScopes(stored.filter((scope) => parseScope(scope)?.[0] === environmentId));
-    },
+    clearAll,
+    clearEnvironment,
   };
 }
 
@@ -299,13 +323,18 @@ export function selectThreadPersistence<P>(input: {
   readonly onError?: (cause: unknown) => void;
 }): P | Promise<P> {
   if (input.flag() !== "on") return input.kv;
-  return input.resolveNative().then(
-    (native) => (native === null ? input.kv : input.create(native)),
-    (cause: unknown) => {
-      input.onError?.(cause);
-      return input.kv;
-    },
-  );
+  const fallBack = (cause: unknown) => {
+    input.onError?.(cause);
+    return input.kv;
+  };
+  return input.resolveNative().then((native) => {
+    if (native === null) return input.kv;
+    try {
+      return input.create(native);
+    } catch (cause) {
+      return fallBack(cause);
+    }
+  }, fallBack);
 }
 
 let launchCache: Pick<ConversationCacheThreadPersistence<never>, "clearAll" | "clearEnvironment"> | null = null;

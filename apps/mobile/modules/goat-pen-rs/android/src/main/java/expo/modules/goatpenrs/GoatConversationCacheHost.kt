@@ -1,6 +1,9 @@
 package expo.modules.goatpenrs
 
+import android.util.Log
 import expo.modules.goatpen.SuspensionParticipant
+import expo.modules.goatpenrs.core.CacheQuiesceOutcome
+import expo.modules.goatpenrs.core.CacheQuiesceReport
 import expo.modules.goatpenrs.core.CacheReadClass
 import expo.modules.goatpenrs.core.CacheWriteClass
 import expo.modules.goatpenrs.core.CacheWriteOp
@@ -40,11 +43,18 @@ class GoatConversationCacheHost(
 
   // SuspensionParticipant (NativeSuspension's lifecycle thread). Android has no background task that expires.
   override fun willResignActive() { cache.willResignActive() }
-  override fun didEnterBackground() { cache.didEnterBackground() }
+  override fun didEnterBackground() { check(cache.didEnterBackground()) }
   override fun willEnterForeground() { cache.willEnterForeground() }
   override fun didBecomeActive() { cache.didBecomeActive() }
   override val isQuiescent: Boolean
     get() = cache.openConnectionCount() == 0u && cache.activeTransactionCount() == 0u
+
+  /** A close that failed leaves a handle for the life of the process; it cannot be repaired here, so it is logged. */
+  private fun check(report: CacheQuiesceReport) {
+    if (report.outcome == CacheQuiesceOutcome.CLOSE_FAILED || report.openConnectionsAfter > 0u) {
+      Log.w("GoatConversationCache", "${report.outcome} left ${report.openConnectionsAfter} connection(s) open")
+    }
+  }
 
   /** The scope's baseline (seq and UTF-8 text), or null when not stored. */
   fun loadBaseline(scope: String): Pair<ULong, String>? {

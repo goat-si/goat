@@ -34,8 +34,9 @@ public final class GoatConversationCacheModule: Module {
     OnDestroy {
       self.queue.async {
         guard let host = self.host else { return }
-        NativeSuspension.shared.unregister(host)
+        // Closed first: until it unregisters, a background task waits for it, so it never ends with this cache open.
         _ = host.cache.shutdown()
+        NativeSuspension.shared.unregister(host)
         self.host = nil
       }
     }

@@ -6,20 +6,24 @@
 //!
 //! | iOS | Android | call | cache |
 //! |---|---|---|---|
-//! | willResignActive | host pause | [ConversationCache::will_resign_active] | optional work refused (Quiescing) |
+//! | willResignActive | process ON_PAUSE | [ConversationCache::will_resign_active] | optional work refused (Quiescing) |
 //! | didEnterBackground | process ON_STOP | [ConversationCache::did_enter_background] | drain (20 ms), close every connection (Quiescent) |
-//! | background task expiration | none | [ConversationCache::background_time_expiring] | close now, joining a running drain |
+//! | background task expiration | none | [ConversationCache::background_time_expiring] | close now; joins a drain running on another thread |
 //! | willEnterForeground | process ON_START | [ConversationCache::will_enter_foreground] | generation + 1; reopens on first use |
-//! | didBecomeActive | host resume | [ConversationCache::did_become_active] | generation + 1 only after a resign that never reached the background |
+//! | didBecomeActive | process ON_RESUME | [ConversationCache::did_become_active] | generation + 1 only after a resign that never reached the background |
 //!
 //! The generation moves once per return to the foreground, so foreground work stamped right after the return is
-//! never refused by a second bump. Work methods take the generation the work began under (`generation()` when the
-//! native queue accepted it); work from before a return gets `StaleGeneration` and never commits.
+//! never refused by a second bump. Work methods take the generation the work began under; work stamped before a return
+//! gets `StaleGeneration` and never commits, including a write whose COMMIT the return overtakes. The phone hosts stamp
+//! each call when it runs (`generation()` on their work queue): they write whole baselines, which stay valid across a
+//! return, so the fence they need is the one inside the call.
 //!
-//! Locking: one facade mutex covers the generation, the lazy open and the non-blocking crate calls
-//! `pause_writes` / `resume_writes` (so the generation and the cache's epoch move together). It is never held across a drain,
-//! a write or a read, so the expiration call never waits behind the drain it must shorten, and no foreign callback
-//! exists. Every method blocks: call it from a background queue or thread, never the main thread.
+//! Locking: one facade mutex covers the generation, the lazy open (the writer connection and the schema check, bounded
+//! by the 50 ms busy timeout) and the non-blocking crate calls `pause_writes` / `resume_writes` (so the generation and
+//! the cache's epoch move together). It is never held across a drain, a write or a read, so an expiration call from
+//! another thread never waits behind the drain it shortens (iOS's NativeSuspension calls it on its lifecycle queue,
+//! after the bounded drain), and no foreign callback exists. Every method blocks: call it from a background queue or
+//! thread, never the main thread.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

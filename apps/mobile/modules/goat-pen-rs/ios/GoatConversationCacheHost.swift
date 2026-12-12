@@ -58,18 +58,30 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
     try excluded.setResourceValues(values)
   }
 
-  /// Sets the class on db, -wal and -shm where they exist (also after an earlier build or a restore left another).
+  /// Sets the class on db, -wal and -shm where they exist (also after an earlier build or a restore left another), and
+  /// excludes each from backups: the exclusion is a per-item flag, not inherited from the directory.
   public static func protectDatabaseFiles(in directory: URL) throws {
     for file in databaseFiles(in: directory) where FileManager.default.fileExists(atPath: file.path) {
       try FileManager.default.setAttributes([.protectionKey: protection], ofItemAtPath: file.path)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      var excluded = file
+      try excluded.setResourceValues(values)
     }
   }
 
   // MARK: SuspensionParticipant (NativeSuspension's lifecycle queue)
 
   public func willResignActive() { _ = cache.willResignActive() }
-  public func didEnterBackground() { _ = cache.didEnterBackground() }
-  public func backgroundTimeExpiring() { _ = cache.backgroundTimeExpiring() }
+  public func didEnterBackground() { Self.check(cache.didEnterBackground()) }
+  public func backgroundTimeExpiring() { Self.check(cache.backgroundTimeExpiring()) }
+
+  /// A close that failed leaves a handle and its locks for the life of the process: the one way this cache can still
+  /// get a suspended app killed. It cannot be repaired here; it is logged so a crash report can be matched to it.
+  static func check(_ report: CacheQuiesceReport) {
+    guard report.outcome == .closeFailed || report.openConnectionsAfter > 0 else { return }
+    NSLog("%@", "GOAT conversation cache: \(report.outcome) left \(report.openConnectionsAfter) connection(s) open")
+  }
 
   public func willEnterForeground() {
     _ = cache.willEnterForeground()

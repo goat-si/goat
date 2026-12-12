@@ -96,9 +96,16 @@ describe("GoatPen Android lifecycle", () => {
     expect(block(module, "OnDestroy {")).toContain(
       "mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }",
     );
-    // The hooks only record the state; participants run on NativeSuspension's own thread.
+    // The hooks only record the state; participants run on NativeSuspension's own thread, each call guarded so a
+    // participant that throws never stops it.
     const suspension = read(KOTLIN + "NativeSuspension.kt");
-    expect(block(suspension, "private fun dispatch(")).toContain("executor.execute { current.forEach(call) }");
+    expect(block(suspension, "private fun dispatch(")).toContain(
+      "executor.execute { current.forEach { participant -> guarded(what) { call(participant) } } }",
+    );
+    // A participant is caught up inside register, before it can run any work.
+    expect(block(suspension, "fun register(participant: SuspensionParticipant)")).toContain(
+      'AppLifecycleState.BACKGROUND -> guarded("didEnterBackground") { participant.didEnterBackground() }',
+    );
     // The same lifecycle-process version the app already resolves through goat-agent-notifications.
     const dependency = "androidx.lifecycle:lifecycle-process:2.9.3";
     expect(read("./android/build.gradle")).toContain(dependency);

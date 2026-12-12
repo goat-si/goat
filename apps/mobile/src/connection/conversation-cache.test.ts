@@ -85,21 +85,12 @@ function memoryKv(): HotShellKvStore {
 
 function setup(options?: { readonly maxOrdinary?: number }) {
   const fake = fakeNative();
-  const kvBaselines = new Map<string, Baseline>();
-  const fallback = {
-    loadBaseline: vi.fn((env: string, thread: string) => kvBaselines.get(env + "/" + thread) ?? null),
-    saveBaseline: vi.fn((env: string, thread: string, value: Baseline | null) => {
-      if (value === null) kvBaselines.delete(env + "/" + thread);
-      else kvBaselines.set(env + "/" + thread, value);
-    }),
-  };
   let appState = "active";
   const errors: Array<string> = [];
   const kv = memoryKv();
   const cache = createConversationCacheThreadPersistence<Baseline>({
     native: fake.native,
     codec,
-    fallback,
     kv,
     appState: () => appState,
     isBot: () => false,
@@ -113,8 +104,6 @@ function setup(options?: { readonly maxOrdinary?: number }) {
     ...fake,
     cache,
     kv,
-    kvBaselines,
-    fallback,
     errors,
     setAppState: (state: string) => {
       appState = state;
@@ -157,6 +146,23 @@ describe("selecting the thread persistence", () => {
       selectThreadPersistence({ flag: () => "on", resolveNative: async () => native, kv: "kv", create }),
     ).resolves.toBe("cache");
     expect(create).toHaveBeenCalledWith(native);
+  });
+
+  it("keeps the KV path when building the cache persistence throws", async () => {
+    const onError = vi.fn();
+    const native = fakeNative().native;
+    await expect(
+      selectThreadPersistence({
+        flag: () => "on",
+        resolveNative: async () => native,
+        kv: "kv",
+        create: () => {
+          throw new Error("no index");
+        },
+        onError,
+      }),
+    ).resolves.toBe("kv");
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -224,37 +230,60 @@ describe("the conversation cache as thread persistence", () => {
     expect(stored.get(scope("env", "t1"))?.seq).toBe(2);
   });
 
-  it("removes the scope and its KV copy for no baseline, an oversized one, and an evicted thread", async () => {
-    const { cache, native, kvBaselines, fallback } = setup({ maxOrdinary: 1 });
-    kvBaselines.set("env/t1", baseline("t1", 1));
+  it("removes the scope for no baseline, an oversized one, and an evicted thread", async () => {
+    const { cache, native, stored } = setup({ maxOrdinary: 1 });
+    await cache.saveBaseline("env", "t1", baseline("t1", 1));
     await cache.saveBaseline("env", "t1", null);
     expect(native.removeScopes).toHaveBeenLastCalledWith([scope("env", "t1")]);
-    expect(fallback.saveBaseline).toHaveBeenLastCalledWith("env", "t1", null);
-    expect(kvBaselines.size).toBe(0);
+    expect(stored.has(scope("env", "t1"))).toBe(false);
 
     await cache.saveBaseline("env", "t2", baseline("t2", 1, "huge"));
     expect(native.removeScopes).toHaveBeenLastCalledWith([scope("env", "t2")]);
 
     await cache.saveBaseline("env", "t3", baseline("t3", 1));
     await cache.saveBaseline("env", "t4", baseline("t4", 1));
-    await vi.waitFor(() => expect(native.removeScopes).toHaveBeenLastCalledWith([scope("env", "t3")]));
-    expect(fallback.saveBaseline).toHaveBeenLastCalledWith("env", "t3", null);
+    await vi.waitFor(() => expect(stored.has(scope("env", "t3"))).toBe(false));
+    expect(stored.has(scope("env", "t4"))).toBe(true);
+    expect(cache.pendingCount()).toBe(0);
   });
 
-  it("reads the KV baseline saved before the cache was on when the cache misses", async () => {
-    const { cache, kvBaselines } = setup();
-    kvBaselines.set("env/t1", baseline("t1", 9, "from kv"));
-    expect(await cache.loadBaseline("env", "t1")).toEqual(baseline("t1", 9, "from kv"));
-    expect(await cache.loadBaseline("env", "t2")).toBeNull();
+  it("answers a miss with no baseline: the KV baselines are not read", async () => {
+    const { cache, native } = setup();
+    expect(await cache.loadBaseline("env", "t1")).toBeNull();
+    vi.mocked(native.loadBaseline).mockRejectedValueOnce(new Error("suspended"));
+    expect(await cache.loadBaseline("env", "t1")).toBeNull();
   });
 
-  it("drops a stored baseline it cannot read instead of falling back to an older one", async () => {
-    const { cache, stored, native, kvBaselines } = setup();
+  it("drops a stored baseline it cannot read", async () => {
+    const { cache, stored, native } = setup();
     stored.set(scope("env", "t1"), { seq: 4, payload: "not json" });
-    kvBaselines.set("env/t1", baseline("t1", 1, "older"));
     expect(await cache.loadBaseline("env", "t1")).toBeNull();
     expect(native.removeScopes).toHaveBeenCalledWith([scope("env", "t1")]);
-    expect(kvBaselines.size).toBe(0);
+    expect(stored.size).toBe(0);
+  });
+
+  it("keeps a removal the cache refused, hides the old baseline meanwhile, and retries it", async () => {
+    const { cache, native, stored } = setup();
+    await cache.saveBaseline("env", "t1", baseline("t1", 1, "old"));
+    vi.mocked(native.removeScopes).mockRejectedValueOnce(new Error("suspended"));
+    await cache.saveBaseline("env", "t1", null);
+    expect(stored.has(scope("env", "t1"))).toBe(true);
+    expect(cache.pendingCount()).toBe(1);
+    expect(await cache.loadBaseline("env", "t1")).toBeNull();
+    expect(native.loadBaseline).not.toHaveBeenCalled();
+    await cache.flushPending();
+    expect(stored.has(scope("env", "t1"))).toBe(false);
+    expect(cache.pendingCount()).toBe(0);
+  });
+
+  it("lets a save after a refused removal decide", async () => {
+    const { cache, native, stored } = setup();
+    vi.mocked(native.removeScopes).mockRejectedValueOnce(new Error("suspended"));
+    await cache.saveBaseline("env", "t1", null);
+    await cache.saveBaseline("env", "t1", baseline("t1", 2, "new"));
+    await cache.flushPending();
+    expect(stored.get(scope("env", "t1"))?.seq).toBe(2);
+    expect(await cache.loadBaseline("env", "t1")).toEqual(baseline("t1", 2, "new"));
   });
 
   it("reports a storage error and drops that pending baseline", async () => {
@@ -286,6 +315,30 @@ describe("the conversation cache as thread persistence", () => {
     await cache.clearAll();
     expect(native.clear).toHaveBeenCalledTimes(1);
     expect(stored.size).toBe(0);
+  });
+});
+
+describe("a clear that fails", () => {
+  it("hides what it covered until a retry on the next flush succeeds", async () => {
+    const { cache, native, stored } = setup();
+    await cache.saveBaseline("env-a", "t1", baseline("t1", 1));
+    await cache.saveBaseline("env-b", "t2", baseline("t2", 1));
+    vi.mocked(native.clear).mockRejectedValueOnce(new Error("suspended"));
+    await expect(cache.clearAll()).rejects.toThrow("suspended");
+    expect(stored.size).toBe(2);
+    expect(await cache.loadBaseline("env-a", "t1")).toBeNull();
+    expect(await cache.loadBaseline("env-b", "t2")).toBeNull();
+    await cache.flushPending();
+    expect(stored.size).toBe(0);
+
+    await cache.saveBaseline("env-a", "t3", baseline("t3", 1));
+    await cache.saveBaseline("env-b", "t4", baseline("t4", 1));
+    vi.mocked(native.listScopes).mockRejectedValueOnce(new Error("suspended"));
+    await expect(cache.clearEnvironment("env-a")).rejects.toThrow("suspended");
+    expect(await cache.loadBaseline("env-a", "t3")).toBeNull();
+    expect(await cache.loadBaseline("env-b", "t4")).toEqual(baseline("t4", 1));
+    await cache.flushPending();
+    expect([...stored.keys()]).toEqual([scope("env-b", "t4")]);
   });
 });
 

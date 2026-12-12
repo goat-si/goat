@@ -117,6 +117,15 @@ extension SmokeMain {
           expect(protection(file) == .completeUntilFirstUserAuthentication, "\(file.lastPathComponent) class: \(String(describing: protection(file)))")
         }
       }
+      if cycle == 1 {
+        // The files exist now, so the return re-applied the class and the backup exclusion to each of them.
+        for file in files {
+          expect(protection(file) == .completeUntilFirstUserAuthentication, "\(file.lastPathComponent) class after a return")
+          expect(
+            (try? file.resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true,
+            "\(file.lastPathComponent) is excluded from backups")
+        }
+      }
 
       suspension.willResignActive()
       settle(suspension)
@@ -152,25 +161,49 @@ extension SmokeMain {
     expect(stuckTasks.waitEnded(1), "the expiration ends the task")
     expect(stuck.isQuiescent, "the expiration told the participant to close now")
 
-    // A background launch: a host registered then is brought to the background first and opens nothing.
+    // A background launch: a host registered then is in the background before register returns, so a save right
+    // after it (no wait for the lifecycle queue) is refused and opens nothing.
     let lateDirectory = root.appendingPathComponent("late")
     let late = try GoatConversationCacheHost(directory: lateDirectory)
-    let launch = NativeSuspension(endQueue: DispatchQueue(label: "smoke.end-late"))
+    // Its lifecycle queue is held, so only a catch-up that register does itself can reach the host before the save.
+    let lateQueue = DispatchQueue(label: "smoke.lifecycle-late")
+    lateQueue.suspend()
+    let launch = NativeSuspension(queue: lateQueue, endQueue: DispatchQueue(label: "smoke.end-late"))
     launch.launched(inBackground: true)
     launch.register(late)
-    settle(launch)
     expect(
       try late.saveBaseline(scope: "thread", seq: 1, payload: text, essential: true) == .deferred(reason: "suspended"),
       "a background launch admits nothing")
     expect(
       !FileManager.default.fileExists(atPath: GoatConversationCacheHost.databaseFiles(in: lateDirectory)[0].path),
       "a background launch creates no database file")
+    expect(!launch.hasOpenTask, "a participant registered in the background holds nothing, so no task")
+    lateQueue.resume()
     launch.willEnterForeground()
     launch.didBecomeActive()
     settle(launch)
     expect(try late.saveBaseline(scope: "thread", seq: 1, payload: text, essential: false) == .saved, "the first return opens it")
     try late.clear()
     expect(try late.scopes().isEmpty, "clear removes every scope")
+
+    // Started while the app resigns: refused optional work opens nothing, essential work is admitted.
+    let resigningDirectory = root.appendingPathComponent("resigning")
+    let resigning = try GoatConversationCacheHost(directory: resigningDirectory)
+    let resigningQueue = DispatchQueue(label: "smoke.lifecycle-resigning")
+    resigningQueue.suspend()
+    let inactive = NativeSuspension(queue: resigningQueue, endQueue: DispatchQueue(label: "smoke.end-inactive"))
+    inactive.launched(inBackground: false)
+    inactive.willResignActive()
+    inactive.register(resigning)
+    expect(
+      try resigning.saveBaseline(scope: "thread", seq: 1, payload: text, essential: false) == .deferred(reason: "paused"),
+      "a participant registered while resigning is paused at once")
+    expect(
+      !FileManager.default.fileExists(atPath: GoatConversationCacheHost.databaseFiles(in: resigningDirectory)[0].path),
+      "a refused optional save creates no database file")
+    expect(try resigning.saveBaseline(scope: "thread", seq: 1, payload: text, essential: true) == .saved, "essential work is admitted")
+    expect(resigning.cache.shutdown().openConnectionsAfter == 0, "close leaves no connection (resigning)")
+    resigningQueue.resume()
 
     expect(suspension.unregister(host), "the host unregisters")
     expect(host.cache.shutdown().openConnectionsAfter == 0, "close leaves no connection")

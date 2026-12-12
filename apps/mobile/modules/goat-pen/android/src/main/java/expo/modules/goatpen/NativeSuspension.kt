@@ -37,12 +37,16 @@ enum class AppLifecycleState { ACTIVE, INACTIVE, BACKGROUND }
  * participant, which is every build where mobile.conversationCache is "off", the hooks only record the state.
  *
  * A process starts in [AppLifecycleState.BACKGROUND] (it may be started for a push or a job) until ON_START arrives;
- * a participant that registers is first brought to the current state, so a cache never opens in the background.
+ * a participant that registers is brought to the current state before [register] returns, so a cache never opens in
+ * the background. A participant call that throws is reported and skipped: it never stops the lifecycle thread.
  * iOS twin: goat-native-controls/ios/NativeSuspension.swift (which also holds the background task that covers the close).
  */
 class NativeSuspension(
   private val executor: Executor = Executors.newSingleThreadExecutor { work ->
     Thread(work, "goat-native-suspension").apply { isDaemon = true }
+  },
+  private val report: (String, Throwable) -> Unit = { what, error ->
+    System.err.println("NativeSuspension: $what failed: $error")
   },
 ) {
   private val lock = Any()
@@ -53,21 +57,20 @@ class NativeSuspension(
 
   val participantCount: Int get() = synchronized(lock) { participants.size }
 
-  /** Adds [participant] and brings it to the current state on the lifecycle thread. False when already registered. */
-  fun register(participant: SuspensionParticipant): Boolean {
-    val current = synchronized(lock) {
-      if (participants.any { it === participant }) return false
-      participants.add(participant)
-      state
+  /**
+   * Adds [participant] and brings it to the current state at once, on the caller's thread and under the registry lock,
+   * so it never runs work in a state it has not been told about. Register a participant before it opens anything: that
+   * catch-up call must not block, and it must not call back into NativeSuspension. False when already registered.
+   */
+  fun register(participant: SuspensionParticipant): Boolean = synchronized(lock) {
+    if (participants.any { it === participant }) return@synchronized false
+    when (state) {
+      AppLifecycleState.ACTIVE -> Unit
+      AppLifecycleState.INACTIVE -> guarded("willResignActive") { participant.willResignActive() }
+      AppLifecycleState.BACKGROUND -> guarded("didEnterBackground") { participant.didEnterBackground() }
     }
-    executor.execute {
-      when (current) {
-        AppLifecycleState.ACTIVE -> Unit
-        AppLifecycleState.INACTIVE -> participant.willResignActive()
-        AppLifecycleState.BACKGROUND -> participant.didEnterBackground()
-      }
-    }
-    return true
+    participants.add(participant)
+    true
   }
 
   /** Stops calling [participant]. A call already queued for it still runs. */
@@ -77,27 +80,41 @@ class NativeSuspension(
   /** Runs on the lifecycle thread after the calls queued before it (tests wait on it). */
   fun afterQueuedCalls(work: () -> Unit) = executor.execute(work)
 
-  private fun dispatch(next: (AppLifecycleState) -> AppLifecycleState, call: (SuspensionParticipant) -> Unit) {
+  private fun guarded(what: String, call: () -> Unit) {
+    try {
+      call()
+    } catch (error: Throwable) {
+      report(what, error)
+    }
+  }
+
+  private fun dispatch(
+    what: String,
+    next: (AppLifecycleState) -> AppLifecycleState,
+    call: (SuspensionParticipant) -> Unit,
+  ) {
     val current = synchronized(lock) {
       state = next(state)
       participants.toList()
     }
     if (current.isEmpty()) return
-    executor.execute { current.forEach(call) }
+    executor.execute { current.forEach { participant -> guarded(what) { call(participant) } } }
   }
 
   /** ON_PAUSE. */
   fun willResignActive() =
-    dispatch({ if (it == AppLifecycleState.ACTIVE) AppLifecycleState.INACTIVE else it }) { it.willResignActive() }
+    dispatch("willResignActive", { if (it == AppLifecycleState.ACTIVE) AppLifecycleState.INACTIVE else it }) {
+      it.willResignActive()
+    }
 
   /** ON_STOP. */
-  fun didEnterBackground() = dispatch({ AppLifecycleState.BACKGROUND }) { it.didEnterBackground() }
+  fun didEnterBackground() = dispatch("didEnterBackground", { AppLifecycleState.BACKGROUND }) { it.didEnterBackground() }
 
   /** ON_START. */
-  fun willEnterForeground() = dispatch({ AppLifecycleState.INACTIVE }) { it.willEnterForeground() }
+  fun willEnterForeground() = dispatch("willEnterForeground", { AppLifecycleState.INACTIVE }) { it.willEnterForeground() }
 
   /** ON_RESUME. */
-  fun didBecomeActive() = dispatch({ AppLifecycleState.ACTIVE }) { it.didBecomeActive() }
+  fun didBecomeActive() = dispatch("didBecomeActive", { AppLifecycleState.ACTIVE }) { it.didBecomeActive() }
 
   companion object {
     @JvmStatic val shared = NativeSuspension()

@@ -45,9 +45,10 @@ class GoatConversationCacheModule : Module() {
     OnDestroy {
       executor.execute {
         host?.let {
-          NativeSuspension.shared.unregister(it)
+          // Closed first, then unregistered. No destroy(): a lifecycle call queued before the unregister may still
+          // reach this object, and a shut-down cache answers it with NoChange instead of throwing.
           it.cache.shutdown()
-          it.cache.destroy()
+          NativeSuspension.shared.unregister(it)
         }
         host = null
       }

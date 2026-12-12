@@ -39,9 +39,10 @@ public enum AppLifecycleState: Sendable, Equatable {
 /// the hooks only record the state: no queue work, no background task. Android twin: goat-pen's NativeSuspension.kt.
 ///
 /// The background task starts at didEnterBackground only when a participant exists and ends only after every
-/// participant reports quiescent, or when background time expires, after the participants were told to close now.
-/// A participant that registers late is brought to the current state first, so a cache opened during a background
-/// launch stays closed. No call here waits on another thread: the hooks enqueue and return.
+/// participant reports quiescent, or when background time expires, after the participants were told to close now
+/// (on the lifecycle queue, so after a running drain; the drain is bounded and never needs shortening there).
+/// A participant that registers is brought to the current state before register returns, so a cache started in the
+/// background never opens. No hook waits on another thread: the hooks enqueue and return.
 public final class NativeSuspension: @unchecked Sendable {
   public static let shared = NativeSuspension()
 
@@ -96,29 +97,26 @@ public final class NativeSuspension: @unchecked Sendable {
     lock.unlock()
   }
 
-  /// Adds a participant and brings it to the current state on the lifecycle queue. False when already registered.
+  /// Adds a participant and brings it to the current state at once, on the caller's thread and under the registry
+  /// lock, so it never runs work in a state it has not been told about (a background launch, a cache started while
+  /// resigning). Register a participant before it opens anything: that catch-up call must not block, and it must not
+  /// call back into NativeSuspension. False when already registered.
   @discardableResult
   public func register(_ participant: any SuspensionParticipant) -> Bool {
     let id = ObjectIdentifier(participant)
     lock.lock()
-    if participants[id] != nil {
-      lock.unlock()
-      return false
+    defer { lock.unlock() }
+    if participants[id] != nil { return false }
+    switch state {
+    case .active:
+      break
+    case .inactive:
+      participant.willResignActive()
+    case .background:
+      participant.didEnterBackground()
     }
     participants[id] = participant
     order.append(id)
-    let current = state
-    lock.unlock()
-    queue.async {
-      switch current {
-      case .active:
-        break
-      case .inactive:
-        participant.willResignActive()
-      case .background:
-        participant.didEnterBackground()
-      }
-    }
     return true
   }
 

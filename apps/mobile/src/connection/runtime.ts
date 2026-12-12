@@ -659,7 +659,6 @@ function threadPersistenceForLaunch(): Goat2ThreadCursorPersistence | Promise<Go
       const cache = createConversationCacheThreadPersistence<PersistedThreadBaseline>({
         native,
         codec: mobileThreadBaselineCodec,
-        fallback: mobileGoat2ThreadCursorPersistence,
         kv: defaultCoalescedCursorKvStore,
         // Unknown (before React Native reports a state) counts as not active: such a write is essential.
         appState: () => AppState.currentState ?? "unknown",
