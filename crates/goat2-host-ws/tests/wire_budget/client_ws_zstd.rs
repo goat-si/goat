@@ -80,7 +80,7 @@ fn client_ws_zstd_budgets() {
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let id = ThreadId::from("wire");
     let created: LogLine = serde_json::from_str(include_str!(
-        "../../goat2-contracts/tests/fixtures/log_line/thread_created.json"
+        "../../../goat2-contracts/tests/fixtures/log_line/thread_created.json"
     ))
     .unwrap();
     let LogEvent::ThreadCreated(created) = created.event else {
