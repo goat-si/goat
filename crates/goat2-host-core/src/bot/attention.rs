@@ -489,23 +489,24 @@ pub fn start(host: &Host) {
     start_snapshot_worker(host);
     let h = host.clone();
     let task = tokio::spawn(async move {
+        let mut backoff = goat2_host_kit::backoff::WriteRetryBackoff::default(); // #5619: no 500 ms spam on a full disk
         loop {
             wake.notified().await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(backoff.delay()).await; // 500 ms batching, longer after failed writes
             let h2 = h.clone();
-            match tokio::task::spawn_blocking(move || flush(&h2)).await {
-                Ok(Err(err)) => {
-                    tracing::warn!(%err, "ui-state.json not written");
-                    h.inner
-                        .bot
-                        .state()
-                        .attention
-                        .lock()
-                        .expect("attention")
-                        .mark_dirty();
-                }
-                Err(err) => tracing::warn!(%err, "ui-state flush task failed"),
-                Ok(Ok(())) => {}
+            let outcome = match tokio::task::spawn_blocking(move || flush(&h2)).await {
+                Ok(result) => result.map_err(|err| err.to_string()),
+                Err(err) => Err(format!("the flush task failed: {err}")),
+            };
+            // still unsaved: dirty again at once, so the next wake (or the shutdown flush) writes it
+            if backoff.settle(FILE, outcome) {
+                h.inner
+                    .bot
+                    .state()
+                    .attention
+                    .lock()
+                    .expect("attention")
+                    .mark_dirty();
             }
         }
     });
