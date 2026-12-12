@@ -14,12 +14,11 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::SecretReference;
-use regex::Regex;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 
 use super::one_password::{Contained, read_provider_entries};
@@ -39,20 +38,64 @@ const TOOL: &str = "The AWS CLI (aws)";
 /// Environment the CLI runs with: no pager, no interactive prompt (stdin is closed).
 const CLI_ENV: [(&str, &str); 2] = [("AWS_PAGER", ""), ("AWS_CLI_AUTO_PROMPT", "off")];
 
-static REGION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}$").expect("region pattern"));
-/// A secret name (letters, digits and `/_+=.@-`) or a Secrets Manager ARN; never a leading `-`.
-static SECRET_ID: LazyLock<Regex> = LazyLock::new(|| {
-    let name = r"[A-Za-z0-9/_+=.@][A-Za-z0-9/_+=.@-]{0,511}";
-    Regex::new(&format!(
-        r"^(?:{name}|arn:aws(?:-[a-z]+)*:secretsmanager:[a-z0-9-]+:[0-9]{{12}}:secret:{name})$"
-    ))
-    .expect("secret id pattern")
-});
-static JSON_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.@+=:/-]{1,128}$").expect("json key pattern"));
-static PROFILE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("profile pattern"));
+fn lowercase_word(part: &str) -> bool {
+    !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// `us-east-1`, `us-gov-west-1`: two letters, one or more lowercase words, one or two digits.
+fn is_region(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    let [first, words @ .., last] = parts.as_slice() else {
+        return false;
+    };
+    first.len() == 2
+        && lowercase_word(first)
+        && !words.is_empty()
+        && words.iter().all(|word| lowercase_word(word))
+        && (1..=2).contains(&last.len())
+        && last.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A secret name: 1-512 of letters, digits and `/_+=.@-`, never a leading `-`.
+fn is_secret_name(value: &str) -> bool {
+    (1..=512).contains(&value.len())
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_+=.@-".contains(&b))
+}
+
+/// A secret name, or a Secrets Manager ARN
+/// (`arn:aws[-<word>]*:secretsmanager:<region>:<12 digits>:secret:<name>`).
+fn is_secret_id(value: &str) -> bool {
+    let Some(arn) = value.strip_prefix("arn:") else {
+        return is_secret_name(value);
+    };
+    let parts: Vec<&str> = arn.splitn(6, ':').collect();
+    let [partition, service, region, account, kind, name] = parts.as_slice() else {
+        return false;
+    };
+    let mut partition = partition.split('-');
+    partition.next() == Some("aws")
+        && partition.all(lowercase_word)
+        && *service == "secretsmanager"
+        && !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && account.len() == 12
+        && account.bytes().all(|b| b.is_ascii_digit())
+        && *kind == "secret"
+        && is_secret_name(name)
+}
+
+/// A JSON key after `#`: 1-128 of letters, digits and `_.@+=:/-`.
+fn is_json_key(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.@+=:/-".contains(&b))
+}
 
 /// A parsed `aws://` reference. `Debug` shows the region only.
 #[derive(Clone, PartialEq, Eq)]
@@ -88,18 +131,18 @@ pub fn parse_aws_reference(value: &str) -> Result<AwsReference, ReadFailure> {
     let (region, secret_id) = path
         .split_once('/')
         .ok_or_else(|| invalid("An AWS reference is aws://<region>/<secret-id>."))?;
-    if !REGION.is_match(region) {
+    if !is_region(region) {
         return Err(invalid(
             "The AWS region is not valid (for example us-east-1).",
         ));
     }
-    if !SECRET_ID.is_match(secret_id) {
+    if !is_secret_id(secret_id) {
         return Err(invalid(
             "The AWS secret id may hold letters, digits and /_+=.@- (or be a Secrets Manager ARN).",
         ));
     }
     if let Some(key) = json_key
-        && !JSON_KEY.is_match(key)
+        && !is_json_key(key)
     {
         return Err(invalid(
             "The JSON key after # may hold letters, digits and _.@+=:/- (at most 128).",
@@ -119,7 +162,14 @@ pub fn is_aws_reference(value: &str) -> bool {
 
 /// An AWS CLI profile name that can only ever be the value of `--profile`.
 pub fn is_aws_profile(value: &str) -> bool {
-    PROFILE.is_match(value)
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// The CLI's arguments for `reference`: one `--flag=value` per part, so no part can become an option.
@@ -210,7 +260,7 @@ impl AwsSecretsManagerReader {
     #[cfg(all(test, unix))]
     pub(crate) fn with_script(profiles: HashMap<String, Option<String>>, script: &Path) -> Self {
         let mut reader = Self::with_program(profiles, "sh");
-        reader.program_args = vec![script.to_str().expect("utf-8 path").to_owned()];
+        reader.program_args = vec![script.display().to_string()];
         reader
     }
 

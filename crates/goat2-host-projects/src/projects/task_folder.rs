@@ -65,10 +65,14 @@ fn derived_id(path: &str, taken: &HashSet<String>) -> String {
     if !taken.contains(&base) {
         return base;
     }
-    (2..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|id| !taken.contains(id))
-        .expect("an unbounded range has a free id")
+    let mut n = 2;
+    loop {
+        let id = format!("{base}-{n}");
+        if !taken.contains(&id) {
+            return id;
+        }
+        n += 1;
+    }
 }
 
 fn is_git(path: &str) -> bool {
