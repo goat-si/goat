@@ -10,7 +10,7 @@ use std::cell::RefCell;
 
 use super::*;
 use goat2_contracts::{
-    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState,
+    ProviderFailure, ProviderFailureClass, ProviderRetry, ProviderWait, ProviderWaitState, RunId,
     TurnItemBody, TurnItemStatus,
 };
 use goat2_host::api::CardUpdate;
