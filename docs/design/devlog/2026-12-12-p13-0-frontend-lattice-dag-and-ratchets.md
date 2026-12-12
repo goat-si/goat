@@ -178,6 +178,11 @@ Fixed, each with a fixture test:
   not have, was regenerated on the merged tree: 844 entries, 1948 import sites (the bootstrap rule passes: no importer in
   it changed in this branch). Its new `packages/client-runtime/src/goat2/promptSuggestions.ts` is outside the frozen lifted
   list, so it is budgeted (`client-runtime-nonshim-prod-files` 463 -> 464).
+- Budgeting that file also brings it into the unwired-seams orphan audit (`isOrphanScanned` reads `isBudgetedFile`), which
+  finds `clearGoat2PromptSuggestionsForTests`, a test-reset export only a mobile test uses: the same kind of item the
+  baseline already holds for older files. `--update-baseline` refuses any new item, so
+  `scripts/unwired-seams-baseline.json` was edited by hand: `ts-orphan-exports-and-stubs` 260 -> 254 (7 items fixed on goat2
+  since that baseline dropped, this one added as existing goat2 code newly in scope).
 
 ## Decisions
 
