@@ -29,6 +29,59 @@ fn devices(id: &str, request: Value) -> Value {
     json!({"type": "device_settings", "clientRequestId": id, "request": request, "machine": remote_machine()})
 }
 
+/// #5564: Mac B cannot reach usbmuxd. Mac A's window lists Mac B's physical iPhones over Pen 2 and
+/// gets the failure with `details.recovery`, so it can name the usbmuxd step for Mac B; any other
+/// failure carries no recovery, and neither publishes Mac B's internal detail.
+#[tokio::test]
+async fn physical_ios_list_recovery_crosses_pen2() {
+    use goat2_host_device::physical_ios::{PhysicalIosError, PhysicalIosRecovery};
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+
+    mesh.b
+        .host
+        .devices()
+        .set_physical_ios_factory_for_test(Arc::new(|| {
+            Err(PhysicalIosError::NeedsSetup(
+                PhysicalIosRecovery::UsbmuxdUnreachable,
+            ))
+        }));
+    let res = command(
+        &mut ws,
+        "pl-1",
+        devices("pl-k1", json!({"kind": "physicalIosList"})),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(
+        res["error"]["details"]["recovery"], "usbmuxd_unreachable",
+        "{res}"
+    );
+    assert_eq!(
+        res["error"]["message"], "Device service unavailable",
+        "{res}"
+    );
+
+    mesh.b
+        .host
+        .devices()
+        .set_physical_ios_factory_for_test(Arc::new(|| {
+            Err(PhysicalIosError::SidecarUnavailable(
+                "usbmuxd socket /var/run/usbmuxd is unavailable".into(),
+            ))
+        }));
+    let res = command(
+        &mut ws,
+        "pl-2",
+        devices("pl-k2", json!({"kind": "physicalIosList"})),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert!(res["error"]["details"].is_null(), "{res}");
+    assert!(!res.to_string().contains("/var/run"), "{res}");
+    mesh.close().await;
+}
+
 #[tokio::test]
 async fn host_status_advertises_remote_devices() {
     let mesh = Mesh::new().await;

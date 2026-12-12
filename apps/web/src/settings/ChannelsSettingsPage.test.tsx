@@ -289,14 +289,14 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-channel-card="slack"]')?.textContent).toContain("연결 안 됨");
   });
 
-  it("omits Slack callbackOrigin on Desktop and Hosted Web origins and keeps loopback origins", async () => {
+  it("asks for the manual Slack handoff on Hosted Web, omits callbackOrigin on Desktop and keeps loopback origins (#5552)", async () => {
     setWebLocaleForTest("en");
     const origLocation = window.location;
     try {
       for (const [origin, expected] of [
         ["null", undefined],
         ["app://-", undefined],
-        ["https://nightly.app.trygoat.ai", undefined],
+        ["https://nightly.app.trygoat.ai", "manual"],
         ["http://127.0.0.1:3875", "http://127.0.0.1:3875"],
       ] as const) {
         Object.defineProperty(window, "location", { configurable: true, value: { origin } });
@@ -314,6 +314,17 @@ describe("ChannelsSettingsMain", () => {
           ...(expected ? { callbackOrigin: expected } : {}),
           clientSurface: "web",
         });
+        if (expected === "manual") {
+          // The bridge's manual page shows a one-time code; pasting it here finishes on the host that started it.
+          const input = host.querySelector<HTMLInputElement>("[data-oauth-handoff-input]");
+          expect(input).not.toBeNull();
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "HANDOFF-HOSTED");
+            input!.dispatchEvent(new Event("input", { bubbles: true }));
+          });
+          await act(async () => host.querySelector<HTMLButtonElement>("[data-oauth-handoff-submit]")?.click());
+          expect(botChannelPort.completeOAuth).toHaveBeenCalledWith({ platform: "slack", state: "st1", handoffCode: "HANDOFF-HOSTED" });
+        }
         cleanup?.();
         cleanup = null;
       }

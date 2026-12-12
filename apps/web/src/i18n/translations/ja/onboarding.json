@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "「{slug}」を使う",
   "onboarding.j0.ownerHint": "すべてのマシンに表示されます。あとで変更できます。",
   "onboarding.j0.ownerLabel": "あなたの名前",
+  "onboarding.j0.ownerTooLong": "{count}文字以内で入力してください。",
   "onboarding.j0.save": "保存",
   "onboarding.j0.saving": "保存中…",
   "onboarding.j0.sharedImage": "「{name}」という名前のマシンはたくさんあります。クラウドやコンテナのイメージがすべてのマシンにこの名前を付けるためです。このマシンだけの名前を選んでください。",

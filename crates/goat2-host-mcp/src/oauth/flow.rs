@@ -128,6 +128,14 @@ impl McpOAuthBroker {
             .any(|p| p.server == server && p.expires_at_ms > now)
     }
 
+    /// Drops `server`'s waiting sign-ins started for a URL other than `url` (all of them when `url` is None).
+    pub(super) fn drop_pending_not_at(&self, server: &str, url: Option<&str>) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|p| p.server != server || url == Some(p.server_url.as_str()));
+    }
+
     fn take_pending(&self, state: &str) -> Option<PendingLogin> {
         let now = now_ms();
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -231,6 +239,9 @@ impl McpOAuthBroker {
         let settings = self.settings.get();
         let server_url =
             Self::http_url(&settings, &req.server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        // A record for another URL is signed out before this sign-in asks for tokens (#5560): revoked while its tokens
+        // are the only ones, and never replaced unrevoked.
+        self.retire_if_stale(&req.server).await?;
         let d = discovery::discover(&self.guard, &server_url).await?;
         let scopes = req.scopes.clone().unwrap_or_else(|| d.scopes.clone());
 
@@ -346,7 +357,8 @@ impl McpOAuthBroker {
             return Err(McpOAuthErrorCode::AccessDenied);
         }
         match cb.iss.as_deref() {
-            Some(iss) if iss.trim_end_matches('/') != p.discovered.issuer.trim_end_matches('/') => {
+            // RFC 9207 section 2.4: simple string comparison, so a trailing slash is another issuer (#5561).
+            Some(iss) if iss != p.discovered.issuer => {
                 return Err(McpOAuthErrorCode::IssuerMismatch);
             }
             None if p.discovered.iss_parameter_supported => {
@@ -411,6 +423,21 @@ impl McpOAuthBroker {
                 tracing::info!(server = %p.server, "MCP OAuth sign-in superseded during the code exchange");
                 return Err(McpOAuthErrorCode::InvalidState);
             }
+            // The server was removed or its URL changed while the person signed in (#5560): these tokens are for a
+            // resource no longer configured, so they are revoked instead of stored.
+            if Self::http_url(&self.settings.get(), &p.server).as_deref()
+                != Some(p.server_url.as_str())
+            {
+                tracing::info!(server = %p.server, "MCP OAuth sign-in for a removed or retargeted server dropped");
+                self.revoke_upstream(&record).await;
+                return Err(McpOAuthErrorCode::InvalidState);
+            }
+            // A record for another URL (the URL changed and back during this sign-in) is signed out first.
+            if let Err(code) = self.retire_stale_locked(&p.server).await {
+                // Not stored, so revoked: never left valid and unknown.
+                self.revoke_upstream(&record).await;
+                return Err(code);
+            }
             self.store
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
@@ -419,7 +446,7 @@ impl McpOAuthBroker {
         Ok(p.server)
     }
 
-    fn refresh_lock(&self, server: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn refresh_lock(&self, server: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
         self.refresh_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -532,6 +559,11 @@ impl McpOAuthBroker {
         self.store
             .save(&rec)
             .map_err(|_| McpOAuthErrorCode::Store)?;
+        // The server was removed or its URL changed while the token call ran (#5560): the refreshed tokens are signed
+        // out now rather than at the next reconcile.
+        if self.retire_stale_locked(server).await? {
+            return Err(McpOAuthErrorCode::Refresh);
+        }
         Ok(rec.access_token)
     }
 
@@ -579,40 +611,47 @@ impl McpOAuthBroker {
             self.store
                 .remove(server)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
-            if let Some(endpoint) = rec.revocation_endpoint.clone() {
-                let policy = policy_of(&rec);
-                for (token, hint) in [
-                    (rec.refresh_token.as_deref(), "refresh_token"),
-                    (Some(rec.access_token.as_str()), "access_token"),
-                ] {
-                    let Some(token) = token else { continue };
-                    let mut form = vec![("token", token), ("token_type_hint", hint)];
-                    let basic = Self::client_auth(
-                        &rec.client_id,
-                        rec.client_secret.as_deref(),
-                        rec.token_endpoint_auth,
-                        &mut form,
-                    );
-                    let sent = fetch::send(
-                        &self.guard,
-                        policy,
-                        reqwest::Method::POST,
-                        &endpoint,
-                        Body::Form(&form),
-                        basic,
-                        HeaderMap::new(),
-                    )
-                    .await;
-                    if sent.is_err() {
-                        tracing::debug!(
-                            server,
-                            "MCP OAuth revocation request failed; deleting locally"
-                        );
-                    }
-                }
-            }
+            self.revoke_upstream(&rec).await;
         }
         Ok(())
+    }
+
+    /// Revokes `rec`'s refresh and access tokens at its authorization server when it offers RFC 7009 (best effort:
+    /// the record is gone locally whatever the server answers), under the endpoint policy it was signed in with.
+    pub(super) async fn revoke_upstream(&self, rec: &McpOAuthRecord) {
+        let Some(endpoint) = rec.revocation_endpoint.as_deref() else {
+            return;
+        };
+        let policy = policy_of(rec);
+        for (token, hint) in [
+            (rec.refresh_token.as_deref(), "refresh_token"),
+            (Some(rec.access_token.as_str()), "access_token"),
+        ] {
+            let Some(token) = token else { continue };
+            let mut form = vec![("token", token), ("token_type_hint", hint)];
+            let basic = Self::client_auth(
+                &rec.client_id,
+                rec.client_secret.as_deref(),
+                rec.token_endpoint_auth,
+                &mut form,
+            );
+            let sent = fetch::send(
+                &self.guard,
+                policy,
+                reqwest::Method::POST,
+                endpoint,
+                Body::Form(&form),
+                basic,
+                HeaderMap::new(),
+            )
+            .await;
+            if sent.is_err() {
+                tracing::debug!(
+                    server = %rec.server,
+                    "MCP OAuth revocation request failed; deleting locally"
+                );
+            }
+        }
     }
 }
 

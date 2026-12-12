@@ -2,7 +2,7 @@
 // local iOS Simulator management (/api/device/*, /api/device/events, /api/device-hub/ticket).
 import { useAtomValue } from "@effect/atom-react";
 import type { DeviceHubAccess } from "../../../../packages/client-runtime/src/device/hubAccess";
-import { type AtomCommand, runAtomCommand } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { type AtomCommand, runAtomCommand } from "~/lib/atomCommands.ts";
 import type {
   DeviceActionInput,
   DeviceCloseInput,
@@ -29,6 +29,7 @@ import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { formatEnvironmentQueryError } from "./query";
+import { readDeviceRequestError } from "./deviceRequestError.ts";
 
 export interface HostHttpConfig {
   readonly httpBase: string;
@@ -127,26 +128,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
-  const fallback = `${response.status} ${response.statusText}`.trim() || "Device request failed.";
-  try {
-    const text = await response.text();
-    if (!text) return fallback;
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (isRecord(parsed)) {
-        if (typeof parsed.error === "string" && parsed.error.trim().length > 0) return parsed.error;
-        if (typeof parsed.message === "string" && parsed.message.trim().length > 0) return parsed.message;
-      }
-    } catch {
-      // Plain-text error body.
-    }
-    return text.trim() || fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 async function deviceHttpRequest<T>(
   path: string,
   options: {
@@ -170,7 +151,7 @@ async function deviceHttpRequest<T>(
     ...(options.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
+    throw await readDeviceRequestError(response);
   }
   if (response.status === 204) return {} as T;
   const text = await response.text();

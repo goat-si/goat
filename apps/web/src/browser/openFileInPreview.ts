@@ -8,7 +8,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import * as Data from "effect/Data";
 import { AsyncResult } from "effect/reactivity";
-import type { AtomCommandResult } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import type { AtomCommandResult } from "~/lib/atomCommands.ts";
 import { isWebUrl } from "./webUrl";
 import { randomUUID } from "../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";

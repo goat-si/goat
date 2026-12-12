@@ -1,4 +1,4 @@
-import { createCanvasFrameSink, type DeviceFrameSink } from "~/runtime-overrides/client-runtime/device/frame.ts";
+import { createCanvasFrameSink, type DeviceFrameSink } from "~/device/frame.ts";
 import type { DuoControlState } from "@goat2/client-runtime/device/duo-control";
 import {
   createDeviceStreamClient,
@@ -6,7 +6,7 @@ import {
   type DeviceScreenSize,
   type DeviceStreamClient,
   type DeviceStreamStatus,
-} from "~/runtime-overrides/client-runtime/device/stream.ts";
+} from "~/device/stream.ts";
 import type { DeviceHubAccess } from "@goat2/client-runtime/device/hub-access";
 import type { DevicePlatform, EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";

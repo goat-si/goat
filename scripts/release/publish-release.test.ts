@@ -29,8 +29,8 @@ const TEST_SHORT_SHA = TEST_SHA.slice(0, 12);
 const NIGHTLY_VERSION = "0.1.0-nightly.20261203.1";
 const STABLE_VERSION = "0.1.0";
 const EXPECTED_BASE_ASSETS = 18; // 17 required files + SHA256SUMS
-const EXPECTED_TOTAL_ASSETS = 19; // 17 required files + SHA256SUMS + SHA256SUMS.sig
-const EXPECTED_STABLE_TOTAL_ASSETS = 20; // + SHA256SUMS.mldsa65.sig, which stable requires
+const EXPECTED_TOTAL_ASSETS = 20; // 17 required files + SHA256SUMS + SHA256SUMS.sig + release public key
+const EXPECTED_STABLE_TOTAL_ASSETS = 21; // + SHA256SUMS.mldsa65.sig, which stable requires
 
 function makeTempReleaseDir(
   t: NodeTest.TestContext,
@@ -38,7 +38,7 @@ function makeTempReleaseDir(
   version: string,
   sha = TEST_SHA,
   extraFiles: Record<string, string> = {},
-  options: { readonly includeSig?: boolean; readonly includeMldsaSig?: boolean } = {},
+  options: { readonly includeSig?: boolean; readonly includeMldsaSig?: boolean; readonly includePublicKey?: boolean } = {},
 ): string {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-publish-test-"));
   t.after(() => {
@@ -51,6 +51,9 @@ function makeTempReleaseDir(
       name === "latest"
         ? `goat2-v${version}\n`
         : `content-for-${name}-${version}-${sha.slice(0, 12)}\n`;
+  }
+  if (options.includePublicKey ?? (options.includeSig !== false)) {
+    files["release-public-key.pem"] = NodeFS.readFileSync(new URL("../../apps/desktop/resources/release-public-key.pem", import.meta.url), "utf8");
   }
   Object.assign(files, extraFiles);
 
@@ -270,6 +273,7 @@ NodeTest.test("readAndVerifyLocalReleaseAssets validates all 5 platform desktop+
     "install-goat2-server.ps1",
     "SHA256SUMS",
     "SHA256SUMS.sig",
+    "release-public-key.pem",
   ]) {
     NodeAssert.ok(
       nightlyAssets.some((a) => a.name === expectedName),
@@ -422,6 +426,10 @@ NodeTest.test("publishRelease dry-run renders ### Highlights, allows missing SHA
   NodeAssert.match(result.notes, /goat2-host-linux-x64\.tar\.gz/);
   NodeAssert.match(result.notes, /goat2-host-windows-arm64\.zip/);
   NodeAssert.match(result.notes, /SHA256SUMS\.sig/);
+  NodeAssert.match(result.notes, /Download .*release-public-key\.pem.*SHA256SUMS/);
+  NodeAssert.ok(result.notes.includes("openssl base64 -d -in SHA256SUMS.sig -out SHA256SUMS.sig.raw"));
+  NodeAssert.ok(result.notes.includes("openssl pkeyutl -verify -pubin -inkey release-public-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.raw"));
+  NodeAssert.ok(result.notes.indexOf("openssl pkeyutl -verify") < result.notes.indexOf("shasum -a 256 -c"));
 
   const unsignedDryDir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeSig: false });
   const unsignedDryResult = await publishRelease({
@@ -429,6 +437,7 @@ NodeTest.test("publishRelease dry-run renders ### Highlights, allows missing SHA
   });
   NodeAssert.equal(unsignedDryResult.outcome, "dry-run");
   NodeAssert.equal(unsignedDryResult.assetCount, EXPECTED_BASE_ASSETS + 1);
+  NodeAssert.doesNotMatch(unsignedDryResult.notes, /openssl pkeyutl/);
 });
 
 NodeTest.test("publishRelease fails closed on production publish when SHA256SUMS.sig is missing", async (t) => {
@@ -442,6 +451,16 @@ NodeTest.test("publishRelease fails closed on production publish when SHA256SUMS
   NodeAssert.equal(client.uploadCalls.length, 0);
   NodeAssert.equal(client.publishCalls.length, 0);
   NodeAssert.equal(client.putContentsCalls.length, 0);
+});
+
+NodeTest.test("publishRelease requires a checksummed public key for a production release", async (t) => {
+  const dir = makeTempReleaseDir(t, "nightly", NIGHTLY_VERSION, TEST_SHA, {}, { includePublicKey: false });
+  const client = new FakeGitHubClient();
+  await NodeAssert.rejects(
+    () => publishRelease({ options: makeOptions(dir, "nightly", NIGHTLY_VERSION), client }),
+    /SHA256SUMS is missing the release-public-key\.pem/,
+  );
+  NodeAssert.equal(client.createDraftCalls.length, 0);
 });
 
 NodeTest.test("publishRelease publishes live FIRST, confirms non-draft, then syncs feeds and installers", async (t) => {
@@ -458,6 +477,7 @@ NodeTest.test("publishRelease publishes live FIRST, confirms non-draft, then syn
   NodeAssert.equal(result.outcome, "published");
   NodeAssert.equal(client.uploadCalls.length, EXPECTED_TOTAL_ASSETS);
   NodeAssert.ok(client.uploadCalls.includes("SHA256SUMS.sig"));
+  NodeAssert.ok(client.uploadCalls.includes("release-public-key.pem"));
   NodeAssert.deepEqual(
     client.putContentsCalls.map((c) => c.repoPath),
     ["feeds/nightly.json", "feeds/host-nightly.json", "install-goat2-server.ps1"],

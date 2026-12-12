@@ -21,6 +21,7 @@
   "onboarding.j0.machineUseSlug": "\"{slug}\" 사용",
   "onboarding.j0.ownerHint": "모든 기기에 표시돼요. 나중에 바꿀 수 있어요.",
   "onboarding.j0.ownerLabel": "내 이름",
+  "onboarding.j0.ownerTooLong": "{count}자 이내로 입력하세요.",
   "onboarding.j0.save": "저장",
   "onboarding.j0.saving": "저장 중…",
   "onboarding.j0.sharedImage": "“{name}”은 여러 기기가 쓰는 이름이에요. 클라우드나 컨테이너 이미지가 모든 기기에 이 이름을 붙여요. 이 기기만 쓰는 이름을 골라 주세요.",

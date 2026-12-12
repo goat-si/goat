@@ -1,6 +1,6 @@
 import { useTimelineThreadId } from "~/state/queries";
 import type { EnvironmentId, ProjectEntry } from "@goat2/contracts";
-import { squashAtomCommandFailure } from "~/runtime-overrides/client-runtime/state/runtime.ts";
+import { squashAtomCommandFailure } from "~/lib/atomCommands.ts";
 
 import { toastManager } from "~/components/ui/toast";
 import type { useFileContextMenu } from "~/fileContextMenu";

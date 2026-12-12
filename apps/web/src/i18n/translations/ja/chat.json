@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "元の会話を開く",
   "chat.openSubagent": "サブエージェントを開く: {title}",
   "chat.openThread": "スレッドを開く: {title}",
+  "chat.openUncInExplorerDescription": "共有フォルダーを開くには、エクスプローラーのアドレス バーにプロジェクトのパスを貼り付けてください。",
+  "chat.openUncInExplorerTitle": "エクスプローラーでこのネットワーク パスを開いてください",
   "chat.openWith": "アプリケーションで開く",
   "chat.outputDisplayTruncated": "出力の末尾を表示しています（全 {size} バイト）。先頭は表示されていません。コピーボタンで全体をコピーできます。",
   "chat.outputLoadError": "出力を読み込めませんでした: {error}",

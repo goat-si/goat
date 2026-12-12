@@ -85,6 +85,8 @@
   "chat.openSourceConversation": "打开原始对话",
   "chat.openSubagent": "打开子代理：{title}",
   "chat.openThread": "打开线程：{title}",
+  "chat.openUncInExplorerDescription": "将项目路径粘贴到文件资源管理器的地址栏中，即可打开共享文件夹。",
+  "chat.openUncInExplorerTitle": "在文件资源管理器中打开此网络路径",
   "chat.openWith": "打开方式",
   "chat.outputDisplayTruncated": "正在显示输出的末尾（共 {size} 字节）。开头部分已隐藏；使用复制按钮可复制全部内容。",
   "chat.outputLoadError": "无法加载输出：{error}",

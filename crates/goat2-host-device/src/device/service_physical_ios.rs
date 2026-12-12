@@ -15,7 +15,12 @@ impl DeviceService {
         if let Some(svc) = &guard.physical_ios {
             return Ok(svc.clone());
         }
-        let svc = (self.physical_ios_factory)()?;
+        let factory = self
+            .physical_ios_factory
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let svc = factory()?;
         svc.set_block_sensitive_apps(self.block_sensitive_apps());
         // USB iPhones and iPads not revoked by a person get agent control on discovery (owner 2026-12-09).
         let inner = Arc::downgrade(&self.inner);
@@ -29,6 +34,20 @@ impl DeviceService {
         Ok(svc)
     }
 
+    /// Replace the physical iOS factory and drop the cached service, so the next resolve builds
+    /// from `factory` (tests: a failing or fake physical iOS service).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_physical_ios_factory_for_test(&self, factory: PhysicalIosFactory) {
+        *self
+            .physical_ios_factory
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = factory;
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .physical_ios = None;
+    }
+
     pub(super) fn map_physical_ios_error(
         op: &'static str,
         host: &str,
@@ -40,6 +59,7 @@ impl DeviceService {
             Some(hint) => format!("{} {hint}", err.public_message()),
             None => err.public_message().to_owned(),
         };
+        let public = err.public_message();
         match err {
             PhysicalIosError::NotFound => DeviceError::not_found(host, device_id),
             PhysicalIosError::DevicePaused
@@ -50,6 +70,10 @@ impl DeviceService {
             | PhysicalIosError::Unauthorized => DeviceError::permission_denied(err.code(), message),
             PhysicalIosError::SidecarUnavailable(_) => {
                 DeviceError::host_unavailable(host, err.public_message())
+            }
+            // The person's next step on this machine (Linux usbmuxd), for agents and diagnostics.
+            PhysicalIosError::NeedsSetup(recovery) => {
+                DeviceError::host_unavailable(host, format!("{public}. {}", recovery.hint()))
             }
             // Timeout, device_busy and lock_state_unknown: retry shortly.
             e if e.retryable() => DeviceError::operation_failed(op, e.code(), message, true),

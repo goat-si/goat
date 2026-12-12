@@ -12,7 +12,7 @@ import type { TranscriptEntry } from "../host/deriveThread.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { LogLine, ThreadCard, TurnItem } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
-import { secondTick } from "../runtime-overrides/client-runtime/clock.ts";
+import { secondTick } from "../lib/clock.ts";
 import { V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";

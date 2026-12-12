@@ -631,6 +631,18 @@ async fn login_without_url_fails_and_unsupported_op_does_not_synthesize_url() {
                     !message.contains("accounts.goat.sh"),
                     "must never reference unowned default domain: {message}"
                 );
+                // #5537: the refusal is about this command's configuration, not about the service: the Pen 2
+                // login service runs, so the text names the flag and both variables that set the URL.
+                assert!(
+                    !message.contains("No Pen 2 login service"),
+                    "a missing URL must not claim the login service does not exist: {message}"
+                );
+                for needle in ["--login-url", "GOAT2_PEN_LOGIN", "GOAT2_LOGIN_URL"] {
+                    assert!(
+                        message.contains(needle),
+                        "message must name {needle}: {message}"
+                    );
+                }
             }
             other => panic!("expected login_service_unavailable, got {other:?}"),
         }

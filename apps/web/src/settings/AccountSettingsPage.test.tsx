@@ -859,6 +859,87 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
   });
 
+  it("drops the blocked warning once Open sign-in page opens the tab, keeping the pending sign-in (#5539)", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+
+    const tab = fakeTab();
+    windowOpen.mockImplementation(() => tab as unknown as Window);
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    await settle();
+    expect(container.textContent).not.toContain(BLOCKED_NOTICE);
+    expect(tab.opener, "the sign-in page cannot reach back into GOAT").toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith(DEVICE_URL);
+    expect(container.querySelector("[data-account-device-code]")?.textContent, "sign-in is still pending").toBe("PHON-1234");
+    expect(container.querySelector("[data-account-cancel-sign-in]"), "the person can still cancel").not.toBeNull();
+  });
+
+  it("keeps the blocked warning when the browser refuses the retry too (#5539)", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    await settle();
+    expect(windowOpen).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+  });
+
+  it("clears the desktop warning when the OS opens the page on retry, and keeps it while the OS refuses (#5539)", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const openExternal = vi.fn(async (_url: string) => false);
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
+    const windowOpen = vi.spyOn(window, "open").mockImplementation(() => null);
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent, "the OS refused again").toBe(BLOCKED_NOTICE);
+
+    openExternal.mockImplementation(async () => true);
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    await settle();
+    expect(container.textContent).not.toContain(BLOCKED_NOTICE);
+    expect(openExternal.mock.calls).toEqual([[DEVICE_URL], [DEVICE_URL], [DEVICE_URL]]);
+    expect(windowOpen, "the desktop app never falls back to a browser tab").not.toHaveBeenCalled();
+    expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("PHON-1234");
+  });
+
+  it("ignores a slow refusal from an earlier tap once a later tap opened the page (#5539)", async () => {
+    liveStore(async () => jsonResponse(loginBody));
+    const answers: Array<(opened: boolean) => void> = [];
+    const openExternal = vi.fn(
+      (_url: string) =>
+        new Promise<boolean>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    (window as { goat2Desktop?: unknown }).goat2Desktop = { openExternal };
+    const { container } = mountAccount({ cloudAuthEnabled: true });
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-sign-in]")!.click());
+    await settle();
+    await act(async () => answers.shift()!(false));
+    await settle();
+    expect(container.querySelector("[data-account-sign-in-error]")?.textContent).toBe(BLOCKED_NOTICE);
+
+    // Two quick taps: the first OS answer (a refusal) arrives after the second (opened).
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-open-browser]")!.click());
+    const [first, second] = [answers.shift()!, answers.shift()!];
+    await act(async () => second(true));
+    await act(async () => first(false));
+    await settle();
+    expect(container.textContent).not.toContain(BLOCKED_NOTICE);
+  });
+
   it("signs in again from a refused mesh join through the same tap path, and says why when it cannot", async () => {
     const base = buildFakeAccountSnapshot("auth-gate-mesh-pending");
     const meshJoin = { ...base.data!.meshJoin!, state: "refused" as const, requiresSignIn: true, canRetry: true, reason: null };

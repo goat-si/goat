@@ -36,7 +36,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/components/settings/ProviderAuthTerminal.tsx": { maxMatches: 1, rules: "OS-LAUNCH", reason: "the person's click on the sign-in URL a provider printed" },
   "apps/web/src/components/settings/settingsSearch.ts": { maxMatches: 1, rules: "OS-SLEEP", reason: "search keyword, not a call" },
   "apps/web/src/NotificationSettingsScreen.tsx": { maxMatches: 5, rules: "OS-NOTIFY", reason: "the notification permission prompt from the person's Enable / Allow buttons in Settings, and the one banner (with its prompt) the person's Send test notification button shows" },
-  "apps/web/src/surfaces.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "openExternalUrl API, called from the person's link and button actions" },
+  "apps/web/src/surfaces.shell.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "openExternalUrl API, called from the person's link and button actions" },
   "apps/web/src/voice/voiceCapture.ts": { maxMatches: 1, rules: "OS-TCC", reason: "microphone capture when the person presses the voice button" },
   "crates/goat2-host-cli/src/cli/service_cmd.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "goat2-host service install, an explicit CLI command" },
   "crates/goat2-host-cua/src/cua/desktop/clipboard_owner.rs": { maxMatches: 1, rules: "OS-CLIPBOARD", reason: "reads only the clipboard change counter (never its contents, never writes) so a computer-use cell may paste only what its own copy wrote; every other paste stays refused" },

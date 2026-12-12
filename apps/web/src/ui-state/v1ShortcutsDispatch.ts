@@ -26,7 +26,7 @@ import {
   toggleThreadDiffPanel,
   toggleThreadBrowser,
   toggleThreadRightPanel,
-} from "../surfaces.ts";
+} from "../surfaces.shell.ts";
 import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
 import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";

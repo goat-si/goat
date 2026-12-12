@@ -281,6 +281,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     // Another machine's projects (subscribe_projects with machine) have their own subscriptions.
+    if (this.threadGroupsFeed.onFrame(frame)) return;
     if (this.remoteProjectsFeed.onFrame(frame)) return;
     // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
     // views then show v1's no-project state with the reason instead of waiting.

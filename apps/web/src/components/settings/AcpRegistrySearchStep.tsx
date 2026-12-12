@@ -7,7 +7,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
-} from "~/runtime-overrides/client-runtime/state/runtime.ts";
+} from "~/lib/atomCommands.ts";
 import type {
   AcpRegistryPrepareResult,
   AcpRegistrySearchAgent,

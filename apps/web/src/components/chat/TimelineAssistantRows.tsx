@@ -1,5 +1,5 @@
 import { filePreviewKind } from "@goat2/shared/filePreview";
-import { shouldPreserveAssistantLineBreaks } from "~/markdownPipeline.ts";
+import { shouldPreserveAssistantLineBreaks } from "~/lib/markdownPipeline.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { type RunId, type ThreadId, type TurnItemId } from "@goat2/contracts";
 import {

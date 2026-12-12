@@ -2,7 +2,7 @@ import { scopeProjectRef, scopedThreadKey, scopeThreadRef } from "@goat2/client/
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useStableCallback } from "~/hooks/useStableCallback";
 
-import { pullRequestDetailToVcsStatus } from "~/runtime-overrides/client-runtime/state/pullRequests.ts";
+import { pullRequestDetailToVcsStatus } from "~/lib/pullRequestVcsStatus.ts";
 import {
   resolveEnvironmentMachineKind,
   type EnvironmentId,

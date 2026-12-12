@@ -745,4 +745,16 @@ impl EngineSession for AcpSession {
     async fn shutdown(&self) {
         self.shared.stop("shutdown".into()).await;
     }
+    /// `shared_teardown.rs` `force_stop`: TERM, then KILL within 300 ms, the leader reaped. The wait is
+    /// capped (a stuck MCP bridge or terminal dispose keeps running in the background): the thread's actor
+    /// awaits this, and its stop that follows kills the process group if it is still there.
+    async fn force_shutdown(&self, reason: &str) {
+        let shared = Arc::clone(&self.shared);
+        let reason = reason.to_owned();
+        let teardown = tokio::spawn(async move { shared.force_stop(reason).await });
+        let _ = tokio::time::timeout(FORCE_SHUTDOWN_CAP, teardown).await;
+    }
 }
+
+/// How long [AcpSession]'s `force_shutdown` waits for its teardown.
+const FORCE_SHUTDOWN_CAP: Duration = Duration::from_secs(2);

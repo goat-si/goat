@@ -96,7 +96,12 @@ export function hostAddMachinePort(
  * left out (a peer sharing its name would otherwise open it). */
 export function addMachineFleet(machines: ReadonlyArray<FleetMachine>, open: (nodeId: string) => void): AddMachineFleet {
   return {
-    machines: machines.slice(1).map((m) => ({ nodeId: m.status.machine.nodeId, name: m.status.machine.name, online: machineOnline(m.status) })),
+    machines: machines.slice(1).map((m) => ({
+      nodeId: m.status.machine.nodeId,
+      name: m.status.machine.name,
+      online: machineOnline(m.status),
+      penNodeId: m.penNodeId ?? null,
+    })),
     open,
   };
 }
