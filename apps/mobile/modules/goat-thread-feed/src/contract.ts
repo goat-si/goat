@@ -126,7 +126,7 @@ export interface ApprovalRow extends RowCommon {
   /** Decisions the request offers, in display order. */
   readonly decisions: ReadonlyArray<ApprovalDecision>;
   /** Localized button titles, one per decision (the native side has no strings of its own). */
-  readonly labels?: ReadonlyArray<string>;
+  readonly labels: ReadonlyArray<string>;
   readonly resolved?: boolean;
 }
 export interface SubagentRow extends RowCommon {

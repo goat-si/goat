@@ -160,12 +160,12 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
         snapshot.deleteItems([id])
         forgetRow(id)
       }
-      for id in diff.inserted + diff.reloaded {
-        guard let position = model.position(of: id) else { continue }
-        if position > 0, snapshot.indexOfItem(model.rows[position - 1].id) != nil {
+      // Ascending new position: the row before each insert is already in the snapshot.
+      for (id, position) in model.listInsertions(diff) {
+        if position > 0 {
           snapshot.insertItems([id], afterItem: model.rows[position - 1].id)
-        } else if position + 1 < model.rows.count, snapshot.indexOfItem(model.rows[position + 1].id) != nil {
-          snapshot.insertItems([id], beforeItem: model.rows[position + 1].id)
+        } else if let first = snapshot.itemIdentifiers.first {
+          snapshot.insertItems([id], beforeItem: first)
         } else {
           snapshot.appendItems([id], toSection: 0)
         }

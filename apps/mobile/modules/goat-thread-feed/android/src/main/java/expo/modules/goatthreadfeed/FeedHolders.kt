@@ -417,7 +417,7 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
           val requestId = row.string("requestId") ?: ""
           val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
           decisions.forEachIndexed { index, decision ->
-            val button = button(labels.getOrElse(index) { decision }, decision == "accept") {
+            val button = button(labels[index], decision == "accept") {
               emit("onApprovalDecision", mapOf("requestId" to requestId, "decision" to decision))
             }
             buttons.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (index > 0) marginStart = context.dp(8f) })

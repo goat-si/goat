@@ -168,7 +168,7 @@ struct MarkdownCache: Sendable {
   private var stableBytes = 0
   private var stableBlocks: [MarkdownBlock] = []
   private(set) var blocks: [MarkdownBlock] = []
-  /// Leading blocks of the last \`update\` that are identical to the previous update's output.
+  /// Leading blocks of the last `update` that are identical to the previous update's output.
   private(set) var unchangedPrefix = 0
 
   mutating func update(_ source: String) -> [MarkdownBlock] {

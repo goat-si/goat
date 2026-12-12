@@ -86,8 +86,8 @@ private val SCHEMAS: Map<FeedKind, KindSchema> = mapOf(
   ),
   FeedKind.PLAN to KindSchema(mapOf("title" to FieldType.STRING, "items" to FieldType.PLAN_ITEMS), emptyMap()),
   FeedKind.APPROVAL to KindSchema(
-    mapOf("requestId" to FieldType.STRING, "title" to FieldType.STRING, "decisions" to FieldType.DECISIONS),
-    mapOf("detail" to FieldType.STRING, "command" to FieldType.STRING, "resolved" to FieldType.BOOL, "labels" to FieldType.STRINGS),
+    mapOf("requestId" to FieldType.STRING, "title" to FieldType.STRING, "decisions" to FieldType.DECISIONS, "labels" to FieldType.STRINGS),
+    mapOf("detail" to FieldType.STRING, "command" to FieldType.STRING, "resolved" to FieldType.BOOL),
   ),
   FeedKind.SUBAGENT to KindSchema(
     mapOf("threadId" to FieldType.STRING, "title" to FieldType.STRING, "status" to FieldType.STATUS),
@@ -177,6 +177,8 @@ fun feedValidateRow(value: JsonValue?): FeedRow? {
   }
   for ((field, type) in schema.required) if (!fieldIsValid(type, obj[field])) return null
   for ((field, type) in schema.optional) if (obj[field] != null && !fieldIsValid(type, obj[field])) return null
+  // Every approval button has a localized title.
+  if (kind == FeedKind.APPROVAL && obj["labels"]?.array?.size != obj["decisions"]?.array?.size) return null
   return FeedRow(id, kind, lanes[FeedLane.TEXT], lanes[FeedLane.OUTPUT], obj)
 }
 
@@ -192,6 +194,13 @@ class FeedModel {
 
   fun row(id: String): FeedRow? = positions[id]?.let { rows[it] }
   fun position(id: String): Int? = positions[id]
+
+  /**
+   * Rows a list must insert for `diff` (new and reloaded), in ascending new position: applied in this order
+   * after the removals, every index already exists.
+   */
+  fun listInsertions(diff: FeedDiff): List<Pair<String, Int>> =
+    (diff.inserted + diff.reloaded).mapNotNull { id -> positions[id]?.let { id to it } }.sortedBy { it.second }
 
   fun apply(batch: JsonValue?): FeedBatchOutcome {
     val from = batch?.get("fromRevision")?.count

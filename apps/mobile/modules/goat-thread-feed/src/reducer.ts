@@ -57,8 +57,8 @@ export const ROW_SCHEMA: Readonly<Record<FeedRowKind, KindSchema>> = {
   diff: { required: { path: "string", additions: "count", deletions: "count" }, optional: { turnId: "string" } },
   plan: { required: { title: "string", items: "planItems" }, optional: {} },
   approval: {
-    required: { requestId: "string", title: "string", decisions: "decisions" },
-    optional: { detail: "string", command: "string", resolved: "boolean", labels: "strings" },
+    required: { requestId: "string", title: "string", decisions: "decisions", labels: "strings" },
+    optional: { detail: "string", command: "string", resolved: "boolean" },
   },
   subagent: {
     required: { threadId: "string", title: "string", status: "status" },
@@ -185,6 +185,8 @@ export function validateRow(value: unknown): FeedRow | null {
   for (const [field, type] of Object.entries(schema.optional)) {
     if (value[field] !== undefined && !fieldIsValid(type, value[field])) return null;
   }
+  // Every approval button has a localized title.
+  if (rowKind === "approval" && (value.labels as unknown[]).length !== (value.decisions as unknown[]).length) return null;
   return value as unknown as FeedRow;
 }
 

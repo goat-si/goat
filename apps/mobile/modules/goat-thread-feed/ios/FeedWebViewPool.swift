@@ -76,7 +76,7 @@ final class FeedWebViewPool: NSObject, WKNavigationDelegate, WKUIDelegate, WKScr
     let content = config.userContentController
     content.add(FeedWeakMessageHandler(self), name: "ReactNativeWebView")
     content.addUserScript(WKUserScript(source: Self.shimScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    if let preload = row.string("preloadScript") {
+    if row.kind == .htmlRender, let preload = row.string("preloadScript") {
       content.addUserScript(WKUserScript(source: preload, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
     let view = WKWebView(frame: .zero, configuration: config)

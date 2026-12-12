@@ -1098,6 +1098,80 @@
        "text": []
       }
      }
+    },
+    {
+     "batch": {
+      "fromRevision": 4,
+      "revision": 5,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "remove",
+        "ids": [
+         "a1",
+         "u1"
+        ]
+       },
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "a1",
+          "kind": "reasoning"
+         },
+         {
+          "id": "u1",
+          "kind": "user"
+         },
+         {
+          "id": "n1",
+          "kind": "separator",
+          "label": "New"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": true,
+      "revision": 5,
+      "rows": [
+       {
+        "id": "a1",
+        "kind": "reasoning"
+       },
+       {
+        "id": "u1",
+        "kind": "user"
+       },
+       {
+        "id": "n1",
+        "kind": "separator"
+       },
+       {
+        "id": "st1",
+        "kind": "status",
+        "text": [
+         0,
+         "Context compacted"
+        ]
+       }
+      ],
+      "diff": {
+       "reset": false,
+       "inserted": [
+        "n1"
+       ],
+       "removed": [],
+       "reloaded": [
+        "a1",
+        "u1"
+       ],
+       "updated": [],
+       "text": []
+      }
+     }
     }
    ]
   },
@@ -1410,6 +1484,71 @@
         "afterId": null,
         "rows": [
          {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": [
+           "accept",
+           "decline"
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
+          "id": "p1",
+          "kind": "approval",
+          "requestId": "r1",
+          "title": "Run git push",
+          "decisions": [
+           "accept",
+           "decline"
+          ],
+          "labels": [
+           "Approve"
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 0
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 0,
+      "revision": 1,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "insert",
+        "afterId": null,
+        "rows": [
+         {
           "id": "h1",
           "kind": "htmlRender",
           "uri": "javascript:alert(1)",
@@ -1630,6 +1769,12 @@
            "acceptForSession",
            "decline",
            "cancel"
+          ],
+          "labels": [
+           "Approve",
+           "Always allow",
+           "Decline",
+           "Cancel"
           ]
          },
          {

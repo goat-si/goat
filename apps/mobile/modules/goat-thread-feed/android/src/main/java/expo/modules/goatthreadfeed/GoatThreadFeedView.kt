@@ -187,7 +187,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     for (position in gone) adapter.notifyItemRemoved(position)
     diff.removed.forEach(::forget)
     diff.reloaded.forEach(::forget)
-    for (id in diff.inserted + diff.reloaded) model.position(id)?.let { adapter.notifyItemInserted(it) }
+    // Ascending new position: every index already exists when it is announced.
+    for ((_, position) in model.listInsertions(diff)) adapter.notifyItemInserted(position)
     for (id in diff.updated) {
       markdownCaches.remove(id)
       collapsedOverrides.remove(id)

@@ -143,8 +143,8 @@ private let schemas: [FeedKind: (required: [String: FieldType], optional: [Strin
   .tool: (["title": .string, "status": .status], ["summary": .string, "collapsed": .bool, "finished": .bool]),
   .diff: (["path": .string, "additions": .count, "deletions": .count], ["turnId": .string]),
   .plan: (["title": .string, "items": .planItems], [:]),
-  .approval: (["requestId": .string, "title": .string, "decisions": .decisions],
-              ["detail": .string, "command": .string, "resolved": .bool, "labels": .strings]),
+  .approval: (["requestId": .string, "title": .string, "decisions": .decisions, "labels": .strings],
+              ["detail": .string, "command": .string, "resolved": .bool]),
   .subagent: (["threadId": .string, "title": .string, "status": .status], ["detail": .string, "canSteer": .bool, "steerLabel": .string]),
   .artifact: (["artifactId": .string, "title": .string], ["subtitle": .string, "templateId": .string, "templateLabel": .string]),
   .media: (["items": .mediaItems], [:]),
@@ -209,6 +209,8 @@ func feedValidateRow(_ value: JSONValue?) -> FeedRow? {
   }
   for (field, type) in schema.required where !fieldIsValid(type, object[field]) { return nil }
   for (field, type) in schema.optional where object[field] != nil && !fieldIsValid(type, object[field]) { return nil }
+  // Every approval button has a localized title.
+  if kind == .approval, object["labels"]?.array?.count != object["decisions"]?.array?.count { return nil }
   return FeedRow(id: id, kind: kind, text: lanes[.text], output: lanes[.output], fields: object)
 }
 
@@ -222,6 +224,12 @@ struct FeedModel: Sendable {
   private var positions: [String: Int] = [:]
 
   func row(id: String) -> FeedRow? { positions[id].map { rows[$0] } }
+
+  /// Rows a list must insert for `diff` (new and reloaded), in ascending new position: applied in this
+  /// order after the removals, every index already exists.
+  func listInsertions(_ diff: FeedDiff) -> [(id: String, position: Int)] {
+    (diff.inserted + diff.reloaded).compactMap { id in positions[id].map { (id, $0) } }.sorted { $0.position < $1.position }
+  }
   func position(of id: String) -> Int? { positions[id] }
 
   mutating func apply(_ batch: JSONValue) -> FeedBatchOutcome {

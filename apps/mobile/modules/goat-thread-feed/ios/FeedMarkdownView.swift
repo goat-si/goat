@@ -243,7 +243,7 @@ final class FeedMarkdownView: UIView {
   /// Block views measured by the last height pass.
   private(set) var lastMeasured = 0
 
-  /// \`unchangedPrefix\`: leading blocks the caller knows equal the previous render (same row, streaming);
+  /// `unchangedPrefix`: leading blocks the caller knows equal the previous render (same row, streaming);
   /// they are skipped without comparing.
   func render(_ blocks: [MarkdownBlock], theme: FeedTheme, palette: MarkdownPalette, unchangedPrefix: Int = 0,
               force: Bool = false) {

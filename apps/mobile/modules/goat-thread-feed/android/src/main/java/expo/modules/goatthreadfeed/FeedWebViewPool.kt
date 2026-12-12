@@ -101,9 +101,11 @@ class FeedWebViewPool(private val context: Context) {
       @JavascriptInterface
       fun postMessage(data: String) { main.post { if (views[rowId] != null) onMessage?.invoke(rowId, data) } }
     }, "ReactNativeWebView")
-    val preload = row.string("preloadScript")
-    if (preload != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-      WebViewCompat.addDocumentStartJavaScript(view, preload, setOf(originOf(row.string("uri"))))
+    // The bridge-secret preload belongs to html renders and is pinned to the render's own origin.
+    val preloadOrigin = originOf(row.string("uri"))
+    val preload = if (row.kind == FeedKind.HTML_RENDER && preloadOrigin != null) row.string("preloadScript") else null
+    if (preload != null && preloadOrigin != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+      WebViewCompat.addDocumentStartJavaScript(view, preload, setOf(preloadOrigin))
     }
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
@@ -142,10 +144,14 @@ class FeedWebViewPool(private val context: Context) {
     return view
   }
 
-  private fun originOf(uri: String?): String {
-    val parsed = uri?.let { Uri.parse(it) } ?: return "*"
+  /** The render's http(s) origin, or null (no document-start script without a known origin). */
+  private fun originOf(uri: String?): String? {
+    val parsed = uri?.let { Uri.parse(it) } ?: return null
+    val scheme = parsed.scheme?.lowercase() ?: return null
+    val host = parsed.host ?: return null
+    if (scheme != "http" && scheme != "https" || host.isEmpty()) return null
     val port = if (parsed.port == -1) "" else ":" + parsed.port
-    return (parsed.scheme ?: "https") + "://" + (parsed.host ?: "") + port
+    return scheme + "://" + host + port
   }
 
   private fun allows(rowId: String, url: String, mainFrame: Boolean): Boolean {

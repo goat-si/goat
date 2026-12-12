@@ -456,7 +456,7 @@ final class FeedApprovalCell: FeedCell {
     buttons.spacing = 8
     buttons.distribution = .fillEqually
     for (index, decision) in decisions.enumerated() {
-      let title = index < labels.count ? labels[index] : decision
+      let title = labels[index]
       let requestId = row.string("requestId") ?? ""
       buttons.addArrangedSubview(feedButton(title, theme: theme, primary: decision == "accept") { [weak self] in
         self?.emit("onApprovalDecision", ["requestId": requestId, "decision": decision])

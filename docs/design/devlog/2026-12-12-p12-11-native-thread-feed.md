@@ -9,6 +9,9 @@ PR changes no app behavior.
 
 ## Plan
 
+As first written; the A-gate revision below supersedes it where they differ (text lane ops, WebView
+policies, keyboard modes), and the bullets here are corrected to match what was built.
+
 ### Contract (`index.ts`, pure TS, no `src` imports)
 - 15 row kinds. 13 native cell families: `user`, `assistant` (prose/markdown), `reasoning` (collapsible),
   `tool` (call/output fold), `diff` (patch summary), `plan` (checklist), `approval` (Needs You:
@@ -16,9 +19,8 @@ PR changes no app behavior.
   `botActivity` (followed work). 2 WebView kinds sharing one sandboxed pool: `htmlRender`, `mcpApp`.
 - `RowBatch { fromRevision, revision, ops, hasMore }`, shaped like `goat2-client-core` `ChangeBatch`
   (`crates/goat2-client-core/src/changes.rs`): a consumer that applies every batch in order rebuilds the snapshot.
-  Ops: `insert { afterId | null, rows }`, `updateTail { id, offset, text, base }` (same arithmetic as
-  `TextAppended`: `offset` must equal the held UTF-16 length, append, then drop front units up to `base`),
-  `updateItem { row }`, `remove { ids }`, `resetWindow { rows }`.
+  Ops: `insert { afterId | null, rows }`, `appendText` / `replaceText` (`TextAppended` / `TextReplaced` lane arithmetic,
+  see the A-gate section), `updateItem { row }`, `remove { ids }`, `resetWindow { rows }`.
 - Rejections never half-apply: `revision_gap` (`fromRevision` != held revision), `offset_mismatch`,
   `unknown_id`, `duplicate_id`, `invalid`. The native side answers `{ accepted, revision, reason? }`; on a
   rejection the caller sends `resetWindow` (the client-core `ResyncNeeded` analogue).
@@ -37,25 +39,23 @@ PR changes no app behavior.
 - `UICollectionView` + compositional list layout, self-sizing programmatic cells (no RN-hosted views, no
   `UIHostingConfiguration`), `UICollectionViewDiffableDataSource<Int, String>` keyed by row id.
 - Batch apply: `FeedModel.apply` (pure, no UIKit) returns a diff; inserts/removes go through one snapshot apply
-  without animation; `updateItem` uses `reconfigureItems` (keeps the cell instance); `updateTail` writes the new
+  without animation; `updateItem` uses `reconfigureItems` (keeps the cell instance); streaming text (`appendText` / `replaceText`) writes the new
   text into the visible cell directly and invalidates only that item's layout; `resetWindow` applies a fresh
   snapshot. Never `reloadData()`.
 - `PinnedTailAnchor` (pure): pinned while the user is within 24 pt of the bottom; a drag past that unpins, returning
   re-pins; content growth and keyboard inset changes keep the tail visible only while pinned.
-- Keyboard: `setBottomInset(points)` prop from RN plus `keyboardDismissMode = .interactive`.
-- `WebViewLru` (pure, generic): at most 2 live `WKWebView`s; evicting the least recently used one snapshots it into
-  the row's placeholder image. Sandbox: non-persistent `WKWebsiteDataStore`, CSP meta injected
-  (`default-src 'none'`, inline script/style, `data:`/`blob:` images, no `connect-src`), every navigation other
-  than the initial document cancelled, no file access.
+- Keyboard: `contentInsetBottom` prop from RN; `keyboardDismissMode` defaults to `none`, `keyboardLiftMode` follows the
+  current feed.
+- `WebViewLru` (pure): at most 2 live WebViews (1 after a memory warning, 0 in the background); an evicted row shows a
+  restore control. Each row keeps its existing policy (see the A-gate section).
 - Markdown: small pure block parser shared in shape with Kotlin (paragraph, heading, bullet, fenced code, quote) plus
   inline runs (bold, italic, code, link); links to files/threads/artifacts raise typed events.
 
 ### Android (Kotlin)
 - `RecyclerView` + `ListAdapter`/`DiffUtil` (stable ids), 13 view holders + 1 WebView holder; tail updates
   through a payload (`notifyItemChanged(pos, TAIL)`) so the holder is rebound in place; same `FeedModel`,
-  `PinnedTailAnchor`, `WebViewLru`, markdown core as pure Kotlin. WebView sandbox: `blockNetworkLoads = true`,
-  file/content access off, `shouldInterceptRequest` answers non-`data:` requests with an empty 403, navigation
-  overridden.
+  `PinnedTailAnchor`, `WebViewLru`, markdown core as pure Kotlin. WebViews keep the current RN sandbox and navigation
+  rules (see the A-gate section).
 
 ### Verification plan
 - TS: `pnpm --filter @goat/mobile exec vp test run modules/goat-thread-feed` (reducer + fixture + theme parity +
@@ -156,3 +156,21 @@ All six findings were checked against source and accepted. Changes to the plan a
 NOT RUN: `GoatThreadFeedModule.swift` / `.kt` (Expo module DSL) compile, which needs the full `expo-modules-core`
 build; Android runtime behavior (no Android SDK or emulator on this Mac; Gradle/Robolectric not run); the module
 inside the app (not linked until P12-12/13); a real device frame-time trace.
+
+## C-gate round 1 (Grok 4.7): FAIL, fixed
+
+1. P1: a batch that removes rows and inserts them again applied inserts and reloads in the diff's list order, not
+   by new position (iOS showed [I, A, B] for model [A, B, I]; Android would announce an insert past the adapter end).
+   Red first (`8d670d9174`: iOS harness and a Kotlin notification replay), then `FeedModel.listInsertions` (Swift
+   and Kotlin) sorts inserts and reloads by new position and both views use it; fixture step added.
+2. P2: approvals now require `labels`, one per decision (TS, Swift, Kotlin; two negative fixture steps), so a button
+   never shows a wire token.
+3. P2: the preload script is applied to html renders only; Android skips document-start injection unless the render's
+   http(s) origin is known (it no longer falls back to `*`).
+4. Known limits, recorded instead of changed: per token the markdown cache compares the settled prefix and re-parses
+   the open tail, so a long message with no blank line re-parses that tail each time (22,100 units: 1.0 ms p50);
+   native URL equality keeps dot segments where WHATWG `URL` resolves them, which only fails closed (a navigation
+   the RN view would allow through `/a/../b` is refused).
+
+Verification after the fixes: TS 20/20; iOS harness 269/269 (simulator SDK compile ok); Kotlin core 269/269;
+Android sources compile (11 files).
