@@ -55,13 +55,21 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   fires (never cleared and set per keystroke); the write itself runs in an idle callback (timeout 1 s; 250 ms for
   discrete changes). Same shape as `@goat2/client`'s snapshot cache store.
 - **Spill format.** `goat2:composer-drafts:v1` keeps `version: 1`; a spilled draft is
-  `{"spill":{"bytes":N},"updatedAt":T}` and the payload carries `"blobs":1` while IndexedDB may hold blobs, so a
-  later page sweeps orphans. An older client reads a reference as an empty draft and drops it (no crash).
+  `{"spill":{"id":"<key>\u0000<time>.<page>.<seq>","bytes":N},"updatedAt":T}` and the payload carries `"blobs":1`
+  while IndexedDB may hold blobs, so a later page sweeps orphans. Every idle write of a changed big draft is a new
+  blob (never overwritten), so deleting an old version can never remove a newer one. An older client reads a
+  reference as an empty draft and drops it on its next save (a downgrade loses spilled drafts; no crash).
 - **No dangling references.** A reference is written only by an idle write, after its blob committed. A synchronous
   lifecycle write keeps every draft it holds inline, as the store did before P14-6 (it cannot check a blob), and a
-  later idle write moves the big ones back. Blobs no written reference names are deleted after each write, never
-  while a put for that key is in flight. On a quota error the fallback keeps references to blobs that hold exactly the
-  current draft, the unread references, and the newest draft's text.
+  later idle write moves the big ones back. On a quota error the fallback keeps a reference to every draft a committed
+  blob holds (an older but complete version rather than none), the unread references, and the newest draft's text
+  without pastes when no blob holds it.
+- **Sweep by ownership and age.** After each idle write a page deletes the blobs it knows of that no reference in it
+  names and that the index in storage does not name now; a blob another page wrote only once it is 2 minutes old (a
+  page still holding it has seen the storage event by then). After a storage event a page trusts only the blobs it
+  wrote itself, so it never names one another page may delete.
+- **Read-back checks the index again.** Hydration re-reads the index after the blob read: a reference another tab
+  replaced meanwhile is followed (read again), an inline record is taken as it is, a dropped key stays dropped.
 - **Hydration never clobbers typing.** Any change to a key whose spilled body is still loading supersedes that body.
   Only a real change (or a discrete clear) does: the editor reporting unchanged chips or records on mount leaves the
   body to load (A-gate finding, fixed with a test that failed before).
@@ -74,10 +82,9 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
   yet, the index keeps what storage holds if it is at least as new as the blob, else the blob's version, and the draft
   inline when storage's copy is unknown (another tab rewrote the index); another idle write then spills it. A test
   that records every index write failed before (a reference to the older blob after the newer text was written).
-- **The sweep re-reads the index** before deleting and keeps any blob it names now (another tab's write), and a reset
-  (tests) bumps a generation so an idle write from before it changes nothing after it.
-- **Two tabs.** The store was last-writer-wins before P14-6. A storage event for the index makes a tab forget which
-  blobs it trusts, so it puts its big drafts again instead of referencing a blob the other tab swept.
+- **A reset (tests) bumps a generation**, so an idle write from before it changes nothing after it.
+- **Two tabs stay last-writer-wins**, as before P14-6: each tab writes the whole index from its own drafts. P14-6 only
+  ensures no tab names a blob that may be gone.
 - **IndexedDB code is lazy** (`composerDraftBlobs.ts`, `import()` on the first spill or a stored reference).
 - **Terminal suspend = dispose the surface, keep the watch.** The viewport disposes its Ghostty surface (WASM
   terminal, canvas, render rows) and keeps `useAtomMount` on its session, so showing it again replays the bounded
@@ -88,6 +95,11 @@ and gates come from the lane brief (reported by the origin thread, 2026-12-12). 
 - **Highlighter leases** use `useSyncExternalStore` subscriptions (not effect hooks) in the three components that
   highlight with the shared instance. `V2ItemInspector.tsx` is a lifted file with a byte-for-byte check: the lease
   is recorded as an adaptation in `apps/web/src/timeline/outputPanels.test.ts` and in `docs/PROVENANCE.md`.
+  A load that settled since the last pass keeps the highlighter for one more pass (React may retry a suspended render
+  with the settled promise), and releasing clears the per-language promise cache so a later render waits on a new
+  one.
+- **Reclaim pass deadline.** The pass's idle callback has a 10 s timeout (a hidden page may give no idle period until
+  shown). It is a deadline on a pass a candidate event asked for, never a timer at rest.
 - **busy in every browser.** `WorkspaceCardSync` now computes the streaming state outside the desktop app too (the
   page reclaim keeps highlighters while a turn streams); `desktopIdleReclaimAvailable` had no other caller and is
   removed.

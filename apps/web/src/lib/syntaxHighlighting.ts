@@ -32,6 +32,9 @@ const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
 // page. The next request creates it again.
 let highlighterLeases = 0;
 let highlighterLoads = 0;
+// A load that settled since the last pass may still be read by a render React retries with that promise: the
+// highlighter outlives at least one more pass.
+let highlighterSettledSincePass = false;
 let reclaimRegistered = false;
 
 function subscribeHighlighterLease(): () => void {
@@ -49,6 +52,9 @@ export function useSyntaxHighlighterLease(): void {
 }
 
 function releaseIdleHighlighter(pass: IdleReclaimPass): void {
+  const settledRecently = highlighterSettledSincePass;
+  highlighterSettledSincePass = false;
+  if (settledRecently) return;
   if (pass.busy || highlighterLeases > 0 || highlighterLoads > 0 || highlighterPromiseCache.size === 0) return;
   if (typeof document !== "undefined" && document.querySelector("diffs-container") !== null) return;
   highlighterPromiseCache.clear();
@@ -79,6 +85,7 @@ export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHigh
   highlighterLoads += 1;
   const settled = () => {
     highlighterLoads -= 1;
+    highlighterSettledSincePass = true;
   };
   promise.then(settled, settled);
   return promise;

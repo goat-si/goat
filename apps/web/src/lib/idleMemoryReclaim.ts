@@ -5,8 +5,9 @@
 //
 // Like the desktop controller it holds no timer and polls nothing: a pass runs only after one of the same candidate
 // events. thread-switch, panel-close and stream-idle come from the view signals (host/desktopIdleReclaim.ts, in every
-// browser); window-hidden and window-blur from the document. The pass runs in the next idle callback (at once where
-// the browser has none), and candidates before it share it.
+// browser); window-hidden and window-blur from the document. The pass runs in the next idle callback, which waits at
+// most IDLE_RECLAIM_PASS_TIMEOUT_MS (a hidden page may give no idle period until it is shown again), or at once where
+// the browser has none; candidates before it share it.
 
 /** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there). */
 export type IdleReclaimCandidate = "thread-switch" | "panel-close" | "stream-idle" | "window-hidden" | "window-blur";
@@ -20,6 +21,9 @@ export interface IdleReclaimPass {
 }
 
 export type IdleReclaimer = (pass: IdleReclaimPass) => void;
+
+/** The longest a pass waits for an idle period after its candidate event. */
+const IDLE_RECLAIM_PASS_TIMEOUT_MS = 10_000;
 
 const reclaimers = new Set<IdleReclaimer>();
 let busy = false;
@@ -67,7 +71,7 @@ export function noteIdleReclaimCandidate(reason: IdleReclaimCandidate): void {
   if (reason === "stream-idle") busy = false;
   if (reclaimers.size === 0 || queued !== null) return;
   queued = reason;
-  if (typeof requestIdleCallback === "function") requestIdleCallback(runPass);
+  if (typeof requestIdleCallback === "function") requestIdleCallback(runPass, { timeout: IDLE_RECLAIM_PASS_TIMEOUT_MS });
   else runPass();
 }
 

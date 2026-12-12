@@ -67,6 +67,11 @@ it("disposes the shared highlighter only when no view can draw with it, and crea
   const second = await getSyntaxHighlighterPromise("typescript");
   expect(second).not.toBe(first);
   expect(second.codeToTokens("const c = 3", { lang: "typescript", theme: "goat-light" }).tokens.length).toBe(1);
+  // A load that just settled outlives the next pass (a render React retries may still read it), then goes.
+  await reclaimPass();
+  expect(isHighlighterLoaded()).toBe(true);
+  await reclaimPass();
+  expect(isHighlighterLoaded()).toBe(false);
   host.remove();
 });
 

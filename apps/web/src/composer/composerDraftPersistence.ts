@@ -6,17 +6,20 @@
 //   quiet window and ask for the next idle period. pagehide, beforeunload and visibilitychange(hidden) still write
 //   synchronously, so closing or reloading the tab keeps the last keystroke.
 // - A draft whose JSON is larger than COMPOSER_DRAFT_SPILL_MIN_BYTES (UTF-8) is written to IndexedDB
-//   (composerDraftBlobs.ts, loaded with import()) and localStorage keeps a small reference: {"spill":{"bytes"},"updatedAt"}.
-//   The reference is written only by an idle write, after the blob committed. A synchronous lifecycle write keeps every
-//   draft it has inline (what the store did before P14-6), so a reload never depends on a blob that write cannot check;
-//   a later idle write moves the big ones back to IndexedDB. Without IndexedDB, or after it refused a write, every draft
-//   stays inline.
-// - Loading reads the inline drafts synchronously and the spilled ones afterwards; a spilled draft is put back only if
-//   the person has not typed into that draft meanwhile. Blobs no written reference names any more are deleted.
+//   (composerDraftBlobs.ts, loaded with import()) as a new blob per write, and localStorage keeps a reference naming
+//   that blob: {"spill":{"id","bytes"},"updatedAt"}. A blob is never overwritten, so deleting an old one can never
+//   take a newer one with it.
+// - A reference is written only by an idle write, for a blob that committed. A synchronous lifecycle write keeps every
+//   draft it has inline (what the store did before P14-6); a later idle write moves the big ones back. A draft whose
+//   newest version has no committed blob keeps the newest version storage can name. Without IndexedDB, or after it
+//   refused a write, every draft stays inline.
+// - Loading reads the inline drafts synchronously and the spilled ones afterwards, checked against the index again (a
+//   blob another tab replaced meanwhile is not put back), and never over text typed meanwhile.
+// - Blobs are deleted only when no reference in this tab and none in storage names them, and a blob another page
+//   wrote only once it is FOREIGN_BLOB_SWEEP_AGE_MS old. After another tab rewrote the index (a storage event), this
+//   tab trusts only blobs it wrote itself.
 // - Each entry's JSON is computed once per entry object (entries are immutable), so a write re-serializes only the
 //   drafts that changed.
-// - Another tab writing the index (a storage event) may have deleted blobs this tab wrote: this tab then forgets which
-//   blobs it trusts, so its next idle write puts its big drafts again and a lifecycle write keeps them inline.
 import type { DraftBlobStore } from "./composerDraftBlobs.ts";
 import type { ComposerDraftEntry } from "./composerDraftStore.ts";
 import { utf8ByteLength } from "./largePaste.ts";
@@ -27,6 +30,8 @@ export const COMPOSER_DRAFT_SPILL_MIN_BYTES = 16_384;
 const IDLE_TIMEOUT_MS = 1_000;
 /** The longest a write after a discrete change (paste chip, send, clear) waits for an idle period. */
 const URGENT_IDLE_TIMEOUT_MS = 250;
+/** A blob another page wrote is deleted only past this age (a page holding it learns of the change first). */
+const FOREIGN_BLOB_SWEEP_AGE_MS = 120_000;
 
 type Drafts = Readonly<Record<string, ComposerDraftEntry>>;
 
@@ -62,8 +67,16 @@ interface EntryMeta {
 }
 
 interface SpillRef {
+  readonly id: string;
   readonly bytes: number;
   readonly updatedAt: number;
+}
+
+/** What storage holds for one key: the fragment written, and the blob it names. */
+interface Written {
+  readonly fragment: string;
+  readonly updatedAt: number;
+  readonly ref: SpillRef | null;
 }
 
 const entryMeta = new WeakMap<ComposerDraftEntry, EntryMeta>();
@@ -78,24 +91,33 @@ function metaOf(entry: ComposerDraftEntry): EntryMeta {
   return meta;
 }
 
-const spillJson = (ref: SpillRef): string => '{"spill":{"bytes":' + ref.bytes + '},"updatedAt":' + ref.updatedAt + "}";
+const refWritten = (ref: SpillRef): Written => ({
+  fragment: '{"spill":{"id":' + JSON.stringify(ref.id) + ',"bytes":' + ref.bytes + '},"updatedAt":' + ref.updatedAt + "}",
+  updatedAt: ref.updatedAt,
+  ref,
+});
+
+const inlineWritten = (entry: ComposerDraftEntry): Written => ({ fragment: metaOf(entry).json, updatedAt: entry.updatedAt, ref: null });
 
 function spillRefOf(raw: unknown): SpillRef | null {
   if (typeof raw !== "object" || raw === null) return null;
   const { spill, updatedAt } = raw as { spill?: unknown; updatedAt?: unknown };
   if (typeof spill !== "object" || spill === null) return null;
-  const bytes = (spill as { bytes?: unknown }).bytes;
-  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return null;
-  return { bytes, updatedAt: typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0 };
+  const { id, bytes } = spill as { id?: unknown; bytes?: unknown };
+  if (typeof id !== "string" || id.length === 0 || typeof bytes !== "number" || !Number.isFinite(bytes)) return null;
+  return { id, bytes, updatedAt: typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : 0 };
 }
 
-interface Written {
-  readonly fragment: string;
-  readonly updatedAt: number;
-  readonly spilled: boolean;
+/** When a blob was written, from its id (`<key>\u0000<base-36 time>.<page>.<seq>`); 0 when unreadable. */
+function blobWrittenAt(id: string): number {
+  const stamp = id.slice(id.lastIndexOf("\u0000") + 1).split(".")[0] ?? "";
+  const at = Number.parseInt(stamp, 36);
+  return Number.isFinite(at) ? at : 0;
 }
 
 export function createDraftPersistence(options: DraftPersistenceOptions): DraftPersistence {
+  const page = Math.random().toString(36).slice(2, 10);
+  let blobSeq = 0;
   let dirty = false;
   let lastChangeAt = 0;
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,16 +128,16 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   let blobs: Promise<DraftBlobStore | null> | null = null;
   /** Spilled references in storage whose draft was not read back yet. */
   const pending = new Map<string, SpillRef>();
-  /** The entry each key's blob holds, as far as a committed write or a read says. */
-  const committed = new Map<string, ComposerDraftEntry>();
-  /** Keys that may have a blob (written, read back or listed). */
-  const blobKeys = new Set<string>();
-  /** Blob writes still in flight per key: the sweep leaves those keys alone. */
-  const inflight = new Map<string, number>();
+  /** Per key, the newest entry a committed blob holds exactly, and that blob. */
+  const committed = new Map<string, { readonly entry: ComposerDraftEntry; readonly ref: SpillRef }>();
+  /** Blobs this page wrote. */
+  const mine = new Set<string>();
+  /** Blobs this page knows of (wrote, read back or listed): the only ones its sweep looks at. */
+  const known = new Set<string>();
+  /** Blobs whose write has not committed yet. */
+  const inflight = new Set<string>();
   /** What storage holds per key since the last successful write. */
   let written = new Map<string, Written>();
-  /** The last write kept a draft over the spill line inline (a lifecycle write, or IndexedDB refused). */
-  let wroteBigInline = false;
   /** Idle writes waiting on IndexedDB: their drafts are not in localStorage yet, so a lifecycle flush must still write. */
   let idleWritesInFlight = 0;
   /** Bumped by reset(): an idle write started before it finishes without touching the new state. */
@@ -133,80 +155,86 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     idleHandle = null;
   };
 
+  /** The index storage holds now, as fragments by key (another tab may have written it). */
+  function readStoredIndex(): Map<string, unknown> {
+    const records = new Map<string, unknown>();
+    try {
+      const raw = options.storage()?.getItem(options.storageKey);
+      const byKey = raw ? (JSON.parse(raw) as { byKey?: unknown }).byKey : null;
+      if (typeof byKey === "object" && byKey !== null && !Array.isArray(byKey)) {
+        for (const [key, value] of Object.entries(byKey)) records.set(key, value);
+      }
+    } catch {
+      // An unreadable index names nothing.
+    }
+    return records;
+  }
+
   function writeIndex(mode: "idle" | "sync"): boolean {
     const storage = options.storage();
     if (!storage) return false;
+    const drafts = options.snapshot();
     const next = new Map<string, Written>();
-    let bigInline = false;
-    let unspilled = false;
-    for (const [key, entry] of Object.entries(options.snapshot())) {
-      const meta = metaOf(entry);
+    // A big draft whose newest version no reference names yet: another idle write puts it.
+    let spillLater = false;
+    for (const [key, entry] of Object.entries(drafts)) {
+      const big = metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
       const kept = committed.get(key);
       const previous = written.get(key);
-      if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES || mode === "sync" || !blobsUsable) {
-        bigInline ||= meta.bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES;
-        next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
-      } else if (kept === entry) {
-        next.set(key, { fragment: spillJson({ bytes: meta.bytes, updatedAt: entry.updatedAt }), updatedAt: entry.updatedAt, spilled: true });
+      if (!big || mode === "sync" || !blobsUsable) {
+        next.set(key, inlineWritten(entry));
+        spillLater ||= big && blobsUsable;
+      } else if (kept?.entry === entry) {
+        next.set(key, refWritten(kept.ref));
       } else {
-        // This version's blob has not committed: the next idle write puts it. Meanwhile storage keeps the newest
-        // version it can name: what it holds when that is at least as new as the blob, else the blob's version; when
-        // it is unknown (first write, or another tab rewrote the index), the draft itself, inline.
-        unspilled = true;
-        if (previous !== undefined && (kept === undefined || previous.updatedAt >= kept.updatedAt)) {
-          next.set(key, previous);
-        } else if (kept !== undefined && previous !== undefined) {
-          next.set(key, { fragment: spillJson({ bytes: metaOf(kept).bytes, updatedAt: kept.updatedAt }), updatedAt: kept.updatedAt, spilled: true });
-        } else {
-          bigInline = true;
-          next.set(key, { fragment: meta.json, updatedAt: entry.updatedAt, spilled: false });
-        }
+        spillLater = true;
+        // The newest version storage can name: what it holds when that is at least as new as the committed blob, else
+        // the blob; unknown (the first write, or another tab rewrote the index): the draft itself, inline.
+        if (previous !== undefined && (kept === undefined || previous.updatedAt >= kept.ref.updatedAt)) next.set(key, previous);
+        else if (kept !== undefined && previous !== undefined) next.set(key, refWritten(kept.ref));
+        else next.set(key, inlineWritten(entry));
       }
     }
-    for (const [key, ref] of pending) {
-      if (!next.has(key)) next.set(key, { fragment: spillJson(ref), updatedAt: ref.updatedAt, spilled: true });
-    }
+    for (const [key, ref] of pending) if (!next.has(key)) next.set(key, refWritten(ref));
+    // A draft that is gone (sent, cleared, pruned) no longer keeps its blob.
+    for (const key of committed.keys()) if (!next.has(key)) committed.delete(key);
+    let ok = true;
     try {
       if (next.size === 0) storage.removeItem(options.storageKey);
       else storage.setItem(options.storageKey, payloadOf(next));
       written = next;
-      wroteBigInline = bigInline;
-      // A draft whose newest version is not in IndexedDB yet gets another idle write, even when a lifecycle flush
-      // already cleared the dirty flag.
-      if (unspilled) schedule(false);
-      return true;
     } catch {
-      return writeQuotaFallback(storage, next);
+      ok = writeQuotaFallback(storage, next, drafts);
     }
+    if (ok && spillLater) schedule(false);
+    return ok;
   }
 
   function payloadOf(fragments: ReadonlyMap<string, Written>): string {
     const parts: string[] = [];
-    let spilled = blobKeys.size > 0;
+    let named = known.size > 0;
     for (const [key, value] of fragments) {
       parts.push(JSON.stringify(key) + ":" + value.fragment);
-      spilled ||= value.spilled;
+      named ||= value.ref !== null;
     }
-    return '{"version":1,' + (spilled ? '"blobs":1,' : "") + '"byKey":{' + parts.join(",") + "}}";
+    return '{"version":1,' + (named ? '"blobs":1,' : "") + '"byKey":{' + parts.join(",") + "}}";
   }
 
   /**
-   * QuotaExceededError: references to the blobs that hold exactly a current draft and the unread ones (a few bytes
-   * each), plus the newest draft's text without pastes.
+   * QuotaExceededError: references (a few bytes each) for every draft a committed blob holds, even an older version
+   * (complete, pastes included, rather than lost), and the newest draft's text without pastes if no blob holds it.
    */
-  function writeQuotaFallback(storage: Storage, attempted: ReadonlyMap<string, Written>): boolean {
+  function writeQuotaFallback(storage: Storage, attempted: ReadonlyMap<string, Written>, drafts: Drafts): boolean {
     const fallback = new Map<string, Written>();
-    const drafts = Object.entries(options.snapshot());
-    for (const [key, value] of attempted) if (value.spilled) fallback.set(key, value);
-    for (const [key, entry] of drafts) {
-      if (!fallback.has(key) && blobsUsable && committed.get(key) === entry) {
-        fallback.set(key, { fragment: spillJson({ bytes: metaOf(entry).bytes, updatedAt: entry.updatedAt }), updatedAt: entry.updatedAt, spilled: true });
-      }
+    for (const [key, value] of attempted) if (value.ref !== null) fallback.set(key, value);
+    for (const key of Object.keys(drafts)) {
+      const kept = committed.get(key);
+      if (!fallback.has(key) && kept !== undefined) fallback.set(key, refWritten(kept.ref));
     }
-    const newest = drafts.sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
+    const newest = Object.entries(drafts).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
     if (newest && !fallback.has(newest[0]) && newest[1].text.length > 0) {
       const entry = { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt };
-      fallback.set(newest[0], { fragment: JSON.stringify(entry), updatedAt: entry.updatedAt, spilled: false });
+      fallback.set(newest[0], { fragment: JSON.stringify(entry), updatedAt: entry.updatedAt, ref: null });
     }
     try {
       storage.setItem(options.storageKey, payloadOf(fallback));
@@ -218,32 +246,27 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   }
 
   async function sweep(): Promise<void> {
-    let stale = [...blobKeys].filter((key) => !written.get(key)?.spilled && !pending.has(key) && !inflight.has(key));
+    const named = new Set<string>(inflight);
+    for (const value of written.values()) if (value.ref !== null) named.add(value.ref.id);
+    for (const ref of pending.values()) named.add(ref.id);
+    for (const kept of committed.values()) named.add(kept.ref.id);
+    const now = Date.now();
+    let stale = [...known].filter((id) => !named.has(id) && (mine.has(id) || now - blobWrittenAt(id) >= FOREIGN_BLOB_SWEEP_AGE_MS));
     if (stale.length === 0) return;
     // Another tab may have written an index that names one of these since: keep what storage names now.
-    const named = spilledKeysInStorage();
-    stale = stale.filter((key) => !named.has(key));
+    const stored = new Set<string>();
+    for (const value of readStoredIndex().values()) {
+      const ref = spillRefOf(value);
+      if (ref !== null) stored.add(ref.id);
+    }
+    stale = stale.filter((id) => !stored.has(id));
     if (stale.length === 0) return;
-    for (const key of stale) {
-      blobKeys.delete(key);
-      committed.delete(key);
+    for (const id of stale) {
+      known.delete(id);
+      mine.delete(id);
     }
     const store = await blobStore();
     if (store !== null) await store.delete(stale);
-  }
-
-  function spilledKeysInStorage(): Set<string> {
-    const named = new Set<string>();
-    try {
-      const raw = options.storage()?.getItem(options.storageKey);
-      const byKey = raw ? (JSON.parse(raw) as { byKey?: unknown }).byKey : null;
-      if (typeof byKey === "object" && byKey !== null) {
-        for (const [key, value] of Object.entries(byKey)) if (spillRefOf(value) !== null) named.add(key);
-      }
-    } catch {
-      // An unreadable index names nothing.
-    }
-    return named;
   }
 
   async function writeIdle(): Promise<void> {
@@ -257,10 +280,14 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
   }
 
   async function writeIdleNow(started: number): Promise<void> {
-    const toPut: Array<readonly [string, ComposerDraftEntry]> = [];
+    const toPut: Array<{ readonly key: string; readonly entry: ComposerDraftEntry; readonly ref: SpillRef }> = [];
     if (blobsUsable) {
       for (const [key, entry] of Object.entries(options.snapshot())) {
-        if (metaOf(entry).bytes > COMPOSER_DRAFT_SPILL_MIN_BYTES && committed.get(key) !== entry) toPut.push([key, entry]);
+        const meta = metaOf(entry);
+        if (meta.bytes <= COMPOSER_DRAFT_SPILL_MIN_BYTES || committed.get(key)?.entry === entry) continue;
+        blobSeq += 1;
+        const id = key + "\u0000" + Date.now().toString(36) + "." + page + "." + blobSeq;
+        toPut.push({ key, entry, ref: { id, bytes: meta.bytes, updatedAt: entry.updatedAt } });
       }
     }
     if (toPut.length > 0) {
@@ -269,17 +296,17 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       if (store === null) {
         blobsUsable = false;
       } else {
-        for (const [key] of toPut) inflight.set(key, (inflight.get(key) ?? 0) + 1);
-        const ok = await store.put(toPut.map(([key, entry]) => [key, metaOf(entry).json] as const));
+        for (const { ref } of toPut) {
+          inflight.add(ref.id);
+          mine.add(ref.id);
+          known.add(ref.id);
+        }
+        const ok = await store.put(toPut.map(({ entry, ref }) => [ref.id, metaOf(entry).json] as const));
         if (started !== generation) return;
-        for (const [key, entry] of toPut) {
-          const left = (inflight.get(key) ?? 1) - 1;
-          if (left === 0) inflight.delete(key);
-          else inflight.set(key, left);
-          if (ok) {
-            committed.set(key, entry);
-            blobKeys.add(key);
-          }
+        for (const { key, entry, ref } of toPut) {
+          inflight.delete(ref.id);
+          const kept = committed.get(key);
+          if (ok && (kept === undefined || kept.ref.updatedAt <= ref.updatedAt)) committed.set(key, { entry, ref });
         }
         // A refused write (quota, a closed database) keeps every draft inline for the rest of this page.
         if (!ok) blobsUsable = false;
@@ -340,7 +367,8 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     storageEventsBound = true;
     window.addEventListener("storage", (event) => {
       if (event.key !== options.storageKey && event.key !== null) return;
-      committed.clear();
+      // Another tab wrote the index and may delete the blobs it read: trust only the ones this page wrote.
+      for (const [key, kept] of committed) if (!mine.has(kept.ref.id)) committed.delete(key);
       written = new Map();
     });
   };
@@ -349,10 +377,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     cancelScheduled();
     if (!dirty && idleWritesInFlight === 0) return true;
     dirty = false;
-    const ok = writeIndex("sync");
-    // A big draft this synchronous write kept inline moves back to IndexedDB in a later idle write.
-    if (ok && blobsUsable && wroteBigInline) schedule(false);
-    return ok;
+    return writeIndex("sync");
   }
 
   function schedule(urgent: boolean): void {
@@ -371,6 +396,19 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     quietTimer = setTimeout(onQuiet, options.debounceMs);
   }
 
+  /** Puts a read-back draft into the store unless the person typed into it; true when it was put back. */
+  function applyRead(key: string, json: string | undefined, ref: SpillRef | null): boolean {
+    let entry: ComposerDraftEntry | null = null;
+    try {
+      entry = json === undefined ? null : options.sanitize(JSON.parse(json));
+    } catch {
+      entry = null;
+    }
+    if (entry === null || !options.hydrate(key, entry)) return false;
+    if (ref !== null) committed.set(key, { entry, ref });
+    return true;
+  }
+
   async function hydrateSpilled(): Promise<void> {
     const store = await blobStore();
     if (store === null) {
@@ -378,26 +416,37 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       blobsUsable = false;
       return;
     }
-    const keys = [...pending.keys()];
-    const found = keys.length > 0 ? await store.get(keys) : new Map<string, string>();
     let changed = false;
-    for (const key of keys) {
-      if (!pending.delete(key)) continue;
-      const json = found.get(key);
-      let entry: ComposerDraftEntry | null = null;
-      try {
-        entry = json === undefined ? null : options.sanitize(JSON.parse(json));
-      } catch {
-        entry = null;
-      }
-      if (entry !== null && options.hydrate(key, entry)) {
-        committed.set(key, entry);
-        blobKeys.add(key);
-      } else {
-        changed = true;
+    // Two rounds: a reference another tab replaced while the first read was out is read once more; one replaced again
+    // stays pending (named as it is, not put back here).
+    for (let round = 0; round < 2 && pending.size > 0; round += 1) {
+      const asked = [...pending];
+      const found = await store.get(asked.map(([, ref]) => ref.id));
+      const now = readStoredIndex();
+      for (const [key, ref] of asked) {
+        if (pending.get(key) !== ref) continue;
+        known.add(ref.id);
+        const current = now.get(key);
+        const currentRef = spillRefOf(current);
+        if (currentRef !== null && currentRef.id !== ref.id) {
+          // Another tab named a newer blob meanwhile: read that one instead.
+          pending.set(key, currentRef);
+          continue;
+        }
+        pending.delete(key);
+        if (current === undefined) {
+          // Another tab dropped this draft meanwhile.
+          changed = true;
+        } else if (currentRef === null) {
+          // Another tab wrote it inline meanwhile: that is the draft now.
+          applyRead(key, JSON.stringify(current), null);
+          changed = true;
+        } else if (!applyRead(key, found.get(ref.id), ref)) {
+          changed = true;
+        }
       }
     }
-    for (const key of await store.keys()) blobKeys.add(key);
+    for (const id of await store.keys()) known.add(id);
     if (changed) schedule(true);
     else await sweep();
   }
@@ -425,13 +474,13 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
         const ref = spillRefOf(value);
         if (ref !== null) {
           pending.set(key, ref);
-          loaded.set(key, { fragment: spillJson(ref), updatedAt: ref.updatedAt, spilled: true });
+          loaded.set(key, refWritten(ref));
           continue;
         }
         const entry = options.sanitize(value);
         if (entry === null) continue;
         drafts[key] = entry;
-        loaded.set(key, { fragment: JSON.stringify(value), updatedAt: entry.updatedAt, spilled: false });
+        loaded.set(key, { fragment: JSON.stringify(value), updatedAt: entry.updatedAt, ref: null });
       }
       written = loaded;
       if (pending.size > 0 || (parsed as { blobs?: unknown }).blobs === 1) void hydrateSpilled();
@@ -447,11 +496,11 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
       cancelScheduled();
       generation += 1;
       idleWritesInFlight = 0;
-      wroteBigInline = false;
       dirty = false;
       pending.clear();
       committed.clear();
-      blobKeys.clear();
+      mine.clear();
+      known.clear();
       inflight.clear();
       written = new Map();
       blobsUsable = typeof indexedDB !== "undefined";
