@@ -268,6 +268,90 @@ describe("GOAT 2 bot chat html.render pages", () => {
   });
 });
 
+describe("GOAT 2 bot chat artifacts", () => {
+  const write = (
+    seq: number,
+    runId: string,
+    id: string,
+    call: { readonly toolName: string; readonly input: unknown; readonly outputMeta?: unknown; readonly output?: unknown },
+    status = "completed",
+  ) =>
+    line<"item.completed">(seq, {
+      type: "item.completed",
+      runId,
+      item: {
+        ...baseItem(seq, runId, id),
+        status,
+        type: "dynamic_tool",
+        toolName: call.toolName,
+        input: call.input,
+        ...(call.output === undefined
+          ? { outputOmitted: true, outputMeta: call.outputMeta }
+          : { output: call.output }),
+      },
+      engineLocator: null,
+    } as never);
+  const createArtifact = (seq: number, runId: string, id: string, version: number) =>
+    write(seq, runId, id, {
+      toolName: "goat.goat_call",
+      input: { path: "artifact.create", args: { title: "Release notes", kind: "markdown" } },
+      outputMeta: { artifact: { artifactId: "art_notes1", version, kind: "markdown", title: "Release notes" } },
+    });
+  const artifacts = (state: Goat2ThreadState) =>
+    rows(state).flatMap((row) =>
+      row.kind === "artifact" ? [[row.artifact.artifactId, row.artifact.title, row.artifact.version, row.groupPosition]] : [],
+    );
+
+  it("shows an artifact the bot wrote as a bot row naming its id, title and version", () => {
+    const state = logged([
+      created,
+      accepted(2, "in-1", "Write the release notes"),
+      started(3, "run-1", ["in-1"]),
+      createArtifact(4, "run-1", "w-1", 1),
+      notified(5, "run-1", "result", "Here they are."),
+      finished(6, "run-1"),
+    ]);
+    expect(artifacts(state)).toEqual([["art_notes1", "Release notes", 1, "first"]]);
+  });
+
+  it("keeps one row per artifact in a run with its newest version, and reads a live result or an update's arguments", () => {
+    const state = logged([
+      created,
+      accepted(2, "in-1", "Write and revise"),
+      started(3, "run-1", ["in-1"]),
+      createArtifact(4, "run-1", "w-1", 1),
+      write(5, "run-1", "w-2", {
+        toolName: "mcp__goat__goat_artifact_update",
+        input: { artifactId: "art_notes1", expectedVersion: 1 },
+        output: { structuredContent: { status: "ok", value: { artifact: { artifactId: "art_notes1", title: "Release notes" }, version: { version: 2 } } } },
+      }),
+      write(6, "run-1", "w-3", {
+        toolName: "goat.goat_call",
+        input: { path: "artifact.update", args: { artifactId: "art_plan22", expectedVersion: 4 } },
+        outputMeta: {},
+      }),
+      finished(7, "run-1"),
+    ]);
+    expect(artifacts(state).map(([id, title, version]) => [id, title, version])).toEqual([
+      ["art_notes1", "Release notes", 2],
+      ["art_plan22", null, 5],
+    ]);
+  });
+
+  it("leaves out a failed or unfinished write, another tool and an id that is not an artifact's", () => {
+    const state = logged([
+      created,
+      accepted(2, "in-1", "Try"),
+      started(3, "run-1", ["in-1"]),
+      write(4, "run-1", "w-1", { toolName: "goat.goat_call", input: { path: "artifact.create", args: {} }, output: { isError: true } }),
+      write(5, "run-1", "w-2", { toolName: "goat.goat_call", input: { path: "artifact.create", args: {} }, outputMeta: {} }, "in_progress"),
+      write(6, "run-1", "w-3", { toolName: "goat.goat_call", input: { path: "thread.read", args: {} }, outputMeta: { artifact: { artifactId: "art_x", version: 1 } } }),
+      write(7, "run-1", "w-4", { toolName: "goat.goat_call", input: { path: "artifact.create", args: {} }, outputMeta: { artifact: { artifactId: "javascript:alert(1)", version: 1 } } }),
+    ]);
+    expect(artifacts(state)).toEqual([]);
+  });
+});
+
 describe("GOAT 2 bot chat with two messages in one run (review r1 P1)", () => {
   // The host answers each message the run carries; one result for the first does not answer the steered second.
   const head = [
