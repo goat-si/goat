@@ -104,6 +104,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "workspace.read",
             "workspace.search",
             "workspace.write",
+            "repo.map",
             "project.list",
             "project.read",
             "project.create",

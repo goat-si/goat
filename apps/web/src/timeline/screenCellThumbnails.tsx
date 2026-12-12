@@ -12,7 +12,7 @@ import { useWebT } from "../i18n/index.ts";
 import { RefreshCwIcon, TriangleAlertIcon } from "../components/solar";
 import { TimelineRowCtx, type TimelineRowSharedState } from "../components/chat/timelineRowContext.ts";
 import { useAssetUrls } from "../assets/assetUrls.ts";
-import { ExpandedImageDialog } from "../components/chat/ExpandedImageDialog.tsx";
+import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { mintThreadAssetUrl, sanitizeMediaUrl } from "./assetUrl.ts";

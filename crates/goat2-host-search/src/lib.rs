@@ -6,6 +6,7 @@
 //!
 //! The module keeps its folder (`src/search/`) so every moved file is a git rename.
 
+pub mod repo_map;
 mod search;
 
 pub use search::*;

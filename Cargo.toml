@@ -35,6 +35,7 @@ goat2-mesh = { path = "crates/goat2-mesh" }
 goat2-mobile-transport = { path = "crates/goat2-mobile-transport" }
 goat2-parity = { path = "crates/goat2-parity" }
 goat2-phone = { path = "crates/goat2-phone" }
+goat2-repo-map = { path = "crates/goat2-repo-map" }
 goat2-sandbox = { path = "crates/goat2-sandbox" }
 goat2-screen-cell = { path = "crates/goat2-screen-cell" }
 goat2-secret-redaction = { path = "crates/goat2-secret-redaction" }
@@ -128,6 +129,15 @@ tower-service = "0.3"
 uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# Repository map (crates/goat2-repo-map, MCP repo.map): the tree-sitter runtime and the grammars of GOAT's six core
+# languages, all MIT. The grammars are C parsers built by cc; no wasm, no bindgen, no dynamic loading.
+tree-sitter = "0.27"
+tree-sitter-go = "0.25"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-swift = "0.7"
+tree-sitter-typescript = "0.23"
 unicode-general-category = "1"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"

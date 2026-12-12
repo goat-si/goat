@@ -9,7 +9,7 @@ import {
   memoryListHistoryRuns, memoryReadFile, memoryRebuildIndex, memoryRemoveFile,
   memoryRevertRun, memorySearch, memorySemanticAction, memorySyncNow, memoryWriteFile,
   readMemoryStatusDetail, updateBotMemoryIsolation, updateMemorySettings,
-  type MemoryEffectivePromptPreview, type MemoryEpisodicRetention, type MemoryFileDocument,
+  type MemoryDreamModelConfig, type MemoryEffectivePromptPreview, type MemoryEpisodicRetention, type MemoryFileDocument,
   type MemoryFileEntry, type MemoryHistoryRun, type MemoryRevertResult, type MemoryScope,
   type MemorySearchResult, type MemorySemanticActionKind, type MemoryStatusFeed,
 } from "../host/memory.ts";
@@ -36,6 +36,7 @@ import {
 } from "./memory/memoryViewModel.ts";
 import "./memory/memoryStyles.css";
 import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";
+import { MemoryDreamingBar } from "./memory/MemoryDreamingBar.tsx";
 import { useMemoryDreamReview } from "./memory/useMemoryDreamReview.ts";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
@@ -352,6 +353,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     readonly memoryEpisodicRetention?: MemoryEpisodicRetention;
     readonly memoryDreamEnabled?: boolean;
     readonly memoryDreamRequireL1Approval?: boolean;
+    readonly memoryDreamModel?: MemoryDreamModelConfig;
     readonly memorySemanticEnabled?: boolean;
   }) => {
     if (savingSettings) return;
@@ -360,25 +362,17 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     void updateMemorySettings(client, patch, memoryTransport).then((outcome) => {
       setSavingSettings(false);
       void fanOutRemoteMemorySettings(client, scopeCtx, outcome.ok, outcome.ok ? null : outcome.message, patch);
-      if (!outcome.ok) {
-        setSyncActionError(outcome.message);
-        return;
-      }
+      if (!outcome.ok) { setSyncActionError(outcome.message); return; }
       if (!detail?.hasV2Fields || !status) return;
       const stampedAt = status.updatedAt;
       setDetailOverrides((prev) => ({
         ...(prev.statusUpdatedAt === stampedAt ? prev : {}),
         statusUpdatedAt: stampedAt,
-        ...(patch.memoryEpisodicRetention !== undefined
-          ? { episodicRetention: patch.memoryEpisodicRetention }
-          : {}),
+        ...(patch.memoryEpisodicRetention !== undefined ? { episodicRetention: patch.memoryEpisodicRetention } : {}),
         ...(patch.memoryDreamEnabled !== undefined ? { dreamEnabled: patch.memoryDreamEnabled } : {}),
-        ...(patch.memoryDreamRequireL1Approval !== undefined
-          ? { dreamRequireL1Approval: patch.memoryDreamRequireL1Approval }
-          : {}),
-        ...(patch.memorySemanticEnabled !== undefined
-          ? { semanticEnabled: patch.memorySemanticEnabled }
-          : {}),
+        ...(patch.memoryDreamRequireL1Approval !== undefined ? { dreamRequireL1Approval: patch.memoryDreamRequireL1Approval } : {}),
+        ...(patch.memoryDreamModel !== undefined ? { dreamModel: patch.memoryDreamModel } : {}),
+        ...(patch.memorySemanticEnabled !== undefined ? { semanticEnabled: patch.memorySemanticEnabled } : {}),
       }));
     });
   };
@@ -773,6 +767,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
         {status && detail ? (
           <>
+            <MemoryDreamingBar detail={detail} remoteMachine={remote?.machine ?? null} disabled={savingSettings || feed.state !== "ready"} dreaming={dreaming} dreamNotice={dreamNotice} onUpdateDreamModel={(memoryDreamModel) => handleUpdateV2Settings({ memoryDreamModel })} onDreamNow={handleDreamNow} onCancelDream={handleCancelDream} />
             {activeTab === "overview" ? <MemoryDreamReviewCard review={dreamReview} /> : null}
             {activeTab === "overview" ? (
               <MemoryOverviewTab

@@ -411,6 +411,13 @@ pub struct ThreadOptions {
     /// The Codex version from `initialize`'s user agent; None leaves out the subagent keys older
     /// Codex rejects.
     pub codex_version: Option<String>,
+    /// Strict MCP-only sandbox mode (used by Agentic Dreaming): disables all user MCP servers,
+    /// shell/plugin/hook/app features, `goat-direct`, and restricts `mcp_servers.goat` strictly
+    /// to these tool names.
+    pub strict_mcp_only_tools: Option<Vec<String>>,
+    /// User-configured MCP server names read from `config/read` to explicitly disable under
+    /// strict MCP-only sandbox mode (`mcp_servers.<name>.enabled = false`).
+    pub disabled_user_mcp_servers: Vec<String>,
 }
 
 impl ThreadOptions {
@@ -457,6 +464,54 @@ impl ThreadOptions {
                 serde_json::json!(MCP_OPTIONAL_STARTUP_GRACE_MS),
             );
         }
+        if let Some(allowed_tools) = &self.strict_mcp_only_tools {
+            for user_server in &self.disabled_user_mcp_servers {
+                if user_server.is_empty()
+                    || user_server.contains('.')
+                    || user_server.eq_ignore_ascii_case(GOAT_MCP_SERVER)
+                    || user_server.eq_ignore_ascii_case(GOAT_DIRECT_MCP_SERVER)
+                {
+                    continue;
+                }
+                config.insert(
+                    format!("mcp_servers.{user_server}.enabled"),
+                    Value::Bool(false),
+                );
+            }
+            for key in [
+                "features.connectors",
+                "features.plugins",
+                "features.apps",
+                "features.hooks",
+                "features.codex_hooks",
+                "features.shell_tool",
+                "features.unified_exec",
+            ] {
+                config.insert(key.to_string(), Value::Bool(false));
+            }
+            config.extend(
+                crate::subagent_config::native_subagent_config(
+                    Some(0),
+                    self.codex_version.as_deref(),
+                )
+                .config,
+            );
+            if let Some((url, token)) = &self.goat_mcp {
+                let mut headers = BTreeMap::new();
+                headers.insert("Authorization".to_string(), format!("Bearer {token}"));
+                config.insert(
+                    format!("mcp_servers.{GOAT_MCP_SERVER}"),
+                    serde_json::json!({
+                        "url": url,
+                        "http_headers": headers,
+                        "enabled_tools": allowed_tools,
+                        "omit_tools_from": ["code_mode", "deferred"],
+                        "tool_timeout_sec": GOAT_MCP_TOOL_TIMEOUT_SEC,
+                    }),
+                );
+            }
+            return (!config.is_empty()).then_some(config);
+        }
         // v1 codexThreadRuntimeParams applies the subagent limit before GOAT's servers.
         config.extend(
             crate::subagent_config::native_subagent_config(
@@ -489,7 +544,7 @@ impl ThreadOptions {
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
-            ephemeral: None,
+            ephemeral: self.strict_mcp_only_tools.is_some().then_some(true),
             service_name: None,
         }
     }

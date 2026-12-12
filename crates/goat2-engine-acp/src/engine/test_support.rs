@@ -76,6 +76,7 @@ pub(super) fn test_shared_with(
         session_gate: None,
         send_refused: AtomicBool::new(false),
         program_status_check: None,
+        strict_mcp_only_tools: None,
     });
     (shared, rx)
 }

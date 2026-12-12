@@ -373,11 +373,14 @@ pub async fn external_source_remove(service: &MemoryService, source_id: String) 
 }
 
 pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> CommandReply {
+    let dream_model = service.dream_model_config();
     let opts = super::dream::TransactionalDreamOptions {
         dry_run: dry_run.unwrap_or(false),
         force: true,
         require_l1_approval: service.dream_require_l1_approval(),
         episodic_retention: service.episodic_retention(),
+        model_policy: Some(super::dream::DreamModelPolicy::from_contract(&dream_model)),
+        pinned_options: dream_model.selection.and_then(|s| s.options),
         ..super::dream::TransactionalDreamOptions::default()
     };
     let outcome = service
@@ -399,18 +402,21 @@ pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
 }
 
 pub async fn dream_pending(service: &MemoryService) -> CommandReply {
-    let pending = service
+    let all_pending = service
         .dream_engine()
-        .pending_l1_approval()
+        .pending_l1_approvals()
         .map_err(map_cmd_err)?;
+    let first = all_pending.first().cloned();
     Ok(CommandValue {
-        memory_dream_pending: pending.map(|pending| {
+        memory_dream_pending: first.map(|pending| {
             Box::new(goat2_contracts::MemoryDreamPendingApproval {
                 run_id: pending.run_id,
                 at: pending.at,
                 base_sha256: pending.base_sha256,
                 proposed_content: pending.proposed_content,
                 unified_diff: pending.unified_diff,
+                path: pending.path,
+                approvals: Some(all_pending),
             })
         }),
         ..CommandValue::default()

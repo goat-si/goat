@@ -21,9 +21,12 @@ fn model_id_tokens(model_id: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Returns `true` if a model slug names a lightweight/fast/low-cost variant. Keywords match whole
-/// id tokens (`gpt-4o-mini`, `gemini-2.0-flash-lite`), never substrings (`gemini` is not `mini`).
+/// id tokens (`gpt-4o-mini`, `gemini-2.0-flash-lite`, `gpt-6-luna`, `gemini-4-hydrogen`), never
+/// substrings (`gemini` is not `mini`).
 pub fn is_lightweight_model_id(model_id: &str) -> bool {
     const KEYWORDS: &[&str] = &[
+        "luna",
+        "hydrogen",
         "mini",
         "nano",
         "flash",
@@ -37,6 +40,40 @@ pub fn is_lightweight_model_id(model_id: &str) -> bool {
         "highspeed",
     ];
     model_id_tokens(model_id).any(|t| KEYWORDS.contains(&t.as_str()))
+}
+
+/// Matches the user-specified Agentic Dreaming Auto priority chain:
+/// - Priority 1 (rank 0): `codex` / `gpt-6-luna`
+/// - Priority 2 (rank 1): `claudeAgent` / `claude-haiku-5-5` (or `claude-haiku-5.5`)
+/// - Priority 3 (rank 2): `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
+pub fn priority_auto_dream_rank(
+    driver_kind: &str,
+    provider_instance_id: &str,
+    model_id: &str,
+) -> Option<(u8, &'static str)> {
+    let model = model_id.trim().to_ascii_lowercase();
+    let stripped = model
+        .strip_prefix("openai.")
+        .or_else(|| model.strip_prefix("anthropic."))
+        .or_else(|| model.strip_prefix("google."))
+        .unwrap_or(&model);
+
+    let is_codex = driver_kind == "codex" || provider_instance_id == "codex";
+    if is_codex && stripped == "gpt-6-luna" {
+        return Some((0, "priority_1_gpt_6_luna"));
+    }
+
+    let is_claude = driver_kind == "claudeAgent" || provider_instance_id == "claudeAgent";
+    if is_claude && matches!(stripped, "claude-haiku-5-5" | "claude-haiku-5.5") {
+        return Some((1, "priority_2_claude_haiku_5_5"));
+    }
+
+    let is_antigravity = driver_kind == "antigravity" || provider_instance_id == "antigravity";
+    if is_antigravity && matches!(stripped, "gemini-4-hydrogen" | "antigravity-hydrogen") {
+        return Some((2, "priority_3_gemini_4_hydrogen"));
+    }
+
+    None
 }
 
 /// Returns `false` for model ids that name a non-chat model family (embeddings, speech, audio,

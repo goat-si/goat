@@ -197,6 +197,23 @@ impl Inner {
         // The request belongs to the active turn (also one the driver answers itself below), so
         // the turn is announced first even if no frame of it was handled yet.
         self.report_turn_started(state);
+        if let Some(allowed) = &self.strict_mcp_only_tools {
+            let is_allowed = allowed.iter().any(|tool| {
+                !tool.is_empty() && tool_name == format!("{}{tool}", items::GOAT_MCP_TOOL_PREFIX)
+            });
+            drop(guard);
+            if is_allowed {
+                self.allow(request_id, &tool_use_id, input);
+            } else {
+                self.deny(
+                    request_id,
+                    &tool_use_id,
+                    "Only sandboxed memory MCP tools are permitted.",
+                    false,
+                );
+            }
+            return;
+        }
         let goat_run_auto_allowed = matches!(
             state.permission_mode,
             PermissionMode::BypassPermissions | PermissionMode::AcceptEdits | PermissionMode::Auto

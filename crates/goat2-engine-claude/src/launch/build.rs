@@ -314,6 +314,102 @@ pub fn build_launch(
     Ok((launch, folds, permission_mode))
 }
 
+/// Builds a strictly isolated MCP-only Claude CLI launch for sandboxed background sessions
+/// (e.g. Agentic Dreaming):
+/// - Refuses to launch when `managed-mcp.json` prevents `--strict-mcp-config`.
+/// - Ignores user `launch_args` completely so `--dangerously-skip-permissions`,
+///   `--permission-mode bypassPermissions`/`auto`, `--add-dir`, `--mcp-config`, or `--settings`
+///   can NEVER widen permissions.
+/// - Disables all built-in tools (`--tools ""`), slash commands (`--disable-slash-commands`),
+///   user/project MCP configs (`--strict-mcp-config`), and hooks (`disableAllHooks: true`).
+/// - Pre-allows strictly `mcp__goat__<tool>` for each validated tool name in `allowed_tools`.
+pub fn build_strict_mcp_launch(
+    options: &LaunchOptions,
+    request: &LaunchRequest<'_>,
+    allowed_tools: &[String],
+) -> Result<(Launch, LaunchFolds, PermissionMode), String> {
+    if crate::text_generation::has_managed_mcp_config() {
+        return Err(
+            "Claude managed-mcp.json is present, which prevents --strict-mcp-config isolation."
+                .to_string(),
+        );
+    }
+    let valid_tools: Vec<String> = allowed_tools
+        .iter()
+        .filter(|t| {
+            !t.is_empty()
+                && t.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .map(|t| format!("mcp__goat__{t}"))
+        .collect();
+    if valid_tools.is_empty() {
+        return Err("strict MCP launch requires at least one valid allowed tool name".to_string());
+    }
+
+    let mut settings = Map::new();
+    for (key, value) in &request.model.settings {
+        settings.insert(key.clone(), json!(value));
+    }
+    settings.insert("disableAllHooks".into(), json!(true));
+
+    let mut args: Vec<String> = [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+    ]
+    .map(String::from)
+    .to_vec();
+    if let Some(effort) = &request.model.effort {
+        args.extend(["--effort".to_string(), effort.clone()]);
+    }
+    if !request.model.api_model_id.is_empty() {
+        args.extend(["--model".to_string(), request.model.api_model_id.clone()]);
+    }
+    args.extend(["--permission-prompt-tool", "stdio"].map(String::from));
+    args.extend(["--tools", ""].map(String::from));
+    args.push("--disable-slash-commands".to_string());
+    args.push("--strict-mcp-config".to_string());
+    args.extend(["--allowedTools".to_string(), valid_tools.join(",")]);
+    args.extend(["--disallowedTools", "Agent,Task"].map(String::from));
+    args.extend(["--permission-mode", PermissionMode::Default.as_str()].map(String::from));
+    args.push("--include-partial-messages".to_string());
+    if let SessionIdentity::New(id) = request.identity {
+        args.push(format!("--session-id={id}"));
+    }
+    args.extend([
+        "--settings".to_string(),
+        Value::Object(settings).to_string(),
+    ]);
+
+    let mut launch = Launch::new(options.binary.clone());
+    launch.args = args.into_iter().map(OsString::from).collect();
+    if !request.cwd.is_empty() {
+        launch.cwd = Some(PathBuf::from(request.cwd));
+    }
+    launch.nice = options.nice;
+    launch.kill_grace = options.kill_grace;
+    launch.env_remove = REMOVED_ENV
+        .iter()
+        .chain(REMOVED_HOST_IDENTITY.iter())
+        .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
+        .map(OsString::from)
+        .collect();
+    launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
+    let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())];
+    env.extend(options.env.iter().cloned());
+    if let Some(url) = request.mcp_url {
+        env.extend(proxy_bypass(url, &options.env));
+    }
+    launch.env_set = env
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
+    Ok((launch, LaunchFolds::default(), PermissionMode::Default))
+}
+
 /// The interactive `claude` for a session GOAT's engine owns: the same launch as
 /// [build_launch] (model, effort, permission mode, merged `--settings`, `--add-dir`, the instance's
 /// launch arguments) without what only the stream-json engine uses: `--output-format`,
@@ -410,4 +506,69 @@ pub(super) fn project_mcp_gate(
         files.as_ref(),
         (!project_owned).then_some(launch_settings),
     )
+}
+
+#[cfg(test)]
+mod strict_mcp_launch_tests {
+    use super::*;
+
+    #[test]
+    fn strict_mcp_launch_ignores_bypass_launch_args_and_disables_all_builtin_tools() {
+        let options = LaunchOptions {
+            launch_args: vec![
+                "--dangerously-skip-permissions".into(),
+                "--permission-mode".into(),
+                "bypassPermissions".into(),
+                "--add-dir".into(),
+                "/etc".into(),
+            ],
+            ..Default::default()
+        };
+        let model = CompiledModel::compile(&ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("claudeAgent"),
+            model: "claude-haiku-5-5".into(),
+            options: None,
+        });
+        let identity = SessionIdentity::New("dream-strict-test".into());
+        let req = LaunchRequest {
+            cwd: "/tmp/empty-dream-cwd",
+            model: &model,
+            permission_mode: PermissionMode::BypassPermissions,
+            identity: &identity,
+            mcp_url: Some("http://127.0.0.1:4242/mcp"),
+            subagents: SubagentPolicy::Off,
+        };
+        let allowed = vec!["memory_list".into(), "memory_edit".into()];
+        let (launch, _folds, effective_mode) =
+            build_strict_mcp_launch(&options, &req, &allowed).expect("strict launch builds");
+        assert_eq!(effective_mode, PermissionMode::Default);
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("dangerously-skip-permissions"))
+        );
+        assert!(!args.iter().any(|a| a == "bypassPermissions"));
+        assert!(!args.iter().any(|a| a == "--add-dir"));
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--tools" && w[1].is_empty())
+        );
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(args.iter().any(|a| a == "--disable-slash-commands"));
+        assert!(
+            args.windows(2).any(|w| w[0] == "--allowedTools"
+                && w[1] == "mcp__goat__memory_list,mcp__goat__memory_edit")
+        );
+        let settings_idx = args
+            .iter()
+            .position(|a| a == "--settings")
+            .expect("--settings flag present");
+        let parsed: Value = serde_json::from_str(&args[settings_idx + 1]).expect("settings json");
+        assert_eq!(parsed["disableAllHooks"], json!(true));
+    }
 }

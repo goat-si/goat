@@ -322,6 +322,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_queue_resume",
     "goat_queued_run_receipt",
     "goat_queued_run_start",
+    "goat_repo_map",
     "goat_repository_snapshot",
     "goat_request_ask",
     "goat_review_findings_export",

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { BotChat } from "./App.tsx";
+import { BotChat } from "./app/BotChat.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { HostClient } from "./host/client.ts";

@@ -44,7 +44,7 @@ vi.mock("@legendapp/list/react", () => ({
     );
   },
 }));
-import { BotChat } from "../App.tsx";
+import { BotChat } from "../app/BotChat.tsx";
 import { AgentDetail } from "../agents/AgentDetail.tsx";
 import type { AgentEntry } from "../agents/model.ts";
 import { HostProvider } from "../host/HostProvider.tsx";

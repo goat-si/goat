@@ -351,6 +351,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GuestShareSnapshotView>(&cfg)?;
         export::<WebhookIngressConfig>(&cfg)?;
         export::<WebhookIngressDecision>(&cfg)?;
+        export::<MemoryDreamModelMode>(&cfg)?;
+        export::<MemoryDreamModelConfig>(&cfg)?;
         export::<MemoryDreamReport>(&cfg)?;
         export::<MemoryDreamPendingApproval>(&cfg)?;
         export::<TurnMemoryReceipt>(&cfg)?;

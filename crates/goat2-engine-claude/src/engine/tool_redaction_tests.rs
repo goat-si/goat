@@ -48,6 +48,7 @@ pub(super) fn test_inner_with_events(
         home_from_instance: false,
         usage_cache: ClaudeUsageCache::default(),
         model_routes: ClaudeModelRoutes::default(),
+        strict_mcp_only_tools: None,
         state: Mutex::new(State {
             session_id: "sess-redaction-test".into(),
             model: CompiledModel::compile(&goat2_contracts::ModelSelection {
@@ -81,6 +82,7 @@ pub(super) fn test_inner_with_events(
             launch_settings: Map::new(),
             prompt_effort: None,
             reported_windows: HashMap::new(),
+            auto_memory: crate::auto_memory::Journal::default(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),

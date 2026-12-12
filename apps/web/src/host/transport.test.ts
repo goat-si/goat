@@ -29,7 +29,7 @@ class FakeSocket {
     this.onclose?.();
   }
 
-  send() {}
+  send(_data?: string) {}
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -380,5 +380,144 @@ describe("HostClient on a desktop transport that rebinds (P4-A)", () => {
     await expect(result).resolves.toMatchObject({ ok: false });
     expect(client.getSnapshot().connection).toBe("connecting");
     client.close();
+  });
+});
+
+describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
+  it("sets binaryType=arraybuffer, offers client_ws.zstd/1 + dict hash, decodes binary frames, and swallows transport_negotiated", async () => {
+    const {
+      CLIENT_WS_ZSTD_HEADER_LEN,
+      CLIENT_WS_ZSTD_MAGIC_0,
+      CLIENT_WS_ZSTD_MAGIC_1,
+      CLIENT_WS_ZSTD_TAG_IDENTITY,
+      createClientWsZstdCodec,
+    } = await import("@goat2/client/client-ws-zstd");
+    const codec = createClientWsZstdCodec();
+    const sent: string[] = [];
+
+    class RecordingSocket extends FakeSocket {
+      binaryType = "blob";
+      override send(data: string) {
+        sent.push(data);
+      }
+      emitMessage(data: unknown) {
+        (this.onmessage as ((ev: { data: unknown }) => void) | null)?.({ data });
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingSocket);
+
+    const frames: unknown[] = [];
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+      loadZstdCodec: async () => codec,
+    });
+    transport.onFrame((f) => frames.push(f));
+
+    const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+    expect(socket.binaryType).toBe("arraybuffer");
+    socket.open();
+    await until(() => sent.length > 0, "transport_negotiate offer");
+    const offer = JSON.parse(sent[0] ?? "{}") as { type?: string; offer?: string[] };
+    expect(offer.type).toBe("transport_negotiate");
+    expect(offer.offer).toEqual(["client_ws.zstd/1", `dict:${codec.dictHash}`]);
+
+    // Host grants client_ws.zstd/1 + dict hash; transport consumes it internally without emitting to frameCbs.
+    socket.emitMessage(
+      JSON.stringify({
+        type: "transport_negotiated",
+        granted: ["client_ws.zstd/1", `dict:${codec.dictHash}`],
+        zstdDictHash: codec.dictHash,
+      }),
+    );
+    expect(frames).toHaveLength(0);
+
+    // Deliver a valid Z1 binary frame (identity tag 0x00 carrying JSON HostFrame) as ArrayBuffer.
+    const jsonText = JSON.stringify({ type: "ping", at: "2026-12-12T10:00:00Z" });
+    const payload = new TextEncoder().encode(jsonText);
+    const buf = new Uint8Array(CLIENT_WS_ZSTD_HEADER_LEN + payload.length);
+    buf[0] = CLIENT_WS_ZSTD_MAGIC_0;
+    buf[1] = CLIENT_WS_ZSTD_MAGIC_1;
+    buf[2] = CLIENT_WS_ZSTD_TAG_IDENTITY;
+    buf[3] = 0;
+    buf[4] = (payload.length >>> 24) & 0xff;
+    buf[5] = (payload.length >>> 16) & 0xff;
+    buf[6] = (payload.length >>> 8) & 0xff;
+    buf[7] = payload.length & 0xff;
+    buf.set(payload, CLIENT_WS_ZSTD_HEADER_LEN);
+    socket.emitMessage(buf.buffer);
+
+    expect(frames).toEqual([{ type: "ping", at: "2026-12-12T10:00:00Z" }]);
+    transport.close();
+  });
+
+  it("fails open to plain identity JSON when the lazy decoder fails to load", async () => {
+    const sent: string[] = [];
+    class RecordingSocket extends FakeSocket {
+      binaryType = "blob";
+      override send(data: string) {
+        sent.push(data);
+      }
+      emitMessage(data: unknown) {
+        (this.onmessage as ((ev: { data: unknown }) => void) | null)?.({ data });
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingSocket);
+
+    const frames: unknown[] = [];
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+      loadZstdCodec: async () => null,
+    });
+    transport.onFrame((f) => frames.push(f));
+    const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+    socket.open();
+    await drainEventLoop();
+
+    expect(sent).toEqual([]);
+    socket.emitMessage(JSON.stringify({ type: "ping", at: "now" }));
+    expect(frames).toEqual([{ type: "ping", at: "now" }]);
+    transport.close();
+  });
+
+  it("closes and disables zstd for subsequent reconnects on a corrupt binary frame instead of silently dropping it", async () => {
+    const { createClientWsZstdCodec } = await import("@goat2/client/client-ws-zstd");
+    const codec = createClientWsZstdCodec();
+    const sent: string[] = [];
+    const closes: Array<{ code?: number; reason?: string }> = [];
+
+    class RecordingSocket extends FakeSocket {
+      binaryType = "blob";
+      override send(data: string) {
+        sent.push(data);
+      }
+      override close(code?: number, reason?: string) {
+        if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+          throw new Error(`InvalidAccessError: invalid WebSocket close code ${code}`);
+        }
+        closes.push({ ...(code !== undefined ? { code } : {}), ...(reason !== undefined ? { reason } : {}) });
+        super.close();
+      }
+      emitMessage(data: unknown) {
+        (this.onmessage as ((ev: { data: unknown }) => void) | null)?.({ data });
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingSocket);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+      loadZstdCodec: async () => codec,
+    });
+    const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+    socket.open();
+    await until(() => sent.length === 1, "first offer");
+    socket.emitMessage(
+      JSON.stringify({
+        type: "transport_negotiated",
+        granted: ["client_ws.zstd/1", `dict:${codec.dictHash}`],
+      }),
+    );
+
+    // Corrupt Z1 binary frame triggers browser-valid close(4007) + disables compression on reconnect.
+    socket.emitMessage(new Uint8Array([0x5a, 0x31, 0x02, 0x00, 0, 0, 0, 10, 0xff, 0xff]).buffer);
+    expect(closes).toEqual([{ code: 4007, reason: "client_ws_zstd_decode_error" }]);
+    expect(transport.state).toBe("closed");
+    transport.close();
   });
 });

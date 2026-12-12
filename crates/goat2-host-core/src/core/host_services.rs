@@ -487,27 +487,37 @@ impl Host {
         self.track(&task);
     }
 
-    pub(super) fn start_memory_v2_subsystems(&self) {
-        struct HostDreamProviderPool {
+    pub(crate) fn start_memory_v2_subsystems(&self) {
+        struct HostDreamLookup {
             providers: Arc<crate::providers::Providers>,
             settings: Arc<crate::settings::SettingsStore>,
         }
-        impl crate::memory::dream::DreamProviderPool for HostDreamProviderPool {
-            fn list_candidates(&self) -> Vec<crate::memory::dream::DreamProviderCandidate> {
-                let Some(entries) = self.providers.current() else {
-                    return Vec::new();
-                };
-                let price = crate::providers::model_price_and_context;
-                crate::memory::dream::dream_candidates_with_metadata(&entries, price)
-                    .into_iter()
-                    .filter(|c| {
-                        self.providers
-                            .factory_for_start(&c.provider_instance_id)
-                            .is_ok()
-                    })
-                    .collect()
+        impl crate::memory::dream::DreamFactoryLookup for HostDreamLookup {
+            fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry> {
+                self.providers.current().unwrap_or_default()
             }
-
+            fn factory_for_start(
+                &self,
+                pid: &str,
+            ) -> Option<(
+                Arc<dyn goat2_engine_api::EngineFactory>,
+                goat2_engine_api::ProviderTarget,
+            )> {
+                self.providers
+                    .factory_for_start(pid)
+                    .ok()
+                    .map(|(f, t, _)| (f, t))
+            }
+            fn model_price_and_context(&self, model: &str) -> (Option<f64>, Option<u64>) {
+                crate::providers::model_price_and_context(model)
+            }
+            fn validate_schema(
+                &self,
+                schema: &serde_json::Value,
+                value: &serde_json::Value,
+            ) -> bool {
+                jsonschema::validator_for(schema).is_ok_and(|v| v.is_valid(value))
+            }
             fn active_provider_hint(
                 &self,
             ) -> Option<crate::memory::dream::DreamActiveProviderHint> {
@@ -523,70 +533,22 @@ impl Host {
                 })
             }
         }
-        struct HostDreamSemanticConsolidator {
-            providers: Arc<crate::providers::Providers>,
-        }
-        #[async_trait::async_trait]
-        impl crate::memory::dream::DreamSemanticConsolidator for HostDreamSemanticConsolidator {
-            async fn propose(
-                &self,
-                req: crate::memory::dream::DreamSemanticRequest,
-            ) -> Result<
-                crate::memory::dream::DreamSemanticProposal,
-                crate::memory::dream::DreamSemanticError,
-            > {
-                let (provider_instance_id, model_id) = match &req.tier {
-                    crate::memory::dream::DreamExecutionTier::Tier1AutoProvider {
-                        provider_instance_id,
-                        model_id,
-                        ..
-                    }
-                    | crate::memory::dream::DreamExecutionTier::Tier2PinnedOverride {
-                        provider_instance_id,
-                        model_id,
-                    } => (provider_instance_id.as_str(), model_id.clone()),
-                    crate::memory::dream::DreamExecutionTier::Tier0Deterministic => {
-                        return Ok(crate::memory::dream::DreamSemanticProposal::default());
-                    }
-                };
-                let (factory, target, _) =
-                    self.providers
-                        .factory_for_start(provider_instance_id)
-                        .map_err(|_| crate::memory::dream::DreamSemanticError::ModelFailure {
-                            reason: "provider_not_startable".to_owned(),
-                        })?;
-                let schema = crate::memory::dream::dream_semantic_output_schema();
-                let answer = crate::memory::dream::execute_dream_text_generation(
-                    factory.as_ref(),
-                    &target,
-                    provider_instance_id,
-                    model_id,
-                    &req,
-                    schema.clone(),
-                )
-                .await?;
-                if !jsonschema::validator_for(&schema)
-                    .is_ok_and(|validator| validator.is_valid(&answer))
-                {
-                    return Err(crate::memory::dream::DreamSemanticError::PolicyViolation {
-                        reason: "semantic_output_schema_mismatch".to_owned(),
-                    });
-                }
-                crate::memory::dream::parse_dream_semantic_response(&answer)
-            }
-        }
         let memory = self.inner.secrets.memory().clone();
-        memory
-            .dream_engine()
-            .set_provider_pool(Arc::new(HostDreamProviderPool {
+        crate::memory::dream::install_dream_bridge(
+            memory.dream_engine(),
+            Arc::new(HostDreamLookup {
                 providers: Arc::clone(&self.inner.providers),
                 settings: Arc::clone(&self.inner.settings),
-            }));
-        memory
-            .dream_engine()
-            .set_semantic_consolidator(Arc::new(HostDreamSemanticConsolidator {
-                providers: Arc::clone(&self.inner.providers),
-            }));
+            }),
+        );
+        let mem_for_providers = memory.clone();
+        let mut providers_rx = self.inner.providers.subscribe();
+        let provider_watch_task = tokio::spawn(async move {
+            while providers_rx.changed().await.is_ok() {
+                mem_for_providers.mark_status_dirty();
+            }
+        });
+        self.track(&provider_watch_task);
         let boot_task = tokio::spawn(
             goat2_host_mesh::memory::sync::start_dream_boot_and_scheduler(
                 memory.clone(),
@@ -709,8 +671,15 @@ mod dream_tier_wiring_tests {
         )
         .unwrap();
 
-        // Wire production memory v2 subsystems (called by `Host::start()` in production).
+        // Wire production memory v2 subsystems (called by `Host::start()` in production), then
+        // explicitly disable the multi-turn agentic runner so this legacy test isolates the
+        // 1-turn tool-disabled `HostDreamSemanticConsolidator` path.
         host.start_memory_v2_subsystems();
+        host.inner
+            .secrets
+            .memory()
+            .dream_engine()
+            .set_agentic_runner(Arc::new(crate::memory::dream::NoopDreamAgenticRunner));
 
         // Populate live provider snapshot so `HostDreamProviderPool` sees `codex` with
         // verified tool-disabled text generation support.

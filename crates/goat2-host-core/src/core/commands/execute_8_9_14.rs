@@ -214,6 +214,7 @@ pub(super) async fn execute_9(
             memory_episodic_retention,
             memory_dream_enabled,
             memory_dream_require_l1_approval,
+            memory_dream_model,
             memory_dream_authorized_providers,
             memory_semantic_enabled,
             automatic_git_fetch_interval,
@@ -270,6 +271,7 @@ pub(super) async fn execute_9(
                 return Err(command_error(Reason::InvalidRequest, err).into());
             }
             let mut next_memory_settings = None;
+            let mut next_dream_model = None;
             let mut prev_auto_settle_on_merge = false;
             // P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that
             // carry memory to finish and holds new ones until the change is stored and the
@@ -432,6 +434,10 @@ pub(super) async fn execute_9(
                         memory_semantic_enabled,
                         automatic_git_fetch_interval,
                     );
+                    if let Some(next_dream_model_cfg) = memory_dream_model {
+                        s.memory_dream_model = *next_dream_model_cfg;
+                        next_dream_model = Some(s.memory_dream_model.clone());
+                    }
                     if let Some(ref providers) = memory_dream_authorized_providers {
                         let mut cleaned: Vec<String> = Vec::new();
                         for p in providers.iter() {
@@ -480,6 +486,9 @@ pub(super) async fn execute_9(
                     l1_approval,
                     sem_on,
                 );
+            }
+            if let Some(dream_model) = next_dream_model {
+                host.inner.secrets.memory().update_dream_model(dream_model);
             }
             if memory_dream_authorized_providers.is_some() {
                 let authorized = host.inner.settings.get().memory_dream_authorized_providers;

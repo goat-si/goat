@@ -9,6 +9,7 @@ import '../index.css'
 import '../lift-entry.css'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { preloadWorkspaceRoutes } from '../app/workspaceRoutes.tsx'
 import { page } from 'vitest/browser'
 import { V1I18n } from '~/surfaces.ts'
 import { App } from '../App'
@@ -46,6 +47,9 @@ const foldedItems = () => client.getSnapshot().state.threads[OWNER_LONG_THREAD]?
 /** The thread's items the view holds: loaded, or folded and a click away. Paging back reaches all of them. */
 const timelineItems = () => loadedItems() + foldedItems()
 const runningLocal = () => Object.values(client.getSnapshot().state.cards).filter((c) => c.status === 'running' && !c.machine && c.id.startsWith('owner-thread-'))
+
+// As main.tsx: the bots and threads route chunks (app/workspaceRoutes.tsx) load before the first render.
+beforeAll(() => preloadWorkspaceRoutes())
 
 beforeAll(async () => {
   await page.viewport(1440, 900)
