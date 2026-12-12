@@ -62,6 +62,40 @@ describe("media studio draft", () => {
       count: 1,
       request: { operation: "generate_image", args: { prompt: "ceramic mug", model: "grok-cli-image", provider: "grok_cli", aspectRatio: "1:1" } },
     });
+    const grokCliVideo = model({
+      provider: "grok_cli",
+      modelId: "grok-cli-video",
+      kind: "video",
+      operations: ["generate_video"],
+      routeKind: "byos_cli",
+      supportsFirstFrame: true,
+      maxReferenceImages: 14,
+      aspectRatios: ["16:9", "9:16", "1:1"],
+      resolutions: ["480p", "720p", "1080p"],
+      durationsSeconds: [6, 10],
+      r2vMaxResolution: "720p",
+    });
+    const grokVidRes = buildMediaStudioRequest(
+      { ...EMPTY_MEDIA_STUDIO_DRAFT, mode: "video", prompt: "ocean wave", aspectRatio: "16:9", resolution: "720p", references: [{ path: "/start.png" }, { path: "/style.png" }] },
+      grokCliVideo,
+    );
+    expect(grokVidRes).toEqual({
+      ok: true,
+      count: 1,
+      request: {
+        operation: "generate_video",
+        args: {
+          prompt: "ocean wave",
+          model: "grok-cli-video",
+          provider: "grok_cli",
+          imagePath: "/start.png",
+          referenceImages: ["/style.png"],
+          durationSeconds: 6,
+          aspectRatio: "16:9",
+          resolution: "720p",
+        },
+      },
+    });
   });
 
   it("orders ratios with the studio's preference first", () => {
