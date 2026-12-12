@@ -1,0 +1,122 @@
+// P14-6 pillar 1 in Chromium (real IndexedDB and requestIdleCallback): a draft over 16 KiB moves to IndexedDB and
+// localStorage keeps a compact reference; a reload reads it back without overwriting newer typing; clearing it
+// deletes its blob; a synchronous lifecycle write keeps an uncommitted big draft inline; without IndexedDB every draft
+// stays inline.
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  __resetComposerDraftStoreForTests,
+  clearComposerDraft,
+  COMPOSER_DRAFTS_STORAGE_KEY,
+  getComposerDraft,
+  setComposerDraftText,
+} from "./composerDraftStore.ts";
+import { COMPOSER_DRAFT_SPILL_MIN_BYTES } from "./composerDraftPersistence.ts";
+
+const DB = "goat2-composer-drafts";
+let run = 0;
+let key = "";
+
+function stored(): { raw: string; byKey: Record<string, { text?: string; spill?: { bytes: number } }> } {
+  const raw = window.localStorage.getItem(COMPOSER_DRAFTS_STORAGE_KEY) ?? '{"byKey":{}}';
+  return { raw, byKey: (JSON.parse(raw) as { byKey: Record<string, { text?: string; spill?: { bytes: number } }> }).byKey };
+}
+
+async function blobKeys(): Promise<string[]> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    if (!db.objectStoreNames.contains("drafts")) return [];
+    return await new Promise<string[]>((resolve) => {
+      const request = db.transaction("drafts").objectStore("drafts").getAllKeys();
+      request.onsuccess = () => resolve(request.result.map(String));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** Body text whose draft JSON is over the spill line. */
+const bigText = (label: string) => (label + " ").repeat(Math.ceil((COMPOSER_DRAFT_SPILL_MIN_BYTES * 2.5) / (label.length + 1)));
+
+beforeEach(() => {
+  run += 1;
+  key = "p14-6-spill-" + Date.now() + "-" + run;
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+});
+
+afterEach(() => {
+  clearComposerDraft(key);
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+  vi.unstubAllGlobals();
+});
+
+it("spills a 40 KiB draft to IndexedDB, keeps a compact localStorage reference and reads it back after a reload", async () => {
+  const big = bigText("한국어 draft body");
+  setComposerDraftText(key, big);
+  setComposerDraftText(key + "-small", "a short one");
+  await expect.poll(() => stored().byKey[key]?.spill?.bytes ?? 0, { timeout: 5_000 }).toBeGreaterThan(COMPOSER_DRAFT_SPILL_MIN_BYTES);
+  const { raw, byKey } = stored();
+  expect(byKey[key]?.text).toBeUndefined();
+  expect(byKey[key + "-small"]?.text).toBe("a short one");
+  expect(raw.length).toBeLessThan(1_024);
+  expect(await blobKeys()).toContain(key);
+
+  // A new page: the small draft is there at once, the spilled one arrives from IndexedDB.
+  __resetComposerDraftStoreForTests();
+  expect(getComposerDraft(key + "-small").text).toBe("a short one");
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+  clearComposerDraft(key + "-small");
+});
+
+it("keeps text typed while the spilled draft is still being read back, and drops the stale blob", async () => {
+  setComposerDraftText(key, bigText("older body"));
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  __resetComposerDraftStoreForTests();
+  // Typed before IndexedDB answered.
+  setComposerDraftText(key, "newer typing wins");
+  await expect.poll(() => stored().byKey[key]?.text, { timeout: 5_000 }).toBe("newer typing wins");
+  expect(getComposerDraft(key).text).toBe("newer typing wins");
+  await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(false);
+});
+
+it("deletes the blob when a spilled draft is cleared", async () => {
+  setComposerDraftText(key, bigText("sent soon"));
+  await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(true);
+  clearComposerDraft(key);
+  await expect.poll(async () => (await blobKeys()).includes(key), { timeout: 5_000 }).toBe(false);
+  expect(stored().byKey[key]).toBeUndefined();
+});
+
+it("writes an uncommitted big draft inline on pagehide, then moves it to IndexedDB once the page goes on", async () => {
+  const big = bigText("closing the tab");
+  setComposerDraftText(key, big);
+  window.dispatchEvent(new Event("pagehide"));
+  expect(stored().byKey[key]?.text).toBe(big);
+  await expect.poll(() => stored().byKey[key]?.spill !== undefined, { timeout: 5_000 }).toBe(true);
+  __resetComposerDraftStoreForTests();
+  await expect.poll(() => getComposerDraft(key).text, { timeout: 5_000 }).toBe(big);
+});
+
+it("keeps every draft inline in localStorage when IndexedDB is unavailable", async () => {
+  vi.stubGlobal("indexedDB", undefined);
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+  const big = bigText("no idb");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.text, { timeout: 5_000 }).toBe(big);
+  __resetComposerDraftStoreForTests();
+  expect(getComposerDraft(key).text).toBe(big);
+});
+
+it("falls back to inline when IndexedDB refuses to open", async () => {
+  vi.spyOn(IDBFactory.prototype, "open").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  __resetComposerDraftStoreForTests({ clearStorage: true });
+  const big = bigText("refused open");
+  setComposerDraftText(key, big);
+  await expect.poll(() => stored().byKey[key]?.text, { timeout: 5_000 }).toBe(big);
+  vi.restoreAllMocks();
+});

@@ -1,7 +1,7 @@
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
-// Per-thread and new-thread persistent composer draft store (localStorage-backed, bounded, quota-safe).
-// Debounces high-frequency typing/chip writes (300ms) while flushing synchronously on discrete mutations
-// and browser lifecycle transitions to prevent per-keystroke main-thread localStorage stalls.
+// Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
+// composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
+// wait only for the idle period, lifecycle transitions write synchronously, and drafts over 16 KiB live in IndexedDB.
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import {
@@ -9,6 +9,7 @@ import {
   pruneStaleTabContextRecords,
   sanitizeContextRecords,
 } from "./composerContextRecords.ts";
+import { createDraftPersistence } from "./composerDraftPersistence.ts";
 import {
   hydrateLargePasteChip,
   unwrapLargePasteIntoText,
@@ -37,11 +38,6 @@ export const EMPTY_COMPOSER_DRAFT: ComposerDraftEntry = Object.freeze({
   largePastes: Object.freeze([]),
   updatedAt: 0,
 });
-
-interface PersistedDraftsPayload {
-  readonly version: 1;
-  readonly byKey: Record<string, ComposerDraftEntry>;
-}
 
 function getLocalStorageSafe(): Storage | null {
   try {
@@ -199,131 +195,36 @@ function pruneDrafts(
   return kept;
 }
 
-function readStoredDrafts(): Record<string, ComposerDraftEntry> {
-  const storage = getLocalStorageSafe();
-  if (!storage) return {};
-  try {
-    const raw = storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return {};
-    const map = (parsed as { byKey?: unknown }).byKey;
-    if (typeof map !== "object" || map === null || Array.isArray(map)) return {};
-    const result: Record<string, ComposerDraftEntry> = {};
-    for (const [key, value] of Object.entries(map as Record<string, unknown>)) {
-      if (!key) continue;
-      const sanitized = sanitizeDraftEntry(value);
-      if (sanitized) result[key] = sanitized;
-    }
-    return pruneDrafts(result);
-  } catch {
-    return {};
-  }
-}
-
-function persistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>): boolean {
-  const storage = getLocalStorageSafe();
-  if (!storage) return false;
-  const pruned = pruneDrafts(byKey);
-  const keys = Object.keys(pruned);
-  if (keys.length === 0) {
-    try {
-      storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  try {
-    const payload: PersistedDraftsPayload = { version: 1, byKey: pruned };
-    storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload));
-    return true;
-  } catch {
-    // QuotaExceededError: try saving only the most recent entry's text without large pastes.
-    const newest = Object.entries(pruned).sort((a, b) => b[1].updatedAt - a[1].updatedAt)[0];
-    if (!newest) return false;
-    try {
-      const fallback: PersistedDraftsPayload = {
-        version: 1,
-        byKey:
-          newest[1].text.length > 0
-            ? { [newest[0]]: { text: newest[1].text, largePastes: [], updatedAt: newest[1].updatedAt } }
-            : {},
-      };
-      storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(fallback));
-      return true;
-    } catch {
-      return false;
-    }
-  }
-}
-
 interface ComposerDraftStoreState {
   readonly byKey: Readonly<Record<string, ComposerDraftEntry>>;
+}
+
+const persistence = createDraftPersistence({
+  storageKey: COMPOSER_DRAFTS_STORAGE_KEY,
+  debounceMs: COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
+  storage: getLocalStorageSafe,
+  snapshot: () => pruneDrafts(useComposerDraftStoreInternal.getState().byKey),
+  sanitize: sanitizeDraftEntry,
+  // A spilled draft read back from IndexedDB never replaces text typed into that draft meanwhile.
+  hydrate: (key, entry) => {
+    const { byKey } = useComposerDraftStoreInternal.getState();
+    if (byKey[key] !== undefined) return false;
+    useComposerDraftStoreInternal.setState({ byKey: { ...byKey, [key]: entry } });
+    return true;
+  },
+});
+
+function readStoredDrafts(): Record<string, ComposerDraftEntry> {
+  return pruneDrafts(persistence.load());
 }
 
 const useComposerDraftStoreInternal = create<ComposerDraftStoreState>()(() => ({
   byKey: readStoredDrafts(),
 }));
 
-let persistTimer: ReturnType<typeof setTimeout> | null = null;
-let persistDirty = false;
-let lifecycleListenersInstalled = false;
-
-function cancelPendingPersistTimer(): void {
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
-  persistDirty = false;
-}
-
-/** Immediately writes any pending debounced draft changes to localStorage. */
+/** Immediately writes any pending draft change to storage (what pagehide and visibilitychange(hidden) run). */
 export function flushComposerDraftPersistence(): boolean {
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer);
-    persistTimer = null;
-  }
-  if (!persistDirty) return true;
-  persistDirty = false;
-  return persistDrafts(useComposerDraftStoreInternal.getState().byKey);
-}
-
-function ensureLifecycleFlushListeners(): void {
-  if (lifecycleListenersInstalled) return;
-  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
-  lifecycleListenersInstalled = true;
-  const onFlush = () => {
-    flushComposerDraftPersistence();
-  };
-  window.addEventListener("beforeunload", onFlush);
-  window.addEventListener("pagehide", onFlush);
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") {
-        flushComposerDraftPersistence();
-      }
-    });
-  }
-}
-
-function schedulePersistDrafts(byKey: Readonly<Record<string, ComposerDraftEntry>>, immediate: boolean): void {
-  if (immediate) {
-    cancelPendingPersistTimer();
-    persistDrafts(byKey);
-    return;
-  }
-  ensureLifecycleFlushListeners();
-  persistDirty = true;
-  if (persistTimer !== null) {
-    clearTimeout(persistTimer);
-  }
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
-    if (!persistDirty) return;
-    persistDirty = false;
-    persistDrafts(useComposerDraftStoreInternal.getState().byKey);
-  }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS);
+  return persistence.flush();
 }
 
 function updateKey(
@@ -337,8 +238,9 @@ function updateKey(
   options?: { readonly immediatePersist?: boolean },
 ): void {
   const immediate = options?.immediatePersist === true;
+  // Any change to a draft whose spilled body is still being read back replaces that body (newer typing wins).
+  const superseded = persistence.supersede(key);
   let changed = false;
-  let nextStateByKey: Readonly<Record<string, ComposerDraftEntry>> | null = null;
   useComposerDraftStoreInternal.setState((state) => {
     const current = state.byKey[key] ?? EMPTY_COMPOSER_DRAFT;
     const nextContent = updater(current);
@@ -369,14 +271,10 @@ function updateKey(
       };
     }
     const pruned = immediate ? pruneDrafts(nextByKey) : nextByKey;
-    nextStateByKey = pruned;
     return { byKey: pruned };
   });
-  if (changed && nextStateByKey !== null) {
-    schedulePersistDrafts(nextStateByKey, immediate);
-  } else if (immediate && persistDirty) {
-    flushComposerDraftPersistence();
-  }
+  if (changed || superseded) persistence.schedule(immediate);
+  else if (immediate) persistence.expedite();
 }
 
 export function composerDraftKeyForThread(threadId: string | null): string {
@@ -545,11 +443,12 @@ export function __resetComposerDraftStoreForTests(options?: {
   readonly clearStorage?: boolean;
 }): void {
   if (options?.clearStorage) {
-    cancelPendingPersistTimer();
+    persistence.reset();
     getLocalStorageSafe()?.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
   } else {
     // Simulated page reload runs the same lifecycle flush as beforeunload/pagehide.
-    flushComposerDraftPersistence();
+    persistence.flush();
+    persistence.reset();
   }
   useComposerDraftStoreInternal.setState({ byKey: readStoredDrafts() });
 }
