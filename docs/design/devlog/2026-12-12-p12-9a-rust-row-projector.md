@@ -150,3 +150,35 @@ Where this section and the Plan above differ, this section wins.
   insert) through 20 running children ticking; bot scope 8 rows, the reply inserted at its first non-blank text then 99
   appends, six follow rows each named once. The two surrogate-pair chunks are fed with the half pair moved to the next
   chunk (a Rust string cannot hold it).
+
+## C gate round 1: FAIL (Terra) and "not ready" (Opus advisor); all fixed
+
+Terra (`continueFrom` the A-gate review, at `f40d5385d4`) found one P1 and four P2s. The advisor (`aside exec`, reviewing
+`0ab87f8061`) confirmed every A-gate finding fixed with line references, found no refused batch in its own 1000-seed fuzzer
+without refusals, and found two more P1s plus surface items for P12-8. Every finding was checked against the code; all are
+fixed except where noted.
+
+| Finding | Fix | Proof |
+|---|---|---|
+| P1 (Terra): an unlisted reply replaced and cleared in one batch, or cleared then followed by unrelated entries, lost its text; a row adopting it with blank committed text took the empty text | a settled unlisted reply stays until a row adopts it; a row without committed text (`None`) never beats streamed text | `an_unlisted_reply_survives_its_completion_until_a_row_adopts_it` (RED on `9b4d345077`) |
+| P1 (advisor): `reset_window` after a stale, late-handled refusal reused revision numbers, so a batch made for other rows could apply (its fuzzer: 277 non-gap refusals over 200 seeds with 1 in 8 batches corrupted) | revisions are never reused: a reset goes from the native revision to above every revision handed out | `late_refusals_never_let_a_stale_batch_apply` (wire model, late refusals; RED: `duplicate_id`) |
+| P1 (advisor): a new `CardIndexes` restarts instance revisions, so a reused row kept a stale body | child rows compare the card by content | `a_new_card_index_never_leaves_stale_rows` (RED: `running` for a failed card) |
+| P2 (Terra): placed cards outside any child list never updated | `apply_index_notifications` re-reads placed cards on every call, documented as "call after every index change" | `a_placed_card_outside_any_list_still_updates` (RED) |
+| P2 (Terra): finished latch leaked to a new stream generation or another binding | a replace after a settle starts a new generation (new `seq`, not finished); the latch is keyed by row, `seq` and binding | `finished_belongs_to_one_stream_and_one_binding` (RED) |
+| P2 (Terra): `validate` accepted numbers past 2^53-1 | lane ends and diff counts are checked against `MAX_SAFE_INTEGER` | `numbers_past_the_largest_safe_integer_are_refused` (RED) |
+| P2 (Terra): Markdown compared the whole text per token at `f40d5385d4` | a pure append pushes only the new text (`9b4d345077`) | `markdown_reads_each_streamed_byte_once` (28K units, each byte fed once, no reset) |
+| P2 (Terra): `op_cost` is an estimate | documented: a budget is a target; the first op always goes; a move goes whole | - |
+| P2 (advisor): an empty final text could never replace a draft | `Some("")` is committed text and wins after the settle; `None` means not known yet | `an_empty_final_text_replaces_the_draft` (new behaviour) |
+| P2 (advisor): an unseeded projector took any first batch | it starts at core revision 0 and refuses a later batch with `ChangeGap` (seed first) | `a_projector_opened_mid_stream_must_seed_first` (new behaviour) |
+| P1 surface (advisor): types P12-8 cannot mirror | `InvalidRowReason` enum, `ProjectionError::InvalidRow { id, reason }`, `FeedEntry::Row(EntryRow)` without a `Box`, follow titles as `Vec<FollowTitle>`; `markdown()` / `scope()` stay Rust-side | `the_public_surface_is_owned_and_thread_safe` |
+| Tests (advisor) | a fresh-projector oracle for card and follow rows at the end of the random and late-refusal tests; seeding while a hidden slot and an unlisted reply stream, and recovery after `TextMismatch` | `seeding_mid_stream_shows_live_and_hidden_rows_and_recovers_from_a_mismatch` |
+| P3 (Terra): the reducer port's domain | documented: JSON integers only, well-formed UTF-16 | - |
+
+Not taken: allowing only one batch in flight (the advisor's alternative to non-reused revisions). Not done here: replaying
+`tests/fixtures/projection-row-batches.json` through `reducer.ts` in `contract.test.ts`, because `apps/mobile/**` is outside this
+lane; P12-12 should add it.
+
+For P12-12 / P12-13 (advisor): P12-8's `drain_changes` hands every batch to one JS drainer. The facade must hold the core,
+`CardIndexes` and the projectors under one lock, fan every drained batch out to every projector, seed in the same critical
+section, and call `apply_index_notifications` after every index change. After `ScopeRemoved` a projector stays inert:
+reopening a scope means a new projector (and `reset_window` on the native feed).
