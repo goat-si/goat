@@ -96,6 +96,26 @@ describe("Browser tab registry", () => {
     expect(thread.desktopByTabId).toEqual({});
   });
 
+  it("rewrites previously persisted addresses without URL userinfo", async () => {
+    const first = await loadStore();
+    const key = first.GOAT2_BROWSER_TABS_STORAGE_KEY;
+    const destination = "https://example.test/page";
+    first.openGoat2BrowserTab(ref, "tab-a", destination);
+    const saved = JSON.parse(storage.getItem(key)!);
+    const threadKey = Object.keys(saved.state.byThreadKey)[0]!;
+    const input = new URL(destination);
+    input.username = "fixture-user";
+    input.password = "fixture-password";
+    saved.version = 1;
+    saved.state.byThreadKey[threadKey].tabs["tab-a"].url = input.href;
+    storage.setItem(key, JSON.stringify(saved));
+
+    const second = await loadStore();
+    expect(second.readGoat2ThreadBrowser(ref).tabs["tab-a"]?.url === destination).toBe(true);
+    expect(JSON.parse(storage.getItem(key)!).state.byThreadKey[threadKey].tabs["tab-a"].url === destination)
+      .toBe(true);
+  });
+
   it("keeps the last title through a navigation that has none yet and drops a favicon from another origin", async () => {
     const store = await loadStore();
     store.openGoat2BrowserTab(ref, "tab-a", null);
