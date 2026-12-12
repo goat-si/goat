@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
     MemoryExternalSourceState, MemoryExternalSourcesResult, MemoryFileDocument, MemoryFileKind,
-    MemorySearchHit,
+    MemoryScope, MemorySearchHit, MemorySearchResult,
 };
 use goat2_memory::external::{
     self, ExternalError, ExternalIndex, ExternalSource, RootPolicy, external_sources_supported,
@@ -34,6 +34,12 @@ fn join_err(e: tokio::task::JoinError) -> ExternalError {
         code: "external_index_error",
         message: e.to_string(),
     }
+}
+
+/// Whether registered external folders join a memory search (#5709): an unscoped or user-scope search with no
+/// project or thread filter, and never for a bot whose memory is kept apart from shared memory.
+pub fn external_search_applies(scope: Option<MemoryScope>, filtered: bool, isolated: bool) -> bool {
+    !isolated && !filtered && matches!(scope, None | Some(MemoryScope::User))
 }
 
 fn unknown_source() -> ExternalError {
@@ -99,6 +105,8 @@ fn index_one(memory_root: &Path, state: &ExternalState, src: &ExternalSource) {
             {
                 Ok(())
             }
+            // index_source recorded this one itself and kept the last report (#5758).
+            Err(e) if e.code == "external_source_unreadable" => Err(e),
             Err(e) => {
                 let _ = idx.record_error(&src.id, e.code);
                 Err(e)
@@ -256,6 +264,30 @@ impl MemoryService {
         })
         .await
         .map_err(join_err)?
+    }
+
+    /// Merges external hits for `query` into `res`, one policy for the Settings `memory_search` command and the MCP
+    /// `memory_search` tool (#5709): up to a third of `limit` (at least two, never more than `limit`) is kept for
+    /// them, and a failed external search marks `res` incomplete. The caller checks [external_search_applies].
+    pub async fn merge_external_hits(
+        &self,
+        res: &mut MemorySearchResult,
+        query: &str,
+        limit: usize,
+    ) {
+        let limit = limit.max(1);
+        match self.external_search(query, limit).await {
+            Ok(ext) if !ext.is_empty() => {
+                let reserved = ext.len().min((limit / 3).max(2)).min(limit);
+                res.hits.truncate(limit.saturating_sub(reserved));
+                res.hits.extend(ext.into_iter().take(reserved));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(code = e.code, "external memory search failed");
+                res.incomplete = true;
+            }
+        }
     }
 
     /// Read-only indexed text of `external/<sourceId>/<relPath>`.

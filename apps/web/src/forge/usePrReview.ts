@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { PullRequestDiffRevision, PullRequestPermissionsResult, PullRequestRef, PullRequestReviewVerdict } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { newId } from "../host/client.ts";
@@ -19,7 +20,8 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
   const t = useWebT();
   const [revisionSnapshot, setRevisionSnapshot] = useState<{ scope: string; revision: PullRequestDiffRevision } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const groups = usePullRequestReviewStore((state) => state.groups);
+  // This review scope's groups: drafts of other pull requests do not re-render this panel.
+  const scoped = usePullRequestReviewStore(useShallow((state) => Object.values(state.groups).filter((group) => group.scope === scopeKey)));
   // ratchet-allow react-effect-hooks -- v1 verifies review drafts against the current diff revision before submission.
   useEffect(() => {
     if (!visible || !cwd || !port.supportsPullRequestDiff?.() || !port.getPullRequestDiff || !port.supportsPrMethod?.("pull_request_submit_review")) return;
@@ -33,7 +35,6 @@ export function usePrReview({ port, scopeKey, cwd, threadId, reference, headSha,
   }, [port, scopeKey, cwd, threadId, reference.host, reference.repository, reference.number, visible, version]);
   const revision = revisionSnapshot?.scope === scopeKey ? revisionSnapshot.revision : null;
   const validRevision = revision !== null && !!headSha && revision.headSha === headSha;
-  const scoped = Object.values(groups).filter((group) => group.scope === scopeKey);
   const active = revision ? scoped.find((group) => sameReviewRevision(group.revision, revision)) : undefined;
   const comments = active?.comments ?? [];
   const stale = scoped.flatMap((group) => !validRevision || !revision || !sameReviewRevision(group.revision, revision) ? group.comments : []);

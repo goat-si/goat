@@ -71,11 +71,10 @@ struct Fake {
     /// This fake host's own overflow trigger (never shared with another test's host).
     overflow: Arc<OverflowTrigger>,
     /// The attention log, its newest sequence and the newest sequence a page returned; served by
-    /// [WsHost::watch_attention] only while `serves_attention` is set.
+    /// [WsHost::watch_attention].
     attention: std::sync::Mutex<Vec<goat2_contracts::ChannelAttentionEvent>>,
     attention_seq: tokio::sync::watch::Sender<u64>,
     attention_served: std::sync::atomic::AtomicU64,
-    serves_attention: std::sync::atomic::AtomicBool,
     /// [WsHost::attention_after] fails (an unreadable event store in the real host).
     attention_fails: std::sync::atomic::AtomicBool,
     /// Lost ranges (inclusive) the store recorded, oldest first, as P2-E's store keeps them,
@@ -111,6 +110,22 @@ struct Fake {
 const ANSWER_MARK: &str = "ANSWER-CONTENT-";
 #[async_trait]
 impl WsHost for Fake {
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+        tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        tokio::sync::watch::channel(Vec::new()).1
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        Ok(tokio::sync::watch::channel(Vec::new()).1)
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         self.test_host_status.lock().unwrap().clone()
     }
@@ -258,12 +273,8 @@ impl WsHost for Fake {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers.subscribe()
     }
-    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.fleet_snapshot
-            .lock()
-            .unwrap()
-            .is_some()
-            .then(|| self.host_status_tick.subscribe())
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.host_status_tick.subscribe()
     }
     fn lan_connections_status(&self) -> Option<goat2_contracts::LanConnectionsStatus> {
         self.lan_connections.lock().unwrap().clone()
@@ -287,10 +298,8 @@ impl WsHost for Fake {
             .load(std::sync::atomic::Ordering::SeqCst)
             .then(|| self.inbox.subscribe())
     }
-    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.serves_attention
-            .load(std::sync::atomic::Ordering::SeqCst)
-            .then(|| self.attention_seq.subscribe())
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.attention_seq.subscribe()
     }
     fn attention_after(
         &self,
@@ -552,7 +561,6 @@ async fn setup_with_pause(
         attention: Default::default(),
         attention_seq: tokio::sync::watch::channel(0).0,
         attention_served: std::sync::atomic::AtomicU64::new(0),
-        serves_attention: std::sync::atomic::AtomicBool::new(false),
         attention_fails: std::sync::atomic::AtomicBool::new(false),
         attention_lost: Default::default(),
         attention_reads: Default::default(),
@@ -4584,7 +4592,6 @@ async fn setup_served(
         attention: Default::default(),
         attention_seq: tokio::sync::watch::channel(0).0,
         attention_served: std::sync::atomic::AtomicU64::new(0),
-        serves_attention: std::sync::atomic::AtomicBool::new(false),
         attention_fails: std::sync::atomic::AtomicBool::new(false),
         attention_lost: Default::default(),
         attention_reads: Default::default(),
@@ -6107,22 +6114,16 @@ async fn inbox_sends_the_list_then_each_change_once_per_subscription() {
     );
 }
 
-/// A host that serves no inbox (watch_inbox None) refuses subscribe_inbox with its subId, as
-/// before the feed; subscribe_attention stays refused (lane P2-E's slice 5).
+/// A host without an inbox refuses subscribe_inbox with its subId.
 #[tokio::test]
 async fn inbox_without_a_feed_is_refused_with_its_sub_id() {
     let (_dir, _host, url) = setup().await;
     let mut ws = connect(&url).await;
-    for (frame, sub) in [
-        (json!({"type":"subscribe_inbox","subId":"in"}), "in"),
-        (json!({"type":"subscribe_attention","subId":"att"}), "att"),
-    ] {
-        write(&mut ws, frame).await;
-        let err = read(&mut ws).await;
-        assert_eq!(err["type"], "error", "{err}");
-        assert_eq!(err["code"], "not_available", "{err}");
-        assert_eq!(err["subId"], sub, "{err}");
-    }
+    write(&mut ws, json!({"type":"subscribe_inbox","subId":"in"})).await;
+    let err = read(&mut ws).await;
+    assert_eq!(err["type"], "error", "{err}");
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert_eq!(err["subId"], "in", "{err}");
 }
 
 /// P4-B: the host starts its inbox feed in restart recovery, after its listener answers. A
@@ -7036,7 +7037,6 @@ async fn a_replaced_cards_subscription_sends_nothing_it_had_queued() {
 #[tokio::test]
 async fn a_replaced_attention_subscription_sends_nothing_it_had_queued() {
     let (_dir, host, url, pause) = setup_paused().await;
-    host.serves_attention.store(true, Ordering::SeqCst);
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
     let frames = frames_of_a_replaced_subscription(
@@ -7744,8 +7744,6 @@ async fn attention_frames_before_a_command(ws: &mut Socket, req: &str) -> Vec<Va
 #[tokio::test]
 async fn attention_pages_then_live_events_without_repeats() {
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1, 120, "");
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
@@ -7816,22 +7814,6 @@ async fn attention_pages_then_live_events_without_repeats() {
     );
 }
 
-/// A host that serves no attention feed (watch_attention None) refuses with the subId.
-#[tokio::test]
-async fn attention_without_a_feed_is_refused_with_its_sub_id() {
-    let (_dir, _host, url) = setup().await;
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
-    )
-    .await;
-    let err = read(&mut ws).await;
-    assert_eq!(err["type"], "error", "{err}");
-    assert_eq!(err["code"], "not_available", "{err}");
-    assert_eq!(err["subId"], "att", "{err}");
-}
-
 /// A client that stops reading while 2,000 events (about 1 KB each) are written: the feed
 /// stops reading pages once the queue is half full (no backlog), and once the client reads
 /// again it gets every event exactly once, in order, resuming after the last one it was sent.
@@ -7842,8 +7824,6 @@ async fn a_slow_attention_client_catches_up_without_gaps_or_repeats() {
         ..WsOptions::default()
     })
     .await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut ws = connect_slow_reader(&url).await;
     write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
     let pad = "x".repeat(1000);
@@ -7881,8 +7861,6 @@ async fn a_slow_attention_client_catches_up_without_gaps_or_repeats() {
 #[tokio::test]
 async fn a_failed_attention_read_ends_the_subscription_with_an_error() {
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
     write(&mut ws, json!({"type":"subscribe_attention","subId":"att"})).await;
@@ -7912,8 +7890,6 @@ async fn a_failed_attention_read_ends_the_subscription_with_an_error() {
 #[tokio::test]
 async fn attention_gaps_report_pruned_events() {
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1, 3, "");
     let mut ws = connect(&url).await;
     let gap_of = |frame: &Value| -> Option<(u64, u64)> {
@@ -8057,8 +8033,6 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
             .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
     };
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1, 1, "");
     let mut ws = connect(&url).await;
     write(
@@ -8075,9 +8049,6 @@ async fn attention_gaps_follow_lost_events_not_skipped_numbers() {
     assert_eq!((sequences(&next), gap_of(&next)), (vec![129], None));
 
     let (_dir2, host2, url2) = setup().await;
-    host2
-        .serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host2, 1, 3, "");
     // Event 2 was dropped from the store's queue.
     host2.attention.lock().unwrap().retain(|e| e.sequence != 2);
@@ -8104,8 +8075,6 @@ async fn attention_gaps_sit_where_events_were_lost() {
             .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
     };
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1, 3, "");
     host.attention.lock().unwrap().retain(|e| e.sequence != 2);
     host.attention_lost.lock().unwrap().push((2, 2));
@@ -8124,9 +8093,6 @@ async fn attention_gaps_sit_where_events_were_lost() {
     );
 
     let (_dir2, host2, url2) = setup().await;
-    host2
-        .serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host2, 1, 1, "");
     add_attention(&host2, 129, 131, "");
     host2
@@ -8163,8 +8129,6 @@ async fn attention_gap_only_pages_move_the_position() {
             .map(|g| (g["from"].as_u64().unwrap(), g["to"].as_u64().unwrap()))
     };
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 1003, 1003, "");
     host.attention_lost.lock().unwrap().push((1001, 1002));
     let mut ws = connect(&url).await;
@@ -8180,9 +8144,6 @@ async fn attention_gap_only_pages_move_the_position() {
     );
 
     let (_dir2, host2, url2) = setup().await;
-    host2
-        .serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host2, 12, 12, "");
     host2
         .attention_lost
@@ -8217,8 +8178,6 @@ async fn attention_gap_only_pages_move_the_position() {
 #[tokio::test]
 async fn attention_without_a_cursor_moves_past_a_gap_only_page() {
     let (_dir, host, url) = setup().await;
-    host.serves_attention
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     add_attention(&host, 130, 130, "");
     host.attention_lost
         .lock()
@@ -8484,6 +8443,7 @@ fn test_fleet_machine(
                 max_runs: None,
             },
             folders_not_responding: Vec::new(),
+            availability: None,
         }),
         cached: None,
         work: Some(goat2_contracts::FleetMachineWork {

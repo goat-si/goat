@@ -31,7 +31,8 @@ const PRIVATE_MARKER: &str = ".goat2-private";
 /// engine keeps its place in the provider list but refuses every probe, sign-in, session and text
 /// generation, so no Claude process reads or writes sign-in files in a folder others may open.
 pub fn claude_engine(data_dir: &Path, claude_bin: Option<&Path>) -> Arc<dyn EngineFactory> {
-    let factory = claude_factory(data_dir, claude_bin);
+    let mut factory = claude_factory(data_dir, claude_bin);
+    record_launches(&mut factory, data_dir);
     match secure_claude_home(&claude_home(data_dir)) {
         Ok(()) => Arc::new(factory),
         Err(error) => {
@@ -185,6 +186,34 @@ pub fn claude_factory(data_dir: &Path, claude_bin: Option<&Path>) -> ClaudeEngin
         attachments_dir(&blobs_root, thread_id)
     }));
     ClaudeEngineFactory::new(options)
+}
+
+/// #5684 / #5694, during host start ([claude_engine]): each Claude launch is recorded under `<dataDir>/claude-processes`
+/// before it starts, and its tool commands run through the record's shell prefix (drops the credentials Claude signs
+/// in with, names the launch). The host holds this data dir's store lock by now, so records of other host processes
+/// are crash leftovers: their processes are swept on a background thread. Windows keeps its Job Object, which ends a
+/// Claude tree with the host.
+pub fn record_launches(factory: &mut ClaudeEngineFactory, data_dir: &Path) {
+    // macOS and Linux: the systems whose process table the sweep can read (goat2-engine-claude process/scan.rs).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    match goat2_engine_claude::process::orphans::ProcessRegistry::install(processes_dir(data_dir)) {
+        Ok(registry) => {
+            registry.sweep_others_in_background();
+            factory.options.launch.processes = Some(registry);
+        }
+        // Fixed message: the data dir's path stays out of the log.
+        Err(error) => tracing::warn!(
+            kind = %error.kind(),
+            "Claude launch records unavailable: tool commands keep Claude's credentials and a crash leaves them running"
+        ),
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = (factory, data_dir);
+}
+
+/// Where Claude launches are recorded: `<dataDir>/claude-processes`.
+pub fn processes_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("claude-processes")
 }
 
 /// `<threads>/<id>/blobs` when the id is one path component and both folders are plain folders.

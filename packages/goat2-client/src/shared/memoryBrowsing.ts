@@ -20,13 +20,13 @@ export function presentMemoryPage<
 }
 
 export function memoryPreview(text: string) {
-  let preview = "";
+  const parts: string[] = [];
   let length = 0;
   for (const character of text) {
     if (length++ === 120) break;
-    preview += character;
+    parts.push(character);
   }
-  return preview;
+  return parts.join("");
 }
 
 export function memoryHiddenSelectionLabel(memoryId: string) {

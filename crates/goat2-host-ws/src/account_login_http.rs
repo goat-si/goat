@@ -102,6 +102,13 @@ pub(super) async fn post_login(
                             attach_origin_cors(&state.http_guard, &headers, &mut r);
                             return r;
                         }
+                        // Reserved last, just before Pen: a refused or invalid request never spends a start (#5588).
+                        let reserved_at = std::time::Instant::now();
+                        if let Err(retry_after) = state.login_starts.try_reserve(reserved_at) {
+                            let mut r = login_start_throttled(retry_after);
+                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                            return r;
+                        }
                         let pen_req = json!({
                             "op": "account.login",
                             "provider": provider,
@@ -109,7 +116,12 @@ pub(super) async fn post_login(
                             "wait": false,
                         });
                         match state.client.call(pen_req, PEN_MUTATION_TIMEOUT).await {
-                            Err(err) => pen_error_response(err),
+                            Err(err) => {
+                                if matches!(err, PenAccountError::Unavailable(_)) {
+                                    state.login_starts.release(reserved_at);
+                                }
+                                pen_error_response(err)
+                            }
                             Ok(val) => {
                                 let device_code = clean_str(val.get("deviceCode"), 512);
                                 let user_code = clean_str(val.get("userCode"), 64);
@@ -493,5 +505,22 @@ pub(super) async fn post_logout(
         manage::handle_logout_core(&state, &headers, body).await
     };
     attach_origin_cors(&state.http_guard, &headers, &mut resp);
+    resp
+}
+
+/// 429 for a sign-in start over [LOGIN_START_LIMIT]: the same "rate_limited" code a login service 429 gets, a message
+/// a person can act on and Retry-After in whole seconds (rounded up, at least 1).
+pub(super) fn login_start_throttled(retry_after: Duration) -> Response {
+    let secs = (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1);
+    let mut resp = json_response(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({
+            "error": "rate_limited",
+            "message": format!("Too many sign-in attempts. Try again in {secs} seconds."),
+            "retryAfterSec": secs,
+        }),
+    );
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(secs));
     resp
 }

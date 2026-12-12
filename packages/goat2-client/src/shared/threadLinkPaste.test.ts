@@ -31,6 +31,42 @@ describe("findPastedThreadLinks", () => {
     expect(link).toMatchObject({ threadId: "thr_1", title: "Fix [the] build" });
     expect(text.slice(link?.start, link?.end)).toBe("[Fix [the] build](goat-thread://v1/thr_1)");
   });
+
+  // #5665: "Copy > Thread link" writes a link a person can open outside GOAT: the desktop channel's scheme or the web
+  // page's origin. Pasted into a composer (web or mobile) it is still a thread chip.
+  it("reads the desktop channel links Copy > Thread link writes, with the machine as the host", () => {
+    const text = [
+      "[Fix login](goat2-nightly://threads/thr_a)",
+      "[Remote](goat2://threads/thr_b?machine=node%3A05)",
+      "[Odd](<goat2-dev://threads/thr_(c)>)",
+      "see goat2-nightly://threads/thr_d.",
+      "mobile goat2://threads/env-1/thr_e",
+      "[Encoded](goat2-nightly://threads/a%2Fb)",
+    ].join("\n");
+    expect(findPastedThreadLinks(text).map(({ threadId, host, title }) => ({ threadId, host, title }))).toEqual([
+      { threadId: "thr_a", host: null, title: "Fix login" },
+      { threadId: "thr_b", host: "node:05", title: "Remote" },
+      { threadId: "thr_(c)", host: null, title: "Odd" },
+      { threadId: "thr_d", host: null, title: null },
+      { threadId: "thr_e", host: null, title: null },
+      { threadId: "a/b", host: null, title: "Encoded" },
+    ]);
+    const [bare] = findPastedThreadLinks("see goat2-nightly://threads/thr_d.");
+    expect("see goat2-nightly://threads/thr_d.".slice(bare?.start, bare?.end)).toBe("goat2-nightly://threads/thr_d");
+    expect(findPastedThreadLinks("goat://threads/thr_x goat2-nightly://other/thr_y")).toEqual([]);
+  });
+
+  it("reads a same-origin web link only for the origins the composer names", () => {
+    const text = "[Web](https://app.trygoat.ai/threads/thr_w?machine=n1) and https://app.trygoat.ai/threads/thr_v";
+    expect(findPastedThreadLinks(text)).toEqual([]);
+    expect(findPastedThreadLinks(text, { appOrigins: ["https://app.trygoat.ai"] }).map(({ threadId, host, title }) => ({ threadId, host, title }))).toEqual([
+      { threadId: "thr_w", host: "n1", title: "Web" },
+      { threadId: "thr_v", host: null, title: null },
+    ]);
+    expect(findPastedThreadLinks("https://evil.example/threads/thr_z", { appOrigins: ["https://app.trygoat.ai"] })).toEqual([]);
+    expect(splitPastedThreadLinks("[A](http://127.0.0.1:5733/threads/a)", { appOrigins: ["http://127.0.0.1:5733"] })
+      .map((segment) => (segment.kind === "text" ? segment.text : segment.link.threadId))).toEqual(["a", " "]);
+  });
 });
 
 describe("splitPastedThreadLinks", () => {

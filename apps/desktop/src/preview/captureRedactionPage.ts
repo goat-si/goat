@@ -271,16 +271,16 @@ export function captureRedactionPage(
   const eachTextWithSep = (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let prevBlock: Node | null = null;
-    let pendingSep = "";
+    let pendingSep: string[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentNode;
       if (parent instanceof Element && isSkippedElement(parent)) continue;
       const raw = node.nodeValue ?? "";
       const block = blockContainerOf(node);
-      if (block !== prevBlock) { prevBlock = block; pendingSep = ""; }
-      if (raw.trim().length === 0) { pendingSep += raw; continue; }
-      const sep = pendingSep;
-      pendingSep = "";
+      if (block !== prevBlock) { prevBlock = block; pendingSep = []; }
+      if (raw.trim().length === 0) { pendingSep.push(raw); continue; }
+      const sep = pendingSep.join("");
+      pendingSep = [];
       if (visit(node as Text, sep, block) === false) return;
     }
   };

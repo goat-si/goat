@@ -115,14 +115,8 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     );
 
     // Local host A stayed untouched; remote host B changed.
-    let local_settings = WsHost::watch_settings(&mesh.a.host)
-        .unwrap()
-        .borrow()
-        .clone();
-    let remote_settings = WsHost::watch_settings(&mesh.b.host)
-        .unwrap()
-        .borrow()
-        .clone();
+    let local_settings = WsHost::watch_settings(&mesh.a.host).borrow().clone();
+    let remote_settings = WsHost::watch_settings(&mesh.b.host).borrow().clone();
     assert!(local_settings.computer_use_enabled);
     assert!(local_settings.new_worktrees_start_from_origin);
     assert!(!remote_settings.computer_use_enabled);
@@ -407,7 +401,6 @@ async fn remote_settings_denies_worker_voter_phone_and_revoked_peers() {
     // Host B settings remained untouched throughout.
     assert!(
         WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled
     );
@@ -432,7 +425,6 @@ async fn direct_host_command_and_phone_policy_refuse_remote_settings_fail_closed
     assert_eq!(err.reason, "invalid_request", "{err:?}");
     assert!(
         WsHost::watch_settings(&mesh.a.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled
     );

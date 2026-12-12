@@ -84,9 +84,16 @@ const IMAGE_HOSTNAMES: &[&str] = &[
 
 /// True when "name" looks like a hostname an image gives every machine: a known image name (also with a number
 /// after it, like "ubuntu-2"), a container id (12+ hex digits), or a cloud default like "ip-10-0-0-5".
+/// A dotted name is also judged by its first DNS label, so a cloud FQDN ("ip-172-16-255-2.us-west-2.compute.internal")
+/// and Pen's 32-byte cut of one ("ip-172-16-255-2.us-west-2.comput", #5611) count like the bare label.
 pub fn looks_like_image_hostname(name: &str) -> bool {
     let n = name.trim().to_lowercase();
     let n = n.strip_suffix(".local").unwrap_or(&n);
+    let first_label = n.split('.').next().unwrap_or(n);
+    image_label(n) || (first_label != n && image_label(first_label))
+}
+
+fn image_label(n: &str) -> bool {
     let base = n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
     if IMAGE_HOSTNAMES.contains(&n) || (!base.is_empty() && IMAGE_HOSTNAMES.contains(&base)) {
         return true;
@@ -561,6 +568,13 @@ mod tests {
             "ip-10-0-12-5",
             "3f2a9c1b7d4e",
             "devbox.local",
+            // EC2 hostnames (#5611): the FQDN, Pen's 32-byte cut of it, and the us-east-1 form.
+            "ip-172-16-255-2.us-west-2.compute.internal",
+            "ip-172-16-255-2.us-west-2.comput",
+            "ip-172-16-255-2.us-west-2",
+            "ip-10-0-0-5.ec2.internal",
+            "localhost.localdomain",
+            "3f2a9c1b7d4e.internal",
         ] {
             assert!(looks_like_image_hostname(shared), "{shared}");
         }
@@ -571,6 +585,10 @@ mod tests {
             "epyc",
             "home-mac",
             "macmini-ts",
+            "juns-macbook-pro.lan",
+            "apple-virtual-machine-1",
+            "ip-172-16-255.corp",
+            "ip-172-16-255-999.example",
         ] {
             assert!(!looks_like_image_hostname(own), "{own}");
         }

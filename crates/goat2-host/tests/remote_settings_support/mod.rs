@@ -36,6 +36,26 @@ pub struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_attention(&self.host)
+    }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_host_status(&self.host)
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        WsHost::watch_project_clones(&self.host)
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        WsHost::watch_projects(&self.host)
+    }
+
     fn ui_token(&self) -> String {
         self.host.ui_token()
     }
@@ -76,7 +96,7 @@ impl WsHost for BoundHost {
             None
         }
     }
-    fn watch_settings(&self) -> Option<watch::Receiver<HostSettings>> {
+    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
         WsHost::watch_settings(&self.host)
     }
     /// Mac B enforces remote live access as the real host does (its `/mesh/rpc` hello then

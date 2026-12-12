@@ -12,6 +12,11 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/settings.sourceControl.json",
     "!./translations/en/passkeys.json",
     "!./translations/en/setupChecklist.json",
+    "!./translations/en/settings.slack.json",
+    "!./translations/en/settings.devices.json",
+    "!./translations/en/settings.permissions.json",
+    "!./translations/en/routines.json",
+    "!./translations/en/sourceControl.json",
     // groups/devices.ts
     "!./translations/en/settings.deviceSettings.json",
     "!./translations/en/deviceAuth.json",

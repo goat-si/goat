@@ -26,6 +26,8 @@
   "onboardingDiag.interrupted_or_missing_cli.title": "Einrichtung unterbrochen oder CLI fehlt",
   "onboardingDiag.local_network_denied.guidance": "Erlaube GOAT in den Systemeinstellungen den Zugriff auf das lokale Netzwerk, um Computer in der Nähe zu finden.",
   "onboardingDiag.local_network_denied.title": "Berechtigung für lokales Netzwerk ist aus",
+  "onboardingDiag.machine_unlisted.guidance": "Dieser Computer listet dieses Telefon nicht mehr. Kopple es erneut unter Settings › Machines › Devices.",
+  "onboardingDiag.machine_unlisted.title": "Vom Gerät entfernt",
   "onboardingDiag.non_solo_mesh_conflict.guidance": "Verlasse zuerst das bestehende Mesh unter Einstellungen > Maschinen, bevor du einem neuen beitrittst.",
   "onboardingDiag.non_solo_mesh_conflict.title": "Gerät gehört bereits zu einem anderen Mesh",
   "onboardingDiag.offline.guidance": "Verbinde dich wieder mit WLAN oder Ethernet und versuche es erneut.",

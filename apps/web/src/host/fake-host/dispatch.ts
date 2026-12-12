@@ -237,6 +237,50 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         }
         return;
       }
+      case "find_in_thread": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) { this.emit({ type: "error", reqId: frame.reqId, code: "store_error", message: "thread not found" }); return; }
+        const query = frame.query.trim().toLowerCase();
+        if (!query || frame.query.length > 200) {
+          this.emit({ type: "error", reqId: frame.reqId, code: "bad_frame", message: "Invalid find_in_thread query." });
+          return;
+        }
+        const matches: Array<{ entryId: string; runId?: string; occurrence: number; seq: number }> = [];
+        for (const l of t.lines) {
+          if (l.type !== "item.completed") continue;
+          const item = l.item;
+          let entryId: string | null = null;
+          let text = "";
+          if ((item.type === "assistant_message" || item.type === "user_message") && "messageId" in item && "text" in item && typeof item.messageId === "string" && typeof item.text === "string") {
+            entryId = item.messageId;
+            text = item.text;
+          } else if (item.type === "proposed_plan" && "markdown" in item && typeof item.markdown === "string") {
+            entryId = item.id;
+            text = item.markdown;
+          }
+          if (!entryId) continue;
+          const hay = text.toLowerCase();
+          let cursor = 0;
+          let occurrence = 0;
+          while (cursor <= hay.length - query.length) {
+            const idx = hay.indexOf(query, cursor);
+            if (idx === -1) break;
+            matches.push({ entryId, runId: l.runId, occurrence, seq: l.seq });
+            occurrence += 1;
+            cursor = idx + query.length;
+          }
+        }
+        const scannedThroughSeq = t.lines.at(-1)?.seq ?? 0;
+        this.emit({
+          type: "thread_find_matches",
+          reqId: frame.reqId,
+          threadId: frame.threadId,
+          matches,
+          total: matches.length,
+          scannedThroughSeq,
+        });
+        return;
+      }
       // The demo host has no git folders: the Changes tab shows its "not a git repository" state. The remote-checkpoints
       // scene answers a turn list instead: one checkpoint per finished run of the thread.
       case "vcs_diff": {

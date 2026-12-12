@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   buildOAuthCallbackAppUrl,
   classifyIncomingDeepLink,
+  describeIncomingDeepLink,
+  parseAppThreadLink,
   parseOAuthCallbackDeepLink,
   parseThreadLinkUrl,
   registerDefaultProtocolClients,
@@ -52,6 +54,79 @@ describe("deepLinks", () => {
     assert.equal(classifyIncomingDeepLink("goat://app/settings", appUrl), null);
     assert.equal(classifyIncomingDeepLink("https://evil.example/goat-thread", appUrl), null);
     assert.equal(classifyIncomingDeepLink(undefined, appUrl), null);
+  });
+
+  // #5665: the channel's own scheme carries thread links (GOAT 2 never registers goat-thread, mainReady.ts), and the
+  // app-route form is a thread link, never a page load (it left the main window white).
+  it("classifies this channel's thread links, with the machine as its own field", () => {
+    const appUrl = "goat2-nightly://app/";
+    const thread = (url: string) => classifyIncomingDeepLink(url, appUrl);
+    assert.deepEqual(thread("goat2-nightly://threads/thr_3eb45aee"), { kind: "thread", threadId: "thr_3eb45aee", url: "goat2-nightly://threads/thr_3eb45aee" });
+    assert.deepEqual(thread("goat2-nightly://app/threads/thr_3eb45aee"), { kind: "thread", threadId: "thr_3eb45aee", url: "goat2-nightly://app/threads/thr_3eb45aee" });
+    // The mobile shape (environment, then thread) and a trailing slash.
+    assert.equal(parseAppThreadLink("goat2-nightly://threads/5dd33751-cec2/thr_1/", appUrl)?.threadId, "thr_1");
+    assert.deepEqual(thread("goat2-nightly://threads/thr_1?machine=node%3Ab"), {
+      kind: "thread",
+      threadId: "thr_1",
+      machineId: "node:b",
+      url: "goat2-nightly://threads/thr_1?machine=node%3Ab",
+    });
+    assert.deepEqual(parseAppThreadLink("goat2-nightly://threads/thr%3A1", appUrl), { threadId: "thr:1", machineId: null });
+    const longest = "t".repeat(256);
+    assert.deepEqual(parseAppThreadLink(`goat2-nightly://threads/${longest}?machine=${"n".repeat(256)}`, appUrl), {
+      threadId: longest,
+      machineId: "n".repeat(256),
+    });
+
+    for (const refused of [
+      "goat2://threads/thr_1", // another channel's scheme never reaches this app
+      "goat2-nightly://threads/",
+      "goat2-nightly://threads/a/b/c",
+      "goat2-nightly://app/threads/a/b",
+      "goat2-nightly://other/threads/thr_1",
+      "goat2-nightly://threads/thr_1?machine=a&machine=b",
+      "goat2-nightly://threads/thr_1?machine=",
+      "goat2-nightly://threads/thr_1?machine=a%2Fb",
+      "goat2-nightly://threads/thr_1?other=1",
+      "goat2-nightly://threads/thr_1#frag",
+      "goat2-nightly://user@threads/thr_1",
+      "goat2-nightly://threads/a%2Fb",
+      "goat2-nightly://threads/a%5Cb",
+      "goat2-nightly://threads/%2E%2E",
+      "goat2-nightly://threads/thr%0A1",
+      "goat2-nightly://threads/thr%ZZ",
+      `goat2-nightly://threads/${"t".repeat(257)}`,
+    ]) {
+      assert.equal(parseAppThreadLink(refused, appUrl), null, refused);
+    }
+    // A dev renderer on http has no scheme of its own: nothing is read as a thread link.
+    assert.equal(parseAppThreadLink("http://127.0.0.1:5733/threads/thr_1", "http://127.0.0.1:5733/"), null);
+    // Other app pages still open as pages (Settings links are their own kind, #5621).
+    assert.deepEqual(thread("goat2-nightly://app/inbox"), { kind: "app", url: "goat2-nightly://app/inbox" });
+    // An app-route thread link the thread parser refused is refused, never loaded as a page.
+    for (const refused of ["goat2-nightly://app/threads/thr_1?x=1", "goat2-nightly://app/threads/a/b", "goat2-nightly://app/threads", "goat2-nightly://app/THREADS/thr_1#x"]) {
+      assert.equal(thread(refused), null, refused);
+    }
+  });
+
+  it("describes each received link by scheme, host and decision, never its path or query", () => {
+    const appUrl = "goat2-nightly://app/";
+    const describe = (url: string | undefined) => describeIncomingDeepLink(url, classifyIncomingDeepLink(url, appUrl), appUrl);
+    assert.equal(describe("goat2-nightly://threads/thr_secret?machine=node"), "deep link goat2-nightly://threads: thread on another machine");
+    assert.equal(describe("goat2-nightly://app/threads/thr_secret"), "deep link goat2-nightly://app: thread");
+    assert.equal(describe("goat2-nightly://app/inbox"), "deep link goat2-nightly://app: app page");
+    assert.equal(describe("goat2-nightly://settings/providers"), "deep link goat2-nightly://settings: settings");
+    assert.equal(describe("goat2-nightly://unknown/x?token=t0k"), "deep link goat2-nightly://unknown: ignored");
+    assert.equal(describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff"), "deep link goat2://oauth: oauth callback");
+    assert.equal(describe("goat-thread://v1/thr_1"), "deep link goat-thread://v1: thread");
+    assert.equal(describe("https://example.com/private?token=x"), "deep link https: ignored");
+    // argv values that are not URLs (the executable, flags) are not links and are not logged.
+    assert.equal(describe("/Applications/GOAT 2 (Nightly).app/Contents/MacOS/GOAT 2 (Nightly)"), null);
+    assert.equal(describe("--safe-mode"), null);
+    assert.equal(describe(undefined), null);
+    for (const line of [describe("goat2-nightly://threads/thr_secret?machine=node"), describe("goat2://oauth/callback?state=s3cret&handoff=h4ndoff")]) {
+      assert.doesNotMatch(line ?? "", /secret|s3cret|h4ndoff|node$/);
+    }
   });
 
   // #5621: goat2-nightly://settings launched the app and opened nothing.

@@ -567,6 +567,15 @@ pub struct OpenedPeerStream {
     pub expect_device: Option<String>,
 }
 
+/// Whether a machine's card link runs on a direct LAN or Tailscale path now (P15-9): a hint a relayed remote
+/// thread view follows to open a direct candidate. `epoch` grows each time the link moves onto a direct path.
+/// The hint authorizes nothing: a candidate is adopted only on its own confirmed path and binding checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirectPathHint {
+    pub epoch: u64,
+    pub direct: bool,
+}
+
 /// Why dialing a peer failed (always pre-send: nothing ran on the remote peer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteDialError {
@@ -597,6 +606,31 @@ pub trait PeerDialer: Send + Sync + 'static {
         None
     }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError>;
+    /// As [PeerDialer::open_rpc_stream], with the Pen path the stream's session won when the dialer can tell
+    /// (None: unknown, never taken for direct).
+    async fn open_rpc_stream_with_path(
+        &self,
+        host: &str,
+    ) -> Result<(OpenedPeerStream, Option<goat2_mesh::pen::PathWatch>), RemoteDialError> {
+        self.open_rpc_stream(host)
+            .await
+            .map(|opened| (opened, None))
+    }
+    /// A stream to `host` over a direct LAN or Tailscale path only, with its path; never a relayed one. None when
+    /// no direct path answers or the dialer cannot open one (the default).
+    async fn open_rpc_stream_direct(
+        &self,
+        _host: &str,
+    ) -> Option<(OpenedPeerStream, goat2_mesh::pen::PathWatch)> {
+        None
+    }
+    /// The [DirectPathHint] of `host`'s card link; None when the dialer cannot tell (the default).
+    fn direct_path_hint(
+        &self,
+        _host: &str,
+    ) -> Option<tokio::sync::watch::Receiver<DirectPathHint>> {
+        None
+    }
     /// Whether this authenticated Pen node has a trusted device binding.
     fn is_bound_peer(&self, _node_id: &str) -> bool {
         false

@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "添加设备",
+  "settings.machines.availability.alwaysOn": "始终在线",
+  "settings.machines.availability.alwaysOnHint": "过去 3 天一直在线",
+  "settings.machines.availability.learning": "确认中",
+  "settings.machines.availability.learningHint": "前 3 天正在自我观察",
+  "settings.machines.availability.sleeps": "会休眠",
+  "settings.machines.availability.sleepsHint": "过去 3 天内关机或休眠 20 分钟以上",
   "settings.machines.breadcrumbAria": "设备导航",
   "settings.machines.card.load": "负载",
   "settings.machines.card.memoryAvailable": "可用内存",

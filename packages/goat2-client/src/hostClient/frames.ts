@@ -14,6 +14,7 @@ import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.t
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
 import { threadKeyParts } from "../threadIdentity.ts";
+import { VcsBusyError } from "../vcsReadGate.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
   protected onFrame(frame: HostFrame) {
@@ -57,6 +58,20 @@ export abstract class HostClientFrames extends HostClientConnection {
         this.platform.timers.clearTimeout(waiter.timer);
         if (frame.type === "page") waiter.resolve?.(frame);
         else waiter.reject?.(new Error(frame.message || frame.code));
+        return;
+      }
+    }
+    if ((frame.type === "thread_find_matches" || frame.type === "error") && frame.reqId !== undefined) {
+      const waiter = this.threadFinds.get(frame.reqId);
+      if (waiter) {
+        this.threadFinds.delete(frame.reqId);
+        this.platform.timers.clearTimeout(waiter.timer);
+        if (frame.type === "thread_find_matches") waiter.resolve(frame);
+        else {
+          const err = new Error(frame.message || frame.code) as Error & { code?: string };
+          err.code = frame.code;
+          waiter.reject(err);
+        }
         return;
       }
     }
@@ -176,7 +191,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (!waiter) return;
       this.vcsPending.delete(reqId);
       this.platform.timers.clearTimeout(waiter.timer);
-      if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
+      if (frame.type === "error") waiter.reject(frame.code === "busy" ? new VcsBusyError(frame.message || frame.code) : new Error(frame.message || frame.code));
       else waiter.resolve(frame);
       return;
     }
@@ -238,6 +253,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
       this.lastSettings = null;
       this.lastExternalMcpInjectionEnabled = false;
+      this.lastSettingsReadIssue = null;
       this.notifySettingsWatchers(null);
       return;
     }
@@ -245,6 +261,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
       this.lastSettings = frame.settings;
       this.lastExternalMcpInjectionEnabled = frame.externalMcpInjectionEnabled === true;
+      this.lastSettingsReadIssue = frame.settingsReadIssue ?? null;
       this.notifySettingsWatchers(frame.settings);
       return;
     }

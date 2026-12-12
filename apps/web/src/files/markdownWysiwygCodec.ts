@@ -446,14 +446,14 @@ function serializeInline(nodes: readonly JSONContent[] | undefined): string {
     if (!node) break;
     const linkHref = getLinkHref(node);
     if (linkHref !== null) {
-      let inner = "";
+      const inner: string[] = [];
       while (idx < nodes.length) {
         const cur = nodes[idx];
         if (!cur || getLinkHref(cur) !== linkHref) break;
-        inner += formatTextMarksWithoutLink(cur);
+        inner.push(formatTextMarksWithoutLink(cur));
         idx += 1;
       }
-      parts.push(`[${inner}](${linkHref})`);
+      parts.push(`[${inner.join("")}](${linkHref})`);
       continue;
     }
     if (node.type === "hardBreak") {

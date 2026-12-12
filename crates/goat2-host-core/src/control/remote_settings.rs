@@ -14,7 +14,7 @@ use crate::pen_links::PeerStatusError;
 
 /// Display label for a remote machine, clamped and stripped of control characters for safe use in
 /// approval prompts and error messages.
-pub(crate) fn safe_machine_label(machine: &MachineRef) -> String {
+pub fn safe_machine_label(machine: &MachineRef) -> String {
     let raw = machine.name.trim();
     let base = if raw.is_empty() {
         machine.node_id.trim()
@@ -26,7 +26,7 @@ pub(crate) fn safe_machine_label(machine: &MachineRef) -> String {
 
 /// Encodes a remote machine into the `GatePolicy::for_call` target format (`host:<nodeId>:<label>`),
 /// isolating remote `settings.write` approval grants per target machine.
-pub(crate) fn gate_target(machine: &MachineRef) -> String {
+pub fn gate_target(machine: &MachineRef) -> String {
     let id: String = machine
         .node_id
         .trim()
@@ -266,7 +266,7 @@ pub(crate) async fn patch_remote_provider_instance(
 }
 
 /// Executes one allowlisted `PeerRpcBody::UiSettings` frame against `target`.
-pub(crate) async fn call_remote(
+pub async fn call_remote(
     host: &Host,
     target: &MachineRef,
     frame: ClientFrame,
@@ -319,7 +319,7 @@ pub(crate) async fn fetch_remote_settings(
 }
 
 /// Reads current `ServerProviderEntry` list and addable drivers from `target` over `/mesh/rpc`.
-pub(crate) async fn fetch_remote_providers_with_drivers(
+pub async fn fetch_remote_providers_with_drivers(
     host: &Host,
     target: &MachineRef,
 ) -> Result<(Vec<ServerProviderEntry>, Option<Vec<String>>, MachineRef), SurfaceResult> {

@@ -77,7 +77,7 @@ import { createForkHistoryProjection, qualifyForkDiffSummaries, resolveForkRun, 
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { CHAT_LANE_PADDING } from "./chatLanePadding.ts";
-import { ThreadFind } from "./ThreadFind.tsx";
+import { LazyThreadFind } from "./LazyThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
 import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndClearance.ts";
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
@@ -826,7 +826,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} connected={connected}>
+          <LazyThreadFind enabled={enableFind} threadKey={threadKey} historyThreadId={isRemoteThread ? null : threadId} items={projected.visibleTurnItems} cwd={cwd} skills={skills ?? messageSkills} {...threadFindHistory(history, foldedTurns, foldPages)} onLoadOlderBatch={client ? () => client.readOlder(threadId, 500) : undefined} onExpandFoldedTurn={client ? (runId) => client.expandFoldedTurn(threadId, runId) : undefined} onFindInThread={client ? (q, signal) => client.findInThread(threadId, q, { includeInherited: true, signal }) : null} foldedTurns={foldedTurns} oldestLoadedSeq={lines[0]?.seq} composedThreadId={composed ? threadId : undefined} connected={connected}>
           {inherited?.status === "incomplete" ? <div style={CHAT_LANE_PADDING}><div role="status" className="chat-content-lane pt-1 text-sm text-muted-foreground">{webT("timeline.inheritedHistoryIncomplete")}</div></div> : null}
           {!parentThreadLink && forkedFromLink ? (
             <div style={CHAT_LANE_PADDING}><div data-forked-from-divider="" className="chat-content-lane pt-1 sm:pt-2">
@@ -923,7 +923,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
               ) : null
             }
           /></WebWorkShimmerArbiterProvider></TurnThreadContextNode>
-          </ThreadFind>
+          </LazyThreadFind>
           {scrollToEndVisible ? (() => {
             const pillHost = scrollToEndDock ?? scrollToEndPlacement.overlayHost;
             const pill = (

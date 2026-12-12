@@ -34,7 +34,8 @@ export function OnboardingDiagnosticsBanner(props: OnboardingDiagnosticsBannerPr
     platform,
     stage: props.stage,
   });
-  const copy = localizedOnboardingErrorCopy(classified.code, gt);
+  const machine = typeof props.context?.machine === "string" ? props.context.machine : undefined;
+  const copy = localizedOnboardingErrorCopy(classified.code, gt, { machine });
   const showRawInline = classified.code === "unknown" && classified.redactedDetail.length > 0;
 
   useEffect(() => {

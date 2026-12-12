@@ -5,6 +5,10 @@ import { describe, expect, it } from "vitest";
 import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 
 describe("countThreadSearchOccurrences", () => {
+  it("keeps offsets through large text and unmatched surrogate code units", () => {
+    expect(countThreadSearchOccurrences("", "İ")).toBe(0);
+    expect(countThreadSearchOccurrences("İ😀\ud800".repeat(25_000), "i😀\ud800")).toBe(25_000);
+  });
   it.each([
     ["Deploy the Deployment", "deploy", 2],
     ["aaaa", "aa", 2],

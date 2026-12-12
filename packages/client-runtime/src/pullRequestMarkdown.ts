@@ -455,11 +455,13 @@ export function githubEmojiAliases(
 }
 
 export function expandGithubEmojiAliases(text: string): string {
-  let expanded = "";
+  const expanded: string[] = [];
   let start = 0;
   for (const alias of githubEmojiAliases(text)) {
-    expanded += text.slice(start, alias.index) + alias.emoji;
+    expanded.push(text.slice(start, alias.index), alias.emoji);
     start = alias.index + alias.text.length;
   }
-  return start === 0 ? text : expanded + text.slice(start);
+  if (start === 0) return text;
+  expanded.push(text.slice(start));
+  return expanded.join("");
 }

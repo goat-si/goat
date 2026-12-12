@@ -124,17 +124,19 @@ export function subagentDetailPreview(input: {
   const detail = preferred?.trimStart() || fallback?.trimStart() || "";
   if (detail.length <= 280) return detail.trimEnd().replace(/\s+/gu, " ") || null;
   const whitespace = /\s+/uy;
-  let compact = "";
+  // UTF-16 units appended so far (each entry is one unit), joined only when the detail is cut or done.
+  const units: string[] = [];
   for (let index = 0; index < detail.length; index += 1) {
     whitespace.lastIndex = index;
     const gap = whitespace.exec(detail);
     if (gap) {
       index += gap[0].length;
       if (index === detail.length) break;
-      if (compact.length > 0) compact += " ";
+      if (units.length > 0) units.push(" ");
     }
-    compact += detail[index];
-    if (compact.length > 280) {
+    units.push(detail[index] as string);
+    if (units.length > 280) {
+      const compact = units.join("");
       let end = 280;
       const previous = compact.charCodeAt(end - 1);
       const next = compact.charCodeAt(end);
@@ -144,7 +146,7 @@ export function subagentDetailPreview(input: {
       return `${compact.slice(0, end).trimEnd()}…`;
     }
   }
-  return compact || null;
+  return units.join("") || null;
 }
 
 export function subagentCardDetail(detail: string | null): string | null {

@@ -51,6 +51,45 @@ it("closes on Escape only for the topmost dialog", () => {
   act(() => root.unmount()); container.remove();
 });
 
+// #5616: advancing from the identity step unmounted the focused Continue button; focus fell out of the dialog and the
+// background composer took it while the modal was still open.
+it("keeps focus inside the dialog when a step change removes the focused control", async () => {
+  const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+  act(() => root.render(<WelcomeShell stage={1}><button data-step="identity">Continue</button></WelcomeShell>));
+  const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+  container.querySelector<HTMLButtonElement>('[data-step="identity"]')!.focus();
+  act(() => root.render(<WelcomeShell stage={2}><div data-step="machines"><button>Just this computer</button></div></WelcomeShell>));
+  await act(async () => { await Promise.resolve(); });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  act(() => root.unmount()); container.remove();
+});
+
+it("pulls focus back from the background composer while open, and leaves it alone after close", () => {
+  const composer = document.createElement("textarea"); composer.setAttribute("aria-label", "Message GOAT"); document.body.appendChild(composer);
+  const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+  act(() => root.render(<WelcomeShell stage={2}><button>Just this computer</button></WelcomeShell>));
+  const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+  act(() => composer.focus());
+  expect(document.activeElement).toBe(dialog);
+  act(() => root.unmount()); container.remove();
+  composer.focus();
+  expect(document.activeElement).toBe(composer);
+  composer.remove();
+});
+
+it("leaves focus in a layer opened above the welcome flow, not in one that was already behind it", () => {
+  const behind = document.createElement("div"); behind.setAttribute("role", "dialog"); behind.innerHTML = "<button>Background</button>"; document.body.appendChild(behind);
+  const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+  act(() => root.render(<WelcomeShell stage={2}><button>Add a machine</button></WelcomeShell>));
+  const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+  const above = document.createElement("div"); above.setAttribute("role", "dialog"); above.setAttribute("aria-modal", "true"); above.innerHTML = "<button>Cancel</button>"; document.body.appendChild(above);
+  const cancel = above.querySelector("button")!;
+  act(() => cancel.focus());
+  expect(document.activeElement).toBe(cancel);
+  act(() => behind.querySelector("button")!.focus());
+  expect(document.activeElement).toBe(dialog);
+  act(() => root.unmount()); container.remove(); above.remove(); behind.remove();
+});
 it("leaves an IME composition's Escape to the composition: neither the topmost nor the outer dialog closes (issue 5566)", () => {
   const close = vi.fn(); const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
   act(() => root.render(<WelcomeShell stage={1} onClose={close}><div role="dialog"><button>Nested</button></div></WelcomeShell>));

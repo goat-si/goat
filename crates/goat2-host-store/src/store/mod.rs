@@ -257,6 +257,27 @@ pub trait ThreadStore: Send + Sync + 'static {
             .collect();
         Ok((sized, more, first))
     }
+    /// Scan a single thread's persisted log for `find_in_thread` (`Cmd+F`), optionally bounded by
+    /// `upto_seq` (for inherited fork history) and respecting `cancelled`.
+    fn find_in_thread(
+        &self,
+        id: &ThreadId,
+        query: &str,
+        upto_seq: Option<u64>,
+        source_thread_id: Option<&ThreadId>,
+        max_bytes: usize,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> StoreResult<goat2_thread_store::ThreadFindScan> {
+        let lines = self.read_after(id, 0)?;
+        Ok(goat2_thread_store::find::find_in_lines(
+            &lines,
+            query,
+            upto_seq,
+            source_thread_id,
+            max_bytes,
+            cancelled,
+        ))
+    }
     /// Lines with `seq > after`, oldest first, with each line's raw JSONL byte size, or `Ok(None)`
     /// as soon as more than `max_events` lines or `max_bytes` raw bytes lie after `after`.
     fn read_after_bounded_sized(

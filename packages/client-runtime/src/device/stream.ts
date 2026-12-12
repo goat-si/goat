@@ -1601,21 +1601,21 @@ export function createDeviceStreamClient(
     },
     sendText: (text) => {
       if (platform !== "android") return;
-      let chunk = "";
+      let chunk: string[] = [];
       let chunkBytes = 0;
       let sentChunks = 0;
       for (const character of text) {
         const characterBytes = utf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
-          send(JSON.stringify({ type: "text", text: chunk }));
+          send(JSON.stringify({ type: "text", text: chunk.join("") }));
           if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return;
-          chunk = "";
+          chunk = [];
           chunkBytes = 0;
         }
-        chunk += character;
+        chunk.push(character);
         chunkBytes += characterBytes;
       }
-      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk.join("") }));
     },
     pressButton: doubleTapHome((button) => {
       if (platform === "ios") {

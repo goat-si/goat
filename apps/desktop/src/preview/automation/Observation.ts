@@ -473,11 +473,15 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
     for (const separator of ["", " "]) {
       const values = slots.map((slot) => slot.get());
       // B0: in "" join, insert space after any slot ending with a redaction marker so value-run regexes cannot cascade.
-      let joined = ""; const starts: number[] = [];
+      const joinedParts: string[] = []; let joinedLength = 0; const starts: number[] = [];
       for (let i = 0; i < values.length; i++) {
-        starts.push(joined.length); const value = values[i] as string; joined += value;
-        if (i + 1 < values.length) joined += separator === "" && markers.some((m) => value.endsWith(m)) ? " " : separator;
+        starts.push(joinedLength); const value = values[i] as string; joinedParts.push(value); joinedLength += value.length;
+        if (i + 1 < values.length) {
+          const sep = separator === "" && markers.some((m) => value.endsWith(m)) ? " " : separator;
+          joinedParts.push(sep); joinedLength += sep.length;
+        }
       }
+      const joined = joinedParts.join("");
       const masked = mask(joined);
       if (masked === joined) continue;
       let start = 0, endJoined = joined.length, endMasked = masked.length;

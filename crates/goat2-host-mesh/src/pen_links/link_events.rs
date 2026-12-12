@@ -10,6 +10,20 @@ impl PenLinks {
         link_gen: u64,
         hello: PeerHello,
     ) -> Option<u64> {
+        self.on_link_connected_on_path(pen_node_id, device_id, link_gen, hello, None)
+    }
+
+    /// [PenLinks::on_link_connected] for a session whose path is already known (a committed direct candidate): the
+    /// connection and its path are recorded in one critical section, so no relay-lost retire or path reader sees the
+    /// new connection with the old connection's path or none.
+    pub(super) fn on_link_connected_on_path(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        link_gen: u64,
+        hello: PeerHello,
+        path: Option<&PenPath>,
+    ) -> Option<u64> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let seq = self.next_activity_seq();
         let conn_gen = {
@@ -40,8 +54,13 @@ impl PenLinks {
             m.last_activity_at = std::time::Instant::now();
             m.last_activity_seq = seq;
             drop(held);
-            // A new session: its path is unknown until its pipe's path line is read (on_link_path).
+            // A new session: its path is unknown until its pipe's path line is read (on_link_path), unless the
+            // caller already read it.
+            // Cleared first either way, so a new connection that is direct starts a new hint epoch.
             self.record_connection_disconnected(pen_node_id);
+            if let Some(path) = path {
+                self.record_link_path(pen_node_id, path);
+            }
             conn_gen
         };
         self.notify_change();

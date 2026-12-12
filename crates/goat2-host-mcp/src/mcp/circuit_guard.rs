@@ -89,6 +89,12 @@ pub(crate) fn circuit_key_for_call(
             | "provider.set_enabled"
             | "provider.update"
             | "provider.set_default"
+            | "provider.add"
+            | "provider.remove"
+            | "provider.install"
+            | "provider.login"
+            | "provider.auth_respond"
+            | "provider.logout"
     ) {
         let remote = extract_remote_host_target(args)?;
         return Some(circuit_breaker::CircuitKey::new(

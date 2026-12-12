@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { derivePenMachineSlug, isValidPenMachineName } from "./machineSlug.ts";
 
 describe("machineSlug", () => {
+  it("normalizes long names and surrogate characters without changing slug limits", () => {
+    expect(derivePenMachineSlug("가😀\ud800나\udc00")).toBe("ga-na");
+    expect(derivePenMachineSlug("가".repeat(100_000))).toBe("ga".repeat(16));
+    expect(derivePenMachineSlug("")).toBeNull();
+  });
   it("romanizes Korean Hangul names into valid Pen ASCII slugs", () => {
     const slug = derivePenMachineSlug("운동박스");
     expect(slug).toBe("undongbakseu");

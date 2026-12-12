@@ -39,6 +39,8 @@ pub struct BudgetHost {
     pub fleet: Mutex<Option<goat2_contracts::FleetSnapshot>>,
     pub host_status: watch::Sender<u64>,
     pub terminals: Option<Arc<goat2_host_ports::terminal::TerminalService>>,
+    /// What [WsHost::settings_read_issue] answers (#5720).
+    pub settings_read_issue: Mutex<Option<goat2_contracts::HostSettingsReadIssue>>,
 }
 
 impl BudgetHost {
@@ -57,6 +59,7 @@ impl BudgetHost {
             fleet: Mutex::new(None),
             host_status: watch::channel(0).0,
             terminals: None,
+            settings_read_issue: Mutex::new(None),
         }
     }
 
@@ -76,6 +79,16 @@ impl BudgetHost {
 
 #[async_trait]
 impl WsHost for BudgetHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        tokio::sync::watch::channel(0).1
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        tokio::sync::watch::channel(Vec::new()).1
+    }
+
     fn ui_token(&self) -> String {
         TOKEN.into()
     }
@@ -111,8 +124,14 @@ impl WsHost for BudgetHost {
             "the wire-budget host runs no commands",
         ))
     }
-    fn watch_settings(&self) -> Option<watch::Receiver<goat2_contracts::HostSettings>> {
-        Some(self.settings.subscribe())
+    fn watch_settings(&self) -> watch::Receiver<goat2_contracts::HostSettings> {
+        self.settings.subscribe()
+    }
+    fn settings_read_issue(&self) -> Option<goat2_contracts::HostSettingsReadIssue> {
+        self.settings_read_issue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
         self.providers.subscribe()
@@ -134,8 +153,8 @@ impl WsHost for BudgetHost {
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         self.fleet.lock().unwrap().clone().map(Ok)
     }
-    fn watch_host_status(&self) -> Option<watch::Receiver<u64>> {
-        Some(self.host_status.subscribe())
+    fn watch_host_status(&self) -> watch::Receiver<u64> {
+        self.host_status.subscribe()
     }
     fn terminals(&self) -> Option<Arc<goat2_host_ports::terminal::TerminalService>> {
         self.terminals.clone()

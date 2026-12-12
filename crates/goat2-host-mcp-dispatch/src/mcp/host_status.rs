@@ -465,6 +465,8 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
             goat2_fleet::host_sample(&reading, hs.pressure, hs.disk, hs.admission, active_work)
                 .map(|mut sample| {
                     sample.folders_not_responding = hs.folders_not_responding;
+                    sample.availability =
+                        goat2_fleet::availability::class(&host.options().data_dir);
                     sample
                 });
     }
@@ -775,17 +777,24 @@ fn unreachable_entry(
 
 fn metrics_json(status: &PeerHostStatus) -> Value {
     let capacity = match (&status.sample, &status.disk) {
-        (Some(sample), _) => json!({
-            "cpuPercent": sample.cpu_percent,
-            "memoryUsedBytes": sample.memory_used_bytes,
-            "memoryTotalBytes": sample.memory_total_bytes,
-            "loadPerCore": sample.load_per_core,
-            "disk": {
-                "level": sample.disk.level,
-                "availableBytes": sample.disk.available_bytes,
-                "totalBytes": sample.disk.total_bytes,
-            },
-        }),
+        (Some(sample), _) => {
+            let mut capacity = json!({
+                "cpuPercent": sample.cpu_percent,
+                "memoryUsedBytes": sample.memory_used_bytes,
+                "memoryTotalBytes": sample.memory_total_bytes,
+                "loadPerCore": sample.load_per_core,
+                "disk": {
+                    "level": sample.disk.level,
+                    "availableBytes": sample.disk.available_bytes,
+                    "totalBytes": sample.disk.total_bytes,
+                },
+            });
+            // P15-9: whether the machine stays on (`always_on`) or sleeps, for long work; absent from older hosts.
+            if let Some(availability) = &sample.availability {
+                capacity["availability"] = json!(availability);
+            }
+            capacity
+        }
         (None, Some(disk)) => json!({
             "loadPerCore": status.pressure.as_ref().and_then(|p| p.load_per_core),
             "disk": {

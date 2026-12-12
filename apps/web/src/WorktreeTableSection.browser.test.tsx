@@ -6,6 +6,7 @@ import { HostProvider, loadHostFromLocation } from "./host/HostProvider";
 import { loadWebLocale, setWebLocaleForTest, webT } from "./i18n/index";
 import type { FakeHost } from "./host/fakeHost";
 import { WorktreeTableSection } from "./settings/storage/WorktreeTableSection";
+import { removalDescription } from "./WorktreeTableSection";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 for (const theme of ["light", "dark"] as const) {
@@ -123,4 +124,78 @@ it("shows the inventory in Korean", async () => {
     await expect.poll(() => host.textContent).toContain(webT("settings.storage.worktrees.title"));
     for (const text of ["메인 체크아웃", "직접 설정", "커밋 안 됨 2개", "푸시 안 됨 1개", "스냅샷"]) expect(host.textContent).toContain(text);
   } finally { await act(async () => root.unmount()); host.remove(); value.client.close(); history.replaceState(null, "", previous); setWebLocaleForTest(null); }
+});
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme}: removal confirmations promise thread restore only for a worktree a thread uses (#5739)`, async () => {
+    await page.viewport(1200, 1000);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+    const previous = location.href;
+    history.replaceState(null, "", "?fake=worktree-inventory");
+    const value = await loadHostFromLocation();
+    const host = document.createElement("div");
+    host.style.cssText = `width:900px;padding:24px;background:${theme === "dark" ? "#1a1a1a" : "#fff"}`;
+    document.body.append(host);
+    const root = createRoot(host);
+    const dialog = () => document.querySelector('[role="alertdialog"]')?.textContent ?? "";
+    const remove = (path: string) => [...(host.querySelector(`[data-worktree-path="${path}"]`)?.querySelectorAll("button") ?? [])].find(button => button.textContent === "Remove");
+    const open = async (path: string) => {
+      const button = remove(path);
+      if (!button) throw new Error(`Missing removal of ${path}`);
+      await userEvent.click(button);
+      await expect.element(page.getByRole("alertdialog")).toBeVisible();
+    };
+    const cancel = async () => {
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }));
+      await expect.poll(() => document.querySelector('[role="alertdialog"]')).toBeNull();
+    };
+    const threadRestore = "from its thread. ";
+    try {
+      await act(async () => root.render(<HostProvider value={value}><WorktreeTableSection /></HostProvider>));
+      await expect.poll(() => host.querySelector('[data-worktree-path="/demo/project/manual"]')?.textContent).toContain("No linked threads");
+      // No thread uses /demo/project/manual (3 uncommitted, set by hand): both steps name the Git ref, never a thread.
+      await open("/demo/project/manual");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDescriptionNoThread", { path: "/demo/project/manual" }));
+      expect(dialog()).not.toContain(threadRestore);
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDirtyCountNoThread", { count: 3 }));
+      expect(dialog()).toContain("refs/goat/snapshots/");
+      expect(dialog()).not.toContain("you can restore");
+      await page.screenshot({ path: `../../../.vitest/worktree-unlinked-dirty-${theme}.png` });
+      await cancel();
+      // A thread uses /demo/project/dirty: its copy still offers restore from the thread.
+      await open("/demo/project/dirty");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDescription", { path: "/demo/project/dirty" }));
+      await userEvent.click(page.getByRole("alertdialog").getByRole("button", { name: "Remove", exact: true }));
+      await expect.element(page.getByRole("alertdialog").getByText("Remove anyway?")).toBeVisible();
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmDirtyCount", { count: 2 }));
+      await cancel();
+      // A missing worktree has no folder to move or snapshot: only git's entry goes.
+      await open("/demo/project/missing");
+      expect(dialog()).toContain(webT("settings.storage.worktrees.confirmMissing", { path: "/demo/project/missing" }));
+      expect(dialog()).not.toContain("trash");
+      await cancel();
+      const fake = (window as Window & { __goat2Fake?: FakeHost }).__goat2Fake;
+      expect(fake?.received.filter(frame => frame.type === "remove_worktree" && frame.force === true), "cancel sends no forced removal").toEqual([]);
+    } finally {
+      await act(async () => root.unmount()); host.remove(); value.client.close();
+      history.replaceState(null, "", previous); document.documentElement.classList.remove("dark"); document.documentElement.style.colorScheme = "";
+    }
+  });
+}
+it("picks removal copy that matches what the host does for each kind of worktree (#5739)", () => {
+  const t = webT as never;
+  const base = { path: "/repo/wt", repository: "/repo", branch: "wt", main: false, missing: false, managed: true, threads: [], dirtyCount: 0, aheadCount: 0, projectId: "p", sizeBytes: 1, lastUsedAt: null, cleanup: null };
+  const thread = { threadId: "t-1", title: "Work", status: "idle", archived: false, busy: false };
+  const row = (patch: Record<string, unknown>) => ({ ...base, ...patch }) as never;
+  const key = (k: string, params?: Record<string, unknown>) => webT(k as never, params as never);
+  // A missing folder: no move and no snapshot in either step; the forced step warns that unheld commits are not saved.
+  expect(removalDescription(row({ missing: true, dirtyCount: null, threads: [thread] }), false, t)).toBe(key("settings.storage.worktrees.confirmMissing", { path: "/repo/wt" }));
+  expect(removalDescription(row({ missing: true, dirtyCount: null, aheadCount: 2 }), true, t)).toBe(key("settings.storage.worktrees.confirmMissingUnsaved", { path: "/repo/wt" }));
+  // Refused with no uncommitted change: the commits no branch or remote holds, never "0 uncommitted changes".
+  expect(removalDescription(row({ aheadCount: 1, threads: [thread] }), true, t)).toBe(key("settings.storage.worktrees.confirmUnheldCommits"));
+  expect(removalDescription(row({ aheadCount: 1 }), true, t)).toBe(key("settings.storage.worktrees.confirmUnheldCommitsNoThread"));
+  expect(removalDescription(row({ dirtyCount: 2 }), true, t)).toBe(key("settings.storage.worktrees.confirmDirtyCountNoThread", { count: 2 }));
+  expect(removalDescription(row({ dirtyCount: 2, threads: [thread] }), true, t)).toBe(key("settings.storage.worktrees.confirmDirtyCount", { count: 2 }));
 });

@@ -644,10 +644,16 @@ pub fn antigravity_environment(
     AntigravityEnvironment { remove, set }
 }
 
+/// OAuth token filename written by `agy 1.5.30+` in file storage paths.
+pub const UNIFIED_OAUTH_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
+/// Legacy OAuth token filename written by `agy <= 1.5.29` and fallback paths.
+pub const LEGACY_OAUTH_TOKEN_FILE: &str = "antigravity-oauth-token";
+
 /// Relative paths under `<profile>/antigravity-acp` where `agy` and the legacy ACP harness persist
 /// OAuth tokens and cached auth state.
-const PROFILE_SIGN_IN_FILES: [&str; 4] = [
-    "antigravity-oauth-token",
+const PROFILE_SIGN_IN_FILES: [&str; 5] = [
+    UNIFIED_OAUTH_TOKEN_FILE,
+    LEGACY_OAUTH_TOKEN_FILE,
     "acp_token.json",
     "acp_auth_state.json",
     "cache/acp-auth-state.json",
@@ -863,57 +869,136 @@ pub fn clear_stale_override_auth_state(acp_dir: &Path) -> bool {
     std::fs::remove_file(&state).is_ok()
 }
 
-/// Atomically copy `<user_home>/.gemini/antigravity-cli/antigravity-oauth-token` into
-/// `<acp_dir>/antigravity-oauth-token` (created `0600` up-front via `create_new`, never symlinking
-/// or following symlinks) for file-token hosts running in `SystemCli` mode. When the system CLI
-/// token file is absent, removes any stale copy in `acp_dir`.
-/// Returns `true` when the destination file was created, updated, or removed.
-pub fn sync_system_login_file_into_profile(acp_dir: &Path, user_home: &Path) -> bool {
-    if acp_dir.as_os_str().is_empty()
-        || user_home.as_os_str().is_empty()
-        || !is_real_dir_no_follow(acp_dir)
-    {
-        return false;
+/// Failure while synchronizing the system `agy` login file into a profile directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncSystemLoginError {
+    /// A source or destination path was a symlink or non-regular file (fail closed).
+    UnsafePath(&'static str),
+    /// The authoritative source token file could not be parsed as a JSON object.
+    CorruptToken(&'static str),
+    /// A filesystem read, remove, or atomic write failed.
+    Io(&'static str),
+}
+
+impl std::fmt::Display for SyncSystemLoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsafePath(name) => write!(
+                f,
+                "Refused to sync Antigravity system login: {name} is a symlink or non-regular path."
+            ),
+            Self::CorruptToken(name) => write!(
+                f,
+                "Refused to sync Antigravity system login: {name} is not a valid JSON object."
+            ),
+            Self::Io(op) => write!(
+                f,
+                "Failed to sync Antigravity system login into profile during {op}."
+            ),
+        }
     }
-    let dest = acp_dir.join("antigravity-oauth-token");
-    if let Ok(meta) = std::fs::symlink_metadata(&dest)
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return false;
+}
+
+impl std::error::Error for SyncSystemLoginError {}
+
+fn remove_regular_file_no_follow(path: &Path) -> Result<bool, SyncSystemLoginError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            Err(SyncSystemLoginError::UnsafePath("profile token"))
+        }
+        Ok(_) => std::fs::remove_file(path)
+            .map(|()| true)
+            .map_err(|_| SyncSystemLoginError::Io("remove stale token")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(SyncSystemLoginError::Io("stat profile token")),
     }
+}
+
+/// Atomically copy the single authoritative system `agy` OAuth token file from
+/// `<user_home>/.gemini/antigravity-cli/` into `<acp_dir>/` (created `0600` up-front via
+/// `create_new`, never symlinking or following symlinks) for file-token hosts running in
+/// `SystemCli` mode.
+///
+/// Single-authority precedence:
+/// - `antigravity-oauth-token-unified` (`agy 1.5.30+`) is strictly authoritative when present;
+///   corrupt or symlinked unified files fail closed without falling back to the legacy file.
+/// - Otherwise `antigravity-oauth-token` (`agy <= 1.5.29`) is authoritative when present.
+/// - Delete-before-rename removes any superseded sibling filename first so `<acp_dir>` holds at
+///   most one OAuth token file even across interrupted transitions.
+/// - Returns `Ok(true)` if a file was created, updated, or removed; `Ok(false)` if unchanged;
+///   `Err(_)` on unsafe paths, corrupt authoritative tokens, or I/O failures.
+pub fn sync_system_login_file_into_profile(
+    acp_dir: &Path,
+    user_home: &Path,
+) -> Result<bool, SyncSystemLoginError> {
+    if acp_dir.as_os_str().is_empty() || user_home.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    if !is_real_dir_no_follow(acp_dir) {
+        return Err(SyncSystemLoginError::UnsafePath("profile acp directory"));
+    }
+    let unified_dest = acp_dir.join(UNIFIED_OAUTH_TOKEN_FILE);
+    let legacy_dest = acp_dir.join(LEGACY_OAUTH_TOKEN_FILE);
+    for (dest, label) in [
+        (&unified_dest, UNIFIED_OAUTH_TOKEN_FILE),
+        (&legacy_dest, LEGACY_OAUTH_TOKEN_FILE),
+    ] {
+        if let Ok(meta) = std::fs::symlink_metadata(dest)
+            && (meta.file_type().is_symlink() || !meta.is_file())
+        {
+            return Err(SyncSystemLoginError::UnsafePath(label));
+        }
+    }
+
     let gemini_dir = user_home.join(".gemini");
     let source_dir = gemini_dir.join("antigravity-cli");
-    let source = source_dir.join("antigravity-oauth-token");
     if !is_real_dir_no_follow(&gemini_dir) || !is_real_dir_no_follow(&source_dir) {
-        let absent = std::fs::symlink_metadata(&gemini_dir)
+        let gemini_absent = std::fs::symlink_metadata(&gemini_dir)
             .err()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            || std::fs::symlink_metadata(&source_dir)
-                .err()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        return absent
-            && std::fs::symlink_metadata(&dest)
-                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
-            && std::fs::remove_file(&dest).is_ok();
-    }
-    let bytes = match read_regular_file_no_follow(&source, MAX_OAUTH_TOKEN_BYTES) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => {
-            return std::fs::symlink_metadata(&dest)
-                .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
-                && std::fs::remove_file(&dest).is_ok();
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let source_absent = std::fs::symlink_metadata(&source_dir)
+            .err()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !gemini_absent && !source_absent {
+            return Err(SyncSystemLoginError::UnsafePath("system cli directory"));
         }
-        Err(()) => return false,
-    };
-    let Ok(system_token) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
-    };
-    if !system_token.is_object() {
-        return false;
+        let removed_unified = remove_regular_file_no_follow(&unified_dest)?;
+        let removed_legacy = remove_regular_file_no_follow(&legacy_dest)?;
+        return Ok(removed_unified || removed_legacy);
     }
-    if let Ok(Some(existing)) = read_regular_file_no_follow(&dest, MAX_OAUTH_TOKEN_BYTES) {
+
+    let unified_source = source_dir.join(UNIFIED_OAUTH_TOKEN_FILE);
+    let legacy_source = source_dir.join(LEGACY_OAUTH_TOKEN_FILE);
+
+    let (active_name, inactive_dest, bytes) =
+        match read_regular_file_no_follow(&unified_source, MAX_OAUTH_TOKEN_BYTES) {
+            Ok(Some(bytes)) => (UNIFIED_OAUTH_TOKEN_FILE, &legacy_dest, bytes),
+            Err(()) => return Err(SyncSystemLoginError::UnsafePath(UNIFIED_OAUTH_TOKEN_FILE)),
+            Ok(None) => match read_regular_file_no_follow(&legacy_source, MAX_OAUTH_TOKEN_BYTES) {
+                Ok(Some(bytes)) => (LEGACY_OAUTH_TOKEN_FILE, &unified_dest, bytes),
+                Err(()) => return Err(SyncSystemLoginError::UnsafePath(LEGACY_OAUTH_TOKEN_FILE)),
+                Ok(None) => {
+                    let removed_unified = remove_regular_file_no_follow(&unified_dest)?;
+                    let removed_legacy = remove_regular_file_no_follow(&legacy_dest)?;
+                    return Ok(removed_unified || removed_legacy);
+                }
+            },
+        };
+
+    let system_token = serde_json::from_slice::<Value>(&bytes)
+        .map_err(|_| SyncSystemLoginError::CorruptToken(active_name))?;
+    if !system_token.is_object() {
+        return Err(SyncSystemLoginError::CorruptToken(active_name));
+    }
+
+    // Delete-before-rename: remove any superseded sibling filename first so `<acp_dir>` never holds
+    // two conflicting token files simultaneously, even on an interrupted switch.
+    let removed_sibling = remove_regular_file_no_follow(inactive_dest)?;
+    let active_dest = acp_dir.join(active_name);
+
+    if let Ok(Some(existing)) = read_regular_file_no_follow(&active_dest, MAX_OAUTH_TOKEN_BYTES) {
         if existing == bytes {
-            return false;
+            return Ok(removed_sibling);
         }
         // Preserve a newer refresh for the same credential; a different refresh token can be
         // an account switch and must take precedence even if its expiry is earlier.
@@ -927,10 +1012,14 @@ pub fn sync_system_login_file_into_profile(acp_dir: &Path, user_home: &Path) -> 
             && let Some(profile_expiry) = profile_token.get("expiry_date").and_then(Value::as_u64)
             && profile_expiry > system_expiry
         {
-            return false;
+            return Ok(removed_sibling);
         }
     }
-    write_atomic_private_file(acp_dir, "antigravity-oauth-token", &bytes)
+    if write_atomic_private_file(acp_dir, active_name, &bytes) {
+        Ok(true)
+    } else {
+        Err(SyncSystemLoginError::Io("atomic write"))
+    }
 }
 
 /// Account identity reported by `agy login --status`.
@@ -1456,19 +1545,31 @@ mod tests {
             r#"{"access_token":"old","refresh_token":"same","expiry_date":1000}"#,
         )
         .unwrap();
-        assert!(sync_system_login_file_into_profile(&profile, &home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&profile, &home),
+            Ok(true)
+        );
         let fresh = r#"{"access_token":"new","refresh_token":"same","expiry_date":2000}"#;
         std::fs::write(&dest, fresh).unwrap();
-        sync_system_login_file_into_profile(&profile, &home);
+        assert_eq!(
+            sync_system_login_file_into_profile(&profile, &home),
+            Ok(false)
+        );
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), fresh);
         let system_fresh =
             r#"{"access_token":"system-new","refresh_token":"same","expiry_date":3000}"#;
         std::fs::write(&source, system_fresh).unwrap();
-        assert!(sync_system_login_file_into_profile(&profile, &home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&profile, &home),
+            Ok(true)
+        );
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), system_fresh);
         let switched = r#"{"access_token":"switched","refresh_token":"other","expiry_date":500}"#;
         std::fs::write(&source, switched).unwrap();
-        assert!(sync_system_login_file_into_profile(&profile, &home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&profile, &home),
+            Ok(true)
+        );
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), switched);
     }
 
@@ -1485,7 +1586,10 @@ mod tests {
         let source = source_dir.join("antigravity-oauth-token");
         let dest = acp_dir.join("antigravity-oauth-token");
         std::fs::write(&source, r#"{"access_token":"tok-a"}"#).unwrap();
-        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Ok(true)
+        );
         assert_eq!(
             std::fs::read_to_string(&dest).unwrap(),
             r#"{"access_token":"tok-a"}"#
@@ -1494,7 +1598,10 @@ mod tests {
 
         // Switching account updates the copy atomically.
         std::fs::write(&source, r#"{"access_token":"tok-b"}"#).unwrap();
-        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Ok(true)
+        );
         assert_eq!(
             std::fs::read_to_string(&dest).unwrap(),
             r#"{"access_token":"tok-b"}"#
@@ -1502,7 +1609,10 @@ mod tests {
 
         // Removing the system token clears the stale copy.
         std::fs::remove_file(&source).unwrap();
-        assert!(sync_system_login_file_into_profile(&acp_dir, &user_home));
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Ok(true)
+        );
         assert!(!dest.exists());
 
         #[cfg(unix)]
@@ -1527,7 +1637,7 @@ mod tests {
                 })
                 .collect();
             for handle in handles {
-                let _ = handle.join().unwrap();
+                assert!(handle.join().unwrap().is_ok());
             }
             assert_eq!(std::fs::read_to_string(&trap_target).unwrap(), "untouched");
             assert_eq!(
@@ -1541,14 +1651,98 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
 
-            // Symlink at source is refused and does not delete existing dest.
+            // Symlink at source is refused fail-closed and does not delete existing dest.
             std::fs::remove_file(&source).unwrap();
             std::os::unix::fs::symlink(&trap_target, &source).unwrap();
-            assert!(!sync_system_login_file_into_profile(&acp_dir, &user_home));
+            assert_eq!(
+                sync_system_login_file_into_profile(&acp_dir, &user_home),
+                Err(SyncSystemLoginError::UnsafePath(LEGACY_OAUTH_TOKEN_FILE))
+            );
             assert_eq!(
                 std::fs::read_to_string(&dest).unwrap(),
                 r#"{"access_token":"tok-c"}"#
             );
         }
+    }
+
+    #[test]
+    fn unified_token_is_authoritative_removes_legacy_sibling_and_fails_closed_when_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_home = dir.path().join("user");
+        let source_dir = user_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let profile = dir.path().join("profile");
+        let acp_dir = profile.join("antigravity-acp");
+        std::fs::create_dir_all(&acp_dir).unwrap();
+
+        let legacy_src = source_dir.join(LEGACY_OAUTH_TOKEN_FILE);
+        let unified_src = source_dir.join(UNIFIED_OAUTH_TOKEN_FILE);
+        let legacy_dst = acp_dir.join(LEGACY_OAUTH_TOKEN_FILE);
+        let unified_dst = acp_dir.join(UNIFIED_OAUTH_TOKEN_FILE);
+
+        // Start with legacy token only.
+        std::fs::write(&legacy_src, r#"{"access_token":"old-acct"}"#).unwrap();
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Ok(true)
+        );
+        assert!(legacy_dst.is_file());
+        assert!(!unified_dst.exists());
+
+        // Upgrade to agy 1.5.30+ unified token while legacy still exists: unified wins and legacy
+        // sibling in profile is deleted so conflicting accounts can never coexist.
+        std::fs::write(
+            &unified_src,
+            r#"{"auth_method":"oauth","token":"new-acct","unified":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Ok(true)
+        );
+        assert!(unified_dst.is_file());
+        assert!(!legacy_dst.exists());
+
+        // GOAT 1 adoption must recognize the unified token as already signed in and NEVER copy a
+        // legacy token alongside it.
+        let goat1_acp = user_home
+            .join(".goat")
+            .join("userdata")
+            .join("providers")
+            .join("antigravity")
+            .join(instance_key("antigravity"))
+            .join("antigravity-acp");
+        std::fs::create_dir_all(&goat1_acp).unwrap();
+        std::fs::write(
+            goat1_acp.join(LEGACY_OAUTH_TOKEN_FILE),
+            r#"{"access_token":"goat1-legacy"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::agents::antigravity_goat1_sign_in::adopt(
+                &acp_dir,
+                &[user_home.join(".goat")],
+                &instance_key("antigravity"),
+            )
+            .unwrap(),
+            crate::agents::antigravity_goat1_sign_in::Adoption::AlreadySignedIn
+        );
+        assert!(unified_dst.is_file());
+        assert!(!legacy_dst.exists());
+
+        // Corrupt unified source fails closed without falling back to legacy.
+        std::fs::write(&unified_src, "not-json").unwrap();
+        assert_eq!(
+            sync_system_login_file_into_profile(&acp_dir, &user_home),
+            Err(SyncSystemLoginError::CorruptToken(UNIFIED_OAUTH_TOKEN_FILE))
+        );
+        assert!(unified_dst.is_file());
+        assert!(!legacy_dst.exists());
+
+        // Isolated logout removes both token filenames.
+        std::fs::write(&legacy_dst, r#"{"access_token":"stray"}"#).unwrap();
+        assert_eq!(clear_profile_sign_in_files(&profile), 2);
+        assert!(!unified_dst.exists());
+        assert!(!legacy_dst.exists());
     }
 }

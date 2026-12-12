@@ -77,23 +77,23 @@ function leadingPowerShellLiteral(command: string): string | null {
   const quote = input[0];
   if (quote !== '"' && quote !== "'") return staticProgramName(input.match(/^\S+/u)?.[0] ?? "");
 
-  let value = "";
+  const parts: string[] = [];
   for (let index = 1; index < input.length; index += 1) {
     const character = (input[index] as string);
     if (character === "`" && input[index + 1] !== undefined) {
-      value += input[index + 1];
+      parts.push(input[index + 1] ?? "");
       index += 1;
       continue;
     }
     if (character === quote) {
       if (quote === "'" && input[index + 1] === "'") {
-        value += "'";
+        parts.push("'");
         index += 1;
         continue;
       }
-      return staticProgramName(value);
+      return staticProgramName(parts.join(""));
     }
-    value += character;
+    parts.push(character);
   }
   return null;
 }

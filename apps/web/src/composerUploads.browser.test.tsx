@@ -8,14 +8,18 @@ import { demoWorld } from "./host/demoWorld.ts";
 import { HostProvider } from "./host/HostProvider.tsx";
 import { memoryStorage } from "./host/outbox.ts";
 import { useComposerAttachmentUploads, type ComposerUploads } from "./useComposerAttachmentUploads.ts";
-import { __releaseComposerAttachmentDraftsForTests } from "./composerAttachmentDrafts.ts";
-import { composerAttachmentDraftKey, readComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
-import { readAttachmentUpload } from "./lib/attachmentUploadQueue";
+import { __releaseComposerAttachmentDraftsForTests, composerAttachmentDraftKey, readComposerAttachmentDraft, writeComposerAttachmentDraft } from "./composerAttachmentDrafts.ts";
+import { readAttachmentUpload, useAttachmentUploadStore } from "./lib/attachmentUploadQueue";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { V1ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 
 const cleanup: Array<() => void> = [];
 // Staged files outlive their composer (#4259); release them so one test's uploads never reach the next test's host.
-afterEach(() => { for (const close of cleanup.splice(0)) close(); __releaseComposerAttachmentDraftsForTests(); history.replaceState({}, "", location.pathname); });
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) close();
+  await __releaseComposerAttachmentDraftsForTests();
+  history.replaceState({}, "", location.pathname);
+});
 function mount(enabled: boolean, threadId: string | null) {
   history.replaceState({}, "", "?fake=composer-attachments");
   const host = new FakeHost(demoWorld(), { now: () => new Date().toISOString() });
@@ -32,6 +36,58 @@ function mount(enabled: boolean, threadId: string | null) {
   render(threadId);
   cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
   return { host, client, render, leave, get: () => current! };
+}
+
+function openAttachmentDraftDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("goat2-composer-attachment-drafts", 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("drafts")) request.result.createObjectStore("drafts");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function persistedDraftEntries(key: string): Promise<ReadonlyArray<{ attachment?: { name?: unknown; uploadedAttachmentId?: unknown } }> | undefined> {
+  const db = await openAttachmentDraftDatabase();
+  try {
+    const value = await new Promise<unknown>((resolve) => {
+      const request = db.transaction("drafts", "readonly").objectStore("drafts").get(JSON.stringify([GOAT2_ENVIRONMENT_ID, key]));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(undefined);
+    });
+    if (typeof value !== "object" || value === null) return undefined;
+    return (value as { entries?: ReadonlyArray<{ attachment?: { name?: unknown; uploadedAttachmentId?: unknown } }> }).entries;
+  } finally {
+    db.close();
+  }
+}
+
+async function persistedAttachmentNames(key: string): Promise<string[] | undefined> {
+  const entries = await persistedDraftEntries(key);
+  return entries?.map((entry) => String(entry.attachment?.name ?? ""));
+}
+
+async function putPersistedAttachmentDraft(key: string, files: ReadonlyArray<{ readonly id: string; readonly file: File }>, updatedAt: number): Promise<void> {
+  const db = await openAttachmentDraftDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("drafts", "readwrite");
+      tx.objectStore("drafts").put({
+        version: 1,
+        updatedAt,
+        entries: files.map(({ id, file }) => ({
+          attachment: { type: "file", id, name: file.name, mimeType: file.type, sizeBytes: file.size, file, lastModified: file.lastModified },
+        })),
+      }, JSON.stringify([GOAT2_ENVIRONMENT_ID, key]));
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
 }
 
 it("uploads image and file, sends them, and resolves the image asset", async () => {
@@ -62,6 +118,139 @@ it("does not expose the previous thread's uploads after switching threads, and k
   render("t-copy");
   await expect.poll(() => get().attachments).toEqual(staged);
   expect(get().items.map((item) => [item.name, item.status])).toEqual([["a.txt", "ready"]]);
+});
+
+
+it("restores a ready file attachment with its draft after a renderer restart, and deletes it after send (#5686)", async () => {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const world = demoWorld();
+  const open = () => {
+    const host = new FakeHost(world, { now: () => new Date().toISOString() });
+    host.enableComposerAttachments();
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    let current: ComposerUploads | undefined;
+    function Harness() { current = useComposerAttachmentUploads({ threadId: "t-copy" }); return <span />; }
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness /></HostProvider>);
+    return {
+      host,
+      client,
+      get: () => current!,
+      close: () => { root.unmount(); div.remove(); client.close(); },
+    };
+  };
+
+  let page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  page.get().add([new File(["hello through restart"], "hello.txt", { type: "text/plain" })]);
+  await expect.poll(() => page.get().attachments.length).toBe(1);
+
+  // Process teardown: renderer module state is gone, while the host/workspace and browser-profile storage remain.
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+
+  page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  await expect.poll(() => page.get().items.map((item) => [item.name, item.status])).toEqual([["hello.txt", "ready"]]);
+  expect(page.get().items[0]?.sizeBytes).toBe("hello through restart".length);
+  const restored = page.get().attachments;
+  expect(restored).toHaveLength(1);
+  const sent = await page.client.command({ type: "send_input", threadId: "t-copy", text: "draft back", mode: "followup", attachments: restored });
+  expect(sent.ok).toBe(true);
+  page.get().clearSent(restored.map((attachment) => attachment.id));
+  await expect.poll(() => page.get().items.length).toBe(0);
+
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+  page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get().items.length).toBe(0);
+});
+
+it("merges an attachment added while restart restoration is still reading", async () => {
+  history.replaceState({}, "", "?fake=composer-attachments");
+  const world = demoWorld();
+  const open = () => {
+    const host = new FakeHost(world, { now: () => new Date().toISOString() });
+    host.enableComposerAttachments();
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "composer-attachments" });
+    const div = document.createElement("div");
+    document.body.append(div);
+    const root = createRoot(div);
+    let current: ComposerUploads | undefined;
+    function Harness() { current = useComposerAttachmentUploads({ threadId: "t-copy" }); return <span />; }
+    root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><Harness /></HostProvider>);
+    return {
+      client,
+      get: () => current!,
+      close: () => { root.unmount(); div.remove(); client.close(); },
+    };
+  };
+
+  let page = open();
+  cleanup.push(() => page.close());
+  await expect.poll(() => page.get()?.available).toBe(true);
+  page.get().add([new File(["restored through restart"], "restored.txt", { type: "text/plain" })]);
+  await expect.poll(() => page.get().attachments.length).toBe(1);
+
+  page.close();
+  cleanup.pop();
+  await __releaseComposerAttachmentDraftsForTests({ releaseUploads: false, clearPersistence: false });
+  useAttachmentUploadStore.setState({ uploadsByImageId: {} });
+
+  page = open();
+  cleanup.push(() => page.close());
+  const key = composerAttachmentDraftKey(null, "t-copy");
+  readComposerAttachmentDraft(page.client, key);
+  const earlyFile = new File(["added during restore"], "early.txt", { type: "text/plain" });
+  writeComposerAttachmentDraft(page.client, key, [{
+    attachment: { type: "file", id: "early-attachment", name: "early.txt", mimeType: "text/plain", sizeBytes: earlyFile.size, file: earlyFile },
+  }]);
+
+  await expect.poll(() => page.get().items.map((item) => item.name).sort()).toEqual(["early.txt", "restored.txt"]);
+  await expect.poll(() => page.get().items.map((item) => item.status)).toEqual(["ready", "ready"]);
+});
+
+it("adopts an attachment written in a popout before the docked window's next write", async () => {
+  const { client, get } = mount(true, "t-copy");
+  await expect.poll(() => get()?.available).toBe(true);
+  get().add([new File(["main before popout"], "main.txt", { type: "text/plain" })]);
+  await expect.poll(() => get().attachments.length).toBe(1);
+  const key = composerAttachmentDraftKey(null, "t-copy");
+  await expect.poll(() => persistedAttachmentNames(key)).toEqual(["main.txt"]);
+
+  const mainEntry = readComposerAttachmentDraft(client, key)[0]!;
+  const popoutFile = new File(["added in popout"], "popout.txt", { type: "text/plain" });
+  useAttachmentUploadStore.setState((state) => ({
+    uploadsByImageId: {
+      ...state.uploadsByImageId,
+      "popout-attachment": { status: "ready", environmentId: GOAT2_ENVIRONMENT_ID, attachmentId: "server-popout" },
+    },
+  }));
+  const updatedAt = Date.now() + 1_000;
+  await putPersistedAttachmentDraft(key, [
+    { id: mainEntry.attachment.id, file: mainEntry.attachment.file! },
+    { id: "popout-attachment", file: popoutFile },
+  ], updatedAt);
+  const otherWindow = new BroadcastChannel("goat2-composer-attachment-drafts");
+  cleanup.push(() => otherWindow.close());
+  otherWindow.postMessage({ type: "write", environmentId: GOAT2_ENVIRONMENT_ID, key, updatedAt, writer: "other-window" });
+
+  await expect.poll(() => readComposerAttachmentDraft(client, key).map((entry) => entry.attachment.name)).toEqual(["main.txt", "popout.txt"]);
+  writeComposerAttachmentDraft(client, key, readComposerAttachmentDraft(client, key));
+  await expect.poll(() => persistedAttachmentNames(key)).toEqual(["main.txt", "popout.txt"]);
+  await expect.poll(async () => {
+    const entries = await persistedDraftEntries(key);
+    return entries?.find((entry) => entry.attachment?.name === "popout.txt")?.attachment?.uploadedAttachmentId;
+  }).toBe("server-popout");
 });
 
 it("finishes an image's upload while the composer is away and shows it ready on return (#4259)", async () => {

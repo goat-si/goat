@@ -359,6 +359,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.cleanupRunsServed ? { storageCleanupBackground: true } : {}),
       ...(this.phonesServed ? { phones: { max: 8 } } : {}),
       ...(this.machineIdentity !== null ? { machineIdentity: true } : {}),
+      threadFind: true,
       ...(this.sshScene !== null ? { sshConnect: true } : {}),
       ...(this.tailnetPeers !== null ? { tailnetPeers: true } : {}),
       ...(this.codeJoinScene !== null ? { codeJoin: true } : {}),
@@ -585,7 +586,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
         disk: { level: "ok" as const, since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
         pressure: { level: "ok" as const, since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
-        admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } };
+        admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null }, availability: "always_on" as const } };
     if (this.fleetRows !== null) {
       const total = 16 * 2 ** 30, disk = 1000 * 2 ** 30;
       return { machines: this.fleetRows.map((row, i) => ({

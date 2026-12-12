@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
-import { ProvidersProvider } from "../providers/context.tsx";
+import { ProvidersProvider, ScopedProviderEntries } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BotChat } from "../app/BotChat.tsx";
@@ -41,7 +41,8 @@ describe("fresh main bot with no chosen model", () => {
     const restore = installTimelineDomShims();
     const card = makeBotCard("welcome-draft");
     const { client, transport } = connectedClient(card);
-    const view = mountWithHost(client, createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }));
+    // A fresh host with no provider on sends an empty provider list (#5664).
+    const view = mountWithHost(client, createElement(ScopedProviderEntries, { entries: [], children: createElement(BotChat, { bot: botRow(card), onOpenTask: vi.fn() }) }));
     await act(async () => {
       transport.emit({ type: "thread_caught_up", subId: threadSubId(transport), threadId: card.id, cursor: { epoch: "e1", seq: 0 } });
       await Promise.resolve();
@@ -56,6 +57,12 @@ describe("fresh main bot with no chosen model", () => {
     expect(textbox.textContent).toBe(draft);
     expect(transport.sent.filter((f) => f.type === "send_input")).toHaveLength(0);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    // #5664: with no provider set up, the picker Send opened says one is needed and offers to add one; it is not an
+    // empty Favorites list.
+    const panel = document.querySelector<HTMLElement>("[data-model-panel] [data-no-providers]");
+    expect(panel?.textContent).toContain("Add a provider to start");
+    expect(panel?.querySelector("[data-no-providers-add]")?.textContent).toBe("Add a provider");
+    expect(document.querySelector("[data-model-panel]")?.textContent).not.toContain("Star a model to keep it here.");
     view.unmount(); client.close(); restore();
   });
 

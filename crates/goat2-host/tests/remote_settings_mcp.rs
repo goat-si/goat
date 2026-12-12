@@ -64,6 +64,26 @@ struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_attention(&self.host)
+    }
+
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        WsHost::watch_host_status(&self.host)
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        WsHost::watch_project_clones(&self.host)
+    }
+
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        WsHost::watch_projects(&self.host)
+    }
+
     fn ui_token(&self) -> String {
         self.host.ui_token()
     }
@@ -97,7 +117,7 @@ impl WsHost for BoundHost {
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
     }
-    fn watch_settings(&self) -> Option<watch::Receiver<HostSettings>> {
+    fn watch_settings(&self) -> watch::Receiver<HostSettings> {
         WsHost::watch_settings(&self.host)
     }
     fn watch_providers(&self) -> watch::Receiver<ProviderList> {
@@ -592,14 +612,12 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
     assert_eq!(upd_b["value"]["machine"]["nodeId"], "device-b", "{upd_b}");
     assert!(
         WsHost::watch_settings(&mesh.a.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled,
         "Mac A must stay untouched"
     );
     assert!(
         !WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled,
         "Mac B must be updated"
@@ -740,7 +758,6 @@ async fn mcp_remote_settings_read_and_update_only_affect_target_machine_and_gate
     assert_eq!(approved["status"], "ok", "{approved}");
     assert!(
         WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .new_worktrees_start_from_origin
     );
@@ -761,7 +778,6 @@ async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
         .await;
     let b_enabled = || {
         WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled
     };
@@ -826,7 +842,6 @@ async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
     );
     assert!(
         WsHost::watch_settings(&mesh.a.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled,
         "Mac A stays as it was"
@@ -998,7 +1013,6 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
     .await;
     assert_eq!(def["status"], "ok", "{def}");
     let b_sel = WsHost::watch_settings(&mesh.b.host)
-        .unwrap()
         .borrow()
         .text_generation_model_selection
         .clone();
@@ -1006,7 +1020,6 @@ async fn mcp_remote_providers_list_diagnose_addable_update_default_and_check() {
     assert_eq!(b_sel.model, "gpt-b-second");
     assert_ne!(
         WsHost::watch_settings(&mesh.a.host)
-            .unwrap()
             .borrow()
             .text_generation_model_selection
             .instance_id
@@ -1128,7 +1141,6 @@ async fn mcp_remote_settings_failure_modes_worker_offline_outdated_and_unknown_o
     assert_eq!(denied_write["status"], "error", "{denied_write}");
     assert!(
         WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .computer_use_enabled,
         "Worker write must never modify Mac B"
@@ -1861,13 +1873,11 @@ async fn mcp_remote_resolve_target_rejects_local_remote_name_collision() {
     // Neither host was mutated.
     assert!(
         WsHost::watch_settings(&mesh.a.host)
-            .unwrap()
             .borrow()
             .new_worktrees_start_from_origin
     );
     assert!(
         WsHost::watch_settings(&mesh.b.host)
-            .unwrap()
             .borrow()
             .new_worktrees_start_from_origin
     );
@@ -1936,6 +1946,144 @@ async fn mcp_remote_addable_list_uses_target_host_drivers_not_local() {
     assert!(
         !remote_drivers.contains(&"grok"),
         "remote addable_list must NOT leak local-only grok driver: {remote_drivers:?}"
+    );
+
+    mesh.close().await;
+}
+
+#[tokio::test]
+async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
+    let mesh = McpMesh::new().await;
+    let (_tid, token) = mesh
+        .start_thread("provider-lifecycle-e2e", RuntimeMode::FullAccess)
+        .await;
+
+    // 1. provider.add rejects plaintext secret fields at schema level (additionalProperties: false).
+    let bad_add = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-evil",
+            "driver": "codex",
+            "apiKey": "sk-never-allowed",
+            "clientRequestId": "add-bad-1"
+        }),
+    )
+    .await;
+    assert_eq!(bad_add["status"], "error", "{bad_add}");
+
+    // 2. provider.add creates an isolated multi-account instance on remote Mac B.
+    let added = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "driver": "codex",
+            "displayName": "Codex Secondary",
+            "clientRequestId": "add-b-2"
+        }),
+    )
+    .await;
+    assert_eq!(added["status"], "ok", "{added}");
+    assert_eq!(added["value"]["machine"]["nodeId"], "device-b");
+    assert_eq!(added["value"]["instanceId"], "codex-2");
+    assert_eq!(added["value"]["isolatedHome"], true);
+
+    // 3. provider.add refuses overwriting an existing instanceId.
+    let dup = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.add",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "driver": "codex",
+            "clientRequestId": "add-b-dup"
+        }),
+    )
+    .await;
+    assert_eq!(dup["status"], "error", "{dup}");
+    assert_eq!(dup["error"]["reason"], "already_exists", "{dup}");
+
+    // 4. provider.install status works locally and on remote Mac B.
+    let inst_status = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.install",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "action": "status",
+            "clientRequestId": "inst-status-1"
+        }),
+    )
+    .await;
+    assert_eq!(inst_status["status"], "ok", "{inst_status}");
+    assert_eq!(inst_status["value"]["instanceId"], "codex-2");
+
+    // 5. provider.login with handoff:'aside' ALWAYS requires explicit single-call human approval
+    //    even inside FullAccess mode (full_access_bypass = false, allow_session = false).
+    let aside_gated = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.login",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "action": "start",
+            "handoff": "aside",
+            "clientRequestId": "aside-gate-1"
+        }),
+    )
+    .await;
+    assert_eq!(aside_gated["status"], "needs_human", "{aside_gated}");
+
+    // 6. provider.auth_respond on remote Mac B hard-rejects static API keys (`secret_ref`) with
+    //    `remote_api_key_local_only` to preserve the Pen 2 credential boundary.
+    let remote_api_key = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.auth_respond",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "flowId": "flow-1",
+            "responseKind": "secret_ref",
+            "secretRef": "secret-ref:0123456789abcdef0123456789abcdef",
+            "clientRequestId": "resp-remote-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(remote_api_key["status"], "error", "{remote_api_key}");
+    assert_eq!(
+        remote_api_key["error"]["reason"], "remote_api_key_local_only",
+        "{remote_api_key}"
+    );
+
+    // 7. provider.remove deletes the added instance on Mac B only.
+    let removed = goat_call(
+        &mesh.mcp_url,
+        &token,
+        "provider.remove",
+        json!({
+            "host": "device-b",
+            "instanceId": "codex-2",
+            "clientRequestId": "rm-b-2"
+        }),
+    )
+    .await;
+    assert_eq!(removed["status"], "ok", "{removed}");
+    assert_eq!(removed["value"]["removed"], true);
+    let b_after_rm = mesh.b.host.current_providers().unwrap();
+    assert!(
+        !b_after_rm
+            .iter()
+            .any(|p| p.instance_id.as_str() == "codex-2"),
+        "codex-2 must be deleted on Mac B"
     );
 
     mesh.close().await;

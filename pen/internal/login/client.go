@@ -323,6 +323,11 @@ func (c *Client) startDeviceFlow(ctx context.Context, id *ident.Identity, name, 
 	if code == http.StatusConflict {
 		return Start{}, parseConflictError(body, ErrAccountDeleting)
 	}
+	// A throttled start reaches the person as the readable rate-limit error (the host answers it 429 rate_limited),
+	// not as the service's raw body (#5588).
+	if code == http.StatusTooManyRequests {
+		return Start{}, ErrRateLimited
+	}
 	if code != http.StatusOK {
 		return Start{}, &HTTPError{Status: code, Body: string(body)}
 	}

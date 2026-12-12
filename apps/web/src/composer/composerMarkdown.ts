@@ -131,22 +131,22 @@ const MARK_DELIMITERS: Readonly<Record<RichMarkName, string>> = {
 };
 
 function serializeInlineContent(parent: ProseMirrorNode, richText: boolean): string {
-  let out = "";
+  const parts: string[] = [];
   parent.forEach((node) => {
     if (node.type.name === "hardBreak") {
-      out += "\n";
+      parts.push("\n");
       return;
     }
     if (node.isText) {
       const text = node.text ?? "";
       if (!richText || node.marks.length === 0) {
-        out += text;
+        parts.push(text);
         return;
       }
       const markNames = new Set(node.marks.map((m: ProseMirrorMark) => m.type.name));
       const active = MARK_ORDER.filter((name) => markNames.has(name));
       if (active.length === 0) {
-        out += text;
+        parts.push(text);
         return;
       }
       let wrapped = text;
@@ -155,18 +155,18 @@ function serializeInlineContent(parent: ProseMirrorNode, richText: boolean): str
         const delim = MARK_DELIMITERS[name];
         wrapped = `${delim}${wrapped}${delim}`;
       }
-      out += wrapped;
+      parts.push(wrapped);
       return;
     }
     // Extensible hook for future W5-S2 inline atom nodes (e.g. @mentions, $skills, context chips)
     const source = node.attrs?.source ?? node.attrs?.raw;
     if (typeof source === "string") {
-      out += source;
+      parts.push(source);
       return;
     }
-    out += node.textContent;
+    parts.push(node.textContent);
   });
-  return out;
+  return parts.join("");
 }
 
 function serializeListNode(

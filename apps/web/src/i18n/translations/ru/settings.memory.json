@@ -385,6 +385,7 @@
   "settings.memory.v3.errorOverlap": "Эта папка перекрывает папку данных памяти.",
   "settings.memory.v3.errorSymlink": "Выберите папку, которая не является символической ссылкой.",
   "settings.memory.v3.errorUnknown": "Этого источника больше не существует.",
+  "settings.memory.v3.errorUnreadable": "GOAT не может прочитать эту папку. Проиндексированные файлы сохранены; проверьте права доступа к папке и обновите.",
   "settings.memory.v3.external": "Внешние источники",
   "settings.memory.v3.fileCount": "{count} файлы",
   "settings.memory.v3.journal": "Ежедневные заметки",

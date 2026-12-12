@@ -595,12 +595,12 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
       break;
     }
   }
-  let out = "";
+  const parts: string[] = [];
   for (let idx = 0; idx < next.length; idx++) {
     const source = sourceIndex[idx] ?? null;
     const piece = pieces[idx] ?? "";
     if (idx === 0) {
-      out = (source === 0 ? map.lead : "") + piece;
+      parts.push((source === 0 ? map.lead : "") + piece);
       continue;
     }
     const previousSource = sourceIndex[idx - 1] ?? null;
@@ -608,10 +608,11 @@ export function serializeEditorMarkdown(doc: JSONContent, map: MarkdownSourceMap
       previousSource !== null && source === previousSource + 1
         ? (map.gaps[previousSource] ?? "\n\n")
         : blockSeparator(pieces[idx - 1] ?? "", piece);
-    out += separator + piece;
+    parts.push(separator, piece);
   }
   const lastSource = sourceIndex[next.length - 1] ?? null;
-  out += lastSource !== null && lastSource === blocks.length - 1 ? map.trail : "\n";
+  parts.push(lastSource !== null && lastSource === blocks.length - 1 ? map.trail : "\n");
+  let out = parts.join("");
   if (map.crlf) out = out.replace(/\r?\n/g, "\r\n");
   return map.bom ? `\uFEFF${out}` : out;
 }

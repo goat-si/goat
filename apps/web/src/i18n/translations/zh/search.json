@@ -72,6 +72,7 @@
   "search.resultsCapped": "显示前 {count} 条结果。输入更多内容可缩小范围。",
   "search.retry": "重试",
   "search.retrying": "正在重试…",
+  "search.threadFind.loadOlder": "搜索更早的消息",
   "search.unreachableDetailsLabel": "无法连接的设备",
   "search.wholeWord": "全字匹配",
   "search.workspaceContents": "搜索工作区内容",

@@ -244,8 +244,8 @@ export function RemoteMcpConnectBand({
 }: RemoteMcpConnectBandProps) {
   const tr = useWebT();
   const live = useRemoteMcpStatus();
-  const hostedSnap = useHostedWorkspaceStore();
-  const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedSnap.active);
+  const hostedActive = useHostedWorkspaceStore((snapshot) => snapshot.active);
+  const effectiveRemoteSession = isRemoteSession ?? (isHostedBrowserOrigin() || hostedActive);
   const snap = statusOverride ?? live;
   const data = snap.data;
 

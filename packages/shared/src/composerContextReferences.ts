@@ -234,13 +234,14 @@ export function replaceComposerContextReferences(
   text: string,
   replace: (occurrence: ComposerContextReferenceOccurrence) => string,
 ): string {
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const occurrence of collectComposerContextReferences(text)) {
-    result += text.slice(cursor, occurrence.start) + replace(occurrence);
+    parts.push(text.slice(cursor, occurrence.start), replace(occurrence));
     cursor = occurrence.end;
   }
-  return result + text.slice(cursor);
+  parts.push(text.slice(cursor));
+  return parts.join("");
 }
 
 const CONTEXT_ENVELOPE_TAG = GOAT_CONTEXT_ENVELOPE_TAG;
@@ -519,7 +520,7 @@ const PROVIDER_MARKER = /\[([A-Z][^[\]:;\n]*): ([^[\];\n]*); ref=([^[\]\s]+)\]/g
  * answers store it. Only an envelope right after its own marker is removed; typed XML stays.
  */
 export function composerContextProviderTextForDisplay(text: string): string {
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const match of text.matchAll(PROVIDER_MARKER)) {
     if (match.index < cursor) continue;
@@ -536,10 +537,11 @@ export function composerContextProviderTextForDisplay(text: string): string {
     const envelopeClose = `</${tag}>`;
     const close = text.indexOf(envelopeClose, kindEnd);
     if (close === -1) continue;
-    result += `${text.slice(cursor, match.index)}[${match[1]}: ${match[2]}]`;
+    parts.push(text.slice(cursor, match.index), `[${match[1]}: ${match[2]}]`);
     cursor = close + envelopeClose.length;
   }
-  return result + text.slice(cursor);
+  parts.push(text.slice(cursor));
+  return parts.join("");
 }
 
 export type VerifiedThreadHosts = ReadonlyMap<EnvironmentId, string> & {

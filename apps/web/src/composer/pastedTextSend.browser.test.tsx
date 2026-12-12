@@ -34,9 +34,9 @@ class RefusingUploadHost extends FakeHost {
 }
 
 const cleanups: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-  __releaseComposerAttachmentDraftsForTests();
+  await __releaseComposerAttachmentDraftsForTests();
   __resetComposerDraftStoreForTests({ clearStorage: true });
   history.replaceState({}, "", location.pathname);
 });

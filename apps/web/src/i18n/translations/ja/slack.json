@@ -1,0 +1,7 @@
+{
+  "slack.host.loadFailed": "Slack の設定を読み込めませんでした。",
+  "slack.host.noAnswer": "ホストが Slack のリクエストに応答しませんでした。",
+  "slack.host.noLinkCode": "ホストから連携コードが返されませんでした。",
+  "slack.host.noPing": "ホストから Slack の確認結果が報告されませんでした。",
+  "slack.host.requestFailed": "Slack のリクエストに失敗しました。"
+}

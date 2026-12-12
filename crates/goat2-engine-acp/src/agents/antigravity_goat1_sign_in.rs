@@ -37,8 +37,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// The profile's sign-in files, under `antigravity-acp` (v1 antigravityUsageLimits.ts:228-233).
-pub const SIGN_IN_FILES: [&str; 2] = ["antigravity-oauth-token", "acp_token.json"];
+/// The profile's sign-in files, under `antigravity-acp` (v1 antigravityUsageLimits.ts:228-233,
+/// extended for `agy 1.5.30+` unified token storage).
+pub const SIGN_IN_FILES: [&str; 3] = [
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token",
+    "acp_token.json",
+];
 /// Written into the GOAT 2 profile's `antigravity-acp` once the adoption check has run.
 pub const MARKER: &str = "goat1-sign-in-checked";
 /// Held (exclusively) in the GOAT 2 profile's `antigravity-acp` while the check runs.

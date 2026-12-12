@@ -129,7 +129,7 @@ function cutTailSpan(text: string, prepared: Prepared): ReadonlyArray<Span> {
 function replaceSpans(text: string, spans: ReadonlyArray<Span>) {
   if (spans.length === 0) return text;
   const sorted = [...spans].sort((left, right) => left[0] - right[0]);
-  let result = "";
+  const result: string[] = [];
   let [from, to, marker = REDACTED] = sorted[0] ?? [0, 0];
   let copied = 0;
   for (const [start, end, kind = REDACTED] of sorted.slice(1)) {
@@ -138,11 +138,12 @@ function replaceSpans(text: string, spans: ReadonlyArray<Span>) {
       if (kind !== marker) marker = REDACTED;
       continue;
     }
-    result += text.slice(copied, from) + marker;
+    result.push(text.slice(copied, from), marker);
     copied = to;
     [from, to, marker] = [start, end, kind];
   }
-  return result + text.slice(copied, from) + marker + text.slice(to);
+  result.push(text.slice(copied, from), marker, text.slice(to));
+  return result.join("");
 }
 
 /** What a cookie list needs for matching, built once per list and kept while the list lives. */

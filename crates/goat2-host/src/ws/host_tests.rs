@@ -72,11 +72,10 @@ struct Fake {
     /// This fake host's own overflow trigger (never shared with another test's host).
     overflow: Arc<OverflowTrigger>,
     /// The attention log, its newest sequence and the newest sequence a page returned; served by
-    /// [WsHost::watch_attention] only while `serves_attention` is set.
+    /// [WsHost::watch_attention].
     attention: std::sync::Mutex<Vec<goat2_contracts::ChannelAttentionEvent>>,
     attention_seq: tokio::sync::watch::Sender<u64>,
     attention_served: std::sync::atomic::AtomicU64,
-    serves_attention: std::sync::atomic::AtomicBool,
     /// [WsHost::attention_after] fails (an unreadable event store in the real host).
     attention_fails: std::sync::atomic::AtomicBool,
     /// Lost ranges (inclusive) the store recorded, oldest first, as P2-E's store keeps them,
@@ -104,6 +103,19 @@ const ANSWER_MARK: &str = "ANSWER-CONTENT-";
 
 #[async_trait]
 impl WsHost for Fake {
+    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+        tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+    }
+    fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        tokio::sync::watch::channel(Vec::new()).1
+    }
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        Ok(tokio::sync::watch::channel(Vec::new()).1)
+    }
     fn read_refreshed_since(&self, card_seq: u64) -> Vec<ThreadId> {
         self.read_refreshed
             .lock()
@@ -212,12 +224,8 @@ impl WsHost for Fake {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         self.providers.subscribe()
     }
-    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.fleet_snapshot
-            .lock()
-            .unwrap()
-            .is_some()
-            .then(|| self.host_status_tick.subscribe())
+    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.host_status_tick.subscribe()
     }
     fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         self.fleet_snapshot.lock().unwrap().clone()
@@ -229,10 +237,8 @@ impl WsHost for Fake {
             .load(std::sync::atomic::Ordering::SeqCst)
             .then(|| self.inbox.subscribe())
     }
-    fn watch_attention(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
-        self.serves_attention
-            .load(std::sync::atomic::Ordering::SeqCst)
-            .then(|| self.attention_seq.subscribe())
+    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.attention_seq.subscribe()
     }
     fn attention_after(
         &self,
@@ -475,7 +481,6 @@ async fn setup_served(
         attention: Default::default(),
         attention_seq: tokio::sync::watch::channel(0).0,
         attention_served: std::sync::atomic::AtomicU64::new(0),
-        serves_attention: std::sync::atomic::AtomicBool::new(false),
         attention_fails: std::sync::atomic::AtomicBool::new(false),
         attention_lost: Default::default(),
         attention_reads: Default::default(),

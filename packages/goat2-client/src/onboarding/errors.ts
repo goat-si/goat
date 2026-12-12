@@ -10,6 +10,7 @@ export type OnboardingErrorCode =
   | "port_busy"
   | "non_solo_mesh_conflict"
   | "wrong_channel_or_version"
+  | "machine_unlisted"
   | "stale_or_expired_link"
   | "clock_skew"
   | "captive_portal"
@@ -125,6 +126,11 @@ function classifyRaw(raw: string, context?: OnboardingErrorContext): OnboardingE
   // 5. Wrong app channel / incompatible protocol or version
   if (/(?:remote_outdated|channel mismatch|wrong channel|client not supported|unsupported protocol|protocol version|incompatible version|version mismatch|update goat|older goat 2|unsupported schema|not as a goat hub|\b426\b.*upgrade)/i.test(text)) {
     return "wrong_channel_or_version";
+  }
+
+  // The machine answered that it no longer lists this phone.
+  if (/(?:no longer lists this phone|ERR_PEN_UNLISTED)/i.test(text)) {
+    return "machine_unlisted";
   }
 
   // 6. Stale or expired pairing link / QR / invite / SAS / handoff code

@@ -9,14 +9,14 @@ function foldThreadSearchCase(text: string): string {
   const lowered = foldCharacters(text.toLowerCase());
   if (lowered.length === text.length) return lowered;
 
-  let folded = "";
+  const parts: string[] = [];
   for (const character of text) {
     // A character whose lowercase form is longer (İ becomes i plus a combining dot) would move every later offset,
     // so the dot is dropped, and any other longer form keeps the original character.
     const loweredCharacter = foldCharacters(character.toLowerCase()).replace("i\u0307", "i");
-    folded += loweredCharacter.length === character.length ? loweredCharacter : character;
+    parts.push(loweredCharacter.length === character.length ? loweredCharacter : character);
   }
-  return folded;
+  return parts.join("");
 }
 
 export function countThreadSearchOccurrences(text: string, query: string): number {

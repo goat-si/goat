@@ -7,6 +7,7 @@ import { useUi } from "../ui-state/uiState.ts";
 import { useReadBaselines } from "../threads/useReadBaselines.ts";
 import { hasActiveLocalRunningThread, readGoat2DesktopBridge, useDesktopBridges, useLocalKeepAwakeSetting } from "../desktop/useDesktopBridges.ts";
 import { useWebT } from "../i18n/index.ts";
+import { isMacPlatform } from "../ui-state/shortcuts.ts";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
 import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
 
@@ -55,6 +56,13 @@ function readDesktopDownReason(): string | null {
   return endpoint?.status === "down" && endpoint.reason ? endpoint.reason : null;
 }
 
+/** #5725: Start Host is in the File menu on every platform (the app-name menu has none), and the Windows and Linux
+ * windows hide their menu bar, so they are told to quit and reopen GOAT. */
+function hostStartRetryHint(webT: ReturnType<typeof useWebT>): string {
+  if (!isMacPlatform(typeof navigator === "undefined" ? "" : navigator.platform)) return webT("app.hostStartRelaunchHint");
+  return webT("app.hostStartMenuHint", { menu: `${webT("desktop.file")} › ${webT("desktop.startHost")}` });
+}
+
 /** The port another server holds when the desktop says the host could not bind it (#5624). */
 function readDesktopBusyPort(): number | null {
   const endpoint = desktopHostEndpoint();
@@ -92,7 +100,7 @@ export function Disconnected() {
           <div role="alert" data-host-down-reason="" style={DOWN_REASON_STYLE}>
             {downReason}
           </div>
-          <div style={DOWN_HINT_STYLE}>{webT("app.hostStartMenuHint")}</div>
+          <div style={DOWN_HINT_STYLE}>{hostStartRetryHint(webT)}</div>
         </>
       ) : null}
     </div>

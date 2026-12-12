@@ -130,7 +130,7 @@ function replaceOutsideInlineCode(
   replaceSegment: (segment: string) => string,
 ): string {
   if (!chunk.includes("`")) return replaceSegment(chunk);
-  let out = "";
+  const parts: string[] = [];
   let segStart = 0;
   let pos = 0;
   while (pos < chunk.length) {
@@ -170,9 +170,9 @@ function replaceOutsideInlineCode(
     }
     if (closeStart !== -1) {
       if (pos > segStart) {
-        out += replaceSegment(chunk.slice(segStart, pos));
+        parts.push(replaceSegment(chunk.slice(segStart, pos)));
       }
-      out += chunk.slice(pos, closeStart + tickLen);
+      parts.push(chunk.slice(pos, closeStart + tickLen));
       pos = closeStart + tickLen;
       segStart = pos;
     } else {
@@ -180,9 +180,9 @@ function replaceOutsideInlineCode(
     }
   }
   if (segStart < chunk.length) {
-    out += replaceSegment(chunk.slice(segStart));
+    parts.push(replaceSegment(chunk.slice(segStart)));
   }
-  return out;
+  return parts.join("");
 }
 
 /** Applies `replaceSegment` only outside closed fenced code blocks (``` / ~~~) and inline code spans. */
@@ -194,19 +194,19 @@ function replaceOutsideCode(
   if (fences.length === 0) {
     return replaceOutsideInlineCode(text, replaceSegment);
   }
-  let out = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const fence of fences) {
     if (fence.start > cursor) {
-      out += replaceOutsideInlineCode(text.slice(cursor, fence.start), replaceSegment);
+      parts.push(replaceOutsideInlineCode(text.slice(cursor, fence.start), replaceSegment));
     }
-    out += text.slice(fence.start, fence.end);
+    parts.push(text.slice(fence.start, fence.end));
     cursor = fence.end;
   }
   if (cursor < text.length) {
-    out += replaceOutsideInlineCode(text.slice(cursor), replaceSegment);
+    parts.push(replaceOutsideInlineCode(text.slice(cursor), replaceSegment));
   }
-  return out;
+  return parts.join("");
 }
 
 function capabilityForContextId(id: string): ComposerCapabilitySlug | null {

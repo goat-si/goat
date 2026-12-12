@@ -1,5 +1,11 @@
 {
   "settings.machines.addMachine": "Añadir un equipo",
+  "settings.machines.availability.alwaysOn": "Siempre encendido",
+  "settings.machines.availability.alwaysOnHint": "Encendido sin pausa los últimos 3 días",
+  "settings.machines.availability.learning": "Calculando",
+  "settings.machines.availability.learningHint": "Se observa durante sus primeros 3 días",
+  "settings.machines.availability.sleeps": "Se suspende",
+  "settings.machines.availability.sleepsHint": "Apagado o suspendido 20 minutos o más en los últimos 3 días",
   "settings.machines.breadcrumbAria": "Navegación de equipos",
   "settings.machines.card.load": "Carga",
   "settings.machines.card.memoryAvailable": "Memoria disponible",

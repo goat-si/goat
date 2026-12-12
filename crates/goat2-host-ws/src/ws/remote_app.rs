@@ -96,13 +96,8 @@ pub(crate) async fn serve(
         return refused(remote_app_codes::INVALID);
     }
     // Computer use is the person's switch on this machine: agents never turn it on.
-    match host
-        .watch_settings()
-        .map(|rx| rx.borrow().computer_use_enabled)
-    {
-        Some(true) => {}
-        Some(false) => return refused(remote_app_codes::COMPUTER_USE_DISABLED),
-        None => return refused(remote_app_codes::UNAVAILABLE),
+    if !host.watch_settings().borrow().computer_use_enabled {
+        return refused(remote_app_codes::COMPUTER_USE_DISABLED);
     }
     // Fail closed: a host without the fence shares no desktop.
     let Some(fence) = host.live_access() else {

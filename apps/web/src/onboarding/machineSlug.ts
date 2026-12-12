@@ -19,7 +19,7 @@ const FINALS = [
 ] as const;
 
 function romanizeHangul(input: string): string {
-  let out = "";
+  const parts: string[] = [];
   for (const ch of input) {
     const code = ch.codePointAt(0);
     if (code !== undefined && code >= HANGUL_START && code <= HANGUL_END) {
@@ -27,12 +27,12 @@ function romanizeHangul(input: string): string {
       const initial = Math.floor(offset / 588);
       const medial = Math.floor((offset % 588) / 28);
       const final = offset % 28;
-      out += (INITIALS[initial] ?? "") + (MEDIALS[medial] ?? "") + (FINALS[final] ?? "");
+      parts.push((INITIALS[initial] ?? "") + (MEDIALS[medial] ?? "") + (FINALS[final] ?? ""));
     } else {
-      out += ch;
+      parts.push(ch);
     }
   }
-  return out;
+  return parts.join("");
 }
 
 /** True when `name` satisfies Pen's strict node-name contract (`1..=32` of `[a-z0-9._-]`, starting with `[a-z0-9]`). */
@@ -51,15 +51,15 @@ export function derivePenMachineSlug(raw: string): string | null {
     .toLowerCase()
     .replace(/\.local$/, "")
     .replace(/['\u2019]/g, "");
-  let slug = "";
+  const parts: string[] = [];
   for (const ch of romanized) {
     if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch === "_" || ch === ".") {
-      slug += ch;
-    } else if (!slug.endsWith("-")) {
-      slug += "-";
+      parts.push(ch);
+    } else if (parts[parts.length - 1] !== "-") {
+      parts.push("-");
     }
   }
-  const cleaned = slug
+  const cleaned = parts.join("")
     .replace(/^[-_.]+/, "")
     .slice(0, 32)
     .replace(/[-_.]+$/, "");

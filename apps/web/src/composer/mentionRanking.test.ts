@@ -9,6 +9,12 @@ import {
   scoreFzfScattered,
   type RankingCandidate,
 } from "./mentionRanking.ts";
+
+it("preserves surrogate code units and handles long choseong input", () => {
+  expect(extractHangulChoseong("")).toBe("");
+  expect(extractHangulChoseong("가😀\ud800나\udc00")).toBe("ㄱ😀\ud800ㄴ\udc00");
+  expect(extractHangulChoseong("가".repeat(100_000))).toBe("ㄱ".repeat(100_000));
+});
 import {
   buildMentionSections,
   cuAppToCandidate,

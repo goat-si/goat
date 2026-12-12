@@ -282,16 +282,19 @@ impl CardSource for PenCardSource {
         let Some(hello) = candidate.candidate_hello.take() else {
             return false;
         };
-        let Some(conn_gen) =
-            links.on_link_connected(&self.target.node_id, &self.device, self.link_gen, hello)
-        else {
+        // The candidate's path was checked when it opened (direct, or the primary relay): it is recorded with the
+        // connection, in one step (P15-9).
+        let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
+        let Some(conn_gen) = links.on_link_connected_on_path(
+            &self.target.node_id,
+            &self.device,
+            self.link_gen,
+            hello,
+            path.as_ref(),
+        ) else {
             return false;
         };
         candidate.conn_gen = Some(conn_gen);
-        let path = candidate.path.as_ref().and_then(|p| p.borrow().clone());
-        if let Some(path) = path {
-            links.on_link_path(&self.target.node_id, self.link_gen, conn_gen, &path);
-        }
         links.retire_mux_conn(&self.target.node_id);
         true
     }

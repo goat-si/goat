@@ -17,6 +17,7 @@ export const PERF_SAFETY_RATCHET_IDS = [
   "hot-map-subscriptions",
   "loop-string-concat",
   "ime-enter-guard-missing",
+  "form-ime-submit-guard-missing",
   "mobile-unsafe-dynamic-imports",
 ] as const;
 
@@ -31,6 +32,8 @@ export const PERF_SAFETY_DESCRIPTIONS: Readonly<Record<PerfSafetyRatchetId, stri
     "String building with += or x = x + ... inside a loop or array-iteration callback (Hermes copies the string each time; scripts/lib/ratchet-perf-safety.ts)",
   "ime-enter-guard-missing":
     "Enter key checks (key/code Enter or NumpadEnter, keyCode 13) in DOM code with no isImeComposingEvent, isComposing or keyCode 229 guard on the same event in their function chain",
+  "form-ime-submit-guard-missing":
+    "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)",
   "mobile-unsafe-dynamic-imports":
     "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package",
 };
@@ -129,6 +132,10 @@ const IME_MODULE = /(?:^|\/)ui-state\/ime(?:\.[cm]?[jt]sx?)?$/u;
 const imeGuardNames = (source: ts.SourceFile) => {
   const names = importedNames(source, IME_MODULE, "isImeComposingEvent");
   if (/(?:^|\/)ui-state\/ime\.ts$/u.test(source.fileName)) names.add("isImeComposingEvent");
+  // A module beside it in ui-state/ imports the guard as ./ime (ui-state/imeForm.ts).
+  if (/(?:^|\/)ui-state\/[^/]+$/u.test(source.fileName)) {
+    for (const name of importedNames(source, /^\.\/ime(?:\.[cm]?[jt]sx?)?$/u, "isImeComposingEvent")) names.add(name);
+  }
   return names;
 };
 
@@ -191,6 +198,125 @@ function storeSubscriptionProblem(node: ts.CallExpression, shallowNames: Readonl
     if (problem) return `${hook.text}: ${problem}`;
   }
   return null;
+}
+
+/** A reviewed false positive of hot-map-subscriptions: a file-local hook named like a store hook that only reads context. */
+export interface HotMapContextReader {
+  readonly hook: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
+/**
+ * Hooks named use*Store that read a store object from React context and subscribe to nothing (their callers subscribe to
+ * the field they need). An entry exempts up to `count` calls of `hook` in its own file, and only while that file declares
+ * `function <hook>()` as a context read: `return use(X)` / `return useContext(X)`, or exactly
+ * `const v = use(X); if (!v) { throw ...; } return v;`. Calls past the count, other hooks and a declaration that does anything
+ * else are findings. The list is exact: an entry whose file is gone, whose hook no longer reads context or that allows more
+ * calls than the file has is a finding (`hotMapContextReaderStaleFindings`). Never list a hook whose context value changes.
+ */
+export const HOT_MAP_CONTEXT_READERS: Readonly<Record<string, readonly HotMapContextReader[]>> = {
+  "apps/mobile/src/features/threads/existing-thread-settings-route.tsx": [{
+    hook: "useExistingThreadSettingsRouteStore",
+    count: 2,
+    reason: "reads the route store object its provider creates once with useState; the session subscription is the useSyncExternalStore(store.subscribe, store.getSession) beside it, and the presentation hook reads only its stable actions",
+  }],
+};
+
+/** React's use(X) / useContext(X) (by the names this file imports them under from "react") of a context this file creates. */
+function isContextCall(node: ts.Expression | undefined, react: ReactContextNames): boolean {
+  if (!node) return false;
+  const call = unwrap(node);
+  const argument = call && ts.isCallExpression(call) && call.arguments.length === 1 ? unwrap(call.arguments[0] as ts.Expression) : undefined;
+  if (!argument || !ts.isIdentifier(argument) || !react.contexts.has(argument.text)) return false;
+  const callee = unwrap((call as ts.CallExpression).expression);
+  return ts.isIdentifier(callee) && react.hooks.has(callee.text);
+}
+
+interface ReactContextNames {
+  /** Local names of React's use and useContext. */
+  readonly hooks: ReadonlySet<string>;
+  /** Top-level consts this file initializes with React's createContext(...). */
+  readonly contexts: ReadonlySet<string>;
+}
+
+function reactContextNames(source: ts.SourceFile): ReactContextNames {
+  const hooks = new Set([...importedNames(source, /^react$/u, "use"), ...importedNames(source, /^react$/u, "useContext")]);
+  const create = importedNames(source, /^react$/u, "createContext");
+  const contexts = new Set<string>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const init = declaration.initializer ? unwrap(declaration.initializer) : undefined;
+      if (ts.isIdentifier(declaration.name) && init && ts.isCallExpression(init) && ts.isIdentifier(unwrap(init.expression)) && create.has((unwrap(init.expression) as ts.Identifier).text)) {
+        contexts.add(declaration.name.text);
+      }
+    }
+  }
+  return { hooks, contexts };
+}
+
+/** Whether `statement` is if (!v) / if (v == null) / if (v === null) with a lone throw and no else. */
+function isMissingContextGuard(statement: ts.Statement, binding: string): boolean {
+  if (!ts.isIfStatement(statement) || statement.elseStatement) return false;
+  const condition = unwrap(statement.expression);
+  const checksBinding =
+    (ts.isPrefixUnaryExpression(condition) && condition.operator === ts.SyntaxKind.ExclamationToken && ts.isIdentifier(unwrap(condition.operand)) && (unwrap(condition.operand) as ts.Identifier).text === binding) ||
+    (ts.isBinaryExpression(condition) && [ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken].includes(condition.operatorToken.kind) &&
+      ts.isIdentifier(unwrap(condition.left)) && (unwrap(condition.left) as ts.Identifier).text === binding && unwrap(condition.right).kind === ts.SyntaxKind.NullKeyword);
+  const then = statement.thenStatement;
+  const body = ts.isBlock(then) ? then.statements : [then];
+  return checksBinding && body.length === 1 && ts.isThrowStatement(body[0] as ts.Statement);
+}
+
+/** Whether the file declares `function <hook>()` at its top level as a pure context read (see HOT_MAP_CONTEXT_READERS). */
+function declaresContextReader(source: ts.SourceFile, hook: string): boolean {
+  const declaration = source.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === hook);
+  const statements = declaration?.body?.statements;
+  if (!statements) return false;
+  const react = reactContextNames(source);
+  const [first, second, third] = statements;
+  if (statements.length === 1) return !!first && ts.isReturnStatement(first) && isContextCall(first.expression, react);
+  if (statements.length !== 3 || !first || !second || !third || !ts.isVariableStatement(first)) return false;
+  if (!(first.declarationList.flags & ts.NodeFlags.Const) || first.declarationList.declarations.length !== 1) return false;
+  const binding = first.declarationList.declarations[0];
+  if (!binding || !ts.isIdentifier(binding.name) || !isContextCall(binding.initializer, react)) return false;
+  const name = binding.name.text;
+  return isMissingContextGuard(second, name) && ts.isReturnStatement(third) && !!third.expression && ts.isIdentifier(unwrap(third.expression)) &&
+    (unwrap(third.expression) as ts.Identifier).text === name;
+}
+
+/** Calls of `hook` with no arguments (the whole-store shape a context reader is flagged for). */
+function bareHookCalls(source: ts.SourceFile, hook: string): number {
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments.length === 0 && ts.isIdentifier(unwrap(node.expression)) && (unwrap(node.expression) as ts.Identifier).text === hook) count++;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return count;
+}
+
+/** HOT_MAP_CONTEXT_READERS entries whose file is gone, whose hook no longer reads context or that allow more calls than remain. */
+export function hotMapContextReaderStaleFindings(
+  readers: Readonly<Record<string, readonly HotMapContextReader[]>>,
+  read: (file: string) => string | undefined,
+): RatchetFinding[] {
+  const findings: RatchetFinding[] = [];
+  for (const [file, entries] of Object.entries(readers)) {
+    const text = read(file);
+    const source = text === undefined ? null : parse(file, text);
+    for (const entry of entries) {
+      const prefix = `HOT_MAP_CONTEXT_READERS lists ${entry.hook}`;
+      if (!source) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix}, the file is gone: remove the entry` });
+      else if (!declaresContextReader(source, entry.hook)) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix}, which no longer reads context: remove the entry` });
+      else {
+        const calls = bareHookCalls(source, entry.hook);
+        if (calls < entry.count) findings.push({ ratchet: "hot-map-subscriptions", file, line: 1, detail: `${prefix} and allows ${entry.count} calls of ${entry.hook}, the file has ${calls}: lower or remove the entry` });
+      }
+    }
+  }
+  return findings;
 }
 
 // loop-string-concat ------------------------------------------------------------------------------------------------
@@ -368,6 +494,49 @@ function imeEnterFindings(file: string, source: ts.SourceFile, lineOf: (node: ts
   return findings.sort((a, b) => a.line - b.line);
 }
 
+// form-ime-submit-guard-missing ------------------------------------------------------------------------------------
+const IME_FORM_MODULE = /(?:^|\/)ui-state\/imeForm(?:\.[cm]?[jt]sx?)?$/u;
+
+/**
+ * <form onSubmit> elements without the IME form props spread on them, or whose spread a later key, composition, blur or
+ * pointer handler overrides. An onKeyDown that checks isImeComposingEvent is not enough: Chrome on macOS sends the
+ * Korean commit Enter again as a plain keydown after compositionend (ui-state/imeForm.ts).
+ */
+function formImeFindings(file: string, source: ts.SourceFile, lineOf: (node: ts.Node) => number): RatchetFinding[] {
+  const makers = importedNames(source, IME_FORM_MODULE, "useImeSafeFormProps");
+  for (const name of importedNames(source, IME_FORM_MODULE, "createImeSafeFormProps")) makers.add(name);
+  const isMaker = (node: ts.Expression) => {
+    const call = unwrap(node);
+    return ts.isCallExpression(call) && makers.has(calleeName(call) ?? "");
+  };
+  const holders = new Set<string>();
+  const collect = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && isMaker(node.initializer)) holders.add(node.name.text);
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const overrides = new Set(["onKeyDown", "onKeyUp", "onCompositionEnd", "onBlur", "onPointerDown"].flatMap((name) => [name, name + "Capture"]));
+  const findings: RatchetFinding[] = [];
+  const visit = (node: ts.Node): void => {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && ts.isIdentifier(node.tagName) && node.tagName.text === "form") {
+      const attributes = node.attributes.properties;
+      const named = (attribute: ts.JsxAttributeLike, name: string) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === name;
+      const spreadAt = attributes.findLastIndex((attribute) => {
+        if (!ts.isJsxSpreadAttribute(attribute)) return false;
+        const spread = unwrap(attribute.expression);
+        return isMaker(spread) || (ts.isIdentifier(spread) && holders.has(spread.text));
+      });
+      const guarded = spreadAt >= 0 && !attributes.slice(spreadAt + 1).some((attribute) => ts.isJsxAttribute(attribute) && overrides.has(attribute.name.getText(source)));
+      if (attributes.some((attribute) => named(attribute, "onSubmit")) && !guarded) {
+        findings.push({ ratchet: "form-ime-submit-guard-missing", file, line: lineOf(node), detail: "<form onSubmit> without useImeSafeFormProps: an IME Enter submits it" });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return findings;
+}
+
 // mobile-unsafe-dynamic-imports -------------------------------------------------------------------------------------
 const NATIVE_SPECIFIER = /^(?:react-native(?:$|[/-])|expo(?:$|[/-])|@expo(?:$|\/)|@react-native(?:$|[/-])|@goat\/mobile(?:$|[/-]))/u;
 /** The one module that may load the bridges, and the bridges: each is one `export * from` an expo or app package. */
@@ -470,25 +639,32 @@ export function perfSafetyFindings(
   filePath: string,
   text: string,
   lazyImports: readonly MobileLazyImportEntry[] = MOBILE_LAZY_IMPORTS,
+  contextReaders: Readonly<Record<string, readonly HotMapContextReader[]>> = HOT_MAP_CONTEXT_READERS,
 ): RatchetFinding[] {
   const file = normalizeRepoPath(filePath);
   if (!isPerfSafetySource(file)) return [];
   const wantStores = /\buse[A-Z]\w*Store\s*\(/u.test(text);
   const wantConcat = text.includes("+=") || /\b([A-Za-z_$][\w$]*)\s*=\s*\1\s*(?:\+|\.concat\()/u.test(text);
   const wantEnter = !isMobile(file) && (/Enter["'`]/u.test(text) || /\b(?:keyCode|which)\b/u.test(text));
+  const wantForms = !isMobile(file) && /<form\b/u.test(text);
   const isBridge = file.startsWith(LAZY_NATIVE_BRIDGES);
   const wantNative =
     isBridge || ((isMobile(file) || file.startsWith("packages/")) && (/\bimport\s*\(/u.test(text) || (isMobile(file) && text.includes("lazy"))));
-  if (!wantStores && !wantConcat && !wantEnter && !wantNative) return [];
+  if (!wantStores && !wantConcat && !wantEnter && !wantForms && !wantNative) return [];
   const source = parse(file, text);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
   const findings: RatchetFinding[] = [];
   if (wantStores) {
     const shallowNames = useShallowNames(source);
+    // Reviewed context readers (HOT_MAP_CONTEXT_READERS): calls left to exempt, per hook, only while the hook reads context.
+    const exemptLeft = new Map((contextReaders[file] ?? []).filter((entry) => declaresContextReader(source, entry.hook)).map((entry) => [entry.hook, entry.count]));
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const problem = storeSubscriptionProblem(node, shallowNames);
-        if (problem) findings.push({ ratchet: "hot-map-subscriptions", file, line: lineOf(node), detail: problem });
+        const hook = ts.isIdentifier(unwrap(node.expression)) ? (unwrap(node.expression) as ts.Identifier).text : "";
+        const left = node.arguments.length === 0 ? (exemptLeft.get(hook) ?? 0) : 0;
+        if (problem && left > 0) exemptLeft.set(hook, left - 1);
+        else if (problem) findings.push({ ratchet: "hot-map-subscriptions", file, line: lineOf(node), detail: problem });
       }
       ts.forEachChild(node, visit);
     };
@@ -496,6 +672,7 @@ export function perfSafetyFindings(
   }
   if (wantConcat) findings.push(...loopStringConcatFindings(file, source, lineOf));
   if (wantEnter) findings.push(...imeEnterFindings(file, source, lineOf));
+  if (wantForms) findings.push(...formImeFindings(file, source, lineOf));
   if (wantNative) {
     const remaining = new Map(lazyImports.filter((entry) => entry.file === file).map((entry) => [entry.specifier, entry.count]));
     for (const node of nativeImports(source)) {

@@ -120,9 +120,9 @@ function glyphText(name: string): string | null {
   const uni = /^uni((?:[0-9A-Fa-f]{4})+)$/.exec(name);
   if (uni) {
     const hex = uni[1] as string;
-    let out = "";
-    for (let i = 0; i < hex.length; i += 4) out += String.fromCharCode(Number.parseInt(hex.slice(i, i + 4), 16));
-    return out;
+    const parts: string[] = [];
+    for (let i = 0; i < hex.length; i += 4) parts.push(String.fromCharCode(Number.parseInt(hex.slice(i, i + 4), 16)));
+    return parts.join("");
   }
   const u = /^u([0-9A-Fa-f]{4,6})$/.exec(name);
   if (u) {
@@ -133,9 +133,9 @@ function glyphText(name: string): string | null {
 }
 
 function utf16be(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i + 1 < bytes.length; i += 2) out += String.fromCharCode(((bytes[i] as number) << 8) | (bytes[i + 1] as number));
-  return out;
+  const parts: string[] = [];
+  for (let i = 0; i + 1 < bytes.length; i += 2) parts.push(String.fromCharCode(((bytes[i] as number) << 8) | (bytes[i + 1] as number)));
+  return parts.join("");
 }
 
 function bytesToInt(bytes: Uint8Array): number {
@@ -285,12 +285,13 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
     const fallbackLen = composite ? 2 : 1;
     return {
       decode(bytes, room) {
-        let text = "";
+        const parts: string[] = [];
+        let textLength = 0;
         let unmapped = 0;
         let advance = 0;
         for (let i = 0; i < bytes.length; ) {
           // The output stops at the room the sink has left: nothing past it is ever built.
-          if (text.length >= room) {
+          if (textLength >= room) {
             doc.budget.truncated = true;
             break;
           }
@@ -312,11 +313,11 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
           const code = bytesToInt(bytes.subarray(i, i + len));
           const mapped = cmap.map.get(codeKey(len, code));
           if (mapped === undefined) unmapped += 1;
-          else text += mapped;
+          else { parts.push(mapped); textLength += mapped.length; }
           if (widthOf) advance += widthOf(code);
           i += len;
         }
-        return { text, unmapped, advance: widthOf ? advance : null };
+        return { text: parts.join(""), unmapped, advance: widthOf ? advance : null };
       },
     };
   }
@@ -346,21 +347,22 @@ function makeFont(doc: PdfDoc, fontRef: PdfValue | undefined): FontDecoder {
   }
   return {
     decode(bytes, room) {
-      let text = "";
+      const parts: string[] = [];
+      let textLength = 0;
       let advance = 0;
       for (const b of bytes) {
         // A glyph name can map one byte to many units: the length produced so far is checked before each glyph.
-        if (text.length >= room) {
+        if (textLength >= room) {
           doc.budget.truncated = true;
           break;
         }
         const diff = differences.get(b);
-        if (diff !== undefined) text += diff;
-        else if (b >= 0x80 && b <= 0x9f) text += WIN_ANSI_HIGH[b - 0x80] as string;
-        else text += String.fromCharCode(b);
+        const value = diff !== undefined ? diff : b >= 0x80 && b <= 0x9f ? WIN_ANSI_HIGH[b - 0x80] as string : String.fromCharCode(b);
+        parts.push(value);
+        textLength += value.length;
         if (widthOf) advance += widthOf(b);
       }
-      return { text, unmapped: 0, advance: widthOf ? advance : null };
+      return { text: parts.join(""), unmapped: 0, advance: widthOf ? advance : null };
     },
   };
 }

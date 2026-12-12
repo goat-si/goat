@@ -91,4 +91,5 @@ Zones (Part 13 P13-M1/M2, devlog `docs/design/devlog/2026-12-13-p13-m1m2-goat2-c
   pinned member list. Ratchet `goat2-client-runtime-zone-impure-imports` = 0.
 - Pure `packages/client-runtime` files move here in batches; each old path keeps a one-line
   `export * from "@goat2/client/..."` forwarder so callers keep their imports, and `client-runtime-nonshim-prod-files`
-  counts down.
+  counts down. An `@goat2/shared` module a moving file needs moves the same way, to `src/shared/` or
+  `runtime/shared/` (P13-M3, devlog `docs/design/devlog/2026-12-13-p13-m3-goat2-client-wave2.md`).

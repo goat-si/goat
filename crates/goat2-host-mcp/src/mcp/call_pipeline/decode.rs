@@ -191,6 +191,30 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
         "provider.check" => {
             serde_json::from_value::<api::ProviderCheckArgs>(args.clone()).map(|_| ())
         }
+        "provider.add" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "provider.remove" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "provider.install" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "provider.login" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "provider.auth_respond" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs,
+        >(args.clone())
+        .map(|_| ()),
+        "provider.logout" => serde_json::from_value::<
+            goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs,
+        >(args.clone())
+        .map(|_| ()),
         "machine.status" => {
             serde_json::from_value::<api::MachineStatusArgs>(args.clone()).map(|_| ())
         }

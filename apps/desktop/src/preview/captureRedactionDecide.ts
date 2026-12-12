@@ -21,19 +21,20 @@ export const markSplitSecretNodes = (
   const starts: number[] = [];
   const ends: number[] = [];
   let offset = 0;
-  let combined = "";
+  const parts: string[] = [];
   for (let i = 0; i < run.length; i += 1) {
     const item = run[i];
     if (!item) continue;
     if (i > 0 && item.leadingSep) {
-      combined += item.leadingSep;
+      parts.push(item.leadingSep);
       offset += item.leadingSep.length;
     }
     starts.push(offset);
-    combined += item.text;
+    parts.push(item.text);
     offset += item.text.length;
     ends.push(offset);
   }
+  const combined = parts.join("");
   if (combined.length === 0) return;
 
   const markRange = (spanStart: number, spanEnd: number) => {

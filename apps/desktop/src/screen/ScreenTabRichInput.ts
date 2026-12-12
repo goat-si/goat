@@ -30,11 +30,11 @@ export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): Rea
     return normalized.length > 0 ? [{ kind: "text", text: normalized }] : [];
   }
   const steps: RichTextStep[] = [];
-  let buf = "";
+  let buf: string[] = [];
   const flush = (): void => {
     if (buf.length > 0) {
-      steps.push({ kind: "text", text: buf });
-      buf = "";
+      steps.push({ kind: "text", text: buf.join("") });
+      buf = [];
     }
   };
   for (let i = 0; i < normalized.length; i += 1) {
@@ -46,7 +46,7 @@ export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): Rea
       flush();
       steps.push({ kind: "key", key: "Tab" });
     } else {
-      buf += ch;
+      buf.push(ch);
     }
   }
   flush();

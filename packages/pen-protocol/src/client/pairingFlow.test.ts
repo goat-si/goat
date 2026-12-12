@@ -678,7 +678,7 @@ describe("phone pairing flow (design 5.2, 5.6, 6.2)", () => {
       startedAt: 0,
     };
     const t = setup({ record: { pending } });
-    expect(await runPairing(t.deps, qr)).toEqual({ tag: "pending-unresolved" });
+    expect(await runPairing(t.deps, qr)).toEqual({ tag: "pending-unresolved", nodeId: NODE });
     expect(t.stored()).toEqual({ pending });
     expect(t.opened()).toBe(0);
   });

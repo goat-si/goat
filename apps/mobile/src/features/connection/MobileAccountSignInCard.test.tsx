@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   redeem: vi.fn(),
   poll: vi.fn(),
   start: vi.fn(),
+  signInWithApple: vi.fn(),
+  applySignedInPayload: vi.fn(),
   storeListeners: new Set<() => void>(),
   snapshot: {
     status: "signed_out",
@@ -60,6 +62,13 @@ vi.mock("react-native", () => ({
   },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { scheme: "goat2" } } }));
+vi.mock("./MobileAppleSignInButton", async () => ({
+  MobileAppleSignInButton: (props: { disabled: boolean; onPress: () => void }) =>
+    mocks.platform.OS === "ios" ? <button disabled={props.disabled} onClick={props.onPress}>Sign in with Apple</button> : null,
+}));
+vi.mock("../cloud/mobileAppleSignIn", () => ({
+  signInWithApple: (...args: unknown[]) => mocks.signInWithApple(...args),
+}));
 vi.mock("expo-haptics", () => ({
   notificationAsync: async () => {},
   NotificationFeedbackType: { Success: "success" },
@@ -95,7 +104,7 @@ vi.mock("../cloud/mobileCloudSession", () => {
       setSigningIn: () => emit({ status: "signing_in", error: null }),
       setError: (message: string) => emit({ status: "signed_out", error: message || null }),
       ensurePhoneIdentity: async () => ({ noiseKey: "noise-key" }),
-      applySignedInPayload: async () => {},
+      applySignedInPayload: (...args: unknown[]) => mocks.applySignedInPayload(...args),
       signOut: async () => {},
       requestDesktopApproval: async () => {},
       completeApprovedMachineConnection: async () => false,
@@ -132,6 +141,8 @@ beforeEach(() => {
     error: null,
   };
   mocks.open.mockReset();
+  mocks.signInWithApple.mockReset();
+  mocks.applySignedInPayload.mockReset().mockResolvedValue(undefined);
   mocks.redeem.mockReset().mockResolvedValue(undefined);
   mocks.poll.mockReset().mockReturnValue(new Promise(() => {}));
   mocks.start.mockReset().mockResolvedValue({
@@ -184,11 +195,54 @@ function deepLink(url: string) {
 
 const errorText = () => container.querySelector('[data-testid="mobile-account-error"]')?.textContent ?? null;
 
+it("offers Apple alongside Google on iOS and uses the account bootstrap", async () => {
+  expect(button("Sign in with Apple")).toBeNull();
+  mocks.platform.OS = "ios";
+  await act(async () => root.render(<MobileAccountSignInCard />));
+  expect(button("Continue with Google")).not.toBeNull();
+  mocks.signInWithApple.mockResolvedValueOnce({
+    accountId: "test-account",
+    email: "",
+    provider: "apple",
+    assertionJson: "{}",
+    members: [],
+  });
+  await press("Sign in with Apple");
+  expect(mocks.applySignedInPayload).toHaveBeenCalledWith({
+    accountId: "test-account", email: "", provider: "apple", members: [],
+  });
+  expect(mocks.start).not.toHaveBeenCalled();
+  expect(mocks.open).not.toHaveBeenCalled();
+});
+
+it("returns to both iOS providers when Apple authorization is cancelled", async () => {
+  mocks.platform.OS = "ios";
+  await act(async () => root.render(<MobileAccountSignInCard />));
+  mocks.signInWithApple.mockRejectedValueOnce({ code: "ERR_REQUEST_CANCELED" });
+  await press("Sign in with Apple");
+  expect(button("Continue with Google")?.disabled).toBe(false);
+  expect(button("Sign in with Apple")?.disabled).toBe(false);
+  expect(errorText()).toBeNull();
+  expect(mocks.applySignedInPayload).not.toHaveBeenCalled();
+});
+
 async function pausedAttempt() {
   mocks.open.mockResolvedValueOnce({ type: "dismiss" });
   await press("Continue with Google");
   expect(container.textContent).toContain("Sign-in isn't finished");
 }
+
+it("keeps the browser's internal user code off the sign-in waiting and resume cards", async () => {
+  const browser = Promise.withResolvers<{ type: "dismiss" }>();
+  mocks.open.mockReturnValueOnce(browser.promise);
+  const { userCode } = await mocks.start.getMockImplementation()!();
+  await press("Continue with Google");
+  expect(container.textContent).toContain("Finish sign-in in your browser");
+  expect(container.textContent?.includes(userCode)).toBe(false);
+  await act(async () => browser.resolve({ type: "dismiss" }));
+  expect(container.textContent).toContain("Sign-in isn't finished");
+  expect(container.textContent?.includes(userCode)).toBe(false);
+});
 
 // #5608: with no enabled browser, Expo rejects openBrowserAsync and the card showed that native error verbatim.
 describe("Google sign-in without a browser", () => {

@@ -754,11 +754,12 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     await act(async () => {
       root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) } as Parameters<typeof HostProvider>[0]));
     });
+    // The checkpoint read asks again after its first wait (CHECKPOINT_BUSY_RETRY_DELAYS_MS); the host client's own quick
+    // busy retries (vcsReadGate.ts) sit below this mocked vcsDiff.
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.loaded).toBe(true), { timeout: 3000 });
     });
-    expect(attempts).toBeGreaterThan(1);
-    expect(attempts).toBeLessThanOrEqual(3);
+    expect(attempts).toBe(2);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.error).toBeNull();
   });

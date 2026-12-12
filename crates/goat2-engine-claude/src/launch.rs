@@ -30,6 +30,7 @@ use crate::process::Launch;
 mod build;
 pub(crate) mod parse;
 mod task_list;
+mod tool_env;
 #[allow(unused_imports, reason = "the parent re-exports what build defines")]
 pub use build::*;
 #[allow(unused_imports, reason = "the parent re-exports what parse defines")]
@@ -39,6 +40,7 @@ pub use parse::*;
     reason = "the parent re-exports what task_list defines"
 )]
 pub use task_list::*;
+pub use tool_env::route_tool_commands;
 
 /// Claude Code permission modes (`sdk.d.ts` `PermissionMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +161,9 @@ pub struct LaunchOptions {
     /// `--settings` (the thread's attachments folder, which also holds the host's stored tool
     /// outputs).
     pub read_only_dirs: Vec<PathBuf>,
+    /// Where each CLI launch is recorded (#5694) and gets the shell prefix its tool commands run through (#5684); the
+    /// host sets it (`<data dir>/claude-processes`, Unix).
+    pub processes: Option<crate::process::orphans::ProcessRegistry>,
 }
 
 impl Default for LaunchOptions {
@@ -170,6 +175,7 @@ impl Default for LaunchOptions {
             nice: 10,
             kill_grace: Duration::from_secs(5),
             read_only_dirs: Vec::new(),
+            processes: None,
         }
     }
 }

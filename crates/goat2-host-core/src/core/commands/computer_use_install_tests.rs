@@ -264,3 +264,72 @@ async fn a_slow_install_never_blocks_other_commands() {
         .expect_err("offline install fails");
     assert_eq!(err.reason, "computer_use_driver_install_failed");
 }
+
+/// #5726: OS Permissions never repeats a `screen.app()` snapshot that only says the permission check is still
+/// pending (the Settings read took the check's answer, so its rows already answered); another snapshot diagnostic is
+/// still shown when the permission answer has none of its own. Where the permission answer carries its own
+/// diagnostic (a macOS test binary runs outside an app bundle) that one stands either way.
+#[tokio::test]
+async fn os_permissions_never_repeat_a_pending_snapshot_and_keep_other_app_diagnostics() {
+    use crate::screen::app_port::{
+        AppAvailabilityDiagnostic, AppCallCtx, AppEngine, AppError, AppMethod, AppReadiness,
+        AppReply,
+    };
+    use goat2_contracts::ThreadId;
+    struct SnapshotApp(AppReadiness);
+    #[async_trait::async_trait]
+    impl AppEngine for SnapshotApp {
+        async fn readiness(&self, _: &ThreadId) -> AppReadiness {
+            self.0.clone()
+        }
+        async fn availability_snapshot(&self, _: &ThreadId) -> AppAvailabilityDiagnostic {
+            AppAvailabilityDiagnostic::from_readiness(&self.0)
+        }
+        async fn call(
+            &self,
+            _: AppCallCtx,
+            _: AppMethod,
+            _: serde_json::Value,
+        ) -> Result<AppReply, AppError> {
+            panic!("Settings makes no app call")
+        }
+    }
+    async fn diagnostic_with(app: AppReadiness) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let mut opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "token".into(),
+            "/tmp".into(),
+        );
+        opts.app_engine = Some(std::sync::Arc::new(SnapshotApp(app)));
+        let host = crate::core::Host::open(
+            opts,
+            std::sync::Arc::new(store),
+            std::sync::Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let diagnostic = host.read_computer_use_permissions().await.diagnostic_reason;
+        host.shutdown().await;
+        diagnostic
+    }
+    const PENDING: &str = "Computer use permissions are still being checked. A screen.app() call waits for the check; observe again if it refuses.";
+    const STOPPED: &str = "Computer use is stopped; resume it before a new request.";
+    let own = diagnostic_with(AppReadiness::Ready).await;
+    let pending = diagnostic_with(AppReadiness::NotReady {
+        code: "computer_use_permission_pending",
+        next_step: PENDING,
+    })
+    .await;
+    assert_eq!(pending, own, "a pending snapshot adds nothing");
+    let stopped = diagnostic_with(AppReadiness::NotReady {
+        code: "computer_use_emergency_stopped",
+        next_step: STOPPED,
+    })
+    .await;
+    assert_eq!(stopped, own.clone().or_else(|| Some(STOPPED.to_owned())));
+}

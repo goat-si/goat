@@ -61,6 +61,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "hot-map-subscriptions": [],
     "loop-string-concat": [],
     "ime-enter-guard-missing": [],
+    "form-ime-submit-guard-missing": [],
     "mobile-unsafe-dynamic-imports": [],
     "frontend-layer-violations": [],
     "frontend-layer-allowlist": [],

@@ -264,6 +264,7 @@ const config: ExpoConfig = {
     // Pin code signing to the GOAT team so non-interactive `expo run:ios` and archives
     // do not fall back to a personal team (which cannot sign app groups or push entitlements).
     appleTeamId: iosTeamId,
+    usesAppleSignIn: !isIosPersonalTeamBuild,
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
@@ -335,6 +336,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-asset",
+    ...(!isIosPersonalTeamBuild ? ["expo-apple-authentication"] : []),
     "expo-secure-store",
     "expo-sqlite",
     ...(isIosPersonalTeamBuild
@@ -444,6 +446,9 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
+    // goat-pen-rs (the Rust client core and conversation cache) is linked only when its native artifacts match the
+    // sources; otherwise autolinking leaves it out with a warning (GOAT_MOBILE_REQUIRE_PEN_RS=1 fails instead).
+    "./plugins/withGoatPenRs.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     // Mods run in reverse order; expo-widgets must create and wipe the target before assets are added.

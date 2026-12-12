@@ -18,13 +18,13 @@ export const CONTEXT_MENTION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** Drops C0 controls, DEL and C1 controls. */
 export function stripControlChars(value: string): string {
-  let out = "";
+  const parts: string[] = [];
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
-    out += value[i];
+    parts.push(value[i] ?? "");
   }
-  return out;
+  return parts.join("");
 }
 
 /** Keeps at most `maxChars` code points, so a surrogate pair is never split. */
