@@ -29,22 +29,22 @@ const repoRoot = path.resolve(webRoot, "../..");
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-5's AFTER measurement on its PR head plus about 1% (devlog 2026-12-13-p14-5-web-entry-bundle-diet):
- * entry ENTRY_RAW / ENTRY_GZIP B (P14-4b's ceiling was 8,118,000 / 2,460,000 B). Each start state has its own first-frame
- * ceiling; P14-4b's single one was 9,636,000 / 2,960,000 B. Lower them as later slices cut more; raise them only with a
- * reason in the devlog.
+ * Ceilings from P14-5's AFTER measurement on its PR head (devlog 2026-12-13-p14-5-web-entry-bundle-diet: entry 4,828,096 /
+ * 1,413,247 B) plus about 1% (P14-4b's were 8,118,000 / 2,460,000 B). Each start state has its own first-frame ceiling,
+ * its head plus about 1% and never above P14-4b's single one (9,636,000 / 2,960,000 B, which "threads with a terminal
+ * drawer" keeps). Lower them as later slices cut more; raise them only with a reason in the devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 0, gzip: 0 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 4_877_000, gzip: 1_428_000 });
 export const FIRST_FRAME_BUDGETS = Object.freeze({
-  bots: Object.freeze({ raw: 0, gzip: 0 }),
-  "bots with a split thread": Object.freeze({ raw: 0, gzip: 0 }),
-  "bots with a worker panel": Object.freeze({ raw: 0, gzip: 0 }),
-  threads: Object.freeze({ raw: 0, gzip: 0 }),
-  "threads with a terminal drawer": Object.freeze({ raw: 0, gzip: 0 }),
+  bots: Object.freeze({ raw: 8_450_000, gzip: 2_590_000 }),
+  "bots with a split thread": Object.freeze({ raw: 9_455_000, gzip: 2_919_000 }),
+  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_599_000 }),
+  threads: Object.freeze({ raw: 9_500_000, gzip: 2_934_000 }),
+  "threads with a terminal drawer": Object.freeze({ raw: 9_636_000, gzip: 2_960_000 }),
 });
 
-/** Where the entry diet series (P14-4, P14-5) is heading; printed, not enforced. */
-export const SERIES_TARGET = Object.freeze({ raw: 0, gzip: 0 });
+/** Where the entry diet series (P14-4, P14-5) is heading; printed, not enforced. P14-5's goal, reached on its head. */
+export const SERIES_TARGET = Object.freeze({ raw: 5_000_000, gzip: 1_500_000 });
 
 /** The route chunks main.tsx awaits before the first render, by start state (app/workspaceRoutes.tsx). */
 export const START_MODE_ROUTES = Object.freeze({
