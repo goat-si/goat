@@ -1,0 +1,36 @@
+//! The listener Swift and Kotlin implement.
+
+use crate::records::{ChangeSignal, TransportActivity};
+
+/// A listener call failed. Swift and Kotlin may throw any error: UniFFI turns it into `Failed` instead of a Rust
+/// panic, and the engine counts it and moves on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum ListenerError {
+    #[error("listener failed: {reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for ListenerError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            reason: error.reason,
+        }
+    }
+}
+
+/// Receives engine wake-ups. Calls arrive on whatever thread ingested the frames, never while the engine holds a
+/// lock, so a listener may call any engine method (including `drain_changes`) from inside a call. Keep calls short
+/// and never block on the thread that calls the engine (no `DispatchQueue.main.sync`, no `runBlocking`): hop to
+/// your own queue or coroutine first. A call that throws or panics is caught, counted in
+/// `EngineStats::listener_failures` and skipped. A call already started can still arrive after `unsubscribe`
+/// returns. The engine holds the listener strongly: a listener that holds the engine must `unsubscribe` (or hold
+/// it weakly), or both leak.
+#[uniffi::export(foreign)]
+pub trait ChangeListener: Send + Sync {
+    /// Changes are queued. Arrives once per drain cycle: after it, the next one comes only once some
+    /// `drain_changes` call has run (and right away on `subscribe` when changes are pending).
+    fn on_changes_available(&self, signal: ChangeSignal) -> Result<(), ListenerError>;
+
+    /// The coalesced transport heartbeat (see `EngineConfig::activity_interval_ms`).
+    fn on_transport_activity(&self, activity: TransportActivity) -> Result<(), ListenerError>;
+}

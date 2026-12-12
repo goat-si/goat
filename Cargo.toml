@@ -123,6 +123,9 @@ tokio-tungstenite = "0.28"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tower-layer = "0.3"
 tower-service = "0.3"
+# Mobile FFI facade (P12-8, docs/structure/40_deps.md): proc-macro scaffolding only; the binding generator is
+# behind goat2-client-ffi's bindgen-cli feature and its tests.
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 unicode-general-category = "1"
@@ -177,3 +180,12 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 strip = "symbols"
+
+# The phone's Rust library (goat2-client-ffi staticlib/cdylib, P12-8): small over fast, one codegen unit for the
+# smallest thin-LTO output. panic stays "unwind": UniFFI catches a Rust panic at the FFI boundary and reports it to
+# Swift or Kotlin as an error instead of aborting the app. Build: cargo build -p goat2-client-ffi --profile release-mobile.
+[profile.release-mobile]
+inherits = "release"
+opt-level = "s"
+codegen-units = 1
+panic = "unwind"
