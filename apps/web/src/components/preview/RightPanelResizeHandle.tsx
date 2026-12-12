@@ -1,5 +1,6 @@
 import type { ResizableWidthHandlers } from "~/hooks/useResizableWidth";
 import { cn } from "~/lib/utils";
+import { useWebT } from "../../i18n/index.ts";
 
 interface Props {
   handlers: ResizableWidthHandlers;
@@ -7,9 +8,11 @@ interface Props {
 }
 
 export function RightPanelResizeHandle({ handlers, className }: Props) {
+  const t = useWebT();
   return (
     <div
       role="separator"
+      aria-label={t("rightPanel.resize")}
       aria-orientation="vertical"
       data-resize-handle="vertical"
       className={cn(

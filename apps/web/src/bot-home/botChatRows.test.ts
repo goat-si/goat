@@ -41,6 +41,10 @@ describe("botChatRows (owner: the bot chat shows messages and decision items onl
     const rows = [row("message", "m1"), row("assistant-meta", "meta")];
     expect(botChatRows(rows)).toBe(rows);
   });
+  it("keeps the artifact chips a turn made: they are what the bot made for the person (owner 2026-12-12)", () => {
+    const rows = [row("message", "m1"), work("tools", { itemType: "dynamic_tool", tone: "tool" }, { itemType: "dynamic_tool", tone: "tool" }), row("artifact-cards", "arts"), row("assistant-meta", "meta")];
+    expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "arts", "meta"]);
+  });
   it("leaves out provider context handoffs: engine plumbing, not something the person asked for", () => {
     const rows = [row("message", "m1"), event("handoff", "handoff"), event("asks", "human_handoff"), event("secret", "secret_request")];
     expect(botChatRows(rows).map((r) => r.id)).toEqual(["m1", "asks", "secret"]);

@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "{machine}의 프로젝트 작업은 그 머신의 GOAT 2에서 변경하세요.",
   "rightPanel.remoteScriptsHostOutdated": "{machine}의 프로젝트 스크립트를 보려면 연결된 호스트의 GOAT 2를 업데이트하세요.",
   "rightPanel.rename": "이름 변경",
+  "rightPanel.resize": "패널 크기 조절",
   "rightPanel.scrollLeft": "탭을 왼쪽으로 스크롤",
   "rightPanel.scrollRight": "탭을 오른쪽으로 스크롤",
   "rightPanel.scrollTabs": "패널 탭 스크롤",

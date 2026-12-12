@@ -130,6 +130,8 @@ export interface V1ThreadRightPanelProps {
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
   readonly container: HTMLElement | null;
+  /** The narrowest the chat column beside the panel may become (default 360 px); the bot chat keeps 480 (UX audit R13). */
+  readonly siblingMinWidth?: number | undefined;
   /** The whole page (Artifacts, no chat): maximized frame while open, never a sheet, no Maximize (surfaces.types.ts). */
   readonly fullPane?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
@@ -241,6 +243,7 @@ function PresentRightPanel(
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
+    siblingMinWidth: props.siblingMinWidth,
     // One width for every thread (PRD part3/side-chat.md section 3: "스레드 상관없이 마지막 폭 기억"): v1's default key
     // goat:preview-panel-width, where v1 ChatView.tsx:4119 keeps one per thread.
   });

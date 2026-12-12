@@ -35,6 +35,7 @@
   "rightPanel.remoteActionsReadOnly": "Меняйте действия проекта {machine} в GOAT 2 на этой машине.",
   "rightPanel.remoteScriptsHostOutdated": "Обновите GOAT 2 на подключённом хосте, чтобы видеть скрипты проекта {machine}.",
   "rightPanel.rename": "Переименовать",
+  "rightPanel.resize": "Изменить размер панели",
   "rightPanel.scrollLeft": "Прокрутить вкладки влево",
   "rightPanel.scrollRight": "Прокрутить вкладки вправо",
   "rightPanel.scrollTabs": "Прокрутить вкладки панели",
