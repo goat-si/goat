@@ -18,6 +18,8 @@ export interface AccountSignInFlow {
   readonly userCode?: string | null;
   readonly expiresAt?: string | null;
   readonly message?: string | null;
+  /** The code expired before sign-in finished (the account store's loginExpired, #5612). */
+  readonly expired?: boolean | undefined;
 }
 
 export interface AccountSignInSheetProps {
@@ -26,6 +28,8 @@ export interface AccountSignInSheetProps {
   readonly error?: string | null | undefined;
   readonly onCancel?: (() => Promise<void> | void) | undefined;
   readonly onOpenExternalUrl?: ((url: string) => void) | undefined;
+  /** Starts a new sign-in once the code expired (the sign-in gate's "Generate new code"). */
+  readonly onRestart?: (() => void) | undefined;
 }
 
 const SHEET_STYLE: CSSProperties = {
@@ -125,6 +129,7 @@ export function AccountSignInSheet({
   error = null,
   onCancel,
   onOpenExternalUrl,
+  onRestart,
 }: AccountSignInSheetProps) {
   const webT = useWebT();
   const locale = useWebLocale();
@@ -140,6 +145,8 @@ export function AccountSignInSheet({
   const safeVerificationUrl = sanitizeExternalUrl(flow.verificationUrl);
   const userCode = flow.userCode?.trim() ?? "";
   const isCopied = userCode.length > 0 && copiedCode === userCode;
+  // An expired code is dead: the sheet stops offering it, its copy and its sign-in page, and offers a new one.
+  const expired = flow.expired === true;
 
   const handleCopyCode = async (code: string) => {
     setScopedCopyError(null);
@@ -152,13 +159,10 @@ export function AccountSignInSheet({
     }
   };
 
-  const detailCopy =
-    flow.message ??
-    webT(
-      flow.mode === "device_code"
-        ? "settings.account.signingInDetail"
-        : "settings.account.signingInBrowserDetail",
-    );
+  const detailCopy = expired
+    ? webT("authGate.codeExpiredHint")
+    : (flow.message ??
+      webT(flow.mode === "device_code" ? "settings.account.signingInDetail" : "settings.account.signingInBrowserDetail"));
 
   return (
     <div
@@ -169,7 +173,11 @@ export function AccountSignInSheet({
     >
       <p style={{ ...text(13, MUTED), margin: 0 }}>{detailCopy}</p>
 
-      {userCode.length > 0 ? (
+      {expired ? (
+        <div role="alert" data-account-code-expired="" style={ALERT_BOX_STYLE}>
+          {webT("authGate.codeExpired")}
+        </div>
+      ) : userCode.length > 0 ? (
         <div data-account-device-code-box="" style={SUBTLE_BOX_STYLE}>
           <div style={text(12, FAINT, 600)}>{webT("settings.account.deviceCodeLabel")}</div>
           <div style={ROW_BETWEEN}>
@@ -226,7 +234,32 @@ export function AccountSignInSheet({
         </div>
       ) : null}
 
-      {safeVerificationUrl !== null || onCancel !== undefined ? (
+      {expired ? (
+        <div style={ACTION_ROW}>
+          {onRestart ? (
+            <button
+              type="button"
+              data-account-restart-sign-in=""
+              disabled={busy}
+              onClick={() => onRestart()}
+              style={{ ...PRIMARY_BUTTON, ...disabledStyle(busy) }}
+            >
+              {webT("authGate.generateNewCode")}
+            </button>
+          ) : null}
+          {onCancel ? (
+            <button
+              type="button"
+              data-account-cancel-sign-in=""
+              disabled={busy}
+              onClick={() => void onCancel()}
+              style={{ ...SECONDARY_BUTTON, ...disabledStyle(busy) }}
+            >
+              {webT("settings.account.cancelSignInAction")}
+            </button>
+          ) : null}
+        </div>
+      ) : safeVerificationUrl !== null || onCancel !== undefined ? (
         <div style={ACTION_ROW}>
           {safeVerificationUrl !== null ? (
             <button

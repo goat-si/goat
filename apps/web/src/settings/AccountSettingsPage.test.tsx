@@ -875,3 +875,22 @@ describe("Settings > Account Google sign-in on a phone or plain browser (popup b
     expect(container.textContent).toContain("Sign-in can't start: this page isn't connected to a GOAT host. Reload the page and try again.");
   });
 });
+
+describe("Settings > Account when the device code expires (#5612)", () => {
+  it("shows Code expired instead of Signing in and restarts sign-in from the sheet", async () => {
+    const onStartSignIn = vi.fn();
+    const onCancelSignIn = vi.fn();
+    const flow = { mode: "device_code" as const, userCode: "GOAT-4821", verificationUrl: "https://example.com/device", expiresAt: "in 8 minutes" };
+    const { container, rerender } = mountAccount({ session: { status: "signing_in", flow }, onStartSignIn, onCancelSignIn });
+    expect(container.textContent).toContain("Signing in…");
+    expect(container.querySelector("[data-account-restart-sign-in]")).toBeNull();
+
+    rerender({ session: { status: "signing_in", flow: { ...flow, expired: true } }, onStartSignIn, onCancelSignIn });
+    expect(container.textContent).not.toContain("Signing in…");
+    expect(container.querySelector("[data-account-profile-card]")?.textContent).toContain("Code expired");
+    expect(container.querySelector("[data-account-device-code]")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>("[data-account-restart-sign-in]")?.click());
+    await flush();
+    expect(onStartSignIn).toHaveBeenCalledTimes(1);
+  });
+});

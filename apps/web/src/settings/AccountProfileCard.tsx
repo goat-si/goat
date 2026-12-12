@@ -174,7 +174,9 @@ function statusPillMeta(session: EffectiveAccountState, deletionPending: boolean
     case "signed_in":
       return { tone: "ready", dot: true, labelKey: "settings.account.signedInBadge" };
     case "signing_in":
-      return { tone: "info", dot: true, labelKey: "settings.account.signingInBadge" };
+      return session.flow.expired === true
+        ? { tone: "warn", dot: true, labelKey: "authGate.codeExpired" }
+        : { tone: "info", dot: true, labelKey: "settings.account.signingInBadge" };
     case "loading":
       return { tone: "info", dot: true, labelKey: "settings.account.loadingBadge" };
     case "disconnected":
@@ -459,6 +461,7 @@ export function AccountProfileCard({
           error={actionError}
           onCancel={canCancelSignIn ? onCancelSignIn : undefined}
           onOpenExternalUrl={onOpenExternalUrl}
+          onRestart={onStartSignIn}
         />
       )}
 
