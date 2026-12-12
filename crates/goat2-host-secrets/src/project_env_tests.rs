@@ -152,6 +152,17 @@ async fn a_process_start_reads_every_secret_with_the_project_options() {
 
 #[tokio::test]
 async fn a_start_with_a_failed_secret_is_refused_by_key_without_values() {
+    // A row edited outside GOAT (never validated) that names one of GOAT's variables is refused at
+    // read time, without a read; the refused name is not echoed by validation either.
+    let reader = MapReader::with(&[("op://v/i/a", Ok("value-aaaa-1234"))]);
+    let tampered = secrets(&[("GOAT2_HOST_TOKEN", "op://v/i/a")]);
+    let refused = resolve_project_env(&reader, &tampered).await.unwrap_err();
+    assert_eq!(refused.failures[0].key, "GOAT2_HOST_TOKEN");
+    assert!(reader.seen.lock().unwrap().is_empty(), "nothing was read");
+    let pasted =
+        validate_project_secrets(&secrets(&[("value pasted here", "op://v/i/a")])).unwrap_err();
+    assert!(!pasted.contains("pasted"), "{pasted}");
+
     let reader = MapReader::with(&[
         ("op://v/i/a", Ok("value-aaaa-1234")),
         (

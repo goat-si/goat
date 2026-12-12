@@ -329,6 +329,7 @@ mod processes {
             if done() {
                 return true;
             }
+            // discipline-allow: test-fixed-sleep poll step of a bounded wait (10 s) for a state the child reports, never a fixed-sleep read
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         done()
@@ -530,6 +531,7 @@ impl Run for TimedRun {
         timeout: Duration,
     ) -> Result<Vec<u8>, RunFailure> {
         self.calls.lock().unwrap().push((args.to_vec(), timeout));
+        // discipline-allow: test-fixed-sleep the fake runner is slow on the paused tokio clock; the budget under test cuts it
         tokio::time::sleep(self.delay).await;
         Ok(b"timed-s3cret".to_vec())
     }

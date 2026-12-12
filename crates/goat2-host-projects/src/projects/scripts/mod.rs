@@ -502,8 +502,9 @@ impl ProjectScripts {
     }
 
     /// [Self::spawn_tracked_script] with the project's secrets (P15-PR5): their values reach the child
-    /// only through its environment (never a file), GOAT's own copies are zeroed once it started, and
-    /// they stay registered for redaction while the script is tracked.
+    /// only through its environment (never a file), the override list built here is zeroed after the
+    /// spawn (the `Command`'s own env copy and the OS's are not), and they stay registered for
+    /// redaction while the script is tracked.
     #[allow(clippy::too_many_arguments)] // reason: the spawn's separate inputs plus the secrets it gets
     pub async fn spawn_tracked_script_with_env(
         &self,

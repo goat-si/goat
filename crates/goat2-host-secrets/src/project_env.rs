@@ -58,11 +58,12 @@ pub fn validate_project_secrets(secrets: &ProjectSecrets) -> Result<(), String> 
         return Err("The 1Password vault name is not valid.".to_owned());
     }
     let mut keys = std::collections::HashSet::new();
-    for binding in &secrets.env {
+    for (index, binding) in secrets.env.iter().enumerate() {
         if !is_secret_env_key(&binding.key) {
+            // The name itself is not repeated: a value pasted into it would come back in the error.
             return Err(format!(
-                "\"{}\" cannot be a secret's variable name: use letters, digits and _, a letter or _ first, and none of GOAT's own.",
-                binding.key.chars().take(64).collect::<String>()
+                "Secret {} has a variable name that cannot be used: use letters, digits and _, a letter or _ first (at most 128), and none of GOAT's own.",
+                index + 1
             ));
         }
         // Windows reads variable names without case.
@@ -224,6 +225,12 @@ async fn read_all(
                 reference: binding.reference.clone(),
             };
             validate_reference(&binding.reference, options.one_password_vault.as_deref())?;
+            // Checked again here: a row edited outside GOAT must not set one of GOAT's variables.
+            if !is_secret_env_key(&binding.key) {
+                return Err(ReadFailure::invalid_reference(
+                    "The variable name cannot be used for a secret.",
+                ));
+            }
             read_reference_with(reader, &reference, options).await
         }
     });
