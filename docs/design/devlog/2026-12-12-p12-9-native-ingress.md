@@ -133,7 +133,9 @@ machine (its default model is not available for the account), so the A gate had 
   `stats` entries too; kept its wording for `stats`, added this slice's entries), `pnpm check:ratchets` fails
   `loop-string-concat` 221 / 217. All four extra findings are in `packages/goat2-client/src/clientWsZstd.ts` (#5500, merged
   after #5502 set the ceiling); no file of this branch has one. Not changed here: the ceiling is not raised and P14-3's file
-  belongs to its lane.
+  belongs to its lane. Resolved on `goat2` by #5509; after merging `origin/goat2` @ `41e5670357f` (one conflict,
+  `tests/support/feed_reducer.rs`: #5529 fixed the same `actions` check, its version taken) every gate passes, ratchets
+  included.
 
 ## Verification (juniui-Macmini, macOS, Rust 1.95, Swift 6.2, Node 26.12.1)
 
