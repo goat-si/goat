@@ -29,3 +29,5 @@ Verification:
 NOT RUN: `install-goat2-server.ps1` itself (no PowerShell here; `host_prepare_windows_tests` checks the command it gets); a live remote join over SSH.
 
 Not in scope (audit P2/P3): the Settings "prepare" RPC sends only the host, so a Nightly UI prepare installs stable; the POSIX directory install does not check `SHA256SUMS.sig`.
+
+Post-build gate (Grok 4.7, continued from the audit): APPROVE, no P0/P1. Followed up in a second commit: test configs use a feed reader that refuses (`no_release_feed_in_tests`), so no test can reach GitHub by forgetting a stub; a feed whose tag is `latest` is refused; tests for `force_upgrade` without a version (pins the feed's tag, `--no-service`) and for a `latest` tag. After it: `cargo test -p goat2-host-service` 613 passed, 1 ignored; clippy and fmt clean. Left as P3: `/health` without a version reports the caller's `None`; an unreadable feed is reported at stage Install.

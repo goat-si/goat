@@ -123,6 +123,15 @@ pub type ReleaseFeedTagReader =
         url::Url,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>;
 
+/// A [`ReleaseFeedTagReader`] for tests: refuses, so a test that installs from a host feed without a version must
+/// give its own reader and never reaches the network.
+#[cfg(test)]
+pub(crate) fn no_release_feed_in_tests(
+    feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async move { Err(format!("this test reads no release feed ({feed})")) })
+}
+
 /// How long reading a host feed's tag may take.
 const RELEASE_FEED_TIMEOUT: Duration = Duration::from_secs(15);
 

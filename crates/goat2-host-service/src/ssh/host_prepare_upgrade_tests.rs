@@ -83,7 +83,7 @@ fn config() -> SshHostPrepareConfig {
         health_wait_timeout: Duration::from_secs(5),
         health_poll_interval: Duration::from_millis(1),
         install_script_source: Some("#!/bin/sh\nexit 0\n".into()),
-        ..SshHostPrepareConfig::default()
+        release_feed_tag: crate::ssh::host_prepare::no_release_feed_in_tests,
     }
 }
 

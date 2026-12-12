@@ -148,7 +148,7 @@ fn config() -> SshHostPrepareConfig {
         health_wait_timeout: Duration::from_millis(200),
         health_poll_interval: Duration::from_millis(10),
         install_script_source: Some("#!/bin/sh\necho posix-installer\n".into()),
-        ..SshHostPrepareConfig::default()
+        release_feed_tag: crate::ssh::host_prepare::no_release_feed_in_tests,
     }
 }
 

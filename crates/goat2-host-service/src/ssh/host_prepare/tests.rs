@@ -154,7 +154,7 @@ fn fast_test_config() -> SshHostPrepareConfig {
         health_wait_timeout: Duration::from_millis(200),
         health_poll_interval: Duration::from_millis(10),
         install_script_source: Some("#!/bin/sh\necho mock-installer\n".into()),
-        ..SshHostPrepareConfig::default()
+        release_feed_tag: crate::ssh::host_prepare::no_release_feed_in_tests,
     }
 }
 
@@ -1070,6 +1070,71 @@ async fn a_ready_host_given_the_feed_without_a_version_is_left_as_it_is() {
             .iter()
             .all(|cmd| !cmd.contains("--base-url"))
     );
+}
+
+/// force_upgrade without a version on a healthy host: it upgrades to the tag the feed names (the installer gets it, the
+/// health wait checks the running version against the installed one).
+#[tokio::test]
+async fn force_upgrade_from_the_feed_without_a_version_pins_the_feeds_tag() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok(
+        "OS=Linux\nARCH=x86_64\nBIN=/home/dev/.local/bin/goat2-host\nVERSION={\"version\":\"goat2-v0.1.0-nightly.20261201.1\"}\nHEALTHY=yes\nWRITABLE=yes\n",
+    );
+    transport.push_exec_ok("/tmp/goat2-prepare.force\n");
+    transport.push_exec_ok("installed\n");
+    // The steps after the install (activation, health, diagnosis) answer nothing useful; this test reads the
+    // install command only.
+    for _ in 0..200 {
+        transport.push_exec_ok("");
+    }
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some(NIGHTLY_HOST_FEED.into()),
+        force_upgrade: true,
+        ..Default::default()
+    };
+    let cfg = SshHostPrepareConfig {
+        release_feed_tag: nightly_feed_tag,
+        ..fast_test_config()
+    };
+    // Only the install command matters here; what follows it (activation, health) has its own tests.
+    let _ = prepare_host_with_config(&transport, &req, &cfg).await;
+    let install = installer_command(&transport);
+    assert!(
+        install.contains(&format!("--version '{NIGHTLY_TAG}'")),
+        "{install}"
+    );
+    assert!(install.contains("--no-service"), "{install}");
+}
+
+fn feed_naming_latest(
+    _feed: url::Url,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>> {
+    Box::pin(async { Ok("latest".to_owned()) })
+}
+
+#[tokio::test]
+async fn a_feed_whose_tag_is_latest_is_refused() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some(NIGHTLY_HOST_FEED.into()),
+        ..Default::default()
+    };
+    let cfg = SshHostPrepareConfig {
+        release_feed_tag: feed_naming_latest,
+        ..fast_test_config()
+    };
+    let res = prepare_host_with_config(&transport, &req, &cfg).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Failed);
+    assert!(
+        res.error
+            .as_deref()
+            .is_some_and(|e| e.contains("names an unusable release")),
+        "{res:?}"
+    );
+    assert_eq!(transport.exec_commands().len(), 1);
 }
 
 /// The same report's error opened with the local ssh client's own warnings (an IdentityFile that does not exist),

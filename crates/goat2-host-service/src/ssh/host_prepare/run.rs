@@ -92,7 +92,14 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         let pinned;
         let install_request = match (&validated.artifact, &validated.version_feed) {
             (None, Some(feed)) => match (config.release_feed_tag)(feed.clone()).await {
-                Ok(tag) => match validate_version(&tag) {
+                Ok(tag) => match validate_version(&tag).and_then(|tag| {
+                    // The installer reads "latest" as a request to resolve it, the 404 this pin avoids.
+                    if tag.eq_ignore_ascii_case("latest") {
+                        Err("the feed names no release tag".to_owned())
+                    } else {
+                        Ok(tag)
+                    }
+                }) {
                     Ok(tag) => {
                         pinned = ValidatedRequest {
                             version: Some(tag),
