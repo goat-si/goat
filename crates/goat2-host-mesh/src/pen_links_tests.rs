@@ -4178,3 +4178,142 @@ async fn cached_peer_usage_is_refused_once_the_machine_is_disabled_flagged_or_re
         "a rejoined member (new incarnation) must not be served the old incarnation's ledger"
     );
 }
+
+/// Morning QA #7: one /mesh/usage answer a peer could send (zero totals; only the shape matters here).
+fn usage_payload(device: &str) -> String {
+    let aggregate = serde_json::json!({
+        "eventCount": 0, "inputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 0,
+        "reasoningTokens": 0, "totalTokens": 0, "cacheHitRate": 0.0, "estimatedCostUsd": 0.0,
+        "effectiveCostUsd": 0.0, "pricedEventCount": 0, "unpricedEventCount": 0
+    });
+    let bucket = |window: &str| {
+        serde_json::json!({
+            "window": window, "totals": aggregate, "byProvider": [], "byModel": [], "byDay": [], "bySession": []
+        })
+    };
+    serde_json::json!({
+        "machine": {"nodeId": device, "name": "peer"},
+        "collectedAt": "2026-12-12T00:00:00Z",
+        "snapshot": {
+            "generatedAt": "2026-12-12T00:00:00Z", "today": bucket("today"), "week7d": bucket("week7d"),
+            "month30d": bucket("month30d"), "all": bucket("all")
+        }
+    })
+    .to_string()
+}
+
+/// Morning QA #7: a peer Pen already reports offline is not dialed for its usage ledger; its read fails at once
+/// instead of holding a fleet slot until the per-peer timeout.
+#[tokio::test]
+async fn an_offline_peer_usage_read_fails_at_once_without_dialing() {
+    struct CountingTransport(Arc<AtomicU64>);
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::pending())
+        }
+    }
+    let opened = Arc::new(AtomicU64::new(0));
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(CountingTransport(opened.clone())),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[SnapshotMember {
+        node_id: A.into(),
+        noise_pub: "x".into(),
+        name: "Offline Peer".into(),
+        online: false,
+    }]);
+
+    let single = tokio::time::timeout(
+        Duration::from_secs(1),
+        pen.fetch_host_usage_for_member(A, "device-a"),
+    )
+    .await
+    .expect("an offline peer's read fails at once");
+    assert!(
+        matches!(&single, Err(PeerStatusError::Unreachable(why)) if why.contains("offline")),
+        "{single:?}"
+    );
+    let fleet = tokio::time::timeout(
+        Duration::from_secs(1),
+        pen.fetch_fleet_usage("self", false, |_| {}),
+    )
+    .await
+    .expect("a fleet read with an offline peer finishes at once");
+    assert!(
+        matches!(&fleet.answers[..], [(device, _, Err(PeerStatusError::Unreachable(_)))] if device == "device-a"),
+        "{:?}",
+        fleet.answers
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "never dialed");
+    pen.stop();
+}
+
+/// Morning QA #7: over the Pen 2 relay a cold peer takes seconds to dial and hello, then its first ledger scan
+/// takes seconds more. Its answer must still land inside the per-peer read and the fleet budget, where the old
+/// 6 s and 8 s bounds read it as "remote host usage request timed out".
+#[tokio::test(start_paused = true)]
+async fn a_relayed_cold_peer_is_read_within_the_per_peer_and_fleet_budgets() {
+    const RELAY_DIAL: Duration = Duration::from_secs(3);
+    const COLD_SCAN: Duration = Duration::from_secs(8);
+    struct SlowRelayPeer;
+    impl PeerTransport for SlowRelayPeer {
+        fn open(&self, _: ServiceTarget) -> TransportFuture {
+            Box::pin(async move {
+                tokio::time::sleep(RELAY_DIAL).await;
+                let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(async move {
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(server_io).await else {
+                        return;
+                    };
+                    let mut h = hello("device-a");
+                    h.hello.capabilities = vec!["usage".into()];
+                    let frame = HostFrame::MeshHello {
+                        hello: h.hello,
+                        machine: h.machine,
+                    };
+                    let _ = ws
+                        .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
+                        .await;
+                    tokio::time::sleep(COLD_SCAN).await;
+                    let _ = ws
+                        .send(Message::Text(usage_payload("device-a").into()))
+                        .await;
+                    let _ = ws.close(None).await;
+                });
+                Ok(Box::pin(client_io) as PeerIo)
+            })
+        }
+    }
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("device-a", A, T).unwrap();
+    let pen = PenLinks::with_transport(
+        Arc::new(SlowRelayPeer),
+        "self".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.sync(&[member(A)]);
+
+    let started = tokio::time::Instant::now();
+    let single = pen.fetch_host_usage_for_member(A, "device-a").await;
+    assert!(single.is_ok(), "single-machine read: {single:?}");
+    assert!(started.elapsed() >= RELAY_DIAL + COLD_SCAN);
+
+    let fleet = pen.fetch_fleet_usage("self", false, |_| {}).await;
+    assert!(
+        matches!(&fleet.answers[..], [(device, _, Ok(_))] if device == "device-a"),
+        "fleet read: {:?}",
+        fleet.answers
+    );
+    pen.stop();
+}

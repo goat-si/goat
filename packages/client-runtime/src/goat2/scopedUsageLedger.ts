@@ -13,12 +13,12 @@ import { Goat2CommandError } from "./wire.ts";
 /** Session method for {@link queryGoat2ScopedUsageLedger} (goat2Methods, no v1 RPC). */
 export const GOAT2_SCOPED_USAGE_LEDGER_METHOD = "goat2.scopedUsageLedger" as const;
 
-/** Bounds the host's own fan-out (8 s for the fleet) plus the trip to the phone. */
-export const SCOPED_USAGE_LEDGER_TIMEOUT_MS = 15_000;
+/** Bounds the host's own fan-out (20 s for the fleet, 15 s for one machine) plus the trip to the phone. */
+export const SCOPED_USAGE_LEDGER_TIMEOUT_MS = 25_000;
 /** How long a host may take to send the status that says whether it reads other machines. */
 export const SCOPED_USAGE_LEDGER_STATUS_TIMEOUT_MS = 5_000;
-/** A refresh rescans every machine it covers. */
-export const SCOPED_USAGE_LEDGER_REFRESH_TIMEOUT_MS = 25_000;
+/** A refresh rescans every machine it covers (the same fan-out bound, while this host rescans too). */
+export const SCOPED_USAGE_LEDGER_REFRESH_TIMEOUT_MS = 30_000;
 
 export type Goat2UsageLedgerTarget = { readonly machine: MachineRef } | { readonly fleet: true };
 

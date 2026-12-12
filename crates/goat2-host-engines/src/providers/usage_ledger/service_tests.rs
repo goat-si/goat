@@ -430,3 +430,132 @@ async fn cold_restart_serves_persisted_snapshot_immediately_then_tails_in_backgr
     assert_eq!(rx.borrow().all.totals.total_tokens, 850);
     svc2.shutdown();
 }
+
+/// Headless hosts (servers, remote machines nobody opens Usage on) have no subscriber, so without a
+/// warm-up a host with no persisted snapshot stayed cold until a peer's /mesh/usage asked and then
+/// waited on a full disk scan. With the cold warm-up on, the idle loop scans once by itself shortly
+/// after start, publishes real totals and persists them so the next restart hydrates at once.
+#[tokio::test]
+async fn headless_cold_boot_warms_up_once_without_subscribers_and_persists() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    svc.set_cold_warmup(Some(Duration::from_millis(50)));
+    svc.start_background();
+
+    assert!(
+        eventually(|| svc.has_scanned()).await,
+        "a cold host with no subscriber scans once by itself"
+    );
+    assert_eq!(svc.inner.tx.receiver_count(), 0, "nobody subscribed");
+    assert_eq!(svc.snapshot().all.totals.total_tokens, 500);
+    let persisted = UsageLedger::read_cached_wire_snapshot_fast(&cfg)
+        .expect("the warm-up scan persisted its snapshot");
+    assert_eq!(persisted.all.totals.total_tokens, 500);
+    svc.shutdown();
+}
+
+/// The warm-up is opt-in (production hosts turn it on): a service started without it keeps the
+/// old contract and never scans while nobody subscribes or asks.
+#[tokio::test]
+async fn cold_warmup_is_off_unless_enabled() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
+    svc.start_background();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!svc.has_scanned());
+    assert!(!svc.ledger_resident(), "no ledger opened");
+    svc.shutdown();
+}
+
+/// A host that restarts with a persisted snapshot is already warm: the warm-up neither opens the
+/// ledger nor scans while nobody asks.
+#[tokio::test]
+async fn cold_warmup_skips_a_host_that_hydrated_a_persisted_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    {
+        let first = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+        assert_eq!(first.query(true).await.all.totals.total_tokens, 500);
+        first.shutdown();
+    }
+
+    let svc = UsageLedgerService::with_refresh_interval(cfg, Duration::from_secs(60));
+    svc.set_cold_warmup(Some(Duration::from_millis(10)));
+    svc.start_background();
+    assert!(eventually(|| svc.has_persisted_snapshot()).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!svc.has_scanned(), "a warm host does not rescan at boot");
+    assert!(!svc.ledger_resident(), "no ledger opened");
+    assert_eq!(svc.snapshot().all.totals.total_tokens, 500);
+    svc.shutdown();
+}
+
+/// A peer's cold /mesh/usage gives up on its wait (the caller's future is dropped), but the scan it
+/// started still finishes, publishes and persists, so the next read answers at once.
+#[tokio::test]
+async fn a_timed_out_cold_query_still_finishes_and_persists_its_scan() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-a", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    let (read_tx, read_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    *svc.inner
+        .scan_gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move || {
+        let _ = read_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(10));
+    }));
+
+    let cold = tokio::spawn({
+        let svc = svc.clone();
+        async move { tokio::time::timeout(Duration::from_secs(30), svc.query(false)).await }
+    });
+    tokio::task::spawn_blocking(move || read_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("the cold query's scan read the disk and reached the gate");
+    // The /mesh/usage handler gives up: its future is dropped mid-scan.
+    cold.abort();
+    assert!(cold.await.unwrap_err().is_cancelled());
+    assert!(!svc.has_scanned());
+
+    release_tx.send(()).unwrap();
+    assert!(
+        eventually(|| svc.has_scanned()).await,
+        "the dropped query's scan still completes"
+    );
+    assert_eq!(
+        UsageLedger::read_cached_wire_snapshot_fast(&cfg)
+            .expect("the scan persisted its snapshot")
+            .all
+            .totals
+            .total_tokens,
+        500
+    );
+    let t0 = Instant::now();
+    assert_eq!(svc.query(false).await.all.totals.total_tokens, 500);
+    assert!(
+        t0.elapsed() < Duration::from_millis(250),
+        "the next read answers at once"
+    );
+    svc.shutdown();
+}

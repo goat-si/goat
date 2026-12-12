@@ -10,8 +10,20 @@ pub const PEER_USAGE_CACHE_TTL: Duration = Duration::from_secs(30);
 pub const FLEET_USAGE_MAX_REMOTES: usize = 32;
 /// Most peers asked at once during a fleet usage read.
 pub const FLEET_USAGE_CONCURRENCY: usize = 8;
-/// The whole fleet usage read ends after this; peers that did not answer read as unreachable.
-pub const FLEET_USAGE_BUDGET: Duration = Duration::from_secs(8);
+/// How long one peer's /mesh/usage read may take: the relay dial and hello (2-3 s over the Pen 2
+/// relay) plus the peer's own wait for a cold first scan
+/// ([goat2_host_peer::peer::PEER_USAGE_REFRESH_TIMEOUT], 10 s).
+pub const PEER_USAGE_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// The whole fleet usage read ends after this; peers that did not answer read as unreachable. It
+/// leaves room for one full [PEER_USAGE_READ_TIMEOUT] after a short wait for a concurrency slot.
+pub const FLEET_USAGE_BUDGET: Duration = Duration::from_secs(20);
+
+// The reader outwaits the peer's own scan wait plus a relay dial, and the fleet outwaits one reader.
+const _: () = assert!(
+    PEER_USAGE_READ_TIMEOUT.as_secs()
+        >= goat2_host_peer::peer::PEER_USAGE_REFRESH_TIMEOUT.as_secs() + 3
+        && FLEET_USAGE_BUDGET.as_secs() > PEER_USAGE_READ_TIMEOUT.as_secs()
+);
 
 /// One peer's answer in a [PenLinks::fetch_fleet_usage] read: its device id, the name the mesh
 /// knows it by, and its ledger or why there is none.
@@ -190,7 +202,7 @@ impl PenLinks {
         if self.stopped.load(Ordering::SeqCst) {
             return Err(PeerStatusError::NotFound);
         }
-        let (target, member_gen) = {
+        let (target, member_gen, offline) = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
                 return Err(PeerStatusError::NotFound);
@@ -201,6 +213,7 @@ impl PenLinks {
                     noise_pub: m.info.noise_pub.clone(),
                 },
                 m.member_gen,
+                !m.info.online && !m.connected,
             )
         };
         if self.bindings.node_of(device_id).as_deref() != Some(pen_node_id)
@@ -209,7 +222,14 @@ impl PenLinks {
         {
             return Err(PeerStatusError::NotFound);
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        // Pen reports the machine offline and no link to it is up: a dial could only wait out the
+        // read timeout, holding a fleet slot meanwhile.
+        if offline {
+            return Err(PeerStatusError::Unreachable(
+                "the remote could not be reached: the machine is offline".into(),
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + PEER_USAGE_READ_TIMEOUT;
         let run = async {
             let _slot = self
                 .links

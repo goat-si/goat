@@ -1,10 +1,12 @@
 //! What a production host turns on that tests never do: memory model downloads (moved from
-//! goat2-host server.rs) and automatic runtime and server updates (S2/S3).
+//! goat2-host server.rs), the usage ledger's cold-start warm-up scan, and automatic runtime and
+//! server updates (S2/S3).
 
 use super::HostOptions;
 
 /// Sets the production-only options: memory model auto-download (real engine, unless
-/// `GOAT2_MEMORY_AUTO_DOWNLOAD`/`GOAT2_OFFLINE` say otherwise) and automatic updates
+/// `GOAT2_MEMORY_AUTO_DOWNLOAD`/`GOAT2_OFFLINE` say otherwise), the usage ledger's cold-start
+/// warm-up (real engine: it scans this user's provider logs) and automatic updates
 /// (`auto_update_service`: None = no loop, the default for test hosts).
 pub fn apply_production_options(
     opts: &mut HostOptions,
@@ -12,6 +14,7 @@ pub fn apply_production_options(
     auto_update_service: Option<bool>,
 ) {
     opts.memory_auto_download = memory_auto_download_from_env(real_engine);
+    opts.usage_cold_warmup = real_engine;
     opts.auto_update_service = auto_update_service;
 }
 

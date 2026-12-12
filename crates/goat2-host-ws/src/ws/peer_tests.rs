@@ -1856,3 +1856,112 @@ async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
     assert_eq!(frame["type"], "page");
     assert_eq!(frame["lines"].as_array().unwrap().len(), 100);
 }
+
+/// Morning QA #7: right after a restart every remote machine read as "remote host closed before
+/// returning usage snapshot" because a cold peer's first disk scan took longer than the 4 s the
+/// server waited. A cold peer must wait for a slow first scan (up to PEER_USAGE_REFRESH_TIMEOUT)
+/// and answer with its real totals.
+#[tokio::test]
+async fn cold_peer_usage_answers_after_a_first_scan_slower_than_four_seconds() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const FIRST_SCAN: Duration = Duration::from_secs(6);
+
+    struct SlowFirstScanHost {
+        inner: Arc<Fake>,
+        watch_tx: tokio::sync::watch::Sender<goat2_contracts::UsageLedgerSnapshot>,
+        has_scanned: AtomicBool,
+    }
+
+    #[async_trait]
+    impl WsHost for SlowFirstScanHost {
+        fn ui_token(&self) -> String {
+            self.inner.ui_token()
+        }
+        fn store(&self) -> Arc<dyn ThreadStore> {
+            self.inner.store()
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            self.inner.bots()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+            self.inner.watch_cards()
+        }
+        fn live_streams(&self, thread_id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+            self.inner.live_streams(thread_id, streams)
+        }
+        fn watch_thread(
+            &self,
+            thread_id: &ThreadId,
+        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+            self.inner.watch_thread(thread_id)
+        }
+        fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
+            self.inner.running_items(thread_id)
+        }
+        fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+            self.inner.item_is_running(thread_id, item)
+        }
+        async fn command(&self, cmd: crate::api::Command) -> CommandReply {
+            self.inner.command(cmd).await
+        }
+        fn this_machine(&self) -> Option<MachineRef> {
+            serde_json::from_value(json!({"nodeId": "cold-peer", "name": "Cold Peer"})).ok()
+        }
+        fn watch_usage(
+            &self,
+        ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+            Some(self.watch_tx.subscribe())
+        }
+        fn usage_has_scanned(&self) -> Option<bool> {
+            Some(self.has_scanned.load(Ordering::SeqCst))
+        }
+        async fn query_usage(&self, _: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+            tokio::time::sleep(FIRST_SCAN).await;
+            let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
+            snap.all.totals.event_count = 42;
+            snap.all.totals.total_tokens = 9_999;
+            self.has_scanned.store(true, Ordering::SeqCst);
+            self.watch_tx.send_replace(snap.clone());
+            Some(snap)
+        }
+    }
+
+    let (_dir, fake, _url) = setup().await;
+    let (watch_tx, _) =
+        tokio::sync::watch::channel(crate::providers::usage_ledger::empty_wire_snapshot());
+    let host = Arc::new(SlowFirstScanHost {
+        inner: fake,
+        watch_tx,
+        has_scanned: AtomicBool::new(false),
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let (tx, rx) = mpsc::channel(8);
+    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
+    tokio::spawn(serve_peers(rx, router));
+
+    let started = std::time::Instant::now();
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tx.send((peer_io(Vec::new(), server), Peer { node_id: "p".into(), name: "p".into() }))
+        .await
+        .unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(
+        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
+        client,
+    )
+    .await
+    .unwrap();
+    let hello = next_frame(&mut ws).await.expect("mesh_hello");
+    assert_eq!(hello["machine"]["nodeId"], "cold-peer");
+    let answer = tokio::time::timeout(Duration::from_secs(15), ws.next())
+        .await
+        .expect("an answer within 15 s");
+    let Some(Ok(ClientMessage::Text(text))) = answer else {
+        panic!("cold peer closed before returning its usage snapshot: {answer:?}");
+    };
+    let usage: Value = serde_json::from_str(&text).unwrap();
+    assert!(started.elapsed() >= FIRST_SCAN, "answered after the slow first scan");
+    assert_eq!(usage["snapshot"]["all"]["totals"]["eventCount"], 42);
+    assert_eq!(usage["snapshot"]["all"]["totals"]["totalTokens"], 9_999);
+}
