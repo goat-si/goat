@@ -7,7 +7,7 @@ tracked there.
 ## Status
 
 - P: this file. A: an independent A-gate (task, 2026-12-12) answered CHANGES; its findings and what closed them are
-  below. B: done. C: local gates below; the dual C-gate review runs on the pushed head. D: the Ready PR.
+  below. B: done. C: both C-gate reviews PASS (round 3), local gates below. D: the Ready PR.
 
 ## Constraints read at baseline
 
@@ -125,21 +125,31 @@ tracked there.
   `crates/goat2-contracts/tests/fixtures/` (a spawn batch, a person's empty section, a rolled-back spawn, a stopped and
   an already-stopped force stop) and `packages/contracts-rs/test/fixtures.gen.ts` is regenerated.
 
-## Verification (local, on the branch head before the PR)
+## Verification (local, code at b353fde6b1)
 
-- `cargo fmt --all --check`: clean.
-- `cargo clippy --locked -D warnings` on goat2-host-core, -mcp-dispatch, -ws, -ports, engine-api, engine-acp,
-  host-engines, host-store, contracts, goat2-host (`--all-targets`): see the PR for the final run.
-- `cargo test -p goat2-host-mcp-dispatch thread_groups`: the run fence in the actor (a stop for another run stops
-  nothing), the busy-actor teardown from outside with a `pending` answer and its later audit line, keyed replay.
+Everything below ran on b353fde6b1 (origin/goat2 e4d2a513d2 merged); the commit after it changes only this file.
+
+- `cargo fmt --all --check`: clean. `cargo clippy --locked --all-targets -- -D warnings` on the 14 touched crates
+  (contracts, engine-acp, engine-api, engine-claude, engine-sdk, goat2-host, host-core, host-engines, host-mcp,
+  host-mcp-catalog, host-mcp-dispatch, host-ports, host-store, host-ws): clean.
+- `cargo test --no-fail-fast` on goat2-contracts, -host-store, -host-mcp-dispatch, -host-mcp-catalog, -host-core and
+  -host-ws: 158 test targets pass; goat2-host `remote_dispatch_pen2` (125, with the three-machine spawn and the
+  failed batch that leaves no group) and `admission` pass. Two goat2-host-mcp-dispatch tests fail on this Linux box,
+  `screen::headless_browser_host_tests` (`headless_host_screen_run_routes_tabs_through_the_headless_browser`,
+  `disabled_browser_skill_refuses_tab_calls_and_leaves_other_surfaces_alone`): they drive the Chromium the machine
+  has, which refuses the CDP tab (`unavailable`); this slice does not touch `screen/` or tab routing.
+- RED before the fix, GREEN after: `a_group_made_under_an_earlier_machine_id_still_knows_its_local_members`
+  (`not_authorized` for the group's own parent) and the `ThreadSidebarProjectsView` blocked-storage fold test.
+- `pnpm -r typecheck`, `pnpm check:i18n` (0 problems, 9 locales), `pnpm check:ratchets` (`host-core-src-lines`
+  119808 / 119810, `host-core-internal-deps` 35 / 35), `pnpm check:frontend --changed origin/goat2`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0), `node scripts/check-surface-parity.ts` (0),
+  `node scripts/audit-unwired-seams.ts`: pass.
 - `pnpm report:wire`: 31 scenarios, 0 violations; #31 `thread-groups-progress-60s-panel-closed` 656 B of 3,000 B (one
   snapshot frame, nothing for 24 member progress cards).
-- Web: `features/orchestration` tests (board over the three-machine scene, section menu, fake host changes, the feed
-  hook keeps one watcher across rerenders: RED with the earlier inline subscribe, 3 watches for 3 renders),
-  `ThreadSidebarProjectsView` sections; `e2e/orchestration-board.spec.ts` in light and dark (sections fold, the board
-  force-stops the lead fenced to its run, and opening the board subscribes to nothing new).
-- `pnpm check:i18n` 0 problems (9 locales), `pnpm check:frontend --changed origin/goat2` ok,
-  `node scripts/check-surface-parity.ts` 0 findings (`client:orchestration_change` on mobile tracked in #5498),
-  `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- `pnpm --filter @goat2/client test` and `pnpm --filter @goat2/web test` (1170 files, 7927 passed, 1 skipped);
+  `pnpm --filter @goat2/web build`; `node apps/web/scripts/check-entry-bundle.mjs`: entry 8,054,232 B raw /
+  2,440,403 B gzip, check passed (the orchestration chunks and their strings stay out of the entry).
+- `e2e/orchestration-board.spec.ts` in light and dark: 2 passed (sections fold, the board force-stops the lead fenced
+  to its run, opening the board subscribes to nothing new); the screenshots go to the PR, not the branch.
 - Limits: see Open above.
 
