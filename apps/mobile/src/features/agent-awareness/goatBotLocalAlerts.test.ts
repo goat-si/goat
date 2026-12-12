@@ -118,6 +118,7 @@ import "../../state/threads";
 import "../../state/shell";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
 import { resetClaimedAlertEventsForTests } from "./phoneAlerts";
+import { markBotChatOnScreen, resetBotChatOnScreenForTests } from "./botChatOnScreen";
 
 const ENV = "env-1";
 
@@ -177,6 +178,7 @@ beforeEach(() => {
   mocks.permission = { granted: false, status: "undetermined", canAskAgain: true };
   mocks.store.clear();
   resetClaimedAlertEventsForTests();
+  resetBotChatOnScreenForTests();
   mocks.pushes.value = false;
   mocks.channels.ready = Promise.resolve(true);
   mocks.getPermissionsAsync.mockReset().mockImplementation(async () => ({ ...mocks.permission }));
@@ -323,6 +325,23 @@ describe("alerts a GOAT 2 computer decides", () => {
         trigger: { channelId: "bot_replies" },
       }),
     );
+  });
+
+  it("stays quiet for the bot conversation being read in front, and shows other threads and the same one in the background", async () => {
+    start();
+    await settle();
+    const release = markBotChatOnScreen(ENV, "t2");
+    deliver(ask({ eventId: "evt-read", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
+    await settle();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    deliver(ask({ eventId: "evt-other", kind: "bot_reply", threadId: "t1", botId: "main", requestId: undefined }));
+    await settle();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+    mocks.appState.currentState = "background";
+    deliver(ask({ eventId: "evt-away", kind: "bot_reply", threadId: "t2", botId: "main", requestId: undefined }));
+    await settle();
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledTimes(2);
+    release();
   });
 
   it("leaves an alert to the push only in the background with a registration, and shows the computer's fallback", async () => {

@@ -132,6 +132,7 @@ import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
 import { availabilityCopy } from "./goatBotAvailabilityCopy";
 import { useGoatBotScreenModelPolicy } from "./useGoatBotScreenModelPolicy";
 import type { GoatBotScreenProps, ThreadSelection } from "./goatBotScreenProps";
+import { useBotChatOnScreen } from "../agent-awareness/botChatOnScreen";
 
 export { GoatBotTimelineRow };
 
@@ -169,6 +170,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   useEffect(() => {
     chatTabRun.current = onChatTab;
   }, [onChatTab]);
+  // Alerts for the conversation in front stay quiet, here and on the computer (agent-awareness/botChatOnScreen.ts).
+  useBotChatOnScreen({
+    visible: props.visible,
+    environmentId: session.historyEnvironmentId,
+    threadId: session.threadId,
+  });
   // A pull on the chat checks its machine, then catches this conversation up; none while the
   // history itself is still arriving (the chat already says it is loading).
   const pullRefresh = useThreadPullRefresh(

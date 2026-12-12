@@ -19,6 +19,7 @@ import { AppState, Platform } from "react-native";
 import { useFormattingLocale } from "../../i18n/safeGT";
 import { isHomeInboxTabActive } from "../workspace/connection-surface";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
+import { subscribeBotChatOnScreen, threadOnScreenWith } from "./botChatOnScreen";
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { sharedNotificationFatiguePolicy } from "./notificationFatiguePolicy";
@@ -79,7 +80,7 @@ export function useAgentNotificationNavigation(
         : activeRoute?.name === "Home"
           ? "home"
           : "other";
-    setAndroidThreadOnScreen(thread);
+    setAndroidThreadOnScreen(threadOnScreenWith(thread));
   }, [pathname, navigationState]);
 
   useEffect(() => {
@@ -97,7 +98,7 @@ export function useAgentNotificationNavigation(
         const payload = buildMobilePresencePayload({
           environmentId,
           appActive,
-          threadOnScreen: deepLinkOnScreen.current,
+          threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
           onInboxScreen,
         });
         void sendPresence({ environmentId, input: payload });
@@ -107,6 +108,11 @@ export function useAgentNotificationNavigation(
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       emitPresence(nextState === "active");
     });
+    // Opening or leaving a bot conversation changes the thread in front without a route change.
+    const stopBotChat = subscribeBotChatOnScreen(() => {
+      setAndroidThreadOnScreen(threadOnScreenWith(deepLinkOnScreen.current));
+      emitPresence(AppState.currentState === "active");
+    });
     Notifications.setNotificationHandler({
       handleNotification: (notification) => {
         const onInboxScreen =
@@ -114,7 +120,7 @@ export function useAgentNotificationNavigation(
           (routeKindRef.current === "home" && isHomeInboxTabActive());
         const behavior = foregroundNotificationBehavior(
           notification,
-          deepLinkOnScreen.current,
+          threadOnScreenWith(deepLinkOnScreen.current),
           AppState.currentState === "active",
           onInboxScreen,
           sharedNotificationFatiguePolicy,
@@ -128,6 +134,7 @@ export function useAgentNotificationNavigation(
     });
     return () => {
       appStateSub.remove();
+      stopBotChat();
       Notifications.setNotificationHandler(null);
     };
   }, [registry, sendPresence, pathname, navigationState]);
@@ -147,7 +154,7 @@ export function useAgentNotificationNavigation(
   useEffect(
     () =>
       startMobileNotificationDismissSync(registry, () => ({
-        threadOnScreen: deepLinkOnScreen.current,
+        threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
         onInboxScreen:
           routeKindRef.current === "decisions" ||
           (routeKindRef.current === "home" && isHomeInboxTabActive()),

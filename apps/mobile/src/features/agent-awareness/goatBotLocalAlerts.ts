@@ -17,6 +17,8 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { postAndroidLocalAlert } from "./androidNotifications";
+import { botChatOnScreen } from "./botChatOnScreen";
+import { threadRoute } from "./doorbell";
 import { watchHostPhoneAlerts } from "./hostPhoneAlerts";
 import {
   claimAlertEvent,
@@ -88,6 +90,13 @@ function watchComputerAlerts(
     if (stopped || !localAlertsOn(registry)) return;
     const pushRegistered = alert.viaPush && (await machinePushesToThisPhone(environmentId));
     if (!phoneShowsAlert(alert, { appActive: AppState.currentState === "active", pushRegistered })) return;
+    // The person is reading this bot conversation: the reply is already on screen.
+    if (
+      AppState.currentState === "active" &&
+      botChatOnScreen() === threadRoute(environmentId, alert.threadId)
+    ) {
+      return;
+    }
     if (stopped || !(await Notifications.getPermissionsAsync()).granted) return;
     if (!claimAlertEvent(alert.eventId)) return;
     const thread = registry
