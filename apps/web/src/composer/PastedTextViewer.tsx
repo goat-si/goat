@@ -212,6 +212,7 @@ function PastedTextViewerBody(props: {
         text={chunk?.texts[local] ?? null}
         pattern={pattern}
         active={search.active?.row === row ? search.active : null}
+        onMatchMark={model.onMatchMark}
         editing={editing ? editing.text : null}
         editorWidth={Math.max(240, state.viewportWidth - 72)}
         editLabel={t("composer.pastedTextEditLine", { line: (line ?? row) + 1 })}
@@ -247,7 +248,17 @@ function PastedTextViewerBody(props: {
               className="w-40 min-w-0 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
               onChange={(event) => model.setQuery(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || isImeComposingEvent(event)) return;
+                if (isImeComposingEvent(event)) return;
+                if (event.key === "Escape") {
+                  // Escape ends the search, not the viewer (#5629): the query clears and focus goes back to the list,
+                  // where the next Escape closes the viewer.
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (state.query) model.setQuery("");
+                  model.focusList();
+                  return;
+                }
+                if (event.key !== "Enter") return;
                 event.preventDefault();
                 model.stepMatch(event.shiftKey ? -1 : 1);
               }}
@@ -310,9 +321,6 @@ function PastedTextViewerBody(props: {
           beginEdit(search.active?.row ?? view.first);
         }}
       >
-        <span data-pasted-text-char-probe="" aria-hidden="true" className="pointer-events-none invisible absolute whitespace-pre">
-          0000000000
-        </span>
         <div className="relative" style={{ height: view.trackHeight }}>
           <div className="absolute top-0 left-0 min-w-full" style={{ transform: "translateY(" + String(view.rowsTop) + "px)" }}>
             {rows}
@@ -367,6 +375,8 @@ function PastedTextRow(props: {
   readonly text: string | null;
   readonly pattern: RegExp | null;
   readonly active: { readonly column: number; readonly length: number } | null;
+  /** Every match mark's ref: the viewer finishes a sideways reveal once the mark it waits for is drawn. */
+  readonly onMatchMark: (node: HTMLElement | null) => void;
   /** The editor's text while this row is being edited. */
   readonly editing: string | null;
   readonly editorWidth: number;
@@ -385,7 +395,9 @@ function PastedTextRow(props: {
     segments.push(
       <mark
         key={range.start}
+        ref={props.onMatchMark}
         data-pasted-text-match=""
+        data-pasted-text-match-start={range.start}
         data-pasted-text-match-active={range.active ? "" : undefined}
         className={
           range.active
