@@ -39,11 +39,16 @@ pub fn append(source: &str, item: &str, offset: u64, text: &str) -> IngestFrame 
 }
 
 pub fn replace(source: &str, item: &str, text: &str) -> IngestFrame {
+    replace_at(source, item, 0, text)
+}
+
+/// A `replace` frame that restarts the item's text at stream offset `offset`.
+pub fn replace_at(source: &str, item: &str, offset: u64, text: &str) -> IngestFrame {
     IngestFrame::TextAppend {
         frame: TextAppendInput {
             source_thread: source.to_owned(),
             item_id: item.to_owned(),
-            offset: 0,
+            offset,
             text: text.to_owned(),
             replace: true,
             stream_kind: None,
@@ -140,7 +145,7 @@ pub fn within_deadline<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'sta
         .expect("the engine deadlocked or the body panicked")
 }
 
-/// One held lane of one item. Live text compares by kind and text only: `TextSnapshot` carries no base or rev.
+/// One held lane of one item. Live text compares by kind, base and text: `TextSnapshot` carries no rev.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
     pub kind: StreamKind,
@@ -193,7 +198,7 @@ impl Mirror {
                         (scope.clone(), snapshot.item, StreamLane::Text),
                         Held {
                             kind: snapshot.kind,
-                            base: 0,
+                            base: snapshot.base_utf16,
                             text: snapshot.text,
                             rev: 0,
                             finished_run_id: None,
@@ -246,14 +251,13 @@ impl Mirror {
         Self::from_window_with(engine, scope, page_bytes, || {})
     }
 
-    /// The comparable view: live text keeps kind and text only.
+    /// The comparable view: live text keeps kind, base and text.
     pub fn comparable(&self) -> BTreeMap<Key, Held> {
         self.held
             .iter()
             .map(|(key, held)| {
                 let mut held = held.clone();
                 if key.2 == StreamLane::Text {
-                    held.base = 0;
                     held.rev = 0;
                     held.finished_run_id = None;
                 }

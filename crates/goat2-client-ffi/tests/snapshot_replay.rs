@@ -10,7 +10,9 @@ use goat2_client_ffi::{
     WindowEntry, WindowRequest,
 };
 use std::sync::{Arc, Mutex, mpsc};
-use support::{Mirror, append, command_output, cursor, log, replace, scope, within_deadline};
+use support::{
+    Mirror, append, command_output, cursor, log, replace, replace_at, scope, within_deadline,
+};
 
 fn run_started(seq: u64, run_id: &str) -> IngestFrame {
     log(
@@ -78,6 +80,10 @@ fn script() -> Vec<Vec<IngestFrame>> {
             append("t", "c", 0, "run two"),
         ],
         vec![command_output("t", "cmd2", 0, "out\n")],
+        // A replace frame for live text restarts it at stream offset 0 whatever its offset (threadSync parity); the
+        // window carries that base (base_utf16) and the next append lands at base + length.
+        vec![replace_at("t", "e", 5, "tail")],
+        vec![append("t", "e", 4, " more"), append("t", "e", 9, " 😀")],
         // A new epoch drops everything held for the thread.
         vec![
             cursor("t", "e2", 1),
@@ -335,4 +341,29 @@ fn an_item_removed_between_pages_does_not_hide_the_next_one() {
     mirror.drain_all(&engine, 500);
     assert_eq!(mirror.comparable(), full_view(&engine, &s).comparable());
     assert_eq!(full_view(&engine, &s).held.len(), 2, "b and c are held");
+}
+
+#[test]
+fn a_window_carries_the_base_of_live_text() {
+    let engine = ClientCoreEngine::new(EngineConfig::default()).unwrap();
+    let s = scope("t");
+    engine.open_scope(s.clone()).unwrap();
+    let mut frames = vec![cursor("t", "e1", 1), run_started(2, "r1")];
+    // Restarted by a replace frame: the core holds it from base 0 (threadSync parity), whatever the frame's offset.
+    frames.push(replace_at("t", "e", 5, "tail"));
+    engine.ingest_batch(s.clone(), frames).unwrap();
+    while engine.drain_changes(u64::MAX).unwrap().has_more {}
+
+    // The window is the consumer's only view of the item: the next append lands at base_utf16 + length.
+    let mut mirror = Mirror::from_window(&engine, &s, 1 << 20);
+    let held = mirror.held.values().next().expect("item e in the window");
+    let end = held.base + goat2_client_core::utf16_len(&held.text);
+    engine
+        .ingest_batch(s.clone(), vec![append("t", "e", end, " more")])
+        .unwrap();
+    mirror.drain_all(&engine, 500);
+    let view = full_view(&engine, &s);
+    assert_eq!(mirror.comparable(), view.comparable());
+    let held = view.held.values().next().expect("item e held");
+    assert_eq!((held.base, held.text.as_str()), (0, "tail more"));
 }

@@ -165,3 +165,13 @@ takes the lock; `start()`'s failure path calls the unlocked `shutdown()`. RED ->
 `start()` against `close()` 500 times; without the lock it failed within 1-10 rounds on each of three runs, with it all
 500 pass. P2 taken: Kotlin `close()` skips waiting for the worker when called from the worker (`onBatch`/`onError`).
 Kotlin `start()`/`close()` already share one monitor. Review rounds are used up (two); later findings fix forward.
+
+## Sync with P12-9a (#5495)
+
+`goat2-client-core` `TextSnapshot` gained `base_utf16`. As designed, the remote mirror in `src/types.rs` stopped compiling
+until the field was added; `snapshot_window` text entries now carry it, which closes the "Known gap" above. The test
+mirror takes live text's base from the window and compares it. Note: a `replace` frame for live text restarts it at
+stream offset 0 whatever the frame's offset (`apply_streaming`, threadSync parity), so live text's base is 0 today; the
+new test `a_window_carries_the_base_of_live_text` appends at `base_utf16 + length` after a window of a replaced item.
+Verified on the merge with goat2: `cargo test --locked -p goat2-client-ffi` 16 passed, `generate-bindings.sh --check`,
+check-layers, `pnpm check:ratchets`, check-discipline (see the PR for the head SHA).

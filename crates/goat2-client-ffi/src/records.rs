@@ -216,9 +216,8 @@ pub struct SourceWindow {
 /// `TextAppended` appends only the UTF-16 units past the held end (`offset` past the held end, or an item not
 /// held: skip it, a later reset or replace of that item is queued), `ItemCleared` and `ToolOutputFinished` of an
 /// item not held are no-ops, every other change applies as usual.
-///
-/// Live text entries carry no `base` (`TextSnapshot`): they are exact for text that starts at stream offset 0, which
-/// is every live text except one a `replace` frame restarted at a nonzero offset.
+/// Every entry carries its base (`TextSnapshot::base_utf16`, `ToolOutputSnapshot::base`): the held end the rule above
+/// compares offsets with is `base + utf16 length of text`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScopeWindow {
     pub revision: u64,

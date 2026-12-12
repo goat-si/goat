@@ -179,6 +179,7 @@ pub struct ChangeBatch {
 pub struct TextSnapshot {
     pub item: ItemKey,
     pub kind: StreamKind,
+    pub base_utf16: u64,
     pub text: String,
 }
 
