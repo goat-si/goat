@@ -390,6 +390,13 @@ describe("SkillsMcpSettingsScreen", () => {
           (button) => button.textContent === "Add server",
         );
         expect(add?.disabled, JSON.stringify(issue)).toBe(true);
+        // The host refuses every change while it has not read the file whole, so no server write is offered either.
+        for (const label of Object.keys(servers).length > 0 ? ["Edit", "Remove"] : []) {
+          const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+            (candidate) => candidate.textContent === label,
+          );
+          expect(button?.disabled, label).toBe(true);
+        }
       } finally {
         await act(async () => {
           root.unmount();
@@ -399,7 +406,6 @@ describe("SkillsMcpSettingsScreen", () => {
       }
     }
   });
-
 
   it("supports AgentTools toggles, MCP server CRUD with reserved 'goat' inline rejection and secret sentinel preservation, and GlobalSkills rescan/toggle/remove", async () => {
     const initialSkills: GlobalSkillEntry[] = [

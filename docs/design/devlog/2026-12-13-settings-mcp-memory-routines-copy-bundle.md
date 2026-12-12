@@ -32,7 +32,7 @@ Baseline `origin/goat2` `868bcae59b7c` (2026-12-13, after #5732). Issues read in
 
 Class **C4** for #5720 (persisted settings read path and an additive `HostFrame::Settings` field); the rest are C1/C2 (#5705, #5709 host; #5704, #5718, #5725, #5710 web; #5726 host-core). One work phase, one branch, ordered commits, one Ready PR to `goat2`.
 
-Non-goals: per-entry write-back of unreadable MCP entries (writes stay refused, the existing safety rule), a routine push frame, a visible Start Host button (needs a new desktop IPC and `apps/desktop/src/preload.cts` is at the 1000-line cap), the remote-machine settings view of the read issue (served by `crates/goat2-host-core/src/ws/remote_settings.rs`, which would add host-core lines), `apps/mobile`, merging.
+Non-goals: per-entry write-back of unreadable MCP entries (writes stay refused, the existing safety rule), a routine push frame, a visible Start Host button (needs a new desktop IPC and `apps/desktop/src/preload.cts` is at the 1000-line cap), the read issue in the agent RPC settings snapshot (`crates/goat2-host-core/src/ws/remote_settings.rs`, `fetch_remote_settings`) and `goat2 mcp list`, which show the readable servers without it (follow-up), `apps/mobile`, merging.
 
 ### Decisions
 
@@ -72,3 +72,7 @@ Red before the fix, green after, on this branch:
 
 NOT RUN: a host-level fail-before reproduction of #5726 (no test platform available here gives a silent permission answer; Windows unit tests are opt-in CI).
 NOT RUN: packaged-app reproduction of any of the eight issues (no Dev app build in this lane).
+
+## C-gate round 1 (2026-12-13, head 9449a88f20)
+
+- claude-opus-5-5 xhigh: PASS, five P3. Folded: server row writes (enable switch, Edit, Remove, Start on demand) are off while a read issue stands, and "All environments" shows no single machine's read issue; devlog non-goal reworded (the agent RPC snapshot and CLI, not the remote view); stray blank lines. Kept: `SettingsStore::is_authoritative` (tests read it; its doc says what it means). Not run: the Windows lane that would make the #5726 host-level test reach the merge (Fast CI only in this lane).

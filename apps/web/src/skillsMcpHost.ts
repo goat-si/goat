@@ -427,7 +427,9 @@ export function useHostSkillsMcpSettings(): HostSkillsMcpState {
     remoteMcpEdit: remoteTarget !== null && remoteMcpEdit,
     targetLabel,
     externalMcpInjectionEnabled,
-    settingsReadIssue: status === "live" ? settingsReadIssue : null,
+    // "All environments" shows one machine's settings as a representative and saves to every machine: one machine's
+    // read issue is not the page's.
+    settingsReadIssue: status === "live" && !isAllEnvironments ? settingsReadIssue : null,
     saving,
     errors,
     ...(remoteTarget

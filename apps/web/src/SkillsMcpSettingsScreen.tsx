@@ -246,6 +246,8 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
   // A host from before these lists existed sends settings without them.
   const eagerServers: readonly string[] = host.settings.mcpEagerServers ?? [];
   const lazyStartServers: readonly string[] = host.settings.mcpLazyStartServers ?? [];
+  // #5720: while the host has not read its settings file whole it refuses every change, so none is offered.
+  const readIssue = host.settingsReadIssue !== null;
 
   const [editing, setEditing] = useState<{ readonly name?: string } | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -322,7 +324,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending || host.settingsReadIssue !== null}
+                  disabled={pending || readIssue}
                   onClick={() => {
                     setError(null);
                     setEditing({});
@@ -382,7 +384,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Switch
                         aria-label={t("settings.skillsMcp.enableItemAria", { name })}
                         checked={server.enabled}
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onCheckedChange={(enabled) =>
                           void saveServer(name, toggleConfigToInput(server, Boolean(enabled)))
                         }
@@ -390,7 +392,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onClick={() => {
                           setError(null);
                           setEditing({ name });
@@ -401,7 +403,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Button
                         size="xs"
                         variant="outline"
-                        disabled={pending}
+                        disabled={pending || readIssue}
                         onClick={() => {
                           setError(null);
                           setRemoving(name);
@@ -420,7 +422,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                       <Switch
                         aria-label={`${t("settings.skillsMcp.lazyStartTitle")} — ${name}`}
                         checked={!eagerServers.includes(name)}
-                        disabled={!isLive || host.saving.mcpEagerServers === true}
+                        disabled={!isLive || readIssue || host.saving.mcpEagerServers === true}
                         onCheckedChange={(checked) => {
                           // On: not eager, and opted in too, so it is on demand even on a host started with
                           // GOAT2_MCP_LAZY_DEFAULT=0. Off: eager, which wins over the opt-in list.

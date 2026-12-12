@@ -174,7 +174,6 @@ export function useRoutinesController({
     };
   }, [store, hostClient, reloadNonce]);
 
-
   const handleCreateRoutine = async (
     input: CreateRoutineInput,
   ): Promise<RoutinesMutationResult<RoutineEntry>> => {
