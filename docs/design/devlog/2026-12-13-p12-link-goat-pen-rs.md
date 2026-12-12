@@ -215,3 +215,11 @@ Grok 4.7 (codex, xhigh; the A-gate reviewer continued): **APPROVE**, every A-gat
 | P3 (Opus) AABs unchecked; the check folder left behind on failure | `base/lib/*` of every `.aab` is checked too; cleanup removes the folder and `android/bindings` |
 | P3 (Opus) the plan -> prebuild settings hand-off untested | `goatPenRsPrebuildSettings` (`scripts/lib/mobile-goat-pen-rs.ts`) with a test |
 | (Opus) AGENTS.md section 8 wants `ci:mobile` and a Release Hermes screenshot | the coordinator's brief for this slice is Fast CI only (no opt-in labels); the simulator boot and screenshot go to the coordinator's simulator lane (NOT RUN here) |
+
+## Final verification on `e72efb6e06` (code head; later commits are this entry)
+
+`pnpm --filter @goat/mobile test` 1059 files, 9777 passed, 1 skipped, exit 0; `node --test scripts/mobile-testflight.test.ts` 41
+passed; `pnpm -r typecheck` exit 0; `pnpm check:ratchets` exit 0; `pnpm check:frontend --changed origin/goat2` exit 0; `pnpm
+check:i18n` 0 missing, 0 problems; `node scripts/check-discipline.ts origin/goat2` 0 findings; `shellcheck` (build scripts,
+`-x` for `android-build.sh`) exit 0; `build-goat-pen-rs.sh check-host` exit 0 (same output as above, under the system bash 3.2).
+The NOT RUN lines above still apply.
