@@ -14,7 +14,8 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
-import { V1ThreadProjectScripts, V1ThreadTerminal } from "../V1ThreadTerminal";
+import { ProjectScripts } from "../test/projectScriptsHarness.tsx";
+import { V1ThreadTerminal } from "../V1ThreadTerminal";
 import { threadRefOf } from "./projectScriptRun";
 
 const paints: string[] = [];
@@ -50,7 +51,7 @@ async function mount(world: FakeWorld, threadId: string) {
   root.render(
     <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
       <div data-scripts-row="" style={{ display: "flex", justifyContent: "flex-end" }}>
-        <V1ThreadProjectScripts threadId={threadId} cwd={cwd} />
+        <ProjectScripts threadId={threadId} cwd={cwd} />
       </div>
       <div style={{ flex: 1 }} />
       <V1ThreadTerminal threadId={threadId} cwd={cwd} />

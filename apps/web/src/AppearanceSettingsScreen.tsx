@@ -2,6 +2,8 @@
 // Wires EN/KO i18n, Color mode, Built-in & imported color theme palettes, Editor/GOAT theme JSON
 // import, host-backed Agent theme changes toggle, High contrast, Diff colors, Reading width,
 // Typography, and Reduce motion.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "./i18n/groups/settings.ts";
 import "./hooks/localFontsFallback";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
@@ -57,6 +59,7 @@ import { DEFAULT_HOST_SETTINGS } from "./generalSettingsHost.ts";
 import { useHostSettingsFeed } from "./hostSettingsFeed.ts";
 import { ThemeImportRow } from "./ThemeImportRow.tsx";
 import { ThemeSearchRow } from "./ThemeSearchRow.tsx";
+import { isImeComposingEvent } from "./ui-state/ime.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { AppearanceHistoryRows, AppearancePromptRow } from "./appearance/AppearanceCustomizeRows.tsx";
 import { AppearanceAgentFontsRow } from "./appearance/AppearanceAgentFontsRow.tsx";
@@ -181,6 +184,7 @@ function handleRadioGroupKeyDown<T extends string>(
   values: ReadonlyArray<T>,
   onSelect: (value: T) => void,
 ): void {
+  if (isImeComposingEvent(event)) return;
   const target = event.target;
   if (!(target instanceof HTMLElement) || target.getAttribute("role") !== "radio") {
     return;

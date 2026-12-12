@@ -16,6 +16,7 @@ import { createTurnMemoryViewScheduler, turnMemoryKey } from "./turnMemoryViewSc
 import { findHistoryAddress } from "../../timeline/hostItems.ts";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { recallActivity } from "./recallActivity.ts";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 export { useTimelineThreadId, createTurnMemoryViewScheduler, TurnMemoryHiddenContext };
 export { selectTimelineMemoryKeys } from "./turnMemoryVisibility.ts";
 
@@ -402,7 +403,7 @@ function TurnMemoryGroups({ row }: { readonly row: Extract<TimelineRow, { kind: 
       label={t(summaryKey(group, groupEntries.length), { count: groupEntries.length })}
       trailing={<ChevronRightIcon aria-hidden="true" className={expanded ? "size-3.5 rotate-90" : "size-3.5"} />}
       toggle={{ role: "button", tabIndex: 0, "aria-expanded": expanded, onClick: toggle,
-        onKeyDown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); } } }}>
+        onKeyDown: (event) => { if (!isImeComposingEvent(event) && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); toggle(); } } }}>
       {expanded ? <WorkLogDetails kind="text"><div data-turn-memory-panel="" className="space-y-2 text-xs">
         <ul className="space-y-1.5">{groupEntries.map((entry) => <li key={entry.id} data-turn-memory-entry="" className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5">
           <div className="flex flex-wrap items-center gap-1.5"><Badge size="sm" variant="secondary">{t(ENTRY_KIND_LABEL_KEY[entry.kind])}</Badge>

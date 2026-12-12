@@ -1,8 +1,8 @@
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
-// P3-T project script terminals, run side: v1's ProjectScriptsControl and script shortcuts for the open thread's
-// project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
+// P3-T project script terminals, run side: the thread's project scripts, terminal folder and script shortcuts for the open
+// thread's project (v1's ProjectScriptsControl itself is ThreadProjectScriptsControl.tsx, P14-4b), over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
-import type { EnvironmentId, ProjectScript } from "@goat2/contracts";
+import type { ProjectScript } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
@@ -15,16 +15,11 @@ import {
   isWorktreeCardNotReady,
 } from "../host/threadCwd.ts";
 import { useHostProjects } from "../host/useHostProjects.ts";
-import { localizeHostError } from "../i18n/hostErrors";
-import { useWebT } from "../i18n/index.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../components/ChatView.logic";
-import ProjectScriptsControl from "../components/ProjectScriptsControl";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { getResolvedKeybindings, hasBlockingShortcutOverlay } from "../keybindingsStore";
-import { projectScriptActions, remoteProjectScriptActions } from "../projectScriptActions";
 import {
   projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer,
   scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
@@ -173,55 +168,4 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
     window.addEventListener("keydown", listener, true);
     return () => window.removeEventListener("keydown", listener, true);
   }, []);
-}
-
-/**
- * v1's ProjectScriptsControl for the thread's project (ThreadDetailsPanel.tsx:203-214 passes it the project's scripts,
- * the last run script and the run / add / update / delete actions). Nothing for a thread outside a project, or one whose
- * project the host does not list (v1 passes no scripts without an active project). While the host refuses the projects
- * feed the control shows v1's no-scripts state ("Add project script") and a save shows the host's reason.
- * A thread on another machine shows that machine's scripts and runs them there; changing them is refused here
- * (update_project names no machine). While the connected host or that machine is too old to read its projects, or the
- * read failed, one status line says why and nothing runs; nothing shows until the first answer.
- * displayMode "panel" is v1's ≡ details row; "toolbar" is v1's header actions.
- */
-export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "panel" }: {
-  readonly threadId: string | null;
-  readonly cwd: string | null;
-  readonly displayMode?: "toolbar" | "panel";
-}) {
-  const machine = useRemoteThreadMachine(threadId);
-  const writeDisabledReason = useHostSelector((snapshot) =>
-    threadId === null ? null : effectiveWritableThreadCwd(findThreadCard(snapshot.state.cards, threadId)).disabledReason);
-  const { project, inProject, scripts, unavailable, remote } = useThreadProjectScripts(threadId, cwd);
-  const client = useClient();
-  const feed = useHostProjects();
-  const t = useWebT();
-  const actions = machine
-    ? remoteProjectScriptActions(machine)
-    : projectScriptActions(client, feed.projects.find((p) => p.id === project?.id), feed.projects, unavailable);
-  const { run, lastInvokedScriptByProjectId } = useProjectScriptRunner(threadId, cwd);
-  if (machine && remote && remote.state !== "live") {
-    if (remote.state === "pending") return null;
-    const reason = remote.state === "host_outdated"
-      ? t("rightPanel.remoteScriptsHostOutdated", { machine: machine.name.trim() || machine.nodeId })
-      : localizeHostError(remote.unavailable ?? "") ?? remote.unavailable;
-    return <div className="mx-2 my-1 text-xs text-muted-foreground" role="status" data-remote-project-scripts={remote.state}>{reason}</div>;
-  }
-  if (!inProject || (project === null && (machine !== null || unavailable === null))) return null;
-  if (writeDisabledReason !== null) {
-    return <div className="mx-2 my-1 text-xs text-muted-foreground" role="status">{writeDisabledReason}</div>;
-  }
-  return (
-    <ProjectScriptsControl
-      environmentId={GOAT2_ENVIRONMENT_ID as EnvironmentId}
-      displayMode={displayMode}
-      scripts={scripts}
-      preferredScriptId={project ? (lastInvokedScriptByProjectId[project.id] ?? null) : null}
-      onRunScript={run && project ? (script) => run(script, project) : undefined}
-      onAddScript={actions.add}
-      onUpdateScript={actions.update}
-      onDeleteScript={actions.delete}
-    />
-  );
 }
