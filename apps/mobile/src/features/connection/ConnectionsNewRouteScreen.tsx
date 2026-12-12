@@ -81,6 +81,7 @@ import {
   connectRouteIdentity,
   deriveCameraPermissionState,
   pairingScreenCopy,
+  pairingViewAfterAttempt,
   type ConnectionsNewRouteParams,
 } from "./connectionsNewRouteHelpers";
 
@@ -225,12 +226,12 @@ export function ConnectionsNewRouteScreen({
       ? gt("This phone is offline. Reconnect to Wi-Fi or cellular to finish pairing.")
       : networkPathNotice;
 
-  const cancelRunningPenController = (discardPending = !resumingPenRef.current): Promise<void> => {
+  const cancelRunningPenController = (discardPending?: boolean): Promise<void> => {
     const activeController = penControllerRef.current;
     penControllerRef.current = null;
     if (activeController && typeof activeController.cancelActivePairing === "function") {
       const cancelling = activeController
-        .cancelActivePairing({ discardPending })
+        .cancelActivePairing({ discardPending: discardPending ?? !resumingPenRef.current })
         .catch(() => undefined);
       pendingCancelRef.current = pendingCancelRef.current.then(() => cancelling);
       return cancelling;
@@ -409,20 +410,26 @@ export function ConnectionsNewRouteScreen({
       lastPenControllerRef.current = penController;
       resumingPenRef.current = resumeNodeId !== undefined;
 
-      const finalView = resumeNodeId
-        ? await penController.resume(resumeNodeId)
-        : await penController.pair(normalizedPayload);
+      let finalView: PairingView | undefined;
+      if (resumeNodeId) finalView = await penController.resume(resumeNodeId);
+      else finalView = await penController.pair(normalizedPayload);
       if (penControllerRef.current === penController) {
         penControllerRef.current = null;
       }
-      if (finalView?.tag !== "paired") release();
-      if (!isCurrent()) return;
-      if (finalView?.tag !== "superseded") {
-        setPenPairingView(resumeNodeId && finalView?.tag === "not-confirmed" ? null : finalView ?? null);
+      if (!finalView) {
+        release();
+        if (!isCurrent()) return;
+        setPenPairingView(null);
+        void refreshPenMachines();
+        return;
       }
-      if (resumeNodeId && finalView?.tag !== "paired") void refreshPenMachines();
+      if (finalView.tag !== "paired") release();
+      if (!isCurrent()) return;
+      if (finalView.tag !== "superseded") {
+        setPenPairingView(pairingViewAfterAttempt(finalView, Boolean(resumeNodeId)));
+      }
 
-      if (finalView?.tag === "paired") {
+      if (finalView.tag === "paired") {
         setLastPairingCode(null);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setPenIdentityState("identifying");
@@ -439,9 +446,12 @@ export function ConnectionsNewRouteScreen({
         if (!isCurrent()) return;
         setPenIdentityState(outcome);
         await refreshPenMachines();
-      } else if (finalView?.tag === "refused" || finalView?.tag === "not-paired") {
-        setLastPairingCode(null);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      } else {
+        if (resumeNodeId) void refreshPenMachines();
+        if (["refused", "not-paired"].includes(finalView.tag)) {
+          setLastPairingCode(null);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        }
       }
     } catch (error) {
       release();
