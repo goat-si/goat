@@ -32,6 +32,7 @@ mod model;
 mod render;
 mod span;
 mod stream;
+mod table;
 
 pub use block::MAX_NESTING;
 pub use links::{BlockedReason, LinkTarget, classify_link};

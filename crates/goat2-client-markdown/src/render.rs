@@ -1,9 +1,10 @@
 //! Raw block tree to the flat, owned [Block] nodes (iterative pre-order, no recursion).
 
-use crate::block::{Kind, RawNode, Seg, split_row, trimmed_len};
+use crate::block::{Kind, ListData, RawNode, Seg, trimmed_len};
 use crate::inline::{Content, decode_text, parse_inline};
 use crate::model::{BlockNode, NodeKind, RichText, TableCell};
 use crate::span::{Span, Utf16Index};
+use crate::table::split_row;
 
 /// The span and nodes of top-level block `top`.
 pub(crate) fn render_block(
@@ -75,7 +76,14 @@ pub(crate) fn render_block(
             }
             Kind::BlockQuote => NodeKind::BlockQuote,
             Kind::List => {
-                let data = n.list.expect("list data");
+                // Every list node is created with its list data.
+                let data = n.list.unwrap_or(ListData {
+                    ordered: false,
+                    marker: b'-',
+                    start: 1,
+                    marker_offset: 0,
+                    padding: 0,
+                });
                 NodeKind::List {
                     ordered: data.ordered,
                     start: data.start,
