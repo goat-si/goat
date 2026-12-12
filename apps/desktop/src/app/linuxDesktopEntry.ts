@@ -1,7 +1,8 @@
 import { execFile as nodeExecFile } from "node:child_process";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 export interface LinuxDesktopEntryRefreshOptions {
   readonly execPath: string;
@@ -22,15 +23,61 @@ function defaultExecFile(file: string, args: readonly string[]): Promise<void> {
   });
 }
 
+function dataHome(): string {
+  const xdg = process.env.XDG_DATA_HOME;
+  return xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "share");
+}
+
+function escapeEntryValue(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\t", "\\t");
+}
+
+function quoteExecPath(path: string): string {
+  // Exec's double-quoted argument escapes are interpreted after desktop-entry value escaping.
+  return escapeEntryValue(`"${path.replace(/[\\`"$]/gu, "\\$&").replaceAll("%", "%%")}"`);
+}
+
+/** Register the launcher shipped next to the executable before setting its URL association. */
+export async function registerLinuxTarballDesktopEntry(options: LinuxDesktopEntryRefreshOptions): Promise<boolean> {
+  const name = basename(options.execPath);
+  if (name !== "goat2-desktop" && name !== "goat2-desktop-nightly") return false;
+  const dir = dirname(options.execPath);
+  const wrapper = join(dir, `${name}.sh`);
+  const entryName = `${name}.desktop`;
+  let original: string;
+  try {
+    await access(wrapper, constants.X_OK);
+    original = await readFile(join(dir, entryName), "utf8");
+  } catch {
+    return false;
+  }
+  const applicationsDir = options.applicationsDir ?? join(dataHome(), "applications");
+  const filePath = join(applicationsDir, entryName);
+  const text = original
+    // GLib validates the first word before decoding percent field codes. Keep the extracted
+    // path as an argument to env so paths containing a literal percent sign can be launched.
+    .replace(/^Exec=.*$/mu, () => `Exec=env -- ${quoteExecPath(wrapper)} %U`)
+    .replace(/^TryExec=.*$/mu, () => `TryExec=${escapeEntryValue(wrapper)}`)
+    .replace(/^Icon=.*$/mu, () => `Icon=${escapeEntryValue(join(dir, "icon.png"))}`);
+  await mkdir(applicationsDir, { recursive: true });
+  const run = options.execFile ?? defaultExecFile;
+  if (text !== await readFile(filePath, "utf8").catch(() => undefined)) {
+    await writeFile(filePath, text, "utf8");
+    await run("update-desktop-database", [applicationsDir]).catch(() => undefined);
+  }
+  const scheme = name === "goat2-desktop-nightly" ? "goat2-nightly" : "goat2";
+  await run("xdg-mime", ["default", entryName, `x-scheme-handler/${scheme}`]);
+  return true;
+}
+
 /**
  * L6: Refreshes user `~/.local/share/applications/goat2-desktop*.desktop` entries so `Exec=`,
  * `Icon=`, and `StartupWMClass=` remain in sync after an in-place tarball or AppImage update,
  * then runs bounded non-fatal `update-desktop-database` and `gtk-update-icon-cache`.
  */
 export async function refreshLinuxDesktopEntries(options: LinuxDesktopEntryRefreshOptions): Promise<readonly string[]> {
-  const home = homedir();
-  const applicationsDir = options.applicationsDir ?? join(home, ".local", "share", "applications");
-  const iconsDir = options.iconsDir ?? join(home, ".local", "share", "icons", "hicolor");
+  const applicationsDir = options.applicationsDir ?? join(dataHome(), "applications");
+  const iconsDir = options.iconsDir ?? join(dataHome(), "icons", "hicolor");
   const run = options.execFile ?? defaultExecFile;
 
   let names: string[];
