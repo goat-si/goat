@@ -383,6 +383,74 @@ fn root_replaced_by_symlink_indexes_nothing() {
     );
 }
 
+/// Gives a folder its permissions back when the test ends, so the temp dir can be removed even
+/// after a failed assertion.
+struct Unlock(PathBuf);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// Makes `dir` unreadable; None when permissions do not apply (running as root).
+fn lock(dir: &Path) -> Option<Unlock> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let unlock = Unlock(dir.to_path_buf());
+    fs::read_dir(dir).is_err().then_some(unlock)
+}
+
+/// #5758: a folder that cannot be read keeps its indexed rows; the root reports an error instead of
+/// an empty Ready pass, and the next readable pass succeeds.
+#[test]
+fn unreadable_folder_keeps_its_rows_and_reports_an_error() {
+    let f = fixture();
+    let src = source(&f);
+    let mut idx = ExternalIndex::open(&f.memory).unwrap();
+    idx.index_source(&src, &[]).unwrap();
+    assert_eq!(idx.status(&src).unwrap().file_count, 2);
+
+    // A subfolder that cannot be listed: its file stays indexed, nothing is removed.
+    let Some(travel) = lock(&f.vault.join("travel")) else {
+        // Running as root: permissions cannot make the folder unreadable.
+        return;
+    };
+    let partial = idx.index_source(&src, &[]).unwrap();
+    drop(travel);
+    assert_eq!(partial.removed, 0, "{partial:?}");
+    let status = idx.status(&src).unwrap();
+    assert_eq!(status.file_count, 2);
+    assert_eq!(status.state, MemoryExternalSourceState::Ready);
+    assert_eq!(status.skipped.unreadable, 1);
+
+    // The whole folder cannot be listed: the pass fails, rows and search stay, state is error.
+    let vault = lock(&f.vault).expect("the root locks like its subfolder");
+    let err = idx.index_source(&src, &[]).unwrap_err();
+    drop(vault);
+    assert_eq!(err.code, "external_source_unreadable");
+    let status = idx.status(&src).unwrap();
+    assert_eq!(status.state, MemoryExternalSourceState::Error);
+    assert_eq!(status.error.as_deref(), Some("external_source_unreadable"));
+    assert_eq!(status.file_count, 2);
+    assert_eq!(
+        idx.search("morning meetings", &sources(&src), 10, &[])
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Readable again: the next pass succeeds and a real deletion is still removed.
+    fs::remove_file(f.vault.join("travel/passport.md")).unwrap();
+    let again = idx.index_source(&src, &[]).unwrap();
+    assert_eq!((again.removed, again.unchanged), (1, 1), "{again:?}");
+    let status = idx.status(&src).unwrap();
+    assert_eq!(status.state, MemoryExternalSourceState::Ready);
+    assert_eq!(status.error, None);
+    assert_eq!(status.file_count, 1);
+}
+
 #[test]
 fn registry_round_trip_and_corrupt_file_is_an_error() {
     let f = fixture();

@@ -421,17 +421,47 @@ fn is_markdown(name: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
+/// What one walk saw: the markdown files, and the relative paths it could not list or inspect
+/// completely (`""` is the whole folder). Earlier rows under those paths are kept, not removed.
+struct Walk {
+    files: Vec<WalkedFile>,
+    incomplete: Vec<String>,
+}
+
+/// Whether `rel` is `prefix` or lies under it (`""` covers every path).
+fn is_within(rel: &str, prefix: &str) -> bool {
+    prefix.is_empty()
+        || rel
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Walks `root` (canonical) without following symlinks, skipping hidden entries and denied folders.
-fn walk(root: &Path, skipped: &mut MemoryExternalSkipCounts) -> Vec<WalkedFile> {
+/// Fails when the root itself cannot be listed (#5758): that pass knows nothing about the files.
+fn walk(root: &Path, skipped: &mut MemoryExternalSkipCounts) -> std::io::Result<Walk> {
     let mut out = Vec::new();
+    let mut incomplete = Vec::new();
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
     let mut total_bytes: u64 = 0;
     while let Some((dir, rel_dir, depth)) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            skipped.unreadable += 1;
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if rel_dir.is_empty() => return Err(e),
+            Err(_) => {
+                skipped.unreadable += 1;
+                incomplete.push(rel_dir);
+                continue;
+            }
         };
-        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        let mut listed = Vec::new();
+        for entry in entries {
+            match entry {
+                Ok(entry) => listed.push(entry),
+                Err(_) if !incomplete.contains(&rel_dir) => incomplete.push(rel_dir.clone()),
+                Err(_) => {}
+            }
+        }
+        let mut entries = listed;
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -443,14 +473,15 @@ fn walk(root: &Path, skipped: &mut MemoryExternalSkipCounts) -> Vec<WalkedFile> 
                 continue;
             }
             let abs = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&abs) else {
-                skipped.unreadable += 1;
-                continue;
-            };
             let rel = if rel_dir.is_empty() {
                 name.clone()
             } else {
                 format!("{rel_dir}/{name}")
+            };
+            let Ok(meta) = fs::symlink_metadata(&abs) else {
+                skipped.unreadable += 1;
+                incomplete.push(rel);
+                continue;
             };
             if meta.file_type().is_symlink() {
                 skipped.symlink += 1;
@@ -480,7 +511,10 @@ fn walk(root: &Path, skipped: &mut MemoryExternalSkipCounts) -> Vec<WalkedFile> 
                 || total_bytes.saturating_add(meta.len()) > EXTERNAL_MAX_SOURCE_BYTES
             {
                 skipped.truncated = true;
-                return out;
+                return Ok(Walk {
+                    files: out,
+                    incomplete,
+                });
             }
             total_bytes += meta.len();
             out.push(WalkedFile {
@@ -491,7 +525,10 @@ fn walk(root: &Path, skipped: &mut MemoryExternalSkipCounts) -> Vec<WalkedFile> 
             });
         }
     }
-    out
+    Ok(Walk {
+        files: out,
+        incomplete,
+    })
 }
 
 /// What one index pass did.
@@ -619,7 +656,8 @@ impl ExternalIndex {
 
     /// Re-validates the root, walks it and brings the cache up to date (incremental by size, mtime
     /// and sha256). A root that moved, became a symlink or is now denied indexes nothing (state
-    /// `missing`); its earlier rows stay until the person removes or refreshes it.
+    /// `missing`); its earlier rows stay until the person removes or refreshes it. A root that
+    /// cannot be listed keeps its rows too (state `error`, code `external_source_unreadable`).
     pub fn index_source(
         &mut self,
         source: &ExternalSource,
@@ -657,7 +695,23 @@ impl ExternalIndex {
             ));
         }
         let mut skipped = MemoryExternalSkipCounts::default();
-        let walked = walk(&root, &mut skipped);
+        let Ok(Walk {
+            files: walked,
+            incomplete,
+        }) = walk(&root, &mut skipped)
+        else {
+            // The folder is there but cannot be listed (permissions): keep every row and say so,
+            // never an empty Ready pass (#5758).
+            self.record_state(
+                &source.id,
+                &ExternalIndexReport::default(),
+                Some("external_source_unreadable"),
+            )?;
+            return Err(ExternalError::new(
+                "external_source_unreadable",
+                "the folder could not be read",
+            ));
+        };
         let mut existing: BTreeMap<String, (i64, i64, String)> = BTreeMap::new();
         {
             let mut stmt = self.conn.prepare(
@@ -757,7 +811,11 @@ impl ExternalIndex {
             report.files += 1;
             report.bytes += clean.len() as u64;
         }
-        for rel in existing.keys().filter(|r| !seen.contains(*r)) {
+        // A file under a path this walk could not list or inspect is kept until a pass can tell.
+        for rel in existing
+            .keys()
+            .filter(|r| !seen.contains(*r) && !incomplete.iter().any(|p| is_within(r, p)))
+        {
             delete_row(&tx, &source.id, rel)?;
             report.removed += 1;
         }

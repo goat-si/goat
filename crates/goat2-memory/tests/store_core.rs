@@ -8,6 +8,7 @@ use goat2_contracts::limits::{
 };
 use goat2_contracts::{MemoryFileKind, MemoryScope};
 use goat2_memory::episodic::EpisodicRecord;
+use goat2_memory::io::revision_for;
 use goat2_memory::{EditRequest, MemoryError, MemoryStore, RememberRequest};
 use tempfile::TempDir;
 
@@ -542,4 +543,42 @@ fn remember_repeat_keeps_pins_and_revives_history_facts_as_current() {
         2
     );
     assert!(mem.content.contains("<!-- mem:old-1 src:user -->"));
+}
+/// #5736: one memory file that is not valid UTF-8 never hides the others. It is still listed, with
+/// the size and revision of its real bytes, and opening it reports the decode error.
+#[test]
+fn invalid_utf8_file_is_listed_without_hiding_the_others() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store
+        .write_file(edit("USER.md", "# User\n- Prefers short answers\n"))
+        .unwrap();
+    store
+        .write_file(edit("projects/alpha.md", "# Alpha\n- Ships on Fridays\n"))
+        .unwrap();
+    let bad: &[u8] = b"# Invalid UTF8\n\n- before \xff\xfe after\n";
+    fs::write(dir.path().join("projects/invalid-utf8.md"), bad).unwrap();
+
+    let listed = store.list_files(None, false).unwrap();
+    let paths: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    for path in ["USER.md", "projects/alpha.md", "projects/invalid-utf8.md"] {
+        assert!(paths.contains(&path), "{path} missing from {paths:?}");
+    }
+    let entry = listed
+        .iter()
+        .find(|e| e.path == "projects/invalid-utf8.md")
+        .unwrap();
+    assert_eq!(entry.bytes, bad.len() as u64);
+    assert_eq!(entry.revision, revision_for(bad));
+    assert_eq!(entry.title.as_deref(), Some("Invalid UTF8"));
+
+    assert!(matches!(
+        store.read_file("projects/invalid-utf8.md", false),
+        Err(MemoryError::Io(_))
+    ));
+    assert_eq!(
+        fs::read(dir.path().join("projects/invalid-utf8.md")).unwrap(),
+        bad,
+        "listing never rewrites the file"
+    );
 }
