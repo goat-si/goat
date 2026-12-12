@@ -15,6 +15,62 @@ use goat2_engine_codex::engine::{
     CodexDiagnostic, CodexEngineFactory, CodexEngineOptions, DiagnosticsSink,
 };
 
+/// Active Codex state volume/permission issues (locked/unmounted external volumes or macOS TCC
+/// denials) projected into `HostFolderNotResponding` entries for `host_status` and Fleet.
+pub fn active_codex_volume_issues() -> Vec<goat2_contracts::HostFolderNotResponding> {
+    goat2_engine_codex::state_volume::active_volume_issues()
+        .into_iter()
+        .map(|issue| goat2_contracts::HostFolderNotResponding {
+            path: issue.path,
+            since: chrono::DateTime::<chrono::Utc>::from(issue.since)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            likely_macos_permission: issue.likely_macos_permission,
+            hint: issue.hint,
+        })
+        .collect()
+}
+
+/// Merge active Codex state volume/permission issues into `entries` (deduplicated, capped at 32).
+pub fn merge_codex_volume_issues(
+    mut entries: Vec<goat2_contracts::HostFolderNotResponding>,
+) -> Vec<goat2_contracts::HostFolderNotResponding> {
+    for issue in active_codex_volume_issues() {
+        if !entries.iter().any(|existing| existing.path == issue.path) {
+            entries.push(issue);
+        }
+    }
+    entries.truncate(32);
+    entries
+}
+
+/// Platform hint for a workspace folder whose disk checks do not answer in time.
+pub fn folder_not_responding_hint(macos: bool) -> &'static str {
+    static HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HINT.get_or_init(|| {
+        if macos {
+            let exe = std::env::current_exe()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|_| "goat2-host".to_owned());
+            format!(
+                "macOS is probably waiting for permission to open this folder. Answer the prompt on this Mac, or allow {exe} in System Settings > Privacy & Security > Files & Folders (Removable Volumes, or Network Volumes, for a folder on another disk) or Full Disk Access, then try again."
+            )
+        } else {
+            "The disk or network share this folder is on is not answering. Requests for it fail until it answers again."
+                .to_owned()
+        }
+    })
+}
+
+/// Watch for changes to active Codex state volume/permission issues.
+pub fn watch_codex_volume_issues() -> tokio::sync::watch::Receiver<u64> {
+    goat2_engine_codex::state_volume::watch_changes()
+}
+
+/// Re-probe active Codex state volume issues (bounded) and clear any whose path recovered.
+pub async fn recheck_codex_volume_issues() {
+    goat2_engine_codex::state_volume::recheck_active_volume_issues().await;
+}
+
 /// Lane B's Codex driver with the host's attachment lookup. `codex_bin` is the Codex program
 /// (`GOAT2_CODEX_BIN`); without it `codex` is looked up on the host's PATH, which the desktop
 /// shell sets from the person's login shell.

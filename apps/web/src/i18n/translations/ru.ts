@@ -35,6 +35,7 @@ import ns_deviceUi from "./ru/deviceUi.json";
 import ns_diskWarning from "./ru/diskWarning.json";
 import ns_dock from "./ru/dock.json";
 import ns_editFromHere from "./ru/editFromHere.json";
+import ns_featureSlots from "./ru/featureSlots.json";
 import ns_files from "./ru/files.json";
 import ns_fleet from "./ru/fleet.json";
 import ns_fleetUpdates from "./ru/fleetUpdates.json";
@@ -167,6 +168,7 @@ const catalog = {
   ...ns_diskWarning,
   ...ns_dock,
   ...ns_editFromHere,
+  ...ns_featureSlots,
   ...ns_files,
   ...ns_fleet,
   ...ns_fleetUpdates,

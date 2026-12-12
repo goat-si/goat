@@ -4,6 +4,8 @@ import UIKit
 
 /// Emits native background quiesce marks (10s peer release, 30s direct close) and observes iOS Low Power Mode.
 /// Mirrors Android's BackgroundQuiesce policy so background socket and polling budgets stay aligned across OSes.
+/// Also reports didEnterBackground (with the background task that covers the close) and willEnterForeground to
+/// NativeSuspension (PRD Part 12 P12-15); with no participant registered that is a state update only.
 public final class GoatBackgroundQuiesceModule: Module {
   public static let peerReleaseMs = 10_000
   public static let directCloseMs = 30_000
@@ -46,6 +48,7 @@ public final class GoatBackgroundQuiesceModule: Module {
       object: nil,
       queue: nil
     ) { [weak self] _ in
+      NativeSuspension.shared.didEnterBackground(tasks: UIKitBackgroundTasks.shared)
       self?.quiesceQueue.async {
         self?.scheduleMarksLocked()
       }
@@ -55,6 +58,7 @@ public final class GoatBackgroundQuiesceModule: Module {
       object: nil,
       queue: nil
     ) { [weak self] _ in
+      NativeSuspension.shared.willEnterForeground()
       self?.quiesceQueue.async {
         self?.cancelMarksLocked()
       }
@@ -107,5 +111,24 @@ public final class GoatBackgroundQuiesceModule: Module {
       item.cancel()
     }
     scheduledItems.removeAll()
+  }
+}
+
+/// UIApplication's background tasks for NativeSuspension. NativeSuspension begins a task from the didEnterBackground
+/// observer and ends it on the main queue, so both calls run on main.
+final class UIKitBackgroundTasks: BackgroundTaskRunner, @unchecked Sendable {
+  static let shared = UIKitBackgroundTasks()
+
+  func begin(name: String, expiration: @escaping @Sendable () -> Void) -> Int? {
+    MainActor.assumeIsolated {
+      let task = UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiration)
+      return task == .invalid ? nil : task.rawValue
+    }
+  }
+
+  func end(_ task: Int) {
+    MainActor.assumeIsolated {
+      UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: task))
+    }
   }
 }

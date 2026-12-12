@@ -3,6 +3,8 @@ package expo.modules.goatpen
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -11,6 +13,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -109,6 +114,19 @@ class GoatPenModule : Module() {
   // off the thread that creates the module during app start; OnDestroy's stop runs here too, so it always follows
   // startup and nothing starts behind it. A dial needs no wait: target() sets the cache path and starts discovery.
   private val lifecycleExecutor = Executors.newSingleThreadExecutor()
+  // PRD Part 12 P12-15: the process lifecycle drives NativeSuspension, which closes the conversation cache whenever the
+  // app leaves the foreground. ProcessLifecycleOwner calls on the main thread and replays the current state to a new
+  // observer; NativeSuspension only records the state there and runs the participants on its own thread.
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val suspensionObserver = LifecycleEventObserver { _, event ->
+    when (event) {
+      Lifecycle.Event.ON_START -> NativeSuspension.shared.willEnterForeground()
+      Lifecycle.Event.ON_RESUME -> NativeSuspension.shared.didBecomeActive()
+      Lifecycle.Event.ON_PAUSE -> NativeSuspension.shared.willResignActive()
+      Lifecycle.Event.ON_STOP -> NativeSuspension.shared.didEnterBackground()
+      else -> Unit
+    }
+  }
   // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
   private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
   private var destroyed = false
@@ -233,6 +251,8 @@ class GoatPenModule : Module() {
       lifecycleExecutor.execute {
         if (!isDestroyed()) {
           useDirectAddrCacheFile()
+          // Lifecycle observers are added on the main thread; one added after OnDestroy would never be removed.
+          mainHandler.post { if (!isDestroyed()) ProcessLifecycleOwner.get().lifecycle.addObserver(suspensionObserver) }
           lanDiscovery?.startIfUsedBefore()
           // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
           // LAN discovery drops the old network's addresses and browses the new one.
@@ -843,6 +863,7 @@ class GoatPenModule : Module() {
 
     OnDestroy {
       backgroundQuiesce.destroy()
+      mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }
       // Queued behind startup on the same thread (a shut-down executor still runs what it queued).
       lifecycleExecutor.execute {
         lanDiscovery?.stop()

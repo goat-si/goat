@@ -207,9 +207,10 @@ const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
-// Perf-R1: Node's compile cache is on before the first lazy chunk loads, so later launches reuse its code (runtime/compileCache.ts).
+// Perf-R1/P14-7: Node's compile cache is on (and seeded from a shipped prepared cache) before the first lazy chunk loads.
 const compileCache = startMainCompileCache({ platform: process.platform, homeDir: homedir(), bundleId: CHANNEL.bundleId,
-  userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env });
+  userDataDir: app.getPath("userData"), version: app.getVersion(), commit: build.commit, env: process.env,
+  resourcesDir: app.isPackaged ? process.resourcesPath : null, distDir: HERE });
 const subsystemsLoading: Promise<Subsystems> = import("./mainSubsystems.ts");
 // Handled here until whenReady awaits it; a failed load is reported there.
 subsystemsLoading.catch(() => undefined);
@@ -921,8 +922,8 @@ const boot = () => {
 };
 const ud = app.getPath("userData"), sl = join(ud, "updates/swap.lock"), go = (x: boolean) => (x ? app.exit(0) : boot());
 const hasEntry = (p: string): boolean => { try { lstatSync(p); return true; } catch { return false; } };
-// GOAT2_WARM_COMPILE_CACHE=1 (packaging hooks): fill the compile cache and exit; no window, tray or host.
-if (compileCache.warmRequested) void compileCache.warm(HERE, log).then((code) => app.exit(code));
+// GOAT2_WARM_COMPILE_CACHE=1|prepare (packaging hooks): fill the compile cache and exit; no window, tray or host.
+if (compileCache.warmMode !== null) void compileCache.warm(HERE, log).then((code) => app.exit(code));
 else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
   void import("./updates/swapBootGuardBoot.ts")
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))

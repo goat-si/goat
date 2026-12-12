@@ -24,6 +24,7 @@ import { LIFTED_WEB_FILES } from "./web-lift-manifest.ts";
 import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRatchets } from "./ratchet-client-core.ts";
 import { MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
+import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
 
@@ -62,6 +63,7 @@ export const RATCHET_IDS = [
   ...CLIENT_CORE_RATCHET_IDS,
   ...PERF_SAFETY_RATCHET_IDS,
   ...LATTICE_RATCHET_IDS,
+  ...FEATURE_RATCHET_IDS,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -139,6 +141,7 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...CLIENT_CORE_DESCRIPTIONS,
   ...PERF_SAFETY_DESCRIPTIONS,
   ...LATTICE_DESCRIPTIONS,
+  ...FEATURE_DESCRIPTIONS,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -638,6 +641,7 @@ export function measureRepoRatchets(
     ...measurePartHotW4(repoRoot),
     ...measureClientCoreRatchets(repoRoot),
     ...measureLatticeRatchets(repoRoot),
+    ...measureFeatureRatchets(repoRoot),
   };
 
   const rustModules = new Map<string, ReturnType<typeof rustModuleDeclarations>>();

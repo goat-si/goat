@@ -5,7 +5,7 @@ import { page } from "vitest/browser";
 import "./app.css";
 import "./index.css";
 import "./lift-entry.css";
-import { MediaStudioMode } from "./media-gen/MediaStudioMode.tsx";
+import { MediaStudioMode } from "./slot-features/media-studio/MediaStudioMode.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,7 +83,7 @@ describe("Media Studio page, light and dark", () => {
       const root = createRoot(host);
       try {
         await act(async () => {
-          root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} onConnectKey={() => undefined} />);
+          root.render(<MediaStudioMode top={null} rail={null} wrapSidebar={(c) => c} layout={{ railWidth: 44, titlebarInsetLeft: 0 }} openSettings={() => undefined} />);
         });
         await expect.poll(() => host.querySelectorAll("[data-media-tile]").length).toBe(6);
         await expect.poll(() => host.querySelector("[data-media-providers-toggle]")).not.toBeNull();

@@ -12,6 +12,7 @@ import {
   CircleAlertIcon,
   CopyIcon,
   FileTextIcon,
+  MaximizeIcon,
   XIcon,
 } from "../components/solar";
 import { RefreshIcon } from "../components/ui/refresh-icon";
@@ -20,11 +21,14 @@ import type { ComposerUploadItem } from "../useComposerAttachmentUploads.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
-import { formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
+import { canSendPastedTextInline, formatLargePasteLabel, type LargePasteChip } from "./largePaste.ts";
+import { PastedTextViewerDialog } from "./deferredPastedTextViewer.ts";
 
 // Compact strip displaying collapsed `.txt` pasted-text chips above the composer editor.
 // Each chip surfaces its filename/preview, byte/line/token metadata, upload state, expandable preview,
 // 1-click size-gated reverse inline unwrap, and remove action using monochrome DESIGN.md tokens.
+// A chip without a live upload (failed, or uploads unavailable here) says "Sent inline": its body goes in the message.
+// Open shows the whole paste in the pasted-text viewer, its own chunk (deferredPastedTextViewer.ts).
 
 const PREVIEW_MAX_CHARS = 8_000;
 const DEFAULT_PASTED_TEXT_FILENAME = "pasted-text.txt";
@@ -39,23 +43,30 @@ function copyTextSafe(text: string, onCopied: () => void): void {
 export function LargePasteStrip(props: {
   readonly pastes: ReadonlyArray<LargePasteChip>;
   readonly uploadItems?: ReadonlyArray<ComposerUploadItem> | undefined;
+  /** Whether chips upload in this composer now; without an upload a chip is sent inline. */
+  readonly uploadsAvailable?: boolean | undefined;
   readonly draftChars?: number | undefined;
   readonly disabled?: boolean;
   readonly onRemove: (id: string) => void;
   readonly onExpandInline?: (id: string) => void;
   readonly onRetryUpload?: ((uploadId: string) => void) | undefined;
+  /** Swaps a chip for a revision edited in the viewer; without it the viewer is read-only. */
+  readonly onReplace?: ((id: string, next: LargePasteChip) => boolean) | undefined;
 }) {
   const t = useWebT();
   const {
     pastes,
     uploadItems = [],
+    uploadsAvailable = false,
     draftChars = 0,
     disabled = false,
     onRemove,
     onExpandInline,
     onRetryUpload,
+    onReplace,
   } = props;
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [viewerId, setViewerId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const previewOpen = pastes.some((paste) => paste.id === previewId);
@@ -97,6 +108,14 @@ export function LargePasteStrip(props: {
   for (const item of uploadItems) {
     if (item.pasteChipId) uploadByPasteId.set(item.pasteChipId, item);
   }
+  const viewerChip = pastes.find((paste) => paste.id === viewerId) ?? null;
+  // A revision edited in the viewer takes the chip's place under a new id: the viewer and the preview follow it.
+  const replaceFromViewer = (id: string, next: LargePasteChip): boolean => {
+    if (!onReplace || !onReplace(id, next)) return false;
+    setViewerId((current) => (current === id ? next.id : current));
+    setPreviewId((current) => (current === id ? next.id : current));
+    return true;
+  };
 
   return (
     <div ref={stripRef} data-composer-large-pastes="true" className="mb-2 flex flex-col gap-1.5">
@@ -119,6 +138,9 @@ export function LargePasteStrip(props: {
             const canUnwrap =
               (paste.canInlineUnwrap ?? true) && canUnwrapPastedTextInline(paste.text, draftChars);
             const showPreviewSnippet = preview.length > 0 && preview !== fileName;
+            // No live upload: the body is sent inside the message (expandComposerPayload) when it fits there.
+            const sendsInline = upload?.status === "failed" || (upload === undefined && !uploadsAvailable);
+            const inlineFits = canSendPastedTextInline(paste);
             return (
               <div
                 key={paste.id}
@@ -138,6 +160,7 @@ export function LargePasteStrip(props: {
                   })}
                   onClick={() => {
                     setCopiedId(null);
+                    void PastedTextViewerDialog.preload().catch(() => undefined);
                     setPreviewId((current) => (current === paste.id ? null : paste.id));
                   }}
                 >
@@ -171,22 +194,40 @@ export function LargePasteStrip(props: {
                   >
                     {formatAttachmentUploadProgress(upload.progress ?? 0)}
                   </span>
-                ) : upload?.status === "failed" ? (
-                  <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-destructive">
-                    <HintTooltip label={upload.reason ?? t("composer.uploadFailed")} describe>
-                      <span
-                        role="img"
-                        aria-label={upload.reason ?? t("composer.uploadFailed")}
-                        className="inline-flex items-center"
+                ) : sendsInline ? (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-xs">
+                    {inlineFits ? (
+                      <HintTooltip
+                        label={
+                          upload?.status === "failed"
+                            ? t("composer.pastedTextSentInlineFailed", { reason: upload.reason ?? t("composer.uploadFailed") })
+                            : t("composer.pastedTextSentInlineHint")
+                        }
+                        describe
                       >
-                        <CircleAlertIcon className="size-3" aria-hidden="true" />
-                      </span>
-                    </HintTooltip>
-                    {upload.retryable && onRetryUpload ? (
+                        <span
+                          data-large-paste-sent-inline={paste.id}
+                          className="rounded border border-border/80 px-1 text-muted-foreground"
+                        >
+                          {t("composer.pastedTextSentInline")}
+                        </span>
+                      </HintTooltip>
+                    ) : (
+                      <HintTooltip label={upload?.reason ?? t("composer.pastedTextInlineTooLarge")} describe>
+                        <span
+                          data-large-paste-inline-too-large={paste.id}
+                          className="inline-flex items-center gap-0.5 text-destructive"
+                        >
+                          <CircleAlertIcon className="size-3" aria-hidden="true" />
+                          {t("composer.pastedTextInlineTooLarge")}
+                        </span>
+                      </HintTooltip>
+                    )}
+                    {upload?.status === "failed" && upload.retryable && onRetryUpload ? (
                       <button
                         type="button"
                         data-large-paste-retry={paste.id}
-                        className={"inline-flex size-4 items-center justify-center rounded text-destructive hover:bg-accent " + FOCUS_RING}
+                        className={"inline-flex size-4 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                         aria-label={t("composer.retryUpload", { name: fileName })}
                         onClick={() => onRetryUpload(upload.id)}
                       >
@@ -293,6 +334,17 @@ export function LargePasteStrip(props: {
               </span>
               <button
                 type="button"
+                data-large-paste-open={activePreview.id}
+                className={"inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
+                aria-label={t("composer.pastedTextOpenViewer", { name: activePreviewFileName })}
+                onPointerEnter={() => void PastedTextViewerDialog.preload().catch(() => undefined)}
+                onClick={() => setViewerId(activePreview.id)}
+              >
+                <MaximizeIcon className="size-3" aria-hidden="true" />
+                <span>{t("composer.pastedTextOpen")}</span>
+              </button>
+              <button
+                type="button"
                 data-large-paste-copy={activePreview.id}
                 className={"inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground " + FOCUS_RING}
                 aria-label={t("composer.pastedTextCopy")}
@@ -321,6 +373,12 @@ export function LargePasteStrip(props: {
           </pre>
         </div>
       ) : null}
+      <PastedTextViewerDialog
+        chip={viewerChip}
+        editable={!disabled && onReplace !== undefined}
+        onClose={() => setViewerId(null)}
+        onReplace={replaceFromViewer}
+      />
     </div>
   );
 }

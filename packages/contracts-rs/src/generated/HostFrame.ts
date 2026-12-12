@@ -101,6 +101,11 @@ export type HostFrame = { "type": "project_clones", subId: string, clones: Array
  */
 deleted?: boolean, } | { "type": "fleet", subId: string, snapshot: FleetSnapshot, } | { "type": "fleet_summary", subId: string, seq: number, machines: Array<FleetMachineSummary>, alertCount: number, } | { "type": "fleet_delta", subId: string, seq: number, updated?: Array<FleetMachineSummary>, removed?: Array<string>, alertCount?: number, } | { "type": "fleet_usage", subId: string, seq: number, machines: Array<FleetMachineUsage>, } | { "type": "fleet_usage_delta", subId: string, seq: number, updated?: Array<FleetMachineUsage>, removed?: Array<string>, } | { "type": "memory_status", subId: string, status: MemoryStatusSnapshot, } | { "type": "usage", subId: string, snapshot: UsageLedgerSnapshot, } | { "type": "host_status", subId: string,
 /**
+ * The frame contract level this host serves ([crate::HOST_CONTRACTS_VERSION]); omitted by a host
+ * before it (and when 0), which clients read as 0.
+ */
+contractsVersion?: number,
+/**
  * True when the selected source-control text generator is ready.
  */
 gitTextGeneration?: boolean, pressure: HostPressure, disk: HostDiskPressure, admission: HostAdmission,
