@@ -9,6 +9,8 @@
 //   SnoozeSettingsSections.tsx & SnoozePresetsSettings.tsx @916b5ccc1b2, MIT; docs/PROVENANCE.md): snoozePresets drive
 //   the sidebar snooze menu button and the thread row menu; the two usage-limit switches are saved on the host (the
 //   worker that acts on them is a later host slice).
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "./i18n/groups/settings.ts";
 import {
   DEFAULT_CLIENT_SETTINGS,
   type QuitConfirmationMode,

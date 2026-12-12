@@ -1,5 +1,7 @@
 // GOAT 2 Usage Dashboard: calm, focused Remaining (live rate limits) and Tokens & cost views
 // backed by @goat2/usage-model over live W4-1 ProviderUsage + local CLI usage ledger + hostState.cards[*].contextUsage.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/devices.ts";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import { raise } from "../lib/raise.ts";
 import { useWebT } from "../i18n/index.ts";

@@ -2181,6 +2181,7 @@
   "src/surfaces.ts",
   "src/surfaces.types.ts",
   "src/systemNotificationsRow.test.tsx",
+  "src/terminal/ThreadProjectScriptsControl.tsx",
   "src/terminal/drawerGrid.ts",
   "src/terminal/drawerLayout.browser.test.tsx",
   "src/terminal/projectScriptInput.test.ts",

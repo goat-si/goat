@@ -2,6 +2,8 @@
 // Wires EN/KO i18n, Color mode, Built-in & imported color theme palettes, Editor/GOAT theme JSON
 // import, host-backed Agent theme changes toggle, High contrast, Diff colors, Reading width,
 // Typography, and Reduce motion.
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "./i18n/groups/settings.ts";
 import "./hooks/localFontsFallback";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {

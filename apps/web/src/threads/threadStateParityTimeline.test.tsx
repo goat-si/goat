@@ -47,11 +47,10 @@ vi.mock("@legendapp/list/react", () => ({
 
 import {
   V1I18n,
-  V1SideChatSurface,
   V1ThreadComposerBannerStack,
   V1ThreadTimeline,
-  ThreadSidebarList,
 } from "../surfaces.ts";
+import { V1SideChatSurface, ThreadSidebarList } from "../surfaces.threads.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";

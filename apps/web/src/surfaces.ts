@@ -9,6 +9,7 @@ import { ExpandedImageDialog as DeferredExpandedImageDialog } from "./components
 import { HelpDocsDialog as DeferredHelpDocsDialog, ReportProblemDialog as DeferredReportProblemDialog } from "./help/deferredHelpDialogs.ts";
 import { RightPanelLoadFailed } from "./rightPanel/RightPanelLoadFailed.tsx";
 import { OpenCommandPaletteDialog } from "./components/CommandPalette.tsx";
+import { DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel } from "./components/deferredThreadTerminals.tsx";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // The surfaces barrel: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there), whose
@@ -105,11 +106,8 @@ import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTermi
 import { openArtifactInThreadPanel as openArtifactInPanel, replaceArtifactInThreadPanel as replaceArtifactInPanel, useThreadPanelArtifact as usePanelArtifact } from "./rightPanel/artifactPanel.ts";
 import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadBrowser as toggleBrowser, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/rightPanelControls.ts";
 import { hasClosedRightPanelViews as hasClosedViews, reopenClosedRightPanelView as reopenClosedView } from "./rightPanel/reopenClosedTab.ts";
-import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
-import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
 import { RailAccountMenu as AccountMenu } from "./RailAccountMenu.tsx";
-import { ThreadHeaderBreadcrumb as HeaderBreadcrumb } from "./ThreadHeaderBreadcrumb.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
 import {
   useSidebarActivityShortcutLabel as useSidebarActivityShortcutLabelHook,
@@ -123,9 +121,7 @@ import {
   isGoat2RailCustomized as isRailCustomized,
   resolveGoat2RailDestinations as resolveRailDests,
 } from "./sidebar/railPrefs.ts";
-import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
-import { ThreadSidebarHeader as SidebarHeader } from "./sidebar/ThreadSidebarHeader.tsx";
-import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHostProjects as usePublishProjects } from "./NewThreadHero.tsx";
+import { usePublishHostProjects as usePublishProjects } from "./newThreadDraft.ts";
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { ComposerPromptEditor } from "./composer/ComposerPromptEditor.tsx";
 import { createThreadChipAttrs } from "./composer/composerChipNodes.tsx";
@@ -143,8 +139,6 @@ import { useComposerTriggers } from "./composer/useComposerTriggers.ts";
 import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
 import { useInboxSummary } from "./inbox/inboxSummary.ts";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
-import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
-import * as SideChat from "./sideChat/sideChatPort.ts";
 import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "./reviewCommentContext";
 import { joinPreviewAnnotations, messageWithPreviewAnnotations, PreviewAnnotationChips, previewAnnotationsSummary, removeThreadPreviewAnnotations, splitPreviewAnnotations, useThreadPreviewAnnotations } from "./browser/threadPreviewAnnotations.tsx";
@@ -155,7 +149,6 @@ import { v1Notifications as notificationKit } from "./notifications.ts";
 import { V1ProviderSubagentRow as ProviderSubagentRow } from "./agents/V1ProviderSubagentRow.tsx";
 import { V1AgentProviderIcon as AgentProviderIcon } from "./agents/V1AgentInlineRow.tsx";
 import { V1AgentTimeLabel as AgentTimeLabel } from "./agents/V1AgentTimeLabel.tsx";
-import { V1StartedThreadCanvas as StartedThreadCanvas, V1StartedThreadDetailsProvider as StartedThreadDetailsProvider, V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 import { V1AppRootOverlay as AppRootOverlay } from "./V1AppRootOverlay.tsx";
 import { confirmWithDialogFallback as confirmDialogFn, isConfirmDialogActive as isConfirmActiveFn } from "./confirmDialog.ts";
 import { getClientSettings, useClientSettings } from "./hooks/useSettings.ts";
@@ -183,7 +176,8 @@ const ShortcutsDialog = deferredDialog<KeyboardShortcutsDialogProps>(
 );
 // Perf-R6: the open command palette's body (components/CommandPalette.tsx) joins the idle preload so Cmd+K finds it loaded.
 // P14-4a: so do the dialogs every workspace mounts closed, so a first open finds them loaded.
-const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog];
+// P14-4b: and the terminal drawer and panel (components/deferredThreadTerminals.tsx), so a first Cmd+J finds them loaded.
+const DEFERRED_SURFACES = [ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };
@@ -207,9 +201,7 @@ export const V1AgentProviderIcon: typeof Api.V1AgentProviderIcon = AgentProvider
 export const V1AgentTimeLabel: typeof Api.V1AgentTimeLabel = AgentTimeLabel;
 // P4-C: the ?v1fixture test page is its own chunk, so the production entry never carries it (entryIsolation.ts).
 export const loadV1Fixture: typeof Api.loadV1Fixture = () => import("./fixture/V1Fixture.tsx").then((m) => m.V1Fixture);
-export const prepareThreadShells: typeof Api.prepareThreadShells = prepareShells;
 export const RailAccountMenu: typeof Api.RailAccountMenu = AccountMenu;
-export const ThreadHeaderBreadcrumb: typeof Api.ThreadHeaderBreadcrumb = HeaderBreadcrumb;
 export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = TitlebarControls;
 export const useSidebarActivityToggle: typeof Api.useSidebarActivityToggle = useSidebarActivityToggleHook;
 export const useSidebarActivityShortcutLabel: typeof Api.useSidebarActivityShortcutLabel = useSidebarActivityShortcutLabelHook;
@@ -220,16 +212,9 @@ export const RailMorePopover: typeof Api.RailMorePopover = MorePopover;
 export const RailDestinationTooltip: typeof Api.RailDestinationTooltip = RailTooltip;
 export const resolveGoat2RailDestinations: typeof Api.resolveGoat2RailDestinations = resolveRailDests;
 export const isGoat2RailCustomized: typeof Api.isGoat2RailCustomized = isRailCustomized;
-export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
-export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
-export { SidebarOrganizeProvider } from "./sidebar/SidebarOrganizePopover.tsx";
 export { Popover, PopoverPopup, PopoverTrigger } from "./components/ui/popover.tsx";
-export const NewThreadHero: typeof Api.NewThreadHero = Hero;
-export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
 export { launchMuxTerminal, MUX_THREAD_DROP_EVENT, muxThreadDropTargetProps, MuxTerminalPane, openTerminalInDrawer, useActiveTerminalThreadIds, useDrawerTerminalThreadIds, useMuxTerminalFolder, useMuxTerminalRows, useThreadDragPoint } from "./mux/muxSeam.tsx";
 export { clearTerminalNeedsYou, closeMuxTerminal, focusedTerminalSurface, focusMuxTerminal, launchMuxTerminalDetailed, onTerminalNeedsYou, refreshTerminalWatch, setAdjacentTerminalResolver, setTerminalManualTitle, setTerminalMuted, setTerminalToggleOverride, terminalLastFocusedAt, terminalOutputTail, terminalRuntimeOf, terminalSurface, useTerminalRuntime, useTerminalRuntimeRevision, useTerminalSurfacesVersion } from "./mux/muxSeam.tsx";
-export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
-export { NewThreadDetailsToggle } from "./NewThreadDetailsToggle.tsx";
 export {
   firstHealthyProviderSelection,
   resetNewThreadWorkspace,
@@ -244,7 +229,6 @@ export { setHostProjectClones } from "./state/projectClones";
 export { projectCloneProgressSummary } from "@goat2/contracts";
 export { resolveHostThreadSearcher } from "./palette/search.ts";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
-export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
 export const createV1ThreadChipInsertion: typeof Api.createV1ThreadChipInsertion = (threadId, title, machineOrHost) => ({
   type: "composer-thread",
@@ -276,15 +260,6 @@ export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
 export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;
 export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installInboxPort;
-export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
-export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
-export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideChatCloseConfirm;
-export const sideChat: typeof Api.sideChat = {
-  ...SideChat,
-  get sideChatShortcutLabel() {
-    return SideChat.getSideChatShortcutLabel();
-  },
-};
 // The comments GOAT 2 code hands back are the ones useThreadComments gave it.
 export const reviewComments: typeof Api.reviewComments = {
   useThreadComments: useThreadReviewComments,
@@ -372,9 +347,6 @@ export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel as typeof Api.V1ThreadRightPanel;
-export const V1StartedThreadCanvas: typeof Api.V1StartedThreadCanvas = StartedThreadCanvas;
-export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsProvider = StartedThreadDetailsProvider;
-export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;
 export const openArtifactInThreadPanel: typeof Api.openArtifactInThreadPanel = openArtifactInPanel;
 export const replaceArtifactInThreadPanel: typeof Api.replaceArtifactInThreadPanel = replaceArtifactInPanel;
@@ -385,7 +357,6 @@ export const closeThreadRightPanelTab: typeof Api.closeThreadRightPanelTab = clo
 export const toggleThreadBrowser: typeof Api.toggleThreadBrowser = toggleBrowser;
 export const reopenClosedRightPanelView: typeof Api.reopenClosedRightPanelView = reopenClosedView;
 export const hasClosedRightPanelViews: typeof Api.hasClosedRightPanelViews = hasClosedViews;
-export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
 export const Goat2BrowserHost: typeof Api.Goat2BrowserHost = lazy(() => import("./browser/Goat2BrowserHost.tsx").then((m) => ({ default: m.Goat2BrowserHost })));
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 

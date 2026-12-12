@@ -1,5 +1,10 @@
 // Unified 4-group · 13-page Settings router with permanent legacy redirects, ?scopeMachine= preservation,
 // first-class Fleet / Machines / Devices pages inside Settings, and universal returnContext wiring (IA-RULE-02/03/04).
+// The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
+import "../i18n/groups/settings.ts";
+import "../i18n/groups/bot.ts";
+import "../i18n/groups/devices.ts";
+import "../i18n/groups/help.ts";
 import { Suspense, useEffect, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
