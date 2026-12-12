@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { useQuietThreadShell } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { MobileBotHomeItem } from "./MobileBotTaskList";
 import type {
   BotId,
@@ -31,6 +31,24 @@ function MobileBotFollowedThread({
     channelEnvironment.stopFollowingThread.permissionAtom(environmentId),
   );
   const stop = useAtomCommand(channelEnvironment.stopFollowingThread);
+  const [stopping, setStopping] = useState(false);
+  const stopInFlight = useRef(false);
+  const stopFollowing = () => {
+    if (stopInFlight.current) return;
+    stopInFlight.current = true;
+    setStopping(true);
+    void stop({
+      environmentId,
+      input: { botId, environmentId: row.environmentId, threadId: row.threadId },
+    })
+      .then((result) => {
+        if (result._tag === "Failure") Alert.alert("Could not stop following this thread.");
+      })
+      .finally(() => {
+        stopInFlight.current = false;
+        setStopping(false);
+      });
+  };
   return (
     <View className="gap-1 px-2 py-2">
       <Button
@@ -39,18 +57,7 @@ function MobileBotFollowedThread({
       />
       {row.status && <AppText>{row.status}</AppText>}
       {row.pullRequest && <AppText>{row.pullRequest}</AppText>}
-      {canStop && (
-        <Button
-          label="Stop following"
-          onPress={async () => {
-            const result = await stop({
-              environmentId,
-              input: { botId, environmentId: row.environmentId, threadId: row.threadId },
-            });
-            if (result._tag === "Failure") Alert.alert("Could not stop following this thread.");
-          }}
-        />
-      )}
+      {canStop && <Button label="Stop following" loading={stopping} onPress={stopFollowing} />}
     </View>
   );
 }

@@ -145,14 +145,14 @@ export function WorktreeCleanupSection({
         label={gt("Clean up when archived")}
         value={settings.worktreeOnArchive}
         disabled={!allowed}
-        onValueChange={(value) => void write({ worktreeOnArchive: value })}
+        onValueChange={(value) => write({ worktreeOnArchive: value })}
       />
       <SettingsSwitchRow
         label={gt("Clean up worktrees with uncommitted changes")}
         subtitle={gt("A snapshot is saved first.")}
         value={settings.worktreeSnapshotChanges}
         disabled={!allowed}
-        onValueChange={(value) => void write({ worktreeSnapshotChanges: value })}
+        onValueChange={(value) => write({ worktreeSnapshotChanges: value })}
       />
       <NumberRow
         label={gt("Keep snapshots for days")}
@@ -167,7 +167,7 @@ export function WorktreeCleanupSection({
         subtitle={gt("Cleanup waits until you have seen what it would remove.")}
         value={settings.worktreeCleanupPreview}
         disabled={!allowed}
-        onValueChange={(value) => void write({ worktreeCleanupPreview: value })}
+        onValueChange={(value) => write({ worktreeCleanupPreview: value })}
       />
       {preview ? (
         <>
