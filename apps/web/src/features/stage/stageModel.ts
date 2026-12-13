@@ -131,12 +131,21 @@ export function stageSurfaceYields(surface: StageSurface | null, appLock: boolea
   return surface.status === "working" || surface.status === "waiting";
 }
 
-/** The surface the stage shows: the chosen one while it lasts, else the first one the agent is working on, else the first. */
-export function pickStageSurface(surfaces: ReadonlyArray<StageSurface>, selectedId: string | null): StageSurface | null {
-  return (
-    surfaces.find((surface) => surface.id === selectedId) ??
-    surfaces.find((surface) => surface.status === "working" || surface.status === "waiting") ??
-    surfaces[0] ??
-    null
-  );
+const isActiveSurface = (surface: StageSurface) => surface.status === "working" || surface.status === "waiting";
+
+/**
+ * The surface the stage shows: the chosen one while it lasts, else the first one the agent is working on, else the
+ * first. A surface the person picked (`chosenByPerson`, the default) stays, stopped or not. A preference the person
+ * did not pick (the right panel's tab as the stage opened) that stopped on its own (not one the person holds) hands
+ * off to the surface the agent moved on to, so the stage follows the agent's new tab instead of a dead one.
+ */
+export function pickStageSurface(
+  surfaces: ReadonlyArray<StageSurface>,
+  selectedId: string | null,
+  chosenByPerson = true,
+): StageSurface | null {
+  const chosen = selectedId === null ? undefined : surfaces.find((surface) => surface.id === selectedId);
+  const active = surfaces.find(isActiveSurface);
+  if (chosen && (chosenByPerson || !(chosen.status === "stopped" && !chosen.yielded && active))) return chosen;
+  return active ?? surfaces[0] ?? null;
 }

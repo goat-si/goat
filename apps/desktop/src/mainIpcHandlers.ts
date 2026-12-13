@@ -25,6 +25,7 @@ import {
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import type { HostState } from "./hostSupervisor.ts";
 import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
+import { isGoatDeepLinkSchemeUrl } from "./window/fullscreenExit.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
@@ -55,6 +56,8 @@ export interface MainIpcBindings {
   /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
   readonly threadPopoutWindow: ThreadPopoutWindowOptions;
   readonly reveal: (win: Electron.BrowserWindow) => void;
+  /** Part 4-2 2.9c: leaves every tab's HTML fullscreen and the window's own fullscreen (window/fullscreenExit.ts). */
+  readonly exitFullscreen: (win: Electron.BrowserWindow | undefined) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
   readonly appUserModelId: string;
@@ -446,6 +449,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
   function deliverDeepLink(link: DesktopRendererDeepLink): void {
+    // Part 4-2 2.9c: a GOAT link comes to the front, never behind a tab or window in fullscreen.
+    b.exitFullscreen(b.mainWindow());
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
     // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
@@ -479,6 +484,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
   function openAppLink(url: string | undefined): boolean {
+    b.exitFullscreen(b.mainWindow());
     if (url === undefined || !b.isAppUrl(url)) return false;
     const win = b.mainWindow();
     if (win === undefined || !b.windowLoader().isLoaded(win)) {
@@ -492,6 +498,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   }
 
   function openIncomingUrl(url: string | undefined): boolean {
+    // Part 4-2 2.9c: every GOAT link leaves fullscreen first, goat:// too (GOAT 1's, which this app never takes).
+    if (isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(b.mainWindow());
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
     // #5665: every received link is logged (scheme, host and decision only), so "nothing happened" can be diagnosed.
     const line = describeIncomingDeepLink(url, classified, b.applicationUrl);
@@ -501,7 +509,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       // P15: a link to a thread that is popped out brings its popout forward.
       const openKey =
         classified.machineId === undefined ? classified.threadId : b.lazy().threadOpenKey({ threadId: classified.threadId, machineId: classified.machineId });
-      if (threadPopouts?.focusThread(openKey) === true) return true;
+      if (threadPopouts?.focusThread(openKey, b.exitFullscreen) === true) return true;
       deliverDeepLink(classified);
       return true;
     }

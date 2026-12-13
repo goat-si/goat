@@ -387,3 +387,100 @@ it("hydrates initial tiling state via getStageModeTilingState and never double-r
     delete (window as unknown as Record<string, unknown>).goat2Desktop;
   }
 });
+
+const { useRightPanelStore } = await import("../rightPanelStore.ts");
+const { scopeThreadRef, scopedThreadKey } = await import("@goat2/client/scoped-refs");
+const { GOAT2_ENVIRONMENT_ID } = await import("../environment.ts");
+const panelKey = scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, "t1" as never));
+const tabCard = (id: string, status: PreviewCard["status"]): PreviewCard => ({ id, threadId: "t1", target: id + ".example", thread: "T", status, kind: "browser", tabId: id });
+function setPanel(isOpen: boolean, activeTab: string, tabs: readonly string[]) {
+  useRightPanelStore.setState({
+    byThreadKey: {
+      [panelKey]: {
+        isOpen,
+        activeSurfaceId: `browser:${activeTab}`,
+        surfaces: tabs.map((tab) => ({ id: `browser:${tab}` as const, kind: "preview" as const, resourceId: tab })),
+      },
+    },
+  });
+}
+const selectedTab = () => [...host.querySelectorAll<HTMLButtonElement>("[data-stage-surface-tab]")].find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+const tabNamed = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-stage-surface-tab]")].find((tab) => tab.textContent === name)!;
+
+it("opens on the right panel's active tab and follows the agent once that tab stops", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  setPanel(true, "tab-b", ["tab-a", "tab-b"]);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "waiting")];
+  await render();
+  expect(selectedTab()).toBe("tab-b.example");
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "stopped")];
+  await render();
+  expect(selectedTab()).toBe("tab-a.example");
+  // The preference is gone: tab-b coming back does not pull the stage back to it.
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  expect(selectedTab()).toBe("tab-a.example");
+});
+
+it("keeps a tab the person clicked, even after it stops, until Resume", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  await act(async () => tabNamed("tab-b.example").click());
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "stopped")];
+  await render();
+  expect(selectedTab()).toBe("tab-b.example");
+});
+
+it("hands back only the lease this pane took, on switching away, and never twice on exit and unmount", async () => {
+  const client = makeClient(() => Promise.resolve({ ok: true }));
+  s.client = client;
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  await press();
+  expect(client.liveViewTakeControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+  await act(async () => tabNamed("tab-b.example").click());
+  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
+  expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+  // Switching or exiting without a lease of its own sends no release.
+  await act(async () => tabNamed("tab-a.example").click());
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
+  // A lease taken and then left by exit is handed back once, not again on unmount.
+  await press();
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  act(() => root.render(<div />));
+  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(2);
+});
+
+it("hands a held tab back on unmount", async () => {
+  const client = makeClient(() => Promise.resolve({ ok: true }));
+  s.client = client;
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working")];
+  await render();
+  await press();
+  act(() => root.render(<div />));
+  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
+  expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+});
+
+it("shows the stage's tab in the open right panel on exit, and never opens a closed panel", async () => {
+  s.client = makeClient(() => Promise.resolve({ ok: true }));
+  setPanel(true, "tab-a", ["tab-a", "tab-b"]);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  await act(async () => tabNamed("tab-b.example").click());
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  expect(useRightPanelStore.getState().byThreadKey[panelKey]).toMatchObject({ isOpen: true, activeSurfaceId: "browser:tab-b" });
+
+  act(() => root.render(<div />));
+  usePreviewSessionStack.setState({ stage: { t1: true } });
+  setPanel(false, "tab-a", ["tab-a", "tab-b"]);
+  await render();
+  await act(async () => tabNamed("tab-b.example").click());
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  expect(useRightPanelStore.getState().byThreadKey[panelKey]).toMatchObject({ isOpen: false, activeSurfaceId: "browser:tab-a" });
+});

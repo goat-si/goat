@@ -10,16 +10,22 @@
 //! Served operations: open, navigate, back and forward, reload, close, status and read_page.
 //! Every other operation is refused with `unsupported_op` and never sent to another engine.
 //! Secrets are never typed into Aside from here.
+//!
+//! The live browser policy fails closed: with agent access off every call but close is refused
+//! (`blocked_host`), a blocked host is refused before an open or navigate, and a tab whose page
+//! lands on a blocked host is closed. Returned url, title and text are redacted.
 
 use super::mcp_stdio::{BoxedReader, BoxedWriter, McpError, McpStdio};
 use super::port::ExternalTabEngine;
+use crate::direct_cdp::redact::{redact_observed_text, redact_url};
 use crate::screen::headless_browser::request_tab;
 use crate::screen::relay::TabSend;
 use async_trait::async_trait;
+use goat2_contracts::blocked_browser_hosts::url_is_blocked;
 use goat2_contracts::screen_relay::{
-    ScreenRelayTabId, ScreenRelayThreadKey, ScreenRelayValue, ScreenTabHistoryDirection,
-    ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason, ScreenTabRequest,
-    ScreenTabUnknownReason,
+    ScreenBrowserPolicy, ScreenRelayTabId, ScreenRelayThreadKey, ScreenRelayValue,
+    ScreenTabHistoryDirection, ScreenTabOutcome, ScreenTabRef, ScreenTabRefusalReason,
+    ScreenTabRequest, ScreenTabUnknownReason,
 };
 use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState, ThreadId};
 use serde_json::{Value, json};
@@ -44,6 +50,9 @@ const TAB_ID_PREFIX: &str = "aside-";
 const READ_PAGE_DEFAULT_CHARS: usize = 20_000;
 const READ_PAGE_MAX_CHARS: usize = 200_000;
 const MAX_TABS: usize = 1024;
+/// Longest page url and title an engine answer keeps (characters).
+const MAX_PAGE_URL_CHARS: usize = 8 * 1024;
+const MAX_PAGE_TITLE_CHARS: usize = 1024;
 
 /// Why `aside mcp` could not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +167,7 @@ pub struct AsideEngine {
     checked: Mutex<Option<Checked>>,
     /// (thread key, tab id) -> the session epoch that opened it.
     tabs: Mutex<HashMap<(String, String), u64>>,
+    policy: Mutex<ScreenBrowserPolicy>,
 }
 
 impl std::fmt::Debug for AsideEngine {
@@ -186,7 +196,36 @@ impl AsideEngine {
             epochs: AtomicU64::new(0),
             checked: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
+            policy: Mutex::new(ScreenBrowserPolicy {
+                generation: 0,
+                agent_access: true,
+                blocked_browser_hosts: Vec::new(),
+            }),
         }
+    }
+
+    fn policy(&self) -> ScreenBrowserPolicy {
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Whether a script result reports a page no agent tab may stay on.
+    fn landed_blocked(&self, value: &Value) -> bool {
+        value
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| blocked_by(&self.policy(), url))
+    }
+
+    /// Closes a tab the agent must not keep (best effort: the refusal stands either way).
+    async fn close_quietly(&self, id: &str, epoch: u64, deadline: Instant) {
+        let body = format!(
+            "const tab = __goatTabs.get({id});\nif (tab) {{ await closeTab(tab); __goatTabs.delete({id}); }}\nconsole.log(__goatMark + '{{}}');",
+            id = js(id),
+        );
+        let _ = self.run(&body, deadline, Some(epoch)).await;
     }
 
     fn checked(&self) -> MutexGuard<'_, Option<Checked>> {
@@ -368,6 +407,9 @@ impl AsideEngine {
         deadline: Instant,
     ) -> TabSend {
         if let ScreenTabRequest::Open { url } = &request {
+            if blocked_by(&self.policy(), url.as_str()) {
+                return refused(ScreenTabRefusalReason::BlockedHost);
+            }
             return self.open(thread_key, url.as_str(), deadline).await;
         }
         let Some(tab) = request_tab(&request) else {
@@ -383,6 +425,16 @@ impl AsideEngine {
         let Some(epoch) = self.tabs().get(&key).copied() else {
             return refused(ScreenTabRefusalReason::TabClosed);
         };
+        let policy = self.policy();
+        let is_close = matches!(request, ScreenTabRequest::Close { .. });
+        if !is_close && !policy.agent_access {
+            return refused(ScreenTabRefusalReason::BlockedHost);
+        }
+        if let ScreenTabRequest::Navigate { url, .. } = &request
+            && url_is_blocked(url.as_str(), &policy.blocked_browser_hosts)
+        {
+            return refused(ScreenTabRefusalReason::BlockedHost);
+        }
         let (body, effecting) = match &request {
             ScreenTabRequest::Navigate { url, .. } => (
                 format!("await tab.goto({});\nawait out(tab);", js(url.as_str())),
@@ -418,15 +470,20 @@ impl AsideEngine {
             id = js(&key.1),
         );
         match self.run(&body, deadline, Some(epoch)).await {
-            Ran::Value(value, _) => {
-                if matches!(request, ScreenTabRequest::Close { .. }) {
+            Ran::Value(mut value, _) => {
+                if is_close {
                     self.tabs().remove(&key);
+                } else if self.landed_blocked(&value) {
+                    self.close_quietly(&key.1, epoch, deadline).await;
+                    self.tabs().remove(&key);
+                    return refused(ScreenTabRefusalReason::BlockedHost);
                 }
                 if matches!(request, ScreenTabRequest::History { .. })
                     && value.get("moved") == Some(&Value::Bool(false))
                 {
                     return refused(ScreenTabRefusalReason::NoHistoryEntry);
                 }
+                redact_page_fields(&mut value);
                 let value = match &request {
                     ScreenTabRequest::ReadPage {
                         max_chars, offset, ..
@@ -463,7 +520,11 @@ impl AsideEngine {
             id = js(&id),
         );
         match self.run(&body, deadline, None).await {
-            Ran::Value(value, epoch) => {
+            Ran::Value(mut value, epoch) => {
+                if self.landed_blocked(&value) {
+                    self.close_quietly(&id, epoch, deadline).await;
+                    return refused(ScreenTabRefusalReason::BlockedHost);
+                }
                 self.tabs()
                     .insert((thread_key.as_str().to_owned(), id), epoch);
                 let tab_ref = ScreenTabRef {
@@ -471,6 +532,7 @@ impl AsideEngine {
                     tab_id,
                     generation: 1,
                 };
+                redact_page_fields(&mut value);
                 ok(Some(tab_ref), value)
             }
             Ran::Gone => refused(ScreenTabRefusalReason::Unavailable),
@@ -496,6 +558,10 @@ impl ExternalTabEngine for AsideEngine {
         deadline: Instant,
     ) -> TabSend {
         AsideEngine::send(self, thread_key, request, deadline).await
+    }
+
+    async fn apply_browser_policy(&self, policy: ScreenBrowserPolicy) {
+        *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
     }
 }
 
@@ -554,7 +620,11 @@ fn parse_result(text: &str, mark: &str) -> Option<Value> {
 }
 
 /// read_page's text window: `offset` and `max_chars` count characters.
-fn read_page_value(mut value: Value, offset: Option<u32>, max_chars: Option<u32>) -> Value {
+pub(super) fn read_page_value(
+    mut value: Value,
+    offset: Option<u32>,
+    max_chars: Option<u32>,
+) -> Value {
     let text = value
         .get("text")
         .and_then(Value::as_str)
@@ -580,7 +650,31 @@ fn read_page_value(mut value: Value, offset: Option<u32>, max_chars: Option<u32>
     value
 }
 
-fn ok(tab_ref: Option<ScreenTabRef>, value: Value) -> TabSend {
+/// Whether `policy` keeps agent tabs off `url`: agent access is off, or its host is blocked.
+pub(super) fn blocked_by(policy: &ScreenBrowserPolicy, url: &str) -> bool {
+    !policy.agent_access || url_is_blocked(url, &policy.blocked_browser_hosts)
+}
+
+/// Redacts an engine answer's `url`, `title` and `text` in place like every observed page, after
+/// bounding url and title.
+pub(super) fn redact_page_fields(value: &mut Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::String(url)) = obj.get_mut("url") {
+        let bounded: String = url.chars().take(MAX_PAGE_URL_CHARS).collect();
+        *url = redact_url(&bounded);
+    }
+    if let Some(Value::String(title)) = obj.get_mut("title") {
+        let bounded: String = title.chars().take(MAX_PAGE_TITLE_CHARS).collect();
+        *title = redact_observed_text(&bounded);
+    }
+    if let Some(Value::String(text)) = obj.get_mut("text") {
+        *text = redact_observed_text(text);
+    }
+}
+
+pub(super) fn ok(tab_ref: Option<ScreenTabRef>, value: Value) -> TabSend {
     let truncated = ScreenRelayValue::new(value.clone()).is_none();
     TabSend::Answered(ScreenTabOutcome::Ok {
         tab_ref,
@@ -590,7 +684,7 @@ fn ok(tab_ref: Option<ScreenTabRef>, value: Value) -> TabSend {
     })
 }
 
-fn refused(reason: ScreenTabRefusalReason) -> TabSend {
+pub(super) fn refused(reason: ScreenTabRefusalReason) -> TabSend {
     TabSend::Answered(ScreenTabOutcome::Refused {
         reason,
         receipt: None,

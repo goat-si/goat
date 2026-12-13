@@ -576,3 +576,90 @@ async fn open_tab_at(engine: &AsideEngine, url: &str) -> ScreenTabRef {
         other => panic!("open: {other:?}"),
     }
 }
+
+fn blocking_policy(agent_access: bool) -> ScreenBrowserPolicy {
+    ScreenBrowserPolicy {
+        generation: 1,
+        agent_access,
+        blocked_browser_hosts: vec!["bank.example".to_owned()],
+    }
+}
+
+/// Like [healthy], but every page reports the blocked host (a redirect) unless it is closing.
+fn lands_on_blocked(params: &Value) -> Option<Value> {
+    let code = code(params);
+    if code.contains("ASIDE_READY") || code.contains("closeTab") {
+        return healthy(params);
+    }
+    result(
+        params,
+        json!({"url": "https://bank.example/home", "title": "Bank"}),
+    )
+}
+
+fn leaks_secrets(params: &Value) -> Option<Value> {
+    let code = code(params);
+    if code.contains("ASIDE_READY") {
+        return healthy(params);
+    }
+    result(
+        params,
+        json!({"url": "https://example.com/?token=abc&q=1", "title": "Example"}),
+    )
+}
+
+#[tokio::test]
+async fn browser_policy_refuses_blocked_hosts_and_closed_access_without_a_call() {
+    let (engine, launcher) = make_engine(serving(healthy));
+    let tab = open_tab(&engine).await;
+    let before = launcher.calls();
+    engine.apply_browser_policy(blocking_policy(true)).await;
+    let sent = engine
+        .send(&key(), open("https://www.bank.example/"), soon())
+        .await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
+    let nav = on_tab("navigate", &tab, json!({"url": "https://bank.example/"}));
+    let sent = engine.send(&key(), nav, soon()).await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
+    engine.apply_browser_policy(blocking_policy(false)).await;
+    let sent = engine
+        .send(&key(), on_tab("status", &tab, json!({})), soon())
+        .await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
+    assert_eq!(launcher.calls(), before, "nothing ran");
+    let close = engine
+        .send(&key(), on_tab("close", &tab, json!({})), soon())
+        .await;
+    assert!(matches!(
+        close,
+        TabSend::Answered(ScreenTabOutcome::Ok { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_tab_that_lands_on_a_blocked_host_is_closed_and_refused() {
+    let (engine, launcher) = make_engine(serving(lands_on_blocked));
+    engine.apply_browser_policy(blocking_policy(true)).await;
+    let sent = engine
+        .send(&key(), open("https://example.com/"), soon())
+        .await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
+    assert_eq!(launcher.calls(), 2, "open, then close");
+    assert!(engine.tabs().is_empty(), "never recorded");
+}
+
+#[tokio::test]
+async fn returned_page_fields_are_redacted() {
+    let (engine, _) = make_engine(serving(leaks_secrets));
+    let sent = engine
+        .send(&key(), open("https://example.com/"), soon())
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(value), ..
+    }) = sent
+    else {
+        panic!("open: {sent:?}");
+    };
+    let url = value.as_value()["url"].as_str().unwrap().to_owned();
+    assert!(!url.contains("abc") && url.contains("q=1"), "{url}");
+}

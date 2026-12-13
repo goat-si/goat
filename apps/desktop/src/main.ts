@@ -136,6 +136,7 @@ import {
   reveal as revealWindow,
   createInitialWindowReveal,
 } from "./window/attachMainWindow.ts";
+import { createFullscreenExitController } from "./window/fullscreenExit.ts";
 import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
@@ -583,6 +584,7 @@ function zoomMain(direction: MainWindowZoomDirection): void {
   zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, process.platform);
 }
 const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
+const fullscreenExit = createFullscreenExitController();
 
 function runMainContentsCommand(command: MainWindowContentsCommand): void {
   const contents = mainIpc.frontAppWindow()?.webContents;
@@ -633,6 +635,7 @@ function createWindow(): BrowserWindow {
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
     docViewer: () => docViewerIsolation,
+    trackGuestFullscreen: (guest) => fullscreenExit.trackGuestWebContents(guest, win),
   });
   const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
     startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
@@ -738,6 +741,7 @@ const mainIpc = createMainIpcHandlers({
     icon: process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? join(HERE, "..", "icon.png") : undefined,
     isQuittingForUpdate, zoom: (direction, popout) => zoomAppWindow(direction, popout, allAppWindows, process.platform) },
   reveal,
+  exitFullscreen: (target) => fullscreenExit.exitAllFullscreen(target),
   subsystemsInstalled: () => subsystemsInstalled,
   applicationUrl,
   appUserModelId: desktopAppUserModelId(CHANNEL),

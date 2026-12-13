@@ -5,6 +5,8 @@
 // (V1StartedThreadCanvas deferredSurface; apps/web/entryIsolation.ts keeps it out of the entry chunk), so a closed stage
 // costs no subscription, timer or frame.
 import { useId, useRef, useState, useSyncExternalStore } from "react";
+import { ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { LogLine, TurnItem } from "@goat2/contracts-rs";
 import {
   StageRail,
@@ -29,6 +31,8 @@ import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useLatestRef } from "../lib/useLatest.ts";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { useDeviceState } from "../state/device.ts";
 import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
@@ -191,6 +195,27 @@ function getDesktopTilingSnapshot(): ActiveTilePreset {
   return sharedTilePreset;
 }
 
+const stagePanelRef = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+
+/** The browser tab the thread's open right panel shows as the stage opens, read once (no subscription): the stage starts there. */
+function readInitialStageBrowserTabId(threadId: string): string | null {
+  const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, stagePanelRef(threadId));
+  if (!panel.isOpen) return null;
+  const active = panel.surfaces.find((surface) => surface.id === panel.activeSurfaceId);
+  return active?.kind === "preview" && active.resourceId ? active.resourceId : null;
+}
+
+/** Leaving the stage on a browser tab shows that tab in the thread's right panel, when the panel is open and has it. */
+function showStageTabInRightPanel(threadId: string, card: PreviewCard | null): void {
+  if (card?.kind !== "browser" || !card.tabId) return;
+  const ref = stagePanelRef(threadId);
+  const store = useRightPanelStore.getState();
+  const panel = selectThreadRightPanelState(store.byThreadKey, ref);
+  const surfaceId = `browser:${card.tabId}`;
+  if (!panel.isOpen || panel.activeSurfaceId === surfaceId || !panel.surfaces.some((surface) => surface.id === surfaceId)) return;
+  store.activateSurface(ref, surfaceId);
+}
+
 async function applyDesktopTilePreset(preset: "split-left" | "split-right" | "focus-stage" | "restore"): Promise<boolean> {
   const desktopTile = typeof window !== "undefined" ? window.goat2Desktop?.setStageModeTiling : undefined;
   if (!desktopTile) return false;
@@ -218,6 +243,15 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const controls = usePreviewCardControls({ client, stopped, threadId, refreshDevices });
   const { lines, running } = useThreadActivity(client, threadId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // selectedId: the surface the person picked (a click or a yield), pinned until Resume. initialTabId: the right
+  // panel's tab as the stage opened, preferred until the person picks a surface, resumes, or that tab stops.
+  const [initialTabId, setInitialTabId] = useState(() => readInitialStageBrowserTabId(threadId));
+  // The browser tab whose live-view lease this pane took (a granted yield): the only lease it ever hands back itself.
+  const ownedLeaseRef = useRef<PreviewCard | null>(null);
+  const leaseDepsRef = useLatestRef({
+    client,
+    onError: (error: unknown) => controls.reportError(t("previewSessions.resume"), error),
+  });
   const [appLock, setAppLock] = useState(true);
   const tilePreset = useSyncExternalStore(subscribeDesktopTiling, getDesktopTilingSnapshot, () => null);
   const ownedTilingRef = useRef(false);
@@ -238,6 +272,9 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         ownedTilingRef.current = false;
         void applyDesktopTilePreset("restore");
       }
+      const owned = ownedLeaseRef.current;
+      ownedLeaseRef.current = null;
+      if (owned) cuaReleaseBrowserLease(owned, leaseDepsRef.current.client, leaseDepsRef.current.onError);
     };
   });
   // This stage's own pane: one thread can show in two panes, each with its own chosen surface.
@@ -283,7 +320,17 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     };
   };
   const baseSurfaces = stageCards.map(toSurface);
-  const picked = pickStageSurface(baseSurfaces, selectedId);
+  const initialCard = initialTabId === null ? undefined : stageCards.find((card) => card.kind === "browser" && card.tabId === initialTabId);
+  const otherActive = baseSurfaces.some(
+    (surface) => surface.id !== initialCard?.id && (surface.status === "working" || surface.status === "waiting"),
+  );
+  const initialStopped = initialCard?.status === "stopped" && otherActive;
+  if (initialStopped) setInitialTabId(null);
+  const picked = pickStageSurface(
+    baseSurfaces,
+    selectedId ?? (initialCard && !initialStopped ? initialCard.id : null),
+    selectedId !== null,
+  );
   const selectedCard = picked ? stageCards.find((card) => card.id === picked.id) ?? null : null;
   const selectedBrowserLiveTabId = selectedCard?.kind === "browser" ? browserLiveTabId(selectedCard) : undefined;
   const liveTarget =
@@ -319,6 +366,13 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const desktopCount = stageCards.filter((card) => card.kind === "desktop" && card.status !== "stopped").length;
   const reportYieldError = (error: unknown) => controls.reportError(t("handoff.action.takeOver"), error);
   const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
+  /** Hands back this pane's own browser lease, unless it is on `keepId` (the surface the person stays on). */
+  const releaseOwnedLease = (keepId?: string) => {
+    const owned = ownedLeaseRef.current;
+    if (!owned || owned.id === keepId) return;
+    ownedLeaseRef.current = null;
+    cuaReleaseBrowserLease(owned, client, reportResumeError);
+  };
   // Esc stops the shown surface while the agent drives it, as its Stop button does, and only while focus is in this
   // stage's own pane: bare Escape anywhere else never stops computer use (#4688). While the person holds the surface,
   // or uses a co-driven phone, Escape typed into it is theirs (the app's Escape, the phone stream's own release);
@@ -347,7 +401,11 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         icons={STAGE_ICONS}
         surfaces={surfaces}
         selectedId={picked?.id ?? null}
-        onSelect={setSelectedId}
+        onSelect={(id) => {
+          releaseOwnedLease(id);
+          setInitialTabId(null);
+          setSelectedId(id);
+        }}
         hud={hud}
         appLock={appLock}
         onAppLockChange={setAppLock}
@@ -388,15 +446,24 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         );
       }}
       onYield={(surface) => {
+        releaseOwnedLease(surface.id);
         setSelectedId(surface.id);
         const card = cardFor(surface);
-        return card ? cuaYield(card, client, reportYieldError) : Promise.resolve(false);
+        if (!card) return Promise.resolve(false);
+        return cuaYield(card, client, reportYieldError).then((granted) => {
+          if (granted && card.kind === "browser") ownedLeaseRef.current = card;
+          return granted;
+        });
       }}
       onResume={(surface) => {
         const card = cardFor(surface);
         if (!card) return;
+        if (ownedLeaseRef.current?.id === card.id) ownedLeaseRef.current = null;
         cuaReleaseBrowserLease(card, client, reportResumeError);
         controls.resume(card);
+        // Follow the agent again: the stage shows whatever surface it works on next.
+        setSelectedId(null);
+        setInitialTabId(null);
       }}
       onStop={(surface) => {
         const card = cardFor(surface);
@@ -407,6 +474,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
           ownedTilingRef.current = false;
           void applyDesktopTilePreset("restore");
         }
+        releaseOwnedLease();
+        showStageTabInRightPanel(threadId, selectedCard);
         setStage(threadId, false);
       }}
       />

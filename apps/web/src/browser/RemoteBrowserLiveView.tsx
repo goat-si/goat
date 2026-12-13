@@ -56,6 +56,8 @@ import { useLocalMachineName } from "./localMachineName";
 import {
   buildLiveKeyInputEvent,
   clampLiveWheelDelta,
+  createLiveImeGuard,
+  endLiveImeComposition,
   LIVE_POINTER_MOVE_INTERVAL_MS,
   liveModifiersBitmask,
   mapClientPointToLiveViewport,
@@ -63,10 +65,12 @@ import {
   mouseButtonFromPointer,
   remoteBrowserErrorMessage,
   remoteBrowserNoPictureState,
+  resetLiveImeGuard,
   resolveRemoteBrowserAddressInput,
   sanitizeLiveInputText,
   shouldSendLivePointerMove,
   siteLabelForUrl,
+  suppressLiveImeKey,
   type RemoteBrowserNoPictureState as NoPictureState,
 } from "./remoteBrowserInput";
 import {
@@ -79,6 +83,7 @@ import {
 import { resolveSearchUrlTemplate } from "./searchUrlTemplate";
 import { latestThreadBrowserEngine } from "./ThreadBrowserEnginePill";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 /** A thread on another machine: its id there and the machine. */
 export interface RemoteBrowserThread {
@@ -294,7 +299,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const composingRef = useRef(false);
+  const [imeGuard] = useState(createLiveImeGuard);
   const lastMoveAtRef = useRef(0);
   const draggingRef = useRef(false);
 
@@ -330,6 +335,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
     )
       .then((res) => {
         if (!res.ok && res.error?.reason === "not_in_control") {
+          resetLiveImeGuard(imeGuard);
           clearLiveViewControl(client, {
             threadId: controlStoreThreadId,
             surface: "browser",
@@ -342,6 +348,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
 
   const handleTakeControl = (): Promise<boolean> => {
     if (!client || !liveControlTarget || controlBusy || !canControl) return Promise.resolve(false);
+    resetLiveImeGuard(imeGuard);
     setControlBusy(true);
     return Promise.resolve(client.liveViewTakeControl(liveControlTarget))
       .then(
@@ -379,6 +386,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
 
   const handleReleaseControl = () => {
     if (!client || !liveControlTarget || controlBusy) return;
+    resetLiveImeGuard(imeGuard);
     setControlBusy(true);
     const effectiveTabId = liveControl?.tabId ?? liveControlTarget.tabId;
     void Promise.resolve(
@@ -606,7 +614,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
 
   const handleKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!inControl || ev.target !== ev.currentTarget) return;
-    if (composingRef.current || ev.nativeEvent.isComposing || ev.key === "Process" || ev.keyCode === 229) return;
+    if (suppressLiveImeKey(imeGuard, "down", ev, ev.timeStamp)) return;
     const input = buildLiveKeyInputEvent("down", ev);
     if (!input) return;
     ev.preventDefault();
@@ -616,7 +624,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
 
   const handleKeyUp = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!inControl || ev.target !== ev.currentTarget) return;
-    if (composingRef.current || ev.nativeEvent.isComposing || ev.key === "Process" || ev.keyCode === 229) return;
+    if (suppressLiveImeKey(imeGuard, "up", ev, ev.timeStamp)) return;
     const input = buildLiveKeyInputEvent("up", ev);
     if (!input) return;
     ev.preventDefault();
@@ -626,7 +634,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
 
   const handleCompositionEnd = (ev: ReactCompositionEvent<HTMLDivElement>) => {
     if (!inControl || ev.target !== ev.currentTarget) return;
-    const text = sanitizeLiveInputText(ev.data ?? "");
+    const text = endLiveImeComposition(imeGuard, ev.data, ev.timeStamp);
     if (!text) return;
     sendLiveInput({ type: "text", text });
   };
@@ -806,7 +814,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
                 }
               }}
               onKeyDown={(ev) => {
-                if (ev.key === "Escape") {
+                if (ev.key === "Escape" && !isImeComposingEvent(ev)) {
                   setAddressDraft(null);
                   setOpenNewTabNext(false);
                   ev.currentTarget.blur();
@@ -902,7 +910,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           >
             <RemoteBrowserImeSink
               inputRef={imeInputRef}
-              composingRef={composingRef}
+              imeGuard={imeGuard}
               inControl={inControl}
               ariaLabel={t("browser.remote.frameAlt", { machine: machineName })}
               onInput={sendLiveInput}

@@ -2,6 +2,7 @@
 // Kept zero-React so coordinate math, object-contain letterboxing, forbidden host shortcut guards, and
 // pointer-move throttling have fast deterministic unit tests.
 import type { LiveViewInputEvent, LiveViewMouseButton } from "@goat2/contracts-rs";
+import { isImeComposingEvent, type ImeKeyEventLike } from "../ui-state/ime.ts";
 
 export const MAX_LIVE_COORD = 16_384;
 export const MAX_LIVE_CLICK_COUNT = 10;
@@ -245,7 +246,7 @@ export function buildLiveKeyInputEvent(
   action: "down" | "up",
   event: KeyEventLike,
 ): Extract<LiveViewInputEvent, { type: "key" }> | null {
-  if (event.isComposing || event.key === "Process" || event.key === "Dead" || event.key.length === 0) {
+  if (event.isComposing || event.keyCode === 229 || event.key === "Process" || event.key === "Dead" || event.key.length === 0) {
     return null;
   }
   const modifiers = liveModifiersBitmask(event);
@@ -283,6 +284,123 @@ export function sanitizeLiveInputText(raw: string): string | null {
     count += 1;
   }
   return parts.length > 0 ? parts.join("") : null;
+}
+
+/** Same window as the IME-safe forms' commit Enter (`IME_COMMIT_ENTER_WINDOW_MS` in ui-state/imeForm.ts). */
+export const LIVE_IME_POST_COMMIT_WINDOW_MS = 40;
+
+/**
+ * Composition state of one live view's IME sink. Mutated only by the functions below, from event handlers, so the
+ * component holding it needs no effect. Timestamps are the events' own `timeStamp`s.
+ */
+export interface LiveImeGuard {
+  composing: boolean;
+  lastCommitAt: number;
+  lastCommitText: string;
+  lastEndedWasCancel: boolean;
+  /** The key whose keydown the IME took (while composing, or the Enter/Escape that ended it), so its keyup is taken too. */
+  suppressedOrderBKey: string | null;
+}
+
+export function createLiveImeGuard(): LiveImeGuard {
+  return {
+    composing: false,
+    lastCommitAt: Number.NEGATIVE_INFINITY,
+    lastCommitText: "",
+    lastEndedWasCancel: false,
+    suppressedOrderBKey: null,
+  };
+}
+
+/** Forgets every composition: on blur, on losing or taking control, and when the sink unmounts. */
+export function resetLiveImeGuard(guard: LiveImeGuard): void {
+  guard.composing = false;
+  guard.lastCommitAt = Number.NEGATIVE_INFINITY;
+  guard.lastCommitText = "";
+  guard.lastEndedWasCancel = false;
+  guard.suppressedOrderBKey = null;
+}
+
+export function beginLiveImeComposition(guard: LiveImeGuard): void {
+  guard.composing = true;
+}
+
+/**
+ * Ends a composition and returns the text to send, or null. Only a non-empty string `data` commits; anything else
+ * (empty, null, missing) is a cancelled composition (Escape, or the pre-edit deleted): nothing is sent, so the page
+ * never receives text the person threw away. The sink's own value is never read as the result: it holds the pre-edit.
+ */
+export function endLiveImeComposition(guard: LiveImeGuard, data: unknown, now: number): string | null {
+  guard.composing = false;
+  guard.lastCommitAt = now;
+  if (typeof data !== "string" || data === "") {
+    guard.lastEndedWasCancel = true;
+    guard.lastCommitText = "";
+    return null;
+  }
+  const text = sanitizeLiveInputText(data);
+  guard.lastEndedWasCancel = false;
+  guard.lastCommitText = text ?? "";
+  return text;
+}
+
+export type LiveImeKeyEvent = Pick<KeyEventLike, "key" | "code"> & ImeKeyEventLike;
+
+/**
+ * Whether a keydown/keyup belongs to the IME and must not reach the page. Every key while composing (`isComposing`,
+ * keyCode 229, "Process", "Dead"). Also the Enter that confirmed a composition, and the Enter or Escape that cancelled
+ * one, when the browser sends it after `compositionend` with `isComposing` false (macOS Chromium and Safari): its
+ * keydown within the commit window. The keyup of any key whose keydown was taken is taken too, also when it arrives after the
+ * composition ended, so the page never sees an orphan keyup.
+ */
+export function suppressLiveImeKey(
+  guard: LiveImeGuard,
+  action: "down" | "up",
+  event: LiveImeKeyEvent,
+  now: number,
+): boolean {
+  const pairKey = event.code || event.key;
+  if (guard.composing || isImeComposingEvent(event) || event.key === "Process" || event.key === "Dead") {
+    if (action === "down") guard.suppressedOrderBKey = pairKey;
+    else if (guard.suppressedOrderBKey === pairKey) guard.suppressedOrderBKey = null;
+    return true;
+  }
+  if (action === "up") {
+    if (guard.suppressedOrderBKey === null || guard.suppressedOrderBKey !== pairKey) return false;
+    guard.suppressedOrderBKey = null;
+    return true;
+  }
+  const withinCommit = now - guard.lastCommitAt <= LIVE_IME_POST_COMMIT_WINDOW_MS;
+  const endsComposition = event.key === "Enter" || (event.key === "Escape" && guard.lastEndedWasCancel);
+  if (withinCommit && endsComposition) {
+    guard.suppressedOrderBKey = pairKey;
+    guard.lastCommitAt = Number.NEGATIVE_INFINITY;
+    return true;
+  }
+  if (guard.suppressedOrderBKey === pairKey) guard.suppressedOrderBKey = null;
+  return false;
+}
+
+export interface LiveImeInputLike {
+  readonly isComposing?: boolean | undefined;
+  readonly inputType?: string | undefined;
+}
+
+/**
+ * Whether an `input` event on the sink is the IME's own: anything during a composition or carrying a composition
+ * input type, and the duplicate `insertText` echo of the text a composition just committed. A space or letter typed
+ * after a Hangul syllable is a different value and passes through.
+ */
+export function ignoreLiveImeInput(guard: LiveImeGuard, input: LiveImeInputLike, value: string, now: number): boolean {
+  if (guard.composing || input.isComposing === true) return true;
+  const type = input.inputType;
+  if (type === "insertCompositionText" || type === "deleteCompositionText" || type === "insertFromComposition") return true;
+  return (
+    type === "insertText" &&
+    guard.lastCommitText !== "" &&
+    value === guard.lastCommitText &&
+    now - guard.lastCommitAt <= LIVE_IME_POST_COMMIT_WINDOW_MS
+  );
 }
 
 /**

@@ -13,6 +13,8 @@ import {
   resolveUniqueSavePath,
   sanitizeDownloadFilename,
   sanitizeDownloadUrl,
+  isBlockedAutoSaveExecutable,
+  validateDataUriDownload,
   type DownloadItemLike,
   type DownloadSessionLike,
   type DownloadWebContentsLike,
@@ -622,6 +624,86 @@ describe("createBrowserDownloadManager", () => {
       assert.equal(blocked.setSavePathCalls.length, 0);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("data: URI downloads (Part 4-2 2.9d)", () => {
+  const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+
+  it("validates RFC 2397 headers, base64 shape, decoded size and dangerous types fail-closed", () => {
+    const ok = validateDataUriDownload(`data:text/csv;charset=utf-8;base64,${b64("a,b\n1,2")}`, "export.csv", "text/csv", 1_000);
+    assert.deepEqual(ok, { ok: true, mimeType: "text/csv", base64: true, decodedBytes: 7 });
+    assert.deepEqual(validateDataUriDownload("data:,hello", "note.txt", "", 1_000), { ok: true, mimeType: "text/plain", base64: false, decodedBytes: 5 });
+    assert.equal(validateDataUriDownload("data:application/octet-stream;base64,AAAA", "blob.bin", "application/octet-stream", 1_000).ok, true);
+
+    const reason = (url: string, filename = "file.txt", mime = "", max = 1_000) => {
+      const verdict = validateDataUriDownload(url, filename, mime, max);
+      return verdict.ok ? "ok" : verdict.reason;
+    };
+    assert.equal(reason("data:text/plain;base64" + "x".repeat(600)), "malformed_data_uri", "no comma within the header bound");
+    assert.equal(reason("data:text/pl\u0000ain,abc"), "malformed_data_uri");
+    assert.equal(reason("data:text plain,abc"), "malformed_data_uri");
+    assert.equal(reason("data:;base64,QUJDRA="), "malformed_data_uri", "base64 length not a multiple of 4");
+    assert.equal(reason("data:;base64,QU*D"), "malformed_data_uri");
+    assert.equal(reason("data:;base64,===="), "malformed_data_uri");
+    assert.equal(reason(`data:;base64,${"A".repeat(4_000)}`, "big.txt", "", 2_999), "data_uri_too_large");
+    assert.equal(reason("data:text/plain,abcd", "x.txt", "", 3), "data_uri_too_large");
+    for (const mime of ["text/html", "TEXT/HTML;charset=utf-8", "image/svg+xml", "application/javascript", "text/ecmascript", "application/x-msdownload"]) {
+      assert.equal(reason(`data:${mime},x`), "dangerous_data_uri", mime);
+      assert.equal(reason("data:application/octet-stream,x", "file.txt", mime), "dangerous_data_uri", "reported " + mime);
+    }
+    for (const filename of ["Payload.EXE", "page.HTML", "run.sh.", "drawing.Svg", "evil.js  ", "dir/../inst.MsI"]) {
+      assert.equal(reason("data:application/octet-stream,x", filename, "application/octet-stream"), "dangerous_data_uri", filename);
+    }
+    assert.equal(reason("data:application/octet-stream,x", "stream.bin", "application/octet-stream"), "ok", ".bin is data");
+  });
+
+  it("cancels a dangerous, malformed or oversized data: download, even with a preset save path, and keeps safe ones", () => {
+    const manager = createBrowserDownloadManager({ maxDataUriBytes: 64 });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+    const html = makeFakeDownloadItem({ url: "data:text/html,<script>1</script>", filename: "download", totalBytes: 0, initialSavePath: "/tmp/x" });
+    session.emitWillDownload(html);
+    assert.equal(html.cancelCalls, 1);
+    const big = makeFakeDownloadItem({ url: `data:;base64,${"A".repeat(100)}`, filename: "big.txt", totalBytes: 0 });
+    session.emitWillDownload(big);
+    assert.equal(big.cancelCalls, 1);
+    const exe = makeFakeDownloadItem({ url: "data:application/octet-stream;base64,TVo=", filename: "Payload.EXE" });
+    session.emitWillDownload(exe);
+    assert.equal(exe.cancelCalls, 1);
+    assert.equal(manager.listDownloads().length, 0);
+
+    const csv = makeFakeDownloadItem({ url: `data:text/csv;base64,${b64("a,b")}`, filename: "report.csv", mimeType: "text/csv" });
+    session.emitWillDownload(csv);
+    assert.equal(csv.cancelCalls, 0);
+    assert.equal(manager.listDownloads()[0]?.url, "data:");
+  });
+
+  it("checks a data: payload's decoded size and program extensions against agent auto-save", () => {
+    const dir = mkdtempSync(join(tmpdir(), "goat2-data-uri-"));
+    try {
+      const manager = createBrowserDownloadManager({
+        resolveSaveTarget: () => ({ mode: "auto", dir }),
+        maxAutoSaveBytes: 10,
+        pathExists: () => false,
+        mkdir: () => undefined,
+      });
+      const session = makeFakeDownloadSession();
+      manager.installOnSession(session);
+      const tooBig = makeFakeDownloadItem({ url: `data:text/plain;base64,${b64("0123456789ABCDEF")}`, filename: "notes.txt", totalBytes: 0 });
+      session.emitWillDownload(tooBig);
+      assert.equal(tooBig.cancelCalls, 1, "totalBytes 0 never hides the decoded size");
+      const program = makeFakeDownloadItem({ url: "https://example.com/tool", filename: "Setup.Exe", totalBytes: 5 });
+      session.emitWillDownload(program);
+      assert.equal(program.cancelCalls, 1);
+      assert.equal(isBlockedAutoSaveExecutable("burst.bin"), false);
+      const small = makeFakeDownloadItem({ url: "data:,hi", filename: "hi.txt", totalBytes: 0 });
+      session.emitWillDownload(small);
+      assert.equal(small.cancelCalls, 0);
+      assert.equal(small.setSavePathCalls.length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
