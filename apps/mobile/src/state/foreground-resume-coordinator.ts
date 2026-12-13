@@ -2,7 +2,7 @@ export type ForegroundResumePhase = "urgent" | "afterPaint" | "deferred";
 export type ForegroundLeaveReason = "inactive" | "background" | "blur";
 
 type Listener = () => void;
-type LeaveListener = (reason: ForegroundLeaveReason) => void;
+type LeaveListener = (reason: ForegroundLeaveReason, firstLeave: boolean) => void;
 
 interface LeaveEntry {
   readonly listener: LeaveListener;
@@ -130,6 +130,8 @@ export interface ForegroundResumeCoordinator {
   dispose(): void;
   /** True when `candidate` is the exact `AppState` currently managed by this coordinator. */
   isManagedAppState(candidate: unknown): boolean;
+  /** Monotonic counter incremented on dispose() so module bridges re-attach cleanly in tests. */
+  lifecycleEpoch(): number;
   /** True while the app is strictly in AppState "background". */
   isBackgrounded(): boolean;
   /** True while backgrounded OR during Frame 0 of warm resume before afterPaint commits. */
@@ -191,6 +193,7 @@ export function createForegroundResumeCoordinator(
   let cancelAfterPaint: (() => void) | null = null;
   let cancelDeferred: (() => void) | null = null;
   let generation = 0;
+  let epoch = 0;
 
   const readCurrentState = (): string => {
     const state = configuredAppState?.currentState;
@@ -201,7 +204,7 @@ export function createForegroundResumeCoordinator(
     const current = readCurrentState();
     inBackground = current === "background";
     wasBackgrounded = inBackground;
-    leaveFired = current !== "active";
+    leaveFired = current === "inactive" || current === "background";
     awaitingAfterPaint = false;
     awaitingDeferred = false;
     resumeSettled = !inBackground;
@@ -274,7 +277,7 @@ export function createForegroundResumeCoordinator(
         continue;
       }
       try {
-        entry.listener(reason);
+        entry.listener(reason, firstLeave);
       } catch (error) {
         console.warn("[foreground-resume-coordinator] leave listener threw", error);
       }
@@ -342,7 +345,9 @@ export function createForegroundResumeCoordinator(
   };
 
   const handleAndroidBlur = () => {
-    clearTimers();
+    // Android split-screen / multi-window / DeX can emit "blur" while the window stays visible
+    // and never emit a matching "focus" while another window holds input focus. Flush drafts on
+    // blur without cancelling bounded afterPaint/deferred timers so visible screens never wedge.
     fireLeave("blur");
   };
 
@@ -395,6 +400,8 @@ export function createForegroundResumeCoordinator(
   return {
     attach(appState, platformOS) {
       if (appState === undefined) return;
+      const prevRenderPaused = isRenderPausedNow();
+      const prevSettling = isSettlingNow();
       const changed =
         configuredAppState !== appState ||
         (platformOS !== undefined && configuredPlatformOS !== platformOS);
@@ -410,6 +417,7 @@ export function createForegroundResumeCoordinator(
       } else {
         syncInitialState();
       }
+      notifyFlagsIfChanged(prevRenderPaused, prevSettling);
     },
     install(appState, platformOS) {
       if (appState !== undefined) {
@@ -426,6 +434,7 @@ export function createForegroundResumeCoordinator(
       };
     },
     dispose() {
+      epoch += 1;
       explicitInstallCount = 0;
       clearTimers();
       for (const sub of nativeSubs) sub?.remove();
@@ -442,6 +451,9 @@ export function createForegroundResumeCoordinator(
     },
     isManagedAppState(candidate) {
       return configuredAppState !== undefined && candidate === configuredAppState;
+    },
+    lifecycleEpoch() {
+      return epoch;
     },
     isBackgrounded() {
       return nativeSubs.length === 0 ? readCurrentState() === "background" : inBackground;

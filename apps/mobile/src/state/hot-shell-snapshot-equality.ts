@@ -8,7 +8,7 @@ function sameRecordValues(
   const rightKeys = Object.keys(right);
   if (leftKeys.length !== rightKeys.length) return false;
   for (const key of leftKeys) {
-    if (left[key] !== right[key]) return false;
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) return false;
   }
   return true;
 }
@@ -71,7 +71,19 @@ export function sameHotShellSnapshotContent(
     }
   }
   for (let i = 0; i < left.pinnedBots.length; i += 1) {
-    if (left.pinnedBots[i] !== right.pinnedBots[i]) return false;
+    const a = left.pinnedBots[i];
+    const b = right.pinnedBots[i];
+    if (
+      a === undefined ||
+      b === undefined ||
+      a.environmentId !== b.environmentId ||
+      a.botId !== b.botId ||
+      a.name !== b.name ||
+      a.pinned !== b.pinned ||
+      a.unreadCount !== b.unreadCount
+    ) {
+      return false;
+    }
   }
   return (
     sameRecordValues(left.cursors, right.cursors) &&

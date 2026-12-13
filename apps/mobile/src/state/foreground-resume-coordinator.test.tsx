@@ -249,6 +249,82 @@ describe("createForegroundResumeCoordinator", () => {
     expect(reasons).toEqual(["inactive", "background"]);
     coordinator.dispose();
   });
+
+  it("never wedges afterPaint/deferred on Android blur mid-resume and resets firstLeave on focus", () => {
+    const clock = manualScheduler();
+    rnMocks.platformOS = "android";
+    const coordinator = createForegroundResumeCoordinator({
+      appState: rnMocks.AppState,
+      platformOS: "android",
+      scheduler: clock.scheduler,
+    });
+    const leaves: Array<{ reason: string; firstLeave: boolean }> = [];
+    const phases: string[] = [];
+    coordinator.subscribeLeave(
+      (reason, firstLeave) => leaves.push({ reason, firstLeave }),
+      { includeBackgroundAfterLeave: true },
+    );
+    coordinator.subscribeResume("urgent", () => phases.push("urgent"));
+    coordinator.subscribeResume("afterPaint", () => phases.push("afterPaint"));
+    coordinator.subscribeResume("deferred", () => phases.push("deferred"));
+
+    // Split-screen/DeX: background -> active -> Android blur before afterPaint -> never wedges!
+    rnMocks.AppState.emit("change", "background");
+    rnMocks.AppState.emit("change", "active");
+    expect(coordinator.isBackgroundRenderPaused()).toBe(true);
+    expect(coordinator.isForegroundResumeSettling()).toBe(true);
+
+    rnMocks.AppState.emit("blur");
+    clock.flushFrame();
+    expect(coordinator.isBackgroundRenderPaused()).toBe(false);
+    clock.flushIdle();
+    expect(coordinator.isForegroundResumeSettling()).toBe(false);
+    expect(phases).toEqual(["urgent", "afterPaint", "deferred"]);
+
+    // Transient blur -> focus resets firstLeave without triggering a warm resume storm.
+    rnMocks.AppState.emit("focus");
+    rnMocks.AppState.emit("change", "background");
+    expect(leaves).toEqual([
+      { reason: "background", firstLeave: true },
+      { reason: "blur", firstLeave: true },
+      { reason: "background", firstLeave: true },
+    ]);
+    expect(phases).toEqual(["urgent", "afterPaint", "deferred"]);
+    coordinator.dispose();
+  });
+
+  it("notifies existing flag subscribers on late attach() and preserves first leave from unknown state", () => {
+    const clock = manualScheduler();
+    const coordinator = createForegroundResumeCoordinator({ scheduler: clock.scheduler });
+    const pauseEvents: boolean[] = [];
+    const settleEvents: boolean[] = [];
+    coordinator.subscribeBackgroundRenderPaused(() =>
+      pauseEvents.push(coordinator.isBackgroundRenderPaused()),
+    );
+    coordinator.subscribeResumeSettling(() =>
+      settleEvents.push(coordinator.isForegroundResumeSettling()),
+    );
+
+    rnMocks.AppState.setCurrentState("background");
+    coordinator.attach(rnMocks.AppState, "ios");
+    expect(pauseEvents).toEqual([true]);
+    expect(settleEvents).toEqual([true]);
+
+    // Unknown initial state does not suppress first leave on unknown -> background.
+    coordinator.dispose();
+    rnMocks.AppState.reset();
+    rnMocks.AppState.setCurrentState("unknown");
+    const leaves: Array<{ reason: string; firstLeave: boolean }> = [];
+    const coordinator2 = createForegroundResumeCoordinator({
+      appState: rnMocks.AppState,
+      platformOS: "ios",
+      scheduler: clock.scheduler,
+    });
+    coordinator2.subscribeLeave((reason, firstLeave) => leaves.push({ reason, firstLeave }));
+    rnMocks.AppState.emit("change", "background");
+    expect(leaves).toEqual([{ reason: "background", firstLeave: true }]);
+    coordinator2.dispose();
+  });
 });
 
 describe("useResumeSafeAnimationActive", () => {

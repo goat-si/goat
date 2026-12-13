@@ -79,7 +79,9 @@ export function HomeRouteScreen() {
   const threads = useLaunchingThreads(
     useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, listVisible),
   );
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState(visible);
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState(
+    visible || listVisible,
+  );
   const { savedConnectionsById } = useSavedRemoteConnections();
   const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();

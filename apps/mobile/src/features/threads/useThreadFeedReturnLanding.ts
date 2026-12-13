@@ -149,7 +149,7 @@ export function useThreadFeedReturnLanding(options: UseThreadFeedReturnLandingOp
     trackerRef.current = tracker;
     tracker.open();
     attachForegroundResumeAppState(AppState, Platform.OS);
-    const stopLeave = foregroundResumeCoordinator.subscribeLeave(() => {
+    const stopBackground = foregroundResumeCoordinator.subscribeBackground(() => {
       pendingLandingRef.current = false;
       tracker.leave("app");
     });
@@ -163,7 +163,7 @@ export function useThreadFeedReturnLanding(options: UseThreadFeedReturnLandingOp
     });
     return () => {
       pendingLandingRef.current = false;
-      stopLeave();
+      stopBackground();
       stopUrgent();
       stopAfterPaint();
       tracker.dispose();

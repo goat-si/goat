@@ -27,9 +27,11 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import { useAppActive } from "../../lib/appState";
-import { useLiveClock } from "../../lib/useLiveClock";
 import { useProjects } from "../../state/entities";
+import {
+  resolveThreadListEffectiveNow,
+  useVisibleNowIsoMinute,
+} from "../../state/use-visible-minute-clock";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { useThreadSearch } from "../../state/queries";
@@ -150,8 +152,6 @@ function NativeSidebarContainer(props: ThreadNavigationSidebarProps) {
     </View>
   );
 }
-
-const isoNowMinute = () => new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
 
 function ThreadNavigationSidebarPane(
   props: ThreadNavigationSidebarProps & { readonly nativeChrome: boolean },
@@ -295,10 +295,11 @@ function ThreadNavigationSidebarPane(
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
-  const appActive = useAppActive();
-  // The minute clock ticks only while the sidebar is shown and the app is active.
-  const [now, refreshNow] = useLiveClock(props.visible && appActive, isoNowMinute);
-  const deferredNow = useDeferredValue(now);
+  const [snoozeWakeFloorIso, setSnoozeWakeFloorIso] = useState<string | null>(null);
+  // Ticks only while the sidebar is shown and foregrounded; catches up cross-minute ticks on afterPaint.
+  const nowMinute = useVisibleNowIsoMinute(props.visible);
+  const deferredNow = useDeferredValue(nowMinute);
+  const effectiveNow = resolveThreadListEffectiveNow(deferredNow, snoozeWakeFloorIso);
   const environmentHues = useEnvironmentHues();
   const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, props.visible);
   const {
@@ -336,7 +337,7 @@ function ThreadNavigationSidebarPane(
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
-    now: deferredNow,
+    now: effectiveNow,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,
@@ -347,17 +348,17 @@ function ThreadNavigationSidebarPane(
   });
   const nextSnoozeWakeAt = threadListV2Layout.nextSnoozeWakeAt;
   useEffect(() => {
-    if (nextSnoozeWakeAt === null) return;
+    if (!props.visible || nextSnoozeWakeAt === null) return;
     const wakeAtMs = Date.parse(nextSnoozeWakeAt);
     if (Number.isNaN(wakeAtMs)) return;
     const delayMs = Math.min(Math.max(0, wakeAtMs - Date.now()) + 50, 2_147_483_647);
     const id = setTimeout(() => {
-      refreshNow();
+      setSnoozeWakeFloorIso(new Date().toISOString());
       bumpSnoozeWakeTick((tick) => tick + 1);
     }, delayMs);
     return () => clearTimeout(id);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- snoozeWakeTick re-arms clamped timers even when the wake date exceeds 32-bit setTimeout and stays unchanged.
-  }, [nextSnoozeWakeAt, snoozeWakeTick]);
+  }, [props.visible, nextSnoozeWakeAt, snoozeWakeTick]);
   const listItems: readonly SidebarListItem[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
       ? [

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   attachForegroundResumeAppState,
+  installForegroundResumeCoordinator,
   resetForegroundResumeCoordinatorForTests,
 } from "./foreground-resume-coordinator";
 import { useAtomValueWhileVisible } from "./use-visible-atom-value";
@@ -156,5 +157,57 @@ describe("useAtomValueWhileVisible", () => {
     expect(shown).toBe("beta");
 
     act(() => root.unmount());
+  });
+
+  it("performs 0 re-renders on hidden consumers across background -> Frame 0 -> afterPaint -> deferred and still reveals synchronously on tab switch", () => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const mockAppState = createMockAppState();
+    const registry = AtomRegistry.make();
+    const source = Atom.make(1).pipe(Atom.keepAlive);
+    const stopCoordinator = installForegroundResumeCoordinator(mockAppState, "ios");
+    let renders = 0;
+    let shown = -1;
+
+    function Consumer(props: { readonly visible: boolean }) {
+      renders += 1;
+      shown = useAtomValueWhileVisible(source, props.visible);
+      return null;
+    }
+
+    const root = createRoot(document.createElement("div"));
+    const render = (visible: boolean) =>
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <Consumer visible={visible} />
+          </RegistryContext.Provider>,
+        ),
+      );
+
+    // Start visible, background, then hide the tab before resume completes (exercises stale-pause edge case).
+    render(true);
+    expect(shown).toBe(1);
+    act(() => mockAppState.emit("background"));
+    render(false);
+    const hiddenBaselineRenders = renders;
+
+    // Full warm resume + another background/resume cycle while hidden: ZERO re-renders!
+    act(() => registry.set(source, 42));
+    act(() => mockAppState.emit("active"));
+    act(() => vi.advanceTimersByTime(1000));
+    act(() => mockAppState.emit("background"));
+    act(() => registry.set(source, 99));
+    act(() => mockAppState.emit("active"));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(renders - hiddenBaselineRenders).toBe(0);
+    expect(shown).toBe(1);
+
+    // Switching back to the tab in active foreground reveals 99 synchronously on the first render.
+    render(true);
+    expect(shown).toBe(99);
+
+    act(() => root.unmount());
+    stopCoordinator();
   });
 });

@@ -1020,22 +1020,15 @@ export function installComposerDraftBackgroundFlush(
     });
   };
   if (foregroundResumeCoordinator.isManagedAppState(appState)) {
-    let flushedInLeaveCycle = false;
-    const stopLeave = foregroundResumeCoordinator.subscribeLeave(
-      (reason) => {
-        if (reason === "background" && flushedInLeaveCycle && !persistRetryNeeded) return;
-        flushedInLeaveCycle = true;
+    return foregroundResumeCoordinator.subscribeLeave(
+      (reason, firstLeave) => {
+        if (!firstLeave && reason === "background" && persistTimer === null && !persistRetryNeeded) {
+          return;
+        }
         flush();
       },
       { includeBackgroundAfterLeave: true },
     );
-    const stopReset = foregroundResumeCoordinator.subscribeResume("urgent", () => {
-      flushedInLeaveCycle = false;
-    });
-    return () => {
-      stopLeave();
-      stopReset();
-    };
   }
   const subscriptions = [
     appState.addEventListener("change", (state) => {

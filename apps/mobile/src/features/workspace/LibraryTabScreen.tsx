@@ -116,7 +116,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const { visible: routeVisible } = useHomeRouteVisibility();
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
-  const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : routeVisible;
+  const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : routeVisible && tabActive;
   const workspace = useWorkspaceState(onScreen);
   const fleetUi = useFleetUiState();
   const { presentationById } = useEnvironments();

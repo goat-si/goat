@@ -120,14 +120,39 @@ function WorkspaceRootKeyboardAwareBody(props: { readonly linkedTab?: WorkspaceT
   );
 }
 
+function applyDemoShowcaseRequest(
+  parsed: ReturnType<typeof parseDemoDeepLink>,
+  dispatch: ReturnType<typeof useWorkspaceTabs> extends infer W
+    ? W extends { readonly dispatch: infer D }
+      ? D
+      : never
+    : never,
+): void {
+  if (!parsed) return;
+  if (parsed.reset) {
+    setMobilePreviewDemoState(null);
+    return;
+  }
+  setMobilePreviewDemoState({
+    empty: parsed.empty ?? false,
+    accountMenuOpen: parsed.accountMenuOpen ?? false,
+    ...(parsed.librarySegment ? { librarySegment: parsed.librarySegment } : {}),
+  });
+  if (parsed.tab) {
+    dispatch({ type: "select", tab: parsed.tab });
+  }
+}
+
 function ShowcaseScenePoller(props: {
-  readonly onApply: (parsed: ReturnType<typeof parseDemoDeepLink>) => void;
+  readonly dispatch: Parameters<typeof applyDemoShowcaseRequest>[1];
 }) {
   // The scene file poll runs every 300 ms, so it stops while the app is not active. The last
   // applied scene survives the pause, so returning does not apply the same scene again.
   const appActive = useAppActive();
   const lastSceneSpec = useRef("");
-  const onApply = useEffectEvent(props.onApply);
+  const onApply = useEffectEvent((parsed: ReturnType<typeof parseDemoDeepLink>) => {
+    applyDemoShowcaseRequest(parsed, props.dispatch);
+  });
   // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: polls the scene file the capture runner writes
   useEffect(() => {
     if (!appActive) return;
@@ -201,19 +226,7 @@ function WorkspaceRootBody(props: {
 
   // Dev/showcase deep-link and file-trigger controller (goat2-dev://demo?... or Library/Caches/GoatShowcaseScene)
   const applyDemoRequest = useEffectEvent((parsed: ReturnType<typeof parseDemoDeepLink>) => {
-    if (!parsed) return;
-    if (parsed.reset) {
-      setMobilePreviewDemoState(null);
-      return;
-    }
-    setMobilePreviewDemoState({
-      empty: parsed.empty ?? false,
-      accountMenuOpen: parsed.accountMenuOpen ?? false,
-      ...(parsed.librarySegment ? { librarySegment: parsed.librarySegment } : {}),
-    });
-    if (parsed.tab) {
-      dispatch({ type: "select", tab: parsed.tab });
-    }
+    applyDemoShowcaseRequest(parsed, dispatch);
   });
   // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: applies demo deep links
   useEffect(() => {
@@ -411,7 +424,7 @@ function WorkspaceRootBody(props: {
           />
         ) : null}
         {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
-        {showcasePollingAllowed ? <ShowcaseScenePoller onApply={applyDemoRequest} /> : null}
+        {showcasePollingAllowed ? <ShowcaseScenePoller dispatch={dispatch} /> : null}
         <AccountMenuPopover
           open={accountMenuOpen}
           suppressed={settingsOpen}

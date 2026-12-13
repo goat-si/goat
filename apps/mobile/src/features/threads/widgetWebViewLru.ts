@@ -339,7 +339,7 @@ export function createWidgetWebViewLruPool(): WidgetWebViewLruPool {
 
 export const mobileWidgetWebViewLru = createWidgetWebViewLruPool();
 
-let appStateSubscribed = false;
+let attachedCoordinatorEpoch = -1;
 let cancelStaggeredRestore: (() => void) | null = null;
 
 function cancelWidgetWebViewRestore(): void {
@@ -381,10 +381,11 @@ function startStaggeredForegroundRestore(): void {
 }
 
 function ensureAppStateSubscription(): void {
-  if (appStateSubscribed) return;
+  const currentEpoch = foregroundResumeCoordinator.lifecycleEpoch();
+  if (attachedCoordinatorEpoch === currentEpoch) return;
   const appState = readOptionalExport(ReactNative, "AppState") as CoordinatorAppStateLike | undefined;
   if (typeof appState?.addEventListener !== "function") return;
-  appStateSubscribed = true;
+  attachedCoordinatorEpoch = currentEpoch;
   if (typeof appState.currentState === "string") {
     mobileWidgetWebViewLru.setAppState(appState.currentState);
   }

@@ -51,6 +51,8 @@ export function useAndroid24HourClock(): boolean | undefined {
       });
     };
     clockListeners.add(onChange);
+    // Sync in case another consumer refreshed cached24HourClock between render and effect mount.
+    onChange();
     if (stopClockResume === null) {
       stopClockResume = foregroundResumeCoordinator.subscribeResume(
         "afterPaint",
@@ -62,6 +64,8 @@ export function useAndroid24HourClock(): boolean | undefined {
       if (clockListeners.size === 0 && stopClockResume !== null) {
         stopClockResume();
         stopClockResume = null;
+        clockInitialized = false;
+        cached24HourClock = undefined;
       }
     };
   }, []);

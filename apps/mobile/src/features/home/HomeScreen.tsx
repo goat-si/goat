@@ -41,9 +41,12 @@ import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSw
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { cn } from "../../lib/cn";
-import { useAppActive } from "../../lib/appState";
-import { useLiveClock } from "../../lib/useLiveClock";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
+import {
+  resolveThreadListEffectiveNow,
+  useVisibleNowIsoMinute,
+} from "../../state/use-visible-minute-clock";
 import { useSafeGT } from "../../i18n/safeGT";
 import {
   ANDROID_READING_MAX_WIDTH,
@@ -179,10 +182,14 @@ interface HomeScreenProps {
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
-// Rounded to the minute so returning from background within the same minute keeps `Object.is`
-// equality in `useLiveClock` and skips rebuilding the entire ThreadListV2 layout on Frame 0.
-function isoNowMinute(): string {
-  return new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+
+function ResumeSafeThreadListSkeleton(props: {
+  readonly rows: number;
+  readonly label: string;
+  readonly visible: boolean;
+}) {
+  const resumeSafeAnimate = useResumeSafeAnimationActive();
+  return <ThreadListSkeleton rows={props.rows} label={props.label} animated={props.visible && resumeSafeAnimate} />;
 }
 // Rows away from the viewport skip their swipe actions (see
 // swipe-row-activation), so render further ahead: a fast fling then reaches
@@ -426,14 +433,14 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
-  const appActive = useAppActive();
+  const [snoozeWakeFloorIso, setSnoozeWakeFloorIso] = useState<string | null>(null);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const paneVisible =
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
-  // Ticks only while the list is on screen and the app is active; an iPad pane stays visible without focus.
-  const clockLive = paneVisible && appActive;
-  const [now, refreshNow] = useLiveClock(clockLive, isoNowMinute);
-  const deferredNow = useDeferredValue(now);
+  // Ticks only while the list is on screen and foregrounded; catches up cross-minute ticks on afterPaint.
+  const nowMinute = useVisibleNowIsoMinute(paneVisible);
+  const deferredNow = useDeferredValue(nowMinute);
+  const effectiveNow = resolveThreadListEffectiveNow(deferredNow, snoozeWakeFloorIso);
   const environmentHues = useEnvironmentHues();
   const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, paneVisible);
   const {
@@ -471,7 +478,7 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
-    now: deferredNow,
+    now: effectiveNow,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,
@@ -488,17 +495,19 @@ export function HomeScreen(props: HomeScreenProps) {
   );
   const nextSnoozeWakeAt = threadListV2Layout.nextSnoozeWakeAt;
   useEffect(() => {
-    if (nextSnoozeWakeAt === null) return;
+    if (!paneVisible || nextSnoozeWakeAt === null) return;
     const wakeAtMs = Date.parse(nextSnoozeWakeAt);
     if (Number.isNaN(wakeAtMs)) return;
     const delayMs = Math.min(Math.max(0, wakeAtMs - Date.now()) + 50, 2_147_483_647);
     const id = setTimeout(() => {
-      refreshNow();
+      // Advance past exact wall-clock wake time so mid-minute duration snoozes unsnooze immediately
+      // instead of spinning at 50 ms against a floored minute clock.
+      setSnoozeWakeFloorIso(new Date().toISOString());
       bumpSnoozeWakeTick((tick) => tick + 1);
     }, delayMs);
     return () => clearTimeout(id);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- snoozeWakeTick re-arms clamped timers even when the wake date exceeds 32-bit setTimeout and stays unchanged.
-  }, [nextSnoozeWakeAt, snoozeWakeTick]);
+  }, [paneVisible, nextSnoozeWakeAt, snoozeWakeTick]);
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread } = props;
@@ -841,7 +850,7 @@ export function HomeScreen(props: HomeScreenProps) {
           {otherMachines}
           {emptyState.showSkeleton ? (
             <View className="flex-1 pt-2">
-              <ThreadListSkeleton rows={6} label={emptyState.title} animated={clockLive} />
+              <ResumeSafeThreadListSkeleton rows={6} label={emptyState.title} visible={paneVisible} />
             </View>
           ) : (
             <View className="flex-1 items-center justify-center">

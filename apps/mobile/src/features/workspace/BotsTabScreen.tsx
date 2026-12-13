@@ -14,7 +14,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
-import { useNowMinuteMs } from "../../lib/clock";
+import { useVisibleNowMinuteMs } from "../../state/use-visible-minute-clock";
 import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
@@ -374,7 +374,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
-  const nowMs = useNowMinuteMs(onScreen);
+  const nowMs = useVisibleNowMinuteMs(onScreen);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [showAllBots, setShowAllBots] = useState(false);
   // The New bot sheet belongs to the computer it was opened on; it closes when the roster leaves it.

@@ -29,35 +29,50 @@ function useAtomValueWhileVisibleWithRegistry<A>(
   registryContext: Context<AtomRegistry.AtomRegistry>,
 ): A {
   const registry = useContext(registryContext);
-  const [backgroundPaused, setBackgroundPaused] = useState(() =>
-    foregroundResumeCoordinator.isBackgroundRenderPaused(),
-  );
+  // Only visible consumers subscribe to background-pause transitions; hidden screens hold 0
+  // subscriptions and perform 0 re-renders across background, Frame 0, and afterPaint.
+  const [, setPauseRevision] = useState(0);
+  const paused = visible && foregroundResumeCoordinator.isBackgroundRenderPaused();
+  const observedPausedRef = useRef(paused);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- pauses external store subscriptions while backgrounded and unfreezes on afterPaint via startTransition
+  // oxlint-disable-next-line goat/react-effect-budget -- pauses visible external store subscriptions while backgrounded and unfreezes on afterPaint via startTransition; no-ops while hidden
   useEffect(() => {
+    if (!visible) return;
     const sync = () => {
       const nextPaused = foregroundResumeCoordinator.isBackgroundRenderPaused();
+      if (observedPausedRef.current === nextPaused) return;
+      observedPausedRef.current = nextPaused;
       if (nextPaused) {
-        setBackgroundPaused(true);
+        setPauseRevision((revision) => revision + 1);
       } else {
         startTransition(() => {
-          setBackgroundPaused(false);
+          setPauseRevision((revision) => revision + 1);
         });
       }
     };
+    observedPausedRef.current = paused;
     sync();
     return foregroundResumeCoordinator.subscribeBackgroundRenderPaused(sync);
-  }, []);
+  }, [visible, paused]);
 
-  const active = visible && !backgroundPaused;
-  const held = useRef<{ readonly atom: Atom.Atom<A>; readonly value: A } | null>(null);
+  const active = visible && !paused;
+  const held = useRef<{
+    readonly registry: AtomRegistry.AtomRegistry;
+    readonly atom: Atom.Atom<A>;
+    readonly value: A;
+  } | null>(null);
   const subscribe = useCallback(
     (onChange: () => void) => (active ? registry.subscribe(atom, onChange) : () => undefined),
     [registry, atom, active],
   );
   const getSnapshot = () => {
-    if (active || held.current === null || held.current.atom !== atom) {
-      held.current = { atom, value: registry.get(atom) };
+    if (
+      active ||
+      held.current === null ||
+      held.current.registry !== registry ||
+      held.current.atom !== atom
+    ) {
+      held.current = { registry, atom, value: registry.get(atom) };
     }
     return held.current.value;
   };
@@ -74,6 +89,8 @@ function useAtomValueFallback<A>(atom: Atom.Atom<A>): A {
  *
  * - Keeps lazy derived atoms unsubscribed while hidden/backgrounded so they perform zero
  *   recomputations on streaming/reconnect bursts.
+ * - Hidden (`visible === false`) consumers hold zero coordinator subscriptions and perform
+ *   zero re-renders across backgrounding, Frame 0, and `afterPaint`.
  * - Preserves synchronous reveal when `visible` flips `false -> true` during active foreground
  *   tab switching.
  * - Defers background-return catch-up until `afterPaint` inside `startTransition`, keeping

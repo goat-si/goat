@@ -55,6 +55,7 @@ import {
 } from "../persistence/hot-shell-store";
 import { appAtomRegistry } from "./atom-registry";
 import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
+import { sameHotShellSnapshotContent } from "./hot-shell-snapshot-equality";
 import {
   focusedMachineIdAtom,
   MAX_LIVE_MACHINES,
@@ -647,8 +648,6 @@ export function persistHotShellSnapshot(
     return null;
   }
 }
-
-import { sameHotShellSnapshotContent } from "./hot-shell-snapshot-equality";
 
 export { sameHotShellSnapshotContent };
 
