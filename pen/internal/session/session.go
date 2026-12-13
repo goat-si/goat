@@ -320,7 +320,7 @@ func (p *Pending) Abort(code uint16) { p.s.conn.Close(code) }
 
 // withOffer adds the hybrid offer to payload unless the policy is off. A payload the offer would push over the
 // 2048-byte cap an older responder enforces goes without it under prefer, and is refused under require.
-func withOffer(payload any, mode PQMode) (line []byte, offered bool, err error) {
+func withOffer(payload any, mode PQMode, offerRekey bool) (line []byte, offered bool, err error) {
 	p, ok := payload.(Payload)
 	if !ok {
 		if mode == PQRequire {
@@ -337,11 +337,13 @@ func withOffer(payload any, mode PQMode) (line []byte, offered bool, err error) 
 	}
 	// Advertise 65536 when it fits in the 2048-byte cap an older responder enforces. If it does not,
 	// the session keeps the 2^20 default rather than failing the handshake.
-	p.Rekey = NegotiatedRekeyInterval
-	if line, err = EncodePayload(p); err == nil {
-		return line, wantPQ, nil
+	if offerRekey {
+		p.Rekey = NegotiatedRekeyInterval
+		if line, err = EncodePayload(p); err == nil {
+			return line, wantPQ, nil
+		}
+		p.Rekey = 0
 	}
-	p.Rekey = 0
 	if line, err = EncodePayload(p); err == nil {
 		return line, wantPQ, nil
 	}
@@ -359,7 +361,7 @@ func withOffer(payload any, mode PQMode) (line []byte, offered bool, err error) 
 func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, o hsOpts) (*Pending, error) {
 	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
-	line, offered, err := withOffer(payload, o.pq)
+	line, offered, err := withOffer(payload, o.pq, o.offerRekey)
 	if err != nil {
 		if errors.Is(err, ErrPQRequired) {
 			conn.Close(wire.CodeCrypto)

@@ -28,8 +28,13 @@ func TestNotLiveMemberParksUplinkAndLeavesOtherConnAlone(t *testing.T) {
 	u := NewUplink(srv.URL, id)
 	u.MinBackoff = time.Millisecond
 	u.MaxBackoff = 4 * time.Millisecond
-	var parked atomic.Int32
-	u.OnNotLiveMember = func() { parked.Add(1) }
+	parked := make(chan struct{}, 1)
+	u.OnNotLiveMember = func() {
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	}
 	left, right := net.Pipe()
 	t.Cleanup(func() { left.Close(); right.Close() })
 	got := make(chan []byte, 1)
@@ -44,11 +49,9 @@ func TestNotLiveMemberParksUplinkAndLeavesOtherConnAlone(t *testing.T) {
 		_ = u.Run(ctx)
 		close(done)
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for parked.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if parked.Load() == 0 {
+	select {
+	case <-parked:
+	case <-time.After(2 * time.Second):
 		t.Fatal("uplink did not park on not-live-member")
 	}
 	if _, err := left.Write([]byte("ping")); err != nil {

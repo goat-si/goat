@@ -43,32 +43,41 @@ func TestLegacyPeerKeepsExactMessage2And2To20(t *testing.T) {
 	ctx := context.Background()
 	a, b := relay.Pipe()
 	rec := &recorder{Conn: b}
-	resp := mustID(t)
-	init := mustID(t)
+	resp, _ := fixedID(t, 0x11, 0x22)
+	init, _ := fixedID(t, 0x33, 0x44)
+	ie := bytes.Repeat([]byte{0x66}, 32)
 	rc := make(chan result, 1)
 	go func() {
-		// A payload type that is not session.Payload does not advertise rekey.
-		s, err := respond(ctx, rec, resp, resp.NodeID(), func(byte, []byte, Payload) ([]byte, error) { return nil, nil }, defaultOpts())
+		s, err := respond(ctx, rec, resp, resp.NodeID(), func(byte, []byte, Payload) ([]byte, error) { return nil, nil },
+			hsOpts{pq: PQOff, kem: systemKEM})
 		rc <- result{s, err}
 	}()
-	type legacy struct {
-		V      int    `json:"v"`
-		Stream string `json:"stream"`
-	}
-	is, err := initiate(ctx, a, KindSession, resp.NodeID(), resp.NoisePub, init, nil, legacy{V: 1, Stream: "mesh"}, defaultOpts())
+	is, err := initiate(ctx, a, KindSession, resp.NodeID(), resp.NoisePub, init, nil, Payload{V: 1, Stream: "mesh"},
+		hsOpts{pq: PQOff, rng: bytes.NewReader(ie), kem: systemKEM})
 	r := <-rc
 	if err != nil || r.err != nil {
 		t.Fatal(err, r.err)
 	}
-	if string(r.s.Payload.Stream) != "mesh" {
-		t.Fatal(r.s.Payload)
-	}
 	if is.rekeyInterval != RekeyInterval || r.s.rekeyInterval != RekeyInterval {
 		t.Fatalf("legacy interval %d %d", is.rekeyInterval, r.s.rekeyInterval)
 	}
-	// Message 2 is the responder's first send.
 	if len(rec.sent) < 1 {
 		t.Fatal("no message 2")
+	}
+	hs, err := newHS(KindSession, resp, init, nil, ie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := withOffer(Payload{V: 1, Stream: "mesh"}, PQOff, false)
+	if _, _, _, err := hs.WriteMessage(nil, line); err != nil {
+		t.Fatal(err)
+	}
+	p2, _, _, err := hs.ReadMessage(nil, rec.sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(p2) != string(msg2Payload) {
+		t.Fatalf("legacy message 2 plaintext %q, want %q", p2, msg2Payload)
 	}
 }
 

@@ -65,10 +65,7 @@ func main() {
 	if err := session.ConfigurePQ(os.Getenv(state.Env("PQ"))); err != nil {
 		fmt.Fprintln(os.Stderr, "goat2-pen:", err)
 	}
-	args, requirePQ := cli.StripRequirePQ(os.Args[1:])
-	if requirePQ {
-		fmt.Fprintln(os.Stderr, "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)")
-	}
+	args, _ := cli.StripRequirePQ(os.Args[1:])
 	cli.Version, cli.ServiceUnit, cli.LaunchdPlist, cli.TaskXML = version, serviceUnit, launchdPlist, taskXML
 	daemon.Version = version
 	verbs := map[string]verb{

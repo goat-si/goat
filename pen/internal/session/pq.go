@@ -115,9 +115,14 @@ type hsOpts struct {
 	pq  PQMode
 	rng io.Reader
 	kem kemSource
+	// offerRekey adds "rekey":65536 to message 1 when it fits. The zero value leaves a legacy payload,
+	// so the golden vectors stay byte for byte. defaultOpts turns it on for live sessions.
+	offerRekey bool
 }
 
-func defaultOpts() hsOpts { return hsOpts{pq: CurrentPQMode(), kem: systemKEM} }
+func defaultOpts() hsOpts {
+	return hsOpts{pq: CurrentPQMode(), kem: systemKEM, offerRekey: true}
+}
 
 // pqAccept reads an accepting message 2 payload: exactly {"v":1,"pq":<base64url of a valid 1184-byte key>} LF.
 func pqAccept(p2 []byte) (*mlkem.EncapsulationKey768, bool) {
