@@ -57,7 +57,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock("@react-navigation/elements", async () => ({
-  HeaderHeightContext: (await import("react")).createContext(0),
+  HeaderHeightContext: (await import("react")).createContext(88),
   useHeaderHeight: () => 0,
 }));
 vi.mock("./thread-work-log", () => ({
@@ -225,6 +225,7 @@ const list = vi.hoisted(() => ({
 vi.mock("@legendapp/list/keyboard", async () => {
   const React = await import("react");
   type Props = {
+    contentInsetStartAdjustment?: number;
     data: Array<{ id: string }>;
     style?: { opacity?: number };
     onLoad?: () => void;
@@ -248,7 +249,7 @@ vi.mock("@legendapp/list/keyboard", async () => {
       };
       return () => props.ref?.(null);
     });
-    return <div data-feed-list data-hidden={props.style?.opacity === 0 ? "true" : "false"} />;
+    return <div data-feed-list data-inset={props.contentInsetStartAdjustment} data-hidden={props.style?.opacity === 0 ? "true" : "false"} />;
   }
   return { KeyboardAwareLegendList };
 });
@@ -342,6 +343,21 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it("uses the remaining glass overlap for short RN threads, including zero below a strip", async () => {
+  const t = setup({ feed: thread(1), usesAutomaticContentInsets: true });
+  const inset = () => t.view.container.querySelector("[data-feed-list]")?.getAttribute("data-inset");
+  try {
+    await t.view.render();
+    expect(inset()).toBe("88");
+    await t.show({ contentTopInset: 0 });
+    expect(inset()).toBe("0");
+    await t.show({ contentTopInset: 118, feed: thread(2) });
+    expect(inset()).toBe("118");
+  } finally {
+    await t.dispose();
+  }
 });
 
 it("shows a thread opened from cached rows once its list holds still, without the 500 ms veil", async () => {

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import "./goatBotScreenTestHarness";
 import type { GoatBotRow } from "@goat2/client-runtime/goatBot";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import { act } from "react";
+import { Platform } from "react-native";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
@@ -10,8 +12,9 @@ vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 // PRD Part 12: this launch runs the GOAT Bot chat on the native thread feed.
 vi.mock("../../perf/part12Flags", () => ({ part12Flags: () => ({ "mobile.feedBot": "native" }) }));
+vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: true }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [] }) }));
-const nativeFeed = vi.hoisted(() => ({ mounted: 0 }));
+const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));
 const historyState = vi.hoisted(() => ({
   controls: undefined as
     | undefined
@@ -28,14 +31,17 @@ vi.mock("./useGoatBotHistoryControls", () => ({
   useGoatBotHistoryControls: () => historyState.controls,
 }));
 vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", () => ({
-  GoatThreadFeedView: () => {
+  GoatThreadFeedView: (props: { contentInsetTop?: number }) => {
     nativeFeed.mounted += 1;
+    nativeFeed.top = props.contentInsetTop;
     return <div data-testid="native-feed" />;
   },
 }));
 
 import { bot, list, render, screenSession, setupComposer } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
+import * as mapper from "./goatBotNativeRowMapper";
+import defaultThemeVariables from "../../../generated-uniwind-default-theme-variables.json";
 
 const reply = (id: string, extra: Partial<Extract<GoatBotRow, { kind: "bot" }>> = {}): GoatBotRow => ({
   ...bot,
@@ -57,7 +63,65 @@ afterEach(() => {
   list.scrollToIndex.mockClear();
   list.props = null;
   nativeFeed.mounted = 0;
+  nativeFeed.top = undefined;
+  vi.restoreAllMocks();
   historyState.controls = undefined;
+});
+
+it("carries the glass header from the empty RN chat into the first native message", async () => {
+  linkedView();
+  setupComposer();
+  const theme = mapper.goatBotNativeFeedTheme(defaultThemeVariables.light, 16);
+  vi.spyOn(mapper, "goatBotNativeFeedTheme").mockReturnValue(theme);
+  screenSession.rows = [];
+  const chat = (height: number) => (
+    <HeaderHeightContext.Provider value={height}>
+      <GoatBotScreen visible />
+    </HeaderHeightContext.Provider>
+  );
+  const view = await render(chat(118));
+  try {
+    await settle();
+    expect(list.props).toMatchObject({
+      contentInsetAdjustmentBehavior: "automatic",
+      contentInsetStartAdjustment: 118,
+      scrollToOverflowEnabled: true,
+    });
+    screenSession.rows = [{
+      kind: "user", id: "first", text: "Hi", createdAt: "2026-12-14T04:04:00Z",
+      sendKey: null, requestKey: null, delivery: { state: "sent" },
+      firstInGroup: true, groupPosition: "single", showReceipt: false,
+    }];
+    await view.rerender(chat(118));
+    expect(nativeFeed.top).toBe(118);
+    await view.rerender(chat(64));
+    expect(nativeFeed.top).toBe(64);
+    screenSession.availability = "offline";
+    await view.rerender(chat(64));
+    expect(nativeFeed.top).toBe(0);
+  } finally {
+    screenSession.availability = "ready";
+    screenSession.rows = [];
+    await view.unmount();
+  }
+});
+
+it("allows the RN fallback to scroll to the measured header only on iOS", async () => {
+  vi.stubGlobal("expo", undefined);
+  setupComposer();
+  screenSession.rows = [reply("one")];
+  const chat = () => <HeaderHeightContext.Provider value={118}><GoatBotScreen visible /></HeaderHeightContext.Provider>;
+  const view = await render(chat());
+  try {
+    expect(list.props?.contentInsetStartAdjustment).toBe(118);
+    Object.assign(Platform, { OS: "android" });
+    await view.rerender(chat());
+    expect(list.props?.contentInsetStartAdjustment).toBe(0);
+    expect(list.props?.scrollToOverflowEnabled).toBeFalsy();
+  } finally {
+    Object.assign(Platform, { OS: "ios" });
+    await view.unmount();
+  }
 });
 
 it("scrolls a chat an alert opened to the alert's row, on the RN list, with the native feed linked", async () => {
