@@ -97,4 +97,7 @@
     5. `O_NONBLOCK` in `apps/desktop/src/runtime/memtrace.ts`, 0 Hz unattached spool path in `McpEventBus::wait()`, and RAII `PendingGuard` + ancestor `quick_repo_key` in `repack.rs`.
   - **Fresh Local Gates on Round 1 Fix HEAD:** `cargo fmt --all --check`, `cargo clippy --all-targets --no-deps -- -D warnings` (all 9 touched crates, 0 warnings), `goat2-host-diagnostics` (83/83), `goat2-host-worktree` repack (6/6), `goat2-host-memory` pressure+adaptive_gc (15/15), `goat2-host-mcp` events (10/10), `goat2-host-channels` flusher_adaptive (2/2) + full lib (255/255), `goat2-host-cli` storage + full lib (119/119), Desktop typecheck/build/tests (15/15, `main.js 174.3 KiB`), `pnpm run check:ratchets` (all green), `scripts/check-layers.py --manifests` (65 crates, 0 violations), `scripts/check-discipline.ts 6deac2c68d HEAD` (0 findings).
   - `NOT RUN:` full workspace `cargo test --workspace` and live Electron GUI smoke (fast CI + targeted suites cover all touched areas; `apps/mobile/` untouched).
-  - Dispatching Dual C-Gate Round 2 reviews (`continueFrom` C1 + C2).
+  - **Dual C-Gate Round 2 (`6f5ad00bb62fef88255978105970abb1190288fe`):**
+    - C1 (`antigravity / gemini-4-neon`, `thr_4a3674132d4e4d8397fcced7ad3481f8`): **PASS** (0 P0, 0 P1, 0 P2).
+    - C2 (`codex / anthropic/claude-opus-5-5`, `thr_a89b8103bd1942a489791af35f463104`): **PASS** (0 P0, 0 P1; independently ran 1,242/1,242 unit tests across `goat2-host-diagnostics`, `goat2-host-worktree`, `goat2-host-mcp`, `goat2-host-channels`, `goat2-host-memory`, 0 failures).
+- **D (Done):** Opening Ready PR against `goat2` (`0` `ci:*` labels, `merge = false`, Merge Freeze active), linking & watching Fast CI, and reporting completion via `origin.report`.
