@@ -56,6 +56,15 @@ final class AgentSessions {
   struct Spec {
     let manifestPath: String
     let settable: [[String: Any]]
+    let compact: Bool
+    let readOnly: Bool
+
+    init(manifestPath: String, settable: [[String: Any]], compact: Bool = false, readOnly: Bool = false) {
+      self.manifestPath = manifestPath
+      self.settable = settable
+      self.compact = compact
+      self.readOnly = readOnly
+    }
   }
 
   /// One MCP connection and the driver it runs; it ends together, whatever ends first.

@@ -32,6 +32,11 @@ export interface StageViewportProps {
   readonly onExit: () => void;
   /** Lets the shell attach host subscriptions to the pane's lifetime (a React 19 ref with cleanup). */
   readonly paneRef?: ((node: HTMLElement | null) => void | (() => void)) | undefined;
+  /** Optional Electron OS window tiling controls (desktop only). */
+  readonly tiling?: {
+    readonly activePreset: "split-left" | "split-right" | "focus-stage" | null;
+    readonly onTile: (preset: "split-left" | "split-right" | "focus-stage" | "restore") => void;
+  } | undefined;
   /** Names this pane (data-stage-pane-key), so a shell with several stages open can tell which one has focus. */
   readonly paneKey?: string | undefined;
 }
@@ -65,6 +70,7 @@ export function StageViewport({
   onStop,
   onExit,
   paneRef,
+  tiling,
   paneKey,
 }: StageViewportProps) {
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -202,6 +208,38 @@ export function StageViewport({
                 {icons.stop}
               </button>
             </HintButton>
+          ) : null}
+          {tiling && copy.tileLeft && copy.tileRight && copy.tileRestore ? (
+            <div data-stage-os-tiling="" className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-stage-tile="split-left"
+                aria-pressed={tiling.activePreset === "split-left"}
+                onClick={() => tiling.onTile(tiling.activePreset === "split-left" ? "restore" : "split-left")}
+                className={`h-7 shrink-0 rounded-md px-2 font-medium ${tiling.activePreset === "split-left" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}
+              >
+                {copy.tileLeft}
+              </button>
+              <button
+                type="button"
+                data-stage-tile="split-right"
+                aria-pressed={tiling.activePreset === "split-right"}
+                onClick={() => tiling.onTile(tiling.activePreset === "split-right" ? "restore" : "split-right")}
+                className={`h-7 shrink-0 rounded-md px-2 font-medium ${tiling.activePreset === "split-right" ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent"}`}
+              >
+                {copy.tileRight}
+              </button>
+              {tiling.activePreset !== null ? (
+                <button
+                  type="button"
+                  data-stage-tile="restore"
+                  onClick={() => tiling.onTile("restore")}
+                  className="h-7 shrink-0 rounded-md border border-border px-2 font-medium text-foreground hover:bg-accent"
+                >
+                  {copy.tileRestore}
+                </button>
+              ) : null}
+            </div>
           ) : null}
           <HintButton label={copy.exit} hint={copy.exit}>
             <button type="button" data-stage-exit="" aria-label={copy.exit} onClick={onExit} className={ICON_BUTTON}>

@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "작업이 전송되었습니다",
+  "genui.collapse": "접기",
+  "genui.commandProposalPrefix": "제안된 명령어 (실행 전 확인):",
+  "genui.copied": "복사됨",
+  "genui.copy": "복사",
+  "genui.dismiss": "닫기",
+  "genui.dismissed": "인터랙티브 카드를 닫았습니다",
+  "genui.expand": "펼치기",
+  "genui.openFileUnavailable": "이 컨텍스트에서는 파일을 열 수 없습니다",
+  "genui.reset": "기본값으로 재설정됨",
+  "genui.restore": "카드 표시",
+  "genui.streaming": "인터랙티브 카드 렌더링 중..."
+}

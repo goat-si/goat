@@ -37,6 +37,24 @@ pub const ALLOWED_TOOLS: &[&str] = &[
     "set_agent_cursor_badge",
 ];
 
+/// Strict read-only tool subset allowed under `--read-only` MCP mode: excludes every mutating
+/// input tool, `launch_app`, `run_steps`, and host-only `type_secret`.
+pub const READ_ONLY_TOOLS: &[&str] = &[
+    "check_permissions",
+    "list_apps",
+    "list_windows",
+    "get_window_state",
+    "menu_bar_extras",
+    "verify_state",
+    "zoom",
+];
+
+/// Builds a defense-in-depth read-only capability manifest omitting every mutating tool,
+/// `run_steps`, `type_secret`, and `launch: true`.
+pub fn read_only_capability_manifest(applications: &[AdmittedApp]) -> String {
+    capability_manifest(applications, Some(READ_ONLY_TOOLS))
+}
+
 /// Tools only the host itself sends, never for an agent: the production manifest allows them so
 /// the driver admits the host's own call, and the host refuses them on every agent path
 /// (`call_raw`, `call_envelope`). `type_secret` (host secret fill) also needs the per-start host

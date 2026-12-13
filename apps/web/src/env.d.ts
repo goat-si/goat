@@ -212,6 +212,8 @@ export interface DesktopTrayThread {
   readonly threadId: string;
   readonly title: string;
   readonly project: string | null;
+  readonly status?: "needs_you" | "running" | "idle";
+  readonly machine?: string;
 }
 
 export interface DesktopTrayComputerUse {
@@ -456,6 +458,18 @@ export interface Goat2DesktopBridge {
   confirmUpdateWorkspace?(): Promise<ConfirmUpdateWorkspaceResult | boolean>;
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
   captureMacSnapShot?(options: DesktopSnapShotOptions): Promise<DesktopSnapShotCaptureResult>;
+  setStageModeTiling?(preset: "split-left" | "split-right" | "focus-stage" | "restore"): Promise<{
+    readonly active: boolean;
+    readonly preset: "split-left" | "split-right" | "focus-stage" | "restore" | null;
+    readonly applied: boolean;
+    readonly reason?: "fullscreen" | "no_window" | "invalid_preset";
+  }>;
+  getStageModeTilingState?(): Promise<{
+    readonly active: boolean;
+    readonly preset: "split-left" | "split-right" | "focus-stage" | "restore" | null;
+    readonly applied: boolean;
+    readonly reason?: "fullscreen" | "no_window" | "invalid_preset";
+  }>;
   getSnapShotState?(): Promise<DesktopSnapShotState>;
   updateSnapShotSettings?(patch: DesktopSnapShotSettingsPatch): Promise<DesktopSnapShotState>;
   onSnapShotEvent?(listener: (event: DesktopSnapShotEvent) => void): () => void;

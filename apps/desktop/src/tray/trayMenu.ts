@@ -29,11 +29,18 @@ function orderTrayBots(bots: readonly TrayBot[]): TrayBot[] {
   return [...mainBots, ...pinnedBots];
 }
 export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions, platform: NodeJS.Platform, t: DesktopTranslator = desktopText): TrayMenuItem[] {
-  const item = (thread: TrayThread): TrayMenuItem => ({
-    label: trayLabel(thread.title, 40, t("trayUntitledThread")),
-    ...(platform === 'darwin' && thread.project !== null ? { sublabel: thread.project } : {}),
-    click: () => actions.openThread(thread),
-  });
+  const item = (thread: TrayThread): TrayMenuItem => {
+    const subParts: string[] = [];
+    if (thread.project !== null && thread.project.trim().length > 0) subParts.push(thread.project.trim());
+    if (thread.machine && thread.machine.trim().length > 0) subParts.push(thread.machine.trim());
+    const sublabel = platform === 'darwin' && subParts.length > 0 ? subParts.join(' · ') : undefined;
+    const suffix = platform !== 'darwin' && subParts.length > 0 ? ` · ${subParts.join(' · ')}` : '';
+    return {
+      label: trayLabel(`${thread.title}${suffix}`, 40, t("trayUntitledThread")),
+      ...(sublabel !== undefined ? { sublabel } : {}),
+      click: () => actions.openThread(thread),
+    };
+  };
   const botItem = (bot: TrayBot): TrayMenuItem => {
     // The Pool's main bot on another desktop says where it runs (macOS sublabel, else in the label).
     const elsewhere = bot.machine !== undefined && bot.machine.length > 0 ? bot.machine : null;
@@ -57,7 +64,11 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
       : '';
   const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots).slice(0, 5) : [];
   const poolNotice = typeof menu.poolNotice === 'string' ? menu.poolNotice.trim() : '';
-  const threads = menu.recentThreads;
+  const runningThreads = menu.recentThreads.filter((thread) => thread.status === 'running').slice(0, 5);
+  const runningIds = new Set(runningThreads.map((thread) => thread.threadId));
+  const threads = runningIds.size > 0
+    ? menu.recentThreads.filter((thread) => !runningIds.has(thread.threadId))
+    : menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
       { label: t(desktopPluralId("trayStopComputerUse", activeComputerUseCount), { count: activeComputerUseCount }), click: actions.stopAllComputerUse },
@@ -70,6 +81,11 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
       { label: t("trayBots"), enabled: false },
       ...(poolNotice.length ? [{ label: trayLabel(poolNotice, 64), enabled: false }] : []),
       ...bots.map(botItem),
+    ] : []),
+    ...(runningThreads.length ? [
+      { type: 'separator' as const },
+      { label: t("trayRunningThreads"), enabled: false },
+      ...runningThreads.map(item),
     ] : []),
     ...(threads.length ? [
       { type: 'separator' as const },

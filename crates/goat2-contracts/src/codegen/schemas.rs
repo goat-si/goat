@@ -423,5 +423,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SkillApprovalReply>(&mut files, "SkillApprovalReply");
     schema_file::<SkillApprovalTombstone>(&mut files, "SkillApprovalTombstone");
     schema_file::<SkillApprovalCommitOutcome>(&mut files, "SkillApprovalCommitOutcome");
+    schema_file::<GenUiCardSpec>(&mut files, "GenUiCardSpec");
+    schema_file::<GenUiNode>(&mut files, "GenUiNode");
+    schema_file::<GenUiStateBinding>(&mut files, "GenUiStateBinding");
+    schema_file::<GenUiIntent>(&mut files, "GenUiIntent");
     files
 }

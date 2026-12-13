@@ -1,4 +1,11 @@
-export interface TrayThread { threadId: string; title: string; project: string | null }
+export type TrayThreadStatus = 'needs_you' | 'running' | 'idle';
+export interface TrayThread {
+  threadId: string;
+  title: string;
+  project: string | null;
+  status?: TrayThreadStatus;
+  machine?: string;
+}
 export interface TrayComputerUse {
   threadCount: number;
   appCount?: number;
@@ -37,6 +44,9 @@ const isSafeCount = (n: unknown): n is number =>
 const isNonEmptyId = (s: unknown): s is string =>
   typeof s === 'string' && s.length > 0 && s.length <= 200;
 
+const isTrayThreadStatus = (s: unknown): s is TrayThreadStatus =>
+  s === 'needs_you' || s === 'running' || s === 'idle';
+
 /** Validate data crossing the untrusted renderer boundary. */
 export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -48,8 +58,17 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
     const t = item as Record<string, unknown>;
     if (!isNonEmptyId(t.threadId) ||
         typeof t.title !== 'string' || t.title.length > 1000 ||
-        !(t.project === null || (typeof t.project === 'string' && t.project.length <= 1000))) return null;
-    threads.push({ threadId: t.threadId, title: t.title, project: t.project });
+        !(t.project === null || (typeof t.project === 'string' && t.project.length <= 1000)) ||
+        (t.status !== undefined && !isTrayThreadStatus(t.status)) ||
+        (t.machine !== undefined && (typeof t.machine !== 'string' || t.machine.length > 200))) return null;
+    const machine = typeof t.machine === 'string' ? t.machine.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : '';
+    threads.push({
+      threadId: t.threadId,
+      title: t.title,
+      project: t.project,
+      ...(t.status !== undefined ? { status: t.status } : {}),
+      ...(machine ? { machine } : {}),
+    });
   }
 
   let computerUse: TrayComputerUse | null | undefined;
