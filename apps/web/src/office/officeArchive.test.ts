@@ -84,19 +84,58 @@ describe("prepareOffice security hardening across DOCX, XLSX, PPTX", () => {
       "ppt/slides/slide1.xml":
         '<!DOCTYPE sld SYSTEM "http://127.0.0.1/xxe"><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>',
     });
-    await expect(prepareOffice(pptxDoctype, "pptx")).rejects.toThrow();
+    await expect(prepareOffice(pptxDoctype, "pptx")).rejects.toMatchObject({
+      code: "office-xml-declarations",
+    });
 
     const deepOpen = Array.from({ length: 70 }, () => "<a>").join("");
     const deepClose = Array.from({ length: 70 }, () => "</a>").join("");
     const pptxDeep = await minimalPptx({
       "ppt/slides/slide1.xml": `<?xml version="1.0"?>${deepOpen}${deepClose}`,
     });
-    await expect(prepareOffice(pptxDeep, "pptx")).rejects.toThrow();
+    await expect(prepareOffice(pptxDeep, "pptx")).rejects.toMatchObject({
+      code: "office-xml-nesting",
+    });
 
     const xlsxAuxDoctype = await minimalXlsx({
       "xl/drawings/drawing1.xml": '<!DOCTYPE d SYSTEM "http://127.0.0.1/xxe"><d/>',
     });
-    await expect(prepareOffice(xlsxAuxDoctype, "xlsx")).rejects.toThrow();
+    await expect(prepareOffice(xlsxAuxDoctype, "xlsx")).rejects.toMatchObject({
+      code: "office-xml-declarations",
+    });
+  });
+
+  it("strips nested <Relationship> decoys and handles uppercase .RELS parts across DOCX, XLSX, and PPTX", async () => {
+    const nestedRel =
+      '<Relationship Id="rEvil" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="http://127.0.0.1:9999/exfil.png" TargetMode="External">' +
+      '<Relationship Id="rDecoy" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="http://127.0.0.1:9999/decoy.png" TargetMode="External"/>' +
+      "</Relationship>";
+    const docxInput = await minimalDocx({
+      "word/_rels/document.xml.RELS":
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${nestedRel}</Relationships>`,
+    });
+    const docxOut = await JSZip.loadAsync((await prepareOffice(docxInput, "docx")).bytes);
+    const docxRels = await docxOut.file("word/_rels/document.xml.RELS")?.async("string");
+    expect(docxRels).not.toContain("exfil.png");
+    expect(docxRels).not.toContain("rEvil");
+
+    const pptxInput = await minimalPptx({
+      "ppt/slides/_rels/slide1.xml.RELS":
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${nestedRel}</Relationships>`,
+    });
+    const pptxOut = await JSZip.loadAsync((await prepareOffice(pptxInput, "pptx")).bytes);
+    const pptxRels = await pptxOut.file("ppt/slides/_rels/slide1.xml.RELS")?.async("string");
+    expect(pptxRels).not.toContain("exfil.png");
+    expect(pptxRels).not.toContain("rEvil");
+
+    const xlsxInput = await minimalXlsx({
+      "xl/worksheets/_rels/sheet1.xml.RELS":
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${nestedRel}</Relationships>`,
+    });
+    const xlsxOut = await JSZip.loadAsync((await prepareOffice(xlsxInput, "xlsx")).bytes);
+    const xlsxRels = await xlsxOut.file("xl/worksheets/_rels/sheet1.xml.RELS")?.async("string");
+    expect(xlsxRels).not.toContain("exfil.png");
+    expect(xlsxRels).not.toContain("rEvil");
   });
 
   it("strips external media relationships and embedded fonts in PPTX while preserving relative internal targets", async () => {

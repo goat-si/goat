@@ -64,6 +64,36 @@ describe("vector-pictures SVG sanitization and pixel bounds", () => {
         `<svg xmlns="http://www.w3.org/2000/svg"><rect style="background-image: url(https://evil.example/b.png)"/></svg>`,
       ),
     ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="URL(http://127.0.0.1:9999/exfil)"/></svg>`,
+      ),
+    ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url (http://127.0.0.1:9999/exfil)"/></svg>`,
+      ),
+    ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<svg xmlns="http://www.w3.org/2000/svg"><style>@\\69 mport "http://127.0.0.1/a.css";</style></svg>`,
+      ),
+    ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<svg xmlns="http://www.w3.org/2000/svg"><style>rect { background: image-set("http://127.0.0.1/a.png" 1x); }</style></svg>`,
+      ),
+    ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<?xml-stylesheet type="text/css" href="http://127.0.0.1:9999/a.css"?><svg xmlns="http://www.w3.org/2000/svg"/>`,
+      ),
+    ).toBe(false);
+    expect(
+      isSafeSvgXml(
+        `<svg xmlns="http://www.w3.org/2000/svg"><style><style>rect{fill:#000}</style>@import url(http://127.0.0.1/a.css);</style></svg>`,
+      ),
+    ).toBe(false);
   });
 
   it("rejects oversized filter blur DoS and unsafe blobs in rasterize()", async () => {

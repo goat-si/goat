@@ -59,6 +59,7 @@ export function createWordSession(deps: {
   let controller: AbortController | null = null;
   let engine: ReturnType<typeof createWorkerClient<WordMethods>> | null = null;
   const textStores = new Map<number, WordPageTextStore>();
+  const textRefreshers = new Map<number, () => void>();
 
   const bookmarks: {
     request: number;
@@ -152,6 +153,9 @@ export function createWordSession(deps: {
           if (step.pages.length > 1000) throw new PreviewError({ code: "word-too-many-pages" });
           pagesController.update({ pages: step.pages, paint, onError: deps.onError });
           publish({ pages: step.pages });
+          for (const [pageIndex, refresh] of textRefreshers) {
+            if (pageIndex < step.pages.length) refresh();
+          }
           deps.onDetails(pageCountDetails(step.pages.length, false));
           bookmarks.laidOut = true;
           const pending = bookmarks.pending;
@@ -193,21 +197,25 @@ export function createWordSession(deps: {
       let spans: readonly WordSpan[] = [];
       const pageListeners = new Set<() => void>();
       let fetchController: AbortController | null = null;
+      const loadText = () => {
+        if (!engine || pageListeners.size === 0) return;
+        fetchController?.abort();
+        const active = new AbortController();
+        fetchController = active;
+        void engine
+          .call("text", { index }, { signal: active.signal })
+          .then((result) => {
+            if (active.signal.aborted) return;
+            spans = result;
+            for (const fn of pageListeners) fn();
+          })
+          .catch(() => undefined);
+      };
+      textRefreshers.set(index, loadText);
       const store: WordPageTextStore = {
         subscribe(listener) {
           pageListeners.add(listener);
-          if (pageListeners.size === 1 && engine && !fetchController) {
-            const active = new AbortController();
-            fetchController = active;
-            void engine
-              .call("text", { index }, { signal: active.signal })
-              .then((result) => {
-                if (active.signal.aborted) return;
-                spans = result;
-                for (const fn of pageListeners) fn();
-              })
-              .catch(() => undefined);
-          }
+          if (pageListeners.size === 1 && !fetchController) loadText();
           return () => {
             pageListeners.delete(listener);
             if (pageListeners.size === 0) {

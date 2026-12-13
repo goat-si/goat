@@ -69,6 +69,12 @@
   font-weight: 500;
 }
 
+.goat-office-sheet-notice {
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+}
+
 @media (forced-colors: active) {
   .goat-office-sheet-tab[aria-selected="true"] {
     outline: 2px solid CanvasText;

@@ -46,11 +46,17 @@ export type VectorBitmap = { readonly asset: string; readonly bitmap: ImageBitma
 
 function hasForbiddenCssReference(css: string): boolean {
   const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  if (cleaned.includes("\\")) return true;
   if (/@import\b/i.test(cleaned)) return true;
+  if (/(?:-webkit-)?image-set\s*\(/i.test(cleaned)) return true;
+  let urlCount = 0;
   for (const match of cleaned.matchAll(/\burl\s*\(([^)]*)\)/gi)) {
+    urlCount += 1;
     const raw = (match[1] ?? "").trim().replace(/^['"]|['"]$/g, "").trim();
     if (!raw.startsWith("#")) return true;
   }
+  const openUrlCount = cleaned.match(/\burl\s*\(/gi)?.length ?? 0;
+  if (openUrlCount > urlCount) return true;
   return false;
 }
 
@@ -66,7 +72,7 @@ export function isSafeSvgXml(text: string): boolean {
   let uses = 0;
   let filters = 0;
   let depth = 0;
-  let inStyle = false;
+  let styleDepth = 0;
   let rootChecked = false;
   const styleChunks: string[] = [];
 
@@ -75,6 +81,7 @@ export function isSafeSvgXml(text: string): boolean {
   };
 
   parser.on("doctype", reject);
+  parser.on("processinginstruction", reject);
   parser.on("error", reject);
   parser.on("opentag", (tag) => {
     if (!safe) return;
@@ -104,8 +111,8 @@ export function isSafeSvgXml(text: string): boolean {
       return;
     }
     if (local === "style") {
-      inStyle = true;
-      styleChunks.length = 0;
+      if (styleDepth === 0) styleChunks.length = 0;
+      styleDepth += 1;
     }
     for (const attr of Object.values(tag.attributes)) {
       const name = attr.local.toLowerCase();
@@ -133,22 +140,24 @@ export function isSafeSvgXml(text: string): boolean {
           }
         }
       }
-      if (value.includes("url(") && hasForbiddenCssReference(value)) {
+      if (/(?:\burl\s*\(|(?:-webkit-)?image-set\s*\(|@import|\\)/i.test(value) && hasForbiddenCssReference(value)) {
         reject();
         return;
       }
     }
   });
   const appendStyle = (chunk: string) => {
-    if (safe && inStyle) styleChunks.push(chunk);
+    if (safe && styleDepth > 0) styleChunks.push(chunk);
   };
   parser.on("text", appendStyle);
   parser.on("cdata", appendStyle);
   parser.on("closetag", (tag) => {
-    if (inStyle && tag.local.toLowerCase() === "style") {
-      if (hasForbiddenCssReference(styleChunks.join(""))) reject();
-      inStyle = false;
-      styleChunks.length = 0;
+    if (styleDepth > 0 && tag.local.toLowerCase() === "style") {
+      styleDepth -= 1;
+      if (styleDepth === 0) {
+        if (hasForbiddenCssReference(styleChunks.join(""))) reject();
+        styleChunks.length = 0;
+      }
     }
     depth = Math.max(0, depth - 1);
   });

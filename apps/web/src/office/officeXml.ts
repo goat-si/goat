@@ -109,16 +109,19 @@ const STRIPPED_NON_WORD_ROLES = new Set([
 export function sanitizeGenericRelsXml(path: string, xml: string): string {
   const parser = xmlParser();
   let depth = 0;
+  let removeDepth = 0;
   const removed: { start: number; end: number }[] = [];
   let start = -1;
-  const folder = path === "_rels/.rels" ? "" : path.replace(/_rels\/[^/]+\.rels$/, "");
+  const lowerPath = path.toLowerCase();
+  const folder =
+    lowerPath === "_rels/.rels" ? "" : path.replace(/_rels\/[^/]+\.rels$/i, "");
 
   parser.on("error", () => {
     throw new PreviewError({ code: "office-invalid" });
   });
   parser.on("opentag", (tag) => {
     if (++depth > MAX_XML_NESTING) throw new PreviewError({ code: "office-xml-nesting" });
-    if (tag.local !== "Relationship") return;
+    if (removeDepth > 0 || tag.local !== "Relationship") return;
     const type = tag.attributes.Type?.value ?? "";
     const role = type.slice(type.lastIndexOf("/") + 1);
     const rawTarget = tag.attributes.Target?.value ?? "";
@@ -128,12 +131,14 @@ export function sanitizeGenericRelsXml(path: string, xml: string): string {
     const keepExternal = external && role === "hyperlink" && externalUrl(rawTarget) !== undefined;
     if ((external && !keepExternal) || invalidInternal || STRIPPED_NON_WORD_ROLES.has(role)) {
       start = xml.lastIndexOf("<", parser.position - 1);
+      removeDepth = depth;
     }
   });
-  parser.on("closetag", (tag) => {
-    if (tag.local === "Relationship" && start >= 0) {
-      removed.push({ start, end: parser.position });
+  parser.on("closetag", () => {
+    if (removeDepth > 0 && depth === removeDepth) {
+      if (start >= 0) removed.push({ start, end: parser.position });
       start = -1;
+      removeDepth = 0;
     }
     depth = Math.max(0, depth - 1);
   });

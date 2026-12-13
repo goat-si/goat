@@ -208,7 +208,7 @@ function SpreadsheetGridSurface(props: {
       {snapshot.notice ? (
         <div
           role="status"
-          className="absolute inset-x-3 bottom-3 rounded-md bg-background p-2 text-xs text-foreground shadow-md"
+          className="goat-office-sheet-notice absolute rounded-md bg-background p-2 text-xs text-foreground shadow-md"
         >
           {snapshot.notice}
         </div>

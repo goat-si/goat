@@ -37,17 +37,25 @@ Port T3 Code's 3-Office (`.docx`, `.xlsx`, `.pptx`) Web Worker + WASM + `Offscre
 - Wired `apps/web/src/components/files/{OfficeFilePreview,AttachmentFilePreview,WorkspaceDocumentPreview}.tsx` and updated `NoFilePreview.browser.test.tsx` (`docx` -> `odt`), `docs/PROVENANCE.md`, and `docs/structure/60_planned.md`.
 - **Live Aside Browser visual catch:** Inspecting Light & Dark screenshots via `aside repl` caught that `apps/web/src/office/` is outside `v1-lift-manifest.json`'s Tailwind scan list, causing `WordTextLayer` (`text-transparent`) to render visible ghost text over the Word canvas and hiding active Excel sheet tab highlights. Fixed by adding lazy `apps/web/src/office/officeViewer.css` + inline `color: "transparent"` on `WordTextLayer` and re-verifying all 6 Light & Dark screenshots in Aside Browser (crisp, zero ghosting, zero console errors, zero external requests).
 
-## Check (Fresh Verification Proofs)
+## Check (Fresh Verification Proofs & Dual C-Gate)
 
-- Unit & guard tests: `officeArchive.test.ts`, `officeEncryptedStreams.test.ts`, `vector-pictures.test.ts`, `catalogGroups.test.ts`, `entryIsolation.test.ts` — **PASS**.
-- Real Chromium browser tests (`--project browser`):
-  - `OfficeFilePreview.browser.test.tsx`: **5/5 PASS** (real DOCX canvas + text layer, multi-sheet XLSX tab switching, multi-slide PPTX + speaker notes + Next navigation, corrupt error + MS-CFB Agile wrong->right password unlock, and loopback TCP/UDP trap proving 0 TCP / 0 UDP across adversarial DOCX, XLSX, PPTX over HTTP and `blob:`).
+### Dual C-Gate Diff Audit
+- **C-Gate 2 (`codex / anthropic/claude-opus-5-5`, high):** Round 1 **`APPROVE`** (0 P0/P1; P2 notes on JSZip `0x7075` Unicode Path post-load validation, live `rSvg`/`rImg` XML refs in browser exfil fixtures, `.goat-office-sheet-notice` positioning, base64 whitespace regex, and specific `PreviewError` code assertions — all addressed in Round 2).
+- **C-Gate 1 (`antigravity / gemini-4-neon`, high):** Round 1 **`REVISE`** (2 P1s + 1 P2):
+  - **P1-1 (Fixed):** Replaced scalar `start = -1` with depth-tracked `removeDepth` across `sanitizeGenericRelsXml` (`officeXml.ts`) and `metadata`/`wordExpansion`/`finalizeWordDocument` (`officeArchiveWord.ts`), preventing nested `<Relationship>` bypass; matched `.rels` and `[Content_Types].xml` case-insensitively; stripped root-escaping internal targets; added post-`JSZip.loadAsync` entry path & case-insensitive collision validation (`officeArchive.ts`).
+  - **P1-2 (Fixed):** Hardened `isSafeSvgXml` (`vector-pictures.ts`) with `parser.on("processinginstruction", reject)` (`<?xml-stylesheet?>`), `styleDepth` counter for nested `<style>`, backslash-escape / `image-set()` / unclosed `url(` rejection in `hasForbiddenCssReference`, and case/whitespace-insensitive presentation attribute detection.
+  - **P2 (Fixed):** Refreshed subscribed `WordTextLayer` stores when incremental Word layout completes (`wordSession.ts`), added `.goat-office-sheet-notice` in `officeViewer.css`, allowed multiline base64 in `word-images.ts`, and wired live `<w:drawing><a:blip r:embed="rSvg"/>` & `<p:pic><a:blip r:embed="rSvg" r:link="rImg"/>` in `OfficeFilePreview.browser.test.tsx`.
+
+### Fresh Verification Proofs (Post-Round 2 Fixes)
+- Unit & guard tests: `officeArchive.test.ts` (7), `officeEncryptedStreams.test.ts` (2), `vector-pictures.test.ts` (4), `catalogGroups.test.ts` (4), `entryIsolation.test.ts` (2) — **5 files, 19/19 PASS**.
+- Real Chromium browser tests (`--project browser`): **3 files, 56/56 PASS** (`114.11s`):
+  - `OfficeFilePreview.browser.test.tsx`: **5/5 PASS** (real DOCX canvas + text layer, multi-sheet XLSX tab switching, multi-slide PPTX + speaker notes + Next navigation, corrupt error + MS-CFB Agile wrong->right password unlock, and loopback TCP/UDP trap proving 0 TCP / 0 UDP across adversarial DOCX, XLSX, PPTX with live `rSvg`/`rImg` refs over HTTP and `blob:`).
   - `NoFilePreview.browser.test.tsx`: **6/6 PASS** (Light/Dark WCAG contrast for `.tar.gz`, `.sqlite`, `.odt`).
   - `BrowserDocumentFrame.exfil.browser.test.tsx`: **45/45 PASS** (isolated from Office trap in `exfilTrapCommands.ts`).
-- `pnpm check:i18n`: **PASS** (9 locales, 0 missing keys, 0 problems, 0 hardcoded UI strings).
-- `pnpm lint:oxlint`: **PASS** (0 warnings, 0 errors).
-- `pnpm --filter @goat2/web typecheck`: **PASS** (0 errors).
-- `pnpm --filter @goat2/web build` + `node apps/web/scripts/check-entry-bundle.mjs`: **PASS** (`entry JS: 1,417,062 B gzip`, `0` lazy English keys in entry, max first-frame `2,911,232 B gzip < 2,960,000 B`).
+- `pnpm check:i18n`: **PASS** (9 locales, 10,666 keys, 0 missing keys, 0 problems, 0 hardcoded UI strings).
+- `pnpm lint:oxlint`: **PASS** (0 warnings, 0 errors on 58 touched/new files).
+- `pnpm -r typecheck`: **PASS** (all workspace packages including `@goat2/web`, `@goat2/desktop`, `@goat2/mobile`).
+- `pnpm --filter @goat2/web build` + `node --test apps/web/scripts/check-entry-bundle.test.mjs` + `node apps/web/scripts/check-entry-bundle.mjs`: **PASS** (entry bundle & feature budgets green, 0 lazy English keys in entry).
 - `pnpm --filter @goat2/web build:hosted`: **PASS** (max asset `22.13 MiB < 25 MiB` Cloudflare Pages limit).
 - `pnpm check:ratchets`: **PASS** (exit 0; 0 React Compiler bailouts, all ceilings held).
 - `python3 scripts/check-frontend-layers.py` & `python3 scripts/check-layers.py --manifests`: **PASS**.

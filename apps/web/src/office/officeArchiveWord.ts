@@ -282,15 +282,21 @@ export function wordPartTypes() {
     metadata(path: string, xml: string) {
       const parser = xmlParser();
       const removed: { start: number; end: number }[] = [];
+      let depth = 0;
+      let removeDepth = 0;
       let start = -1;
-      const isRels = path.endsWith(".rels");
+      const lowerPath = path.toLowerCase();
+      const isRels = lowerPath.endsWith(".rels");
+      const isContentTypes = lowerPath === "[content_types].xml";
       const folder =
-        !isRels || path === "_rels/.rels" ? "" : path.replace(/_rels\/[^/]+\.rels$/, "");
+        !isRels || lowerPath === "_rels/.rels" ? "" : path.replace(/_rels\/[^/]+\.rels$/i, "");
       const owner =
-        !isRels || path === "_rels/.rels" ? "" : path.replace(/_rels\/([^/]+)\.rels$/, "$1");
+        !isRels || lowerPath === "_rels/.rels" ? "" : path.replace(/_rels\/([^/]+)\.rels$/i, "$1");
       parser.on("opentag", (tag) => {
+        depth += 1;
+        if (removeDepth > 0) return;
         const attr = (name: string) => tag.attributes[name]?.value ?? "";
-        if (path === "[Content_Types].xml") {
+        if (isContentTypes) {
           if (tag.local === "Default") {
             defaults.set(attr("Extension").toLowerCase(), attr("ContentType"));
           }
@@ -304,6 +310,7 @@ export function wordPartTypes() {
         const rawTarget = attr("Target");
         const external = isExternalTarget(attr("TargetMode"), rawTarget);
         const target = external ? "" : resolvePackageTarget(folder, rawTarget);
+        const invalidInternal = !external && rawTarget.length > 0 && target === "";
         if (target) {
           if (
             !WORD_BINARY_PARTS.has(role) &&
@@ -333,16 +340,20 @@ export function wordPartTypes() {
         }
         if (
           (external && !(role === "hyperlink" && externalUrl(rawTarget))) ||
+          invalidInternal ||
           WORD_DISABLED_PARTS.has(role)
         ) {
           start = xml.lastIndexOf("<", parser.position - 1);
+          removeDepth = depth;
         }
       });
-      parser.on("closetag", (tag) => {
-        if (tag.local === "Relationship" && start >= 0) {
-          removed.push({ start, end: parser.position });
+      parser.on("closetag", () => {
+        if (removeDepth > 0 && depth === removeDepth) {
+          if (start >= 0) removed.push({ start, end: parser.position });
           start = -1;
+          removeDepth = 0;
         }
+        depth = Math.max(0, depth - 1);
       });
       parser.write(xml).close();
       return removeXmlRanges(xml, removed);
@@ -665,17 +676,23 @@ export async function wordExpansion(
     if (!xml) continue;
     const removed: { start: number; end: number }[] = [];
     const parser = xmlParser();
+    let depth = 0;
+    let removeDepth = 0;
     let start = -1;
     parser.on("opentag", (tag) => {
-      if (tag.local === "Relationship" && ids.has(tag.attributes.Id?.value ?? "")) {
+      depth += 1;
+      if (removeDepth === 0 && tag.local === "Relationship" && ids.has(tag.attributes.Id?.value ?? "")) {
         start = xml.lastIndexOf("<", parser.position - 1);
+        removeDepth = depth;
       }
     });
-    parser.on("closetag", (tag) => {
-      if (tag.local === "Relationship" && start >= 0) {
-        removed.push({ start, end: parser.position });
+    parser.on("closetag", () => {
+      if (removeDepth > 0 && depth === removeDepth) {
+        if (start >= 0) removed.push({ start, end: parser.position });
         start = -1;
+        removeDepth = 0;
       }
+      depth = Math.max(0, depth - 1);
     });
     parser.write(xml).close();
     archive.file(relPath, removeXmlRanges(xml, removed));
@@ -704,19 +721,26 @@ export async function finalizeWordDocument(
   const xml = joinWordBatches(documents);
   const removed: { start: number; end: number }[] = [];
   const parser = xmlParser();
+  let depth = 0;
+  let removeDepth = 0;
   let start = -1;
   parser.on("opentag", (tag) => {
+    depth += 1;
+    if (removeDepth > 0) return;
     if (tag.local !== "headerReference" && tag.local !== "footerReference") return;
     const id = Object.values(tag.attributes).find((attr) => attr.local === "id")?.value ?? "";
     if (references.get(id) !== tag.local.replace("Reference", "")) {
       start = xml.lastIndexOf("<", parser.position - 1);
+      removeDepth = depth;
     }
   });
-  parser.on("closetag", (tag) => {
-    if (start >= 0 && (tag.local === "headerReference" || tag.local === "footerReference")) {
-      removed.push({ start, end: parser.position });
+  parser.on("closetag", () => {
+    if (removeDepth > 0 && depth === removeDepth) {
+      if (start >= 0) removed.push({ start, end: parser.position });
       start = -1;
+      removeDepth = 0;
     }
+    depth = Math.max(0, depth - 1);
   });
   parser.write(xml).close();
   archive.file("word/document.xml", removeXmlRanges(xml, removed));

@@ -9,7 +9,7 @@ import type { VectorBitmap, VectorRequest } from "./vector-pictures";
 const mediaToken = /^media:(0|[1-9]\d*)$/u;
 
 /** Inline image data URLs decoded directly in JS without calling fetch() (CSP-safe & zero-egress). */
-const safeDataImage = /^data:(image\/(?:png|jpeg|jpg|gif|webp|bmp|svg\+xml))((?:;[^;,]*)*),(.*)$/i;
+const safeDataImage = /^data:(image\/(?:png|jpeg|jpg|gif|webp|bmp|svg\+xml))((?:;[^;,]*)*),([\s\S]*)$/i;
 
 /** How many bytes of decoded images stay for repaints; least recently drawn go first past it. */
 const budget = 256 * 1024 * 1024;

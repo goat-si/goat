@@ -43,17 +43,36 @@ async function boundedArchive(bytes: ArrayBuffer, kind: OpenXmlKind) {
   });
   const allEntries = Object.values(source.files);
   if (allEntries.length > MAX_ENTRIES) throw new PreviewError({ code: "office-too-many-entries" });
+  const seenNames = new Set<string>();
+  for (const entry of allEntries) {
+    const name = entry.name;
+    if (
+      name.includes("\\") ||
+      name.startsWith("/") ||
+      name.includes("\0") ||
+      name.split("/").some((segment) => segment === "..")
+    ) {
+      throw new PreviewError({
+        code: kind === "docx" ? "word-limited-archive-paths" : "zip-directory-damaged",
+      });
+    }
+    const folded = name.replace(/\/+$/, "").toLowerCase();
+    if (folded.length > 0 && !entry.dir) {
+      if (seenNames.has(folded)) throw new PreviewError({ code: "zip-directory-damaged" });
+      seenNames.add(folded);
+    }
+  }
   const entries = allEntries.filter((entry) => !entry.dir);
   const archive = new JSZip();
   const partTypes = wordPartTypes();
 
   // Metadata must be bounded and classified before any payload gets a media exemption.
   if (kind === "docx") {
-    entries.sort(
-      (a, b) =>
-        Number(b.name === "[Content_Types].xml" || b.name.endsWith(".rels")) -
-        Number(a.name === "[Content_Types].xml" || a.name.endsWith(".rels")),
-    );
+    const isWordMeta = (name: string) => {
+      const lower = name.toLowerCase();
+      return lower === "[content_types].xml" || lower.endsWith(".rels");
+    };
+    entries.sort((a, b) => Number(isWordMeta(b.name)) - Number(isWordMeta(a.name)));
   }
 
   const costs = new Map<string, { bytes: number; markup: number }>();
