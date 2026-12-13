@@ -228,15 +228,14 @@ export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast =
 export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
 export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 
+import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
 import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn, stopParentBackgroundWork as stopParentBackgroundWorkFn } from "./composer/threadComposerBanners.ts";
 import { cardActiveRun as cardActiveRunFn } from "./timeline/timelineHelpers.tsx";
-const LazyComposerQueuedMessages = lazy(() =>
-  import("./composer/ComposerQueuedMessages.tsx").then((m) => ({ default: m.ComposerQueuedMessages })),
-);
-export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = function V1QueuedMessagesBanner(props) {
-  return createElement(Suspense, { fallback: null }, createElement(LazyComposerQueuedMessages, props));
-};
+// Eager on purpose (about 5 KB gzip): the queue banner must show in the same render as the queue it lists. Behind
+// lazy() + Suspense it appeared a chunk load later, so a queued steer or a queue already waiting when a thread opens
+// left no banner and no Steer button (owner 2026-12-04 steer flash, steerFlash.test.tsx, imeGuards.test.tsx).
+export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = ComposerQueuedMessagesComp;
 export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
 export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;
 export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;
