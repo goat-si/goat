@@ -110,7 +110,11 @@ pub(crate) async fn handle_inbound(h: &Host, rt: &Rt, cid: &str, env: &Value) ->
         return Err("stale Slack lease".into());
     }
     if let Some((addr, txt)) = oauth::inbound_auth_notice(&out, &ev, &rt.agent, cid) {
-        return notice(rt, cid, ev.lease_seq, &key, addr, txt).await;
+        let res = notice(rt, cid, ev.lease_seq, &key, addr, txt).await;
+        if res.is_err() {
+            oauth::clear_inbound_auth_notice_cooldown(&out, &ev, &rt.agent, cid);
+        }
+        return res;
     }
     Ok(())
 }

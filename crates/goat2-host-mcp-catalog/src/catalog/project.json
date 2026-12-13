@@ -1458,5 +1458,48 @@
         }
       }
     ]
+  },
+  {
+    "path": "project.secrets_check",
+    "name": "goat_project_secrets_check",
+    "summary": "Check whether a project's configured secret bindings can be read without disclosing values.",
+    "description": "Verify that each configured secret binding on a registered project (or a single task-folder member) can be read on this machine. Never returns secret values — only key, source, status, and a redacted diagnostic reason.",
+    "guide": "Requires an active caller run on this machine (or a full mesh peer when host is set). Returns non-disclosing per-key availability checks.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "Check project secret bindings.",
+        "args": {
+          "projectId": "example"
+        }
+      }
+    ]
   }
 ]

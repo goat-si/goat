@@ -16,6 +16,7 @@ pub mod build_info;
 pub mod channel_ssrf;
 pub mod chromium;
 pub mod data_dir;
+pub mod durable_fs;
 pub mod fleet_routing;
 pub mod heap;
 pub mod http_guard;

@@ -141,8 +141,13 @@ pub(super) async fn flush_managed_discord(deps: &RuntimeDeps, jwt: &str, nid: &s
                         done_now,
                     );
                 }
-                BridgeOutcome::Retryable { message } => {
-                    let delay = retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
+                BridgeOutcome::Retryable {
+                    message,
+                    retry_after_ms,
+                } => {
+                    let delay = retry_after_ms.unwrap_or_else(|| {
+                        retry_backoff_ms(deps.outbox_flush_interval, entry.attempts)
+                    });
                     let _ = deps.discord.store().mark_outbox_retryable(
                         &entry.outbox_id,
                         lease_seq,

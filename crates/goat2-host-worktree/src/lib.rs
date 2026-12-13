@@ -12,6 +12,7 @@ pub mod git_text_history;
 pub mod text_generation_route;
 mod worktree;
 
+pub use worktree::carry::pack_handoff::rpc::handle_pack_handoff_rpc;
 pub use worktree::*;
 
 /// The two pieces of goat2-host's `projects` module that worktree reads; goat2-host re-exports both at

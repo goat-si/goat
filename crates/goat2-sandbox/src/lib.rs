@@ -1,30 +1,55 @@
 //! Cross-platform OS sandbox policy compiler and fail-closed runtime enforcement.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod credentials;
 pub mod error;
+pub mod exec_guard;
 #[cfg(unix)]
 pub mod launch;
 pub mod limits;
 pub mod linux;
 pub mod macos;
 pub mod policy;
+pub mod safety_gate;
 mod unix_paths;
 pub mod windows;
 
+pub use credentials::{
+    CredentialMaskKind, CredentialMaskTarget, is_sensitive_credential_env_key,
+    unix_credential_targets_for_home, windows_credential_targets_for_profile,
+};
 pub use error::SandboxError;
+pub use exec_guard::{
+    sanitize_posix_path_env, unsafe_posix_path_entry_reason, validate_posix_exec_target,
+    validate_posix_path_env,
+};
+pub use linux::bwrap::{
+    BubblewrapPlan, BwrapFdBinding, BwrapFdKind, TRUSTED_BWRAP_PATHS, build_bwrap_plan,
+    build_bwrap_plan_for_homes, encode_bwrap_args_fd, encode_seccomp_bpf_bytes, proc_self_fd_path,
+    resolve_trusted_bwrap_binary,
+};
 pub use linux::{
     BpfInstruction, LandlockNetPortRule, LandlockPathRule, LandlockRulesetPlan, LinuxSandboxPlan,
     SeccompArch, SeccompFilterPlan, build_linux_plan,
 };
-pub use macos::{compile_seatbelt_profile, escape_sbpl_string};
+pub use macos::{
+    SeatbeltCredentialRule, compile_seatbelt_profile, compile_seatbelt_profile_for_homes,
+    escape_sbpl_string, seatbelt_credential_files,
+};
 pub use policy::{
     EnvPolicy, MAX_POLICY_BYTES, NetworkPolicy, POLICY_VERSION, ResourceLimits, SandboxPolicy,
     is_dangerous_env_key,
 };
+pub use safety_gate::{
+    ERR_IMMUTABLE_SAFETY_GATE_DENIED, ImmutableSafetyGate, SafetyGateViolation,
+    is_prohibited_bypass_env_key,
+};
+pub use unix_paths::candidate_home_dirs_with_policy;
 pub use windows::{
     AppContainerPlan, CAPABILITY_INTERNET_CLIENT, CAPABILITY_PRIVATE_NETWORK_CLIENT_SERVER,
-    CapabilitySid, JobObjectLimitsPlan, PathAccessMask, PathAclEntry, WindowsSandboxPlan,
-    build_windows_plan,
+    CapabilitySid, JobObjectLimitsPlan, PathAccessMask, PathAclEntry, WindowsEnvIsolationPlan,
+    WindowsSandboxPlan, build_windows_env_block, build_windows_plan,
+    build_windows_plan_for_profile, is_dangerous_windows_env_key, scrub_windows_environment,
 };
 
 #[cfg(unix)]
@@ -33,10 +58,16 @@ pub use launch::LaunchStatus;
 pub use limits::{apply_rlimits, clear_process_environment, close_extra_fds, read_policy_from_fd};
 #[cfg(target_os = "linux")]
 pub use linux::apply_linux;
+#[cfg(target_os = "linux")]
+pub use linux::bwrap::exec_bwrap_sandbox;
 #[cfg(target_os = "macos")]
-pub use macos::apply_seatbelt;
+pub use macos::{apply_seatbelt, apply_seatbelt_for_homes};
 #[cfg(windows)]
-pub use windows::{WindowsJobGuard, apply_windows_job, apply_windows_job_to_process};
+pub use windows::{
+    IsolatedWindowsProcess, WindowsJobGuard, WindowsJobObservedLimits, apply_windows_job,
+    apply_windows_job_to_process, query_windows_job_limits, resume_windows_process_threads,
+    spawn_isolated_windows_process,
+};
 
 /// Pre-validate and compile the native OS sandbox plan for the current Unix
 /// platform without applying kernel restrictions yet.

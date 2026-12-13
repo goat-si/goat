@@ -120,8 +120,13 @@ impl Store {
             )
         } else if reindex {
             let path = root.join(INDEX_FILE);
-            let (mut index, _) = Index::open(&path, opts.fsync)?;
-            index.recreate(&path)?;
+            let (mut index, rebuilt) = Index::open(&path, opts.fsync)?;
+            // Only recreate when `Index::open` loaded an existing index; if `Index::open` already
+            // backed up and recreated a corrupt/mismatched DB, calling `recreate` again would
+            // overwrite `cards.sqlite.pre-rebuild.bak` with the newly created empty database.
+            if rebuilt.is_none() {
+                index.recreate(&path)?;
+            }
             (index, Some(RebuildReason::Requested))
         } else {
             Index::open(&root.join(INDEX_FILE), opts.fsync)?

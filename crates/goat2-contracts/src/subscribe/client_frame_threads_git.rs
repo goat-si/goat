@@ -334,6 +334,40 @@ macro_rules! client_frame_threads_git {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:
+            /// `checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or
+            /// `error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and
+            /// answers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,
+            /// refused `stalePlan` when its hash differs. File restore needs the thread's own isolated
+            /// worktree (host status `checkpointRestorePlan`); this host's threads only.
+            #[serde(deserialize_with = "closed_checkpoint_restore")]
+            #[schemars(extend("additionalProperties" = false))]
+            CheckpointRestore {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                thread_id: ThreadId,
+                #[schemars(regex(pattern = "^turn:(0|[1-9][0-9]{0,8})$"))]
+                checkpoint_id: String,
+                dry_run: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String", regex(pattern = "^[0-9a-f]{64}$"))]
+                expected_plan_hash: Option<String>,
+            },
+            /// Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the
+            /// id that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same
+            /// `reqId` (a [crate::CheckpointRestoreAnswer] with a new `redoId`), or `error`.
+            #[serde(deserialize_with = "closed_checkpoint_redo")]
+            #[schemars(extend("additionalProperties" = false))]
+            CheckpointRedo {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                thread_id: ThreadId,
+                #[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
+                redo_id: String,
+            },
             /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
             /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.
             TerminalOpen {

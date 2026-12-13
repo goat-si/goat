@@ -13,9 +13,20 @@ macro_rules! host_frame_cards_threads {
             },
             /// Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each
             /// change to a group (never on member progress; a member's status is on its card).
+            /// Large snapshots are paginated in bounded chunks: `cursor` is absent on page 0 (replace client state)
+            /// and present on continuation pages (append/dedup) until `has_more` is false.
             ThreadGroups {
                 sub_id: String,
                 groups: Vec<crate::ThreadGroup>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                cursor: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                next_cursor: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                has_more: Option<bool>,
             },
             Providers {
                 sub_id: String,

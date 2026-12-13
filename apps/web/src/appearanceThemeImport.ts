@@ -774,16 +774,6 @@ export function applyThemePaletteToDom(
   syncThemeColorMeta(background ? toHexColor(background) : null);
 }
 
-/** Reads persisted active palette + imported themes and applies them to documentElement (or clears if default). */
-export function applyStoredThemePalette(
-  resolvedAppearance: ThemeAppearance,
-  environmentTheme?: ImportedThemePalette | null,
-): void {
-  const paletteId = readStoredActivePaletteId();
-  const customThemes = readStoredCustomThemes();
-  applyThemePaletteToDom(paletteId, resolvedAppearance, customThemes, environmentTheme);
-}
-
 export function __resetThemePaletteForTests(): void {
   __resetThemeCssForTests();
   if (typeof document !== "undefined" && document.documentElement) {

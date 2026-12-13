@@ -25,7 +25,7 @@ use goat2_memory::io::{atomic_write, safe_read_to_string};
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 use serde::{Deserialize, Serialize};
 
-use super::access::LaunchMemoryCeiling;
+use super::access::{LaunchMemoryCeiling, SessionMemoryPolicy};
 use super::bot_notes::validate_bot_id;
 use super::service::MemoryService;
 
@@ -126,6 +126,16 @@ impl SessionMemoryOptions {
             incognito: false,
             thread_id: None,
         }
+    }
+
+    /// Resolves the authoritative 3-state [`SessionMemoryPolicy`] for this session.
+    pub fn resolved_policy(&self) -> SessionMemoryPolicy {
+        SessionMemoryPolicy::resolve(
+            self.memory_enabled,
+            self.incognito,
+            &self.thread_kind,
+            self.ceiling,
+        )
     }
 }
 
@@ -344,15 +354,13 @@ pub async fn build_frozen_session_l1(
     service: &MemoryService,
     opts: &SessionMemoryOptions,
 ) -> Option<FrozenL1Context> {
-    if opts.incognito {
+    let policy = opts.resolved_policy();
+    if !policy.allows_read() {
         return None;
     }
     // Read before the block is built: a turn-off during the build leaves it on the older epoch.
     let (withdrawal_epoch, thread_epoch) = service.frozen_policy_stamps(opts.thread_id.as_ref());
-    let effective = opts.ceiling.resolve(opts.memory_enabled, &opts.thread_kind);
-    if effective == MemoryAccessCeiling::None {
-        return None;
-    }
+    let effective = policy.to_ceiling();
     let root = service.memory_root().to_path_buf();
     let bot_scoped_thread = matches!(opts.thread_kind, ThreadKind::Bot | ThreadKind::Worker)
         || opts.bot_id.is_some()

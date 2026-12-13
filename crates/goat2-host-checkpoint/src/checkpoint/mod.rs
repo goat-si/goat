@@ -28,14 +28,24 @@ mod local_commits;
 mod patches;
 mod pr_scope;
 pub mod restore;
+mod restore_apply;
+mod restore_diff;
+pub mod restore_isolation;
 mod restore_ops;
+mod restore_plan;
+mod restore_plan_checks;
+mod restore_plan_ops;
 mod reverts;
 pub mod turn_start;
 
 pub use patches::{serve_diff_file_contents_in_cwd, serve_patch_in_cwd};
 pub use pr_scope::{LinkedPullRequestBranches, LinkedPullRequests};
 pub use restore::{RestoreCheckpointError, RestoredCheckpoint};
+pub use restore_plan::CheckpointPlanError;
+pub use restore_plan_ops::CheckpointRestoreApplied;
 
+#[cfg(test)]
+mod restore_plan_tests;
 #[cfg(test)]
 mod tests;
 
@@ -54,7 +64,8 @@ use serde::{Deserialize, Serialize};
 use capture::{CaptureError, CaptureInput, RUN_TRAILER, START_TRAILER};
 use diff::{
     CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, TurnDiffFile, batch_file_paths, checkpoint_ref,
-    diff_checkpoints, is_git_import, parse_raw_numstat, restored_ref, thread_refs_prefix, undo_ref,
+    diff_checkpoints, is_git_import, parse_raw_numstat, redo_ref, restored_ref, thread_refs_prefix,
+    undo_ref,
 };
 use git::{Git, GitError};
 use lists::{turn_files, turn_files_with_filter};

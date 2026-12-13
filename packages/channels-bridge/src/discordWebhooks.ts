@@ -19,7 +19,7 @@ import {
   isWebhookDedupRecorded,
   lookupActiveBinding,
   type WebhookRuntime,
-} from "./webhooks.ts";
+} from "./webhookDelivery.ts";
 
 function extractDiscordAttachments(interaction: Record<string, unknown>): NormalizedAttachmentRef[] {
   const dataObj = isRecord(interaction["data"]) ? interaction["data"] : null;

@@ -5,87 +5,10 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteOriginBinding {
-    pub thread_id: ThreadId,
-    /// Authenticated Pen node id of the launching peer (from `ws/peer.rs` `Peer`).
-    pub origin_peer_node_id: String,
-    pub origin_peer_name: String,
-    pub origin_thread_id: ThreadId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin_thread_title: Option<String>,
-    pub correlation_id: String,
-    pub notify_on_completion: bool,
-    pub report_delivery: ReportDeliveryMode,
-    pub work_kind: RemoteWorkKind,
-    pub runtime_mode_ceiling: RuntimeMode,
-    pub next_report_seq: u64,
-    #[serde(default)]
-    pub report_receipts: HashMap<String, OriginReportReceipt>,
-    pub created_at: String,
-    /// Log seq of the remote thread through which every question and `RunFinished` has been handled (its
-    /// wake delivered, refused by the origin, or given up after
-    /// [COMPLETION_WAKE_DEADLINE]). A restart resumes the watcher here, so a completion the origin
-    /// never received is delivered again (the origin dedupes on `remote-complete:{corr}:{run}`).
-    #[serde(default)]
-    pub completion_seq: Option<u64>,
-    /// The launching peer vouched that the launch came from its person's own unrestricted
-    /// thread (`launch_thread.personalOrigin`, [goat2_host_peer::peer::MESH_CAP_REMOTE_DISPATCH_PERSONAL_ORIGIN]).
-    /// Absent (older peers, bindings written before it existed) = false: the person's composer
-    /// `@mention`s never reach the thread
-    /// ([crate::bot::capabilities::remote_launch_is_the_only_context_boundary]).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub personal_origin: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalLaunchBinding {
-    pub thread_id: ThreadId,
-    pub launcher_thread_id: ThreadId,
-    pub correlation_id: String,
-    pub notify_on_completion: bool,
-    pub report_delivery: ReportDeliveryMode,
-    pub next_report_seq: u64,
-    #[serde(default)]
-    pub report_receipts: HashMap<String, OriginReportReceipt>,
-    pub created_at: String,
-    /// Log seq of the launched thread through which every `RunFinished` has been handled (its
-    /// wake appended to the launcher, or the launcher gone). A restart resumes the watcher here,
-    /// as [RemoteOriginBinding::completion_seq] does, so a run that ended while this host was
-    /// stopping (or that the restart settled) still wakes the launcher once.
-    #[serde(default)]
-    pub completion_seq: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DispatchedThread {
-    pub correlation_id: String,
-    pub origin_thread_id: ThreadId,
-    pub remote_peer_node_id: String,
-    pub remote_peer_name: String,
-    pub remote_thread_id: Option<ThreadId>,
-    /// The device id the peer's verified mesh hello named at launch (absent on records written
-    /// before it existed: those map their Pen node through the bindings).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_device_id: Option<String>,
-    pub work_kind: RemoteWorkKind,
-    pub notify_on_completion: bool,
-    pub report_delivery: ReportDeliveryMode,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LaunchReceipt {
-    pub fingerprint: String,
-    pub response: Value,
-    /// Digest of the launch's attachment manifest (lane AT): a retry with other files is a mismatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<String>,
-}
+pub use goat2_host_peer::framing::{
+    CANCEL_RETRY_FIRST_MS, CANCEL_RETRY_MAX_MS, CANCEL_RETRY_TICK, DispatchedThread, LaunchReceipt,
+    LocalLaunchBinding, PendingCancel, RemoteOriginBinding, cancel_retry_at, receipt_pending,
+};
 
 /// A digest of an ordered attachment manifest (name, size, SHA-256); `None` without files.
 pub fn manifest_digest(
@@ -110,11 +33,6 @@ pub fn manifest_digest(
             .map(|b| format!("{b:02x}"))
             .collect(),
     )
-}
-
-/// Whether a stored launch receipt is only a reservation (its launch may not have finished).
-pub fn receipt_pending(receipt: &LaunchReceipt) -> bool {
-    receipt.response.get("pending").is_some()
 }
 
 /// The fingerprint of a launch's arguments, the key left out (attachment paths are in it).
@@ -371,30 +289,6 @@ impl SentLaunch {
             }
         }
     }
-}
-
-/// A cancel of a dispatched thread waiting to reach its machine ([PersistedState::pending_cancels]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingCancel {
-    pub reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_by: Option<goat2_contracts::StoppedBy>,
-    #[serde(default)]
-    pub attempts: u32,
-    /// Not tried again before this time (Unix ms).
-    #[serde(default)]
-    pub next_attempt_at_ms: i64,
-}
-
-/// How often the host looks at pending remote cancels.
-pub const CANCEL_RETRY_TICK: Duration = Duration::from_secs(30);
-pub(super) const CANCEL_RETRY_FIRST_MS: i64 = 30_000;
-pub(super) const CANCEL_RETRY_MAX_MS: i64 = 30 * 60_000;
-
-pub(super) fn cancel_retry_at(now_ms: i64, attempts: u32) -> i64 {
-    let doubled = CANCEL_RETRY_FIRST_MS.saturating_mul(1_i64 << attempts.saturating_sub(1).min(16));
-    now_ms.saturating_add(doubled.min(CANCEL_RETRY_MAX_MS))
 }
 
 /// A peer's `thread.organize` that changed (or confirmed) a thread here, kept under

@@ -65,6 +65,18 @@ macro_rules! host_frame_vcs_runtime {
                 thread_id: ThreadId,
                 contents: crate::vcs::DiffFileContents,
             },
+            /// Answer to [ClientFrame::CheckpointRestore].
+            CheckpointRestore {
+                req_id: String,
+                thread_id: ThreadId,
+                answer: crate::CheckpointRestoreAnswer,
+            },
+            /// Answer to [ClientFrame::CheckpointRedo].
+            CheckpointRedo {
+                req_id: String,
+                thread_id: ThreadId,
+                answer: crate::CheckpointRestoreAnswer,
+            },
             /// Live phase and hook progress emitted while [ClientFrame::GitRunAction] is executing.
             GitActionProgress {
                 /// Forwarded origin; absent for this host.

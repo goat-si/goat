@@ -42,7 +42,7 @@ const (
 	maxPayload       = 2048
 )
 
-var suite = noise.NewCipherSuite(noise.DH25519, noise.CipherChaChaPoly, noise.HashBLAKE2s)
+var suite = noise.NewCipherSuite(x25519DH{}, noise.CipherChaChaPoly, noise.HashBLAKE2s)
 
 // Prologue is "goat2-pen/1" || nodeId || kind ("goat2-dev-pen/1" in a Dev build, state.Proto).
 func Prologue(nodeID string, kind byte) []byte {
@@ -68,6 +68,9 @@ type Payload struct {
 	// PQ "mlkem768" offers the hybrid key exchange (contract v1.14, pq.go). Initiate sets it from the policy; a
 	// responder older than v1.14 ignores the member.
 	PQ string `json:"pq,omitempty"`
+	// Rekey, when 65536, asks for a REKEY() every 2^16 records in each direction. Omitted, the session
+	// keeps RekeyInterval (2^20). Any other value closes 4400.
+	Rekey int `json:"rekey,omitempty"`
 }
 
 // EncodePayload renders a payload as one JSON line.
@@ -218,6 +221,9 @@ type Secure struct {
 	HandshakeHash []byte
 	// Hybrid reports a session whose records run on the hybrid X25519 + ML-KEM-768 keys (pq.go).
 	Hybrid bool
+	// rekeyInterval is 65536 when the handshake negotiated it and 2^20 otherwise. Zero means 2^20.
+	rekeyInterval uint64
+	usage         usageCounters
 }
 
 // Send encrypts one record (at most MaxPlaintext bytes).
@@ -227,7 +233,7 @@ func (s *Secure) Send(p []byte) error {
 	}
 	s.sendMu.Lock()
 	ct, err := s.send.Encrypt(nil, nil, p)
-	if err == nil && s.send.Nonce()%RekeyInterval == 0 {
+	if err == nil && s.send.Nonce()%s.rekeyEvery() == 0 {
 		s.send.Rekey()
 	}
 	if err != nil {
@@ -236,6 +242,9 @@ func (s *Secure) Send(p []byte) error {
 	}
 	err = s.conn.Send(ct)
 	s.sendMu.Unlock()
+	if err == nil {
+		s.notePlaintext(true, len(p))
+	}
 	return err
 }
 
@@ -250,9 +259,10 @@ func (s *Secure) Recv(ctx context.Context) ([]byte, error) {
 		s.conn.Close(wire.CodeCrypto)
 		return nil, &relay.CloseError{Code: wire.CodeCrypto}
 	}
-	if s.recv.Nonce()%RekeyInterval == 0 {
+	if s.recv.Nonce()%s.rekeyEvery() == 0 {
 		s.recv.Rekey()
 	}
+	s.notePlaintext(false, len(pt))
 	return pt, nil
 }
 
@@ -310,40 +320,57 @@ func (p *Pending) Abort(code uint16) { p.s.conn.Close(code) }
 
 // withOffer adds the hybrid offer to payload unless the policy is off. A payload the offer would push over the
 // 2048-byte cap an older responder enforces goes without it under prefer, and is refused under require.
-func withOffer(payload any, mode PQMode) (line []byte, offered bool, err error) {
+func withOffer(payload any, mode PQMode, offerRekey bool) (line []byte, offered bool, err error) {
 	p, ok := payload.(Payload)
-	if !ok || mode == PQOff {
-		if ok {
-			p.PQ = ""
-			payload = p
-		}
-		if !ok && mode == PQRequire {
+	if !ok {
+		if mode == PQRequire {
 			return nil, false, fmt.Errorf("%w (no session.Payload to offer it in)", ErrPQRequired)
 		}
 		line, err = EncodePayload(payload)
 		return line, false, err
 	}
-	p.PQ = pqKEM
-	if line, err = EncodePayload(p); err == nil {
-		return line, true, nil
+	p.PQ = ""
+	p.Rekey = 0
+	wantPQ := mode != PQOff
+	if wantPQ {
+		p.PQ = pqKEM
 	}
-	if mode == PQRequire {
+	// Advertise 65536 when it fits in the 2048-byte cap an older responder enforces. If it does not,
+	// the session keeps the 2^20 default rather than failing the handshake.
+	if offerRekey {
+		p.Rekey = NegotiatedRekeyInterval
+		if line, err = EncodePayload(p); err == nil {
+			return line, wantPQ, nil
+		}
+		p.Rekey = 0
+	}
+	if line, err = EncodePayload(p); err == nil {
+		return line, wantPQ, nil
+	}
+	if wantPQ && mode == PQRequire {
 		return nil, false, fmt.Errorf("%w: %w", ErrPQRequired, err)
 	}
-	p.PQ = ""
-	line, err = EncodePayload(p)
-	return line, false, err
+	if wantPQ {
+		p.PQ = ""
+		line, err = EncodePayload(p)
+		return line, false, err
+	}
+	return nil, false, err
 }
 
 func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID string, remoteNoisePub []byte, local *ident.Identity, psk []byte, payload any, o hsOpts) (*Pending, error) {
 	ctx, cancel := context.WithTimeout(ctx, HandshakeTimeout)
 	defer cancel()
-	line, offered, err := withOffer(payload, o.pq)
+	line, offered, err := withOffer(payload, o.pq, o.offerRekey)
 	if err != nil {
 		if errors.Is(err, ErrPQRequired) {
 			conn.Close(wire.CodeCrypto)
 		}
 		return nil, err
+	}
+	if !ident.ValidX25519Public(remoteNoisePub) {
+		conn.Close(wire.CodeCrypto)
+		return nil, fmt.Errorf("%w: %w", ErrBadMessage2, &relay.CloseError{Code: wire.CodeCrypto})
 	}
 	hs, err := noise.NewHandshakeState(config(kind, nodeID, true, local, remoteNoisePub, o.rng))
 	if err != nil {
@@ -385,6 +412,15 @@ func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID s
 	}
 	h := append([]byte(nil), hs.ChannelBinding()...)
 	pending := &Pending{s: &Secure{conn: conn, send: cs1, recv: cs2, RemoteStatic: remoteNoisePub, Kind: kind, HandshakeHash: h}}
+	interval, reject := rekeyOf(p2)
+	if reject {
+		return bad()
+	}
+	offeredInterval, _ := rekeyOf(line)
+	if offeredInterval != NegotiatedRekeyInterval && interval == NegotiatedRekeyInterval {
+		return bad()
+	}
+	pending.s.rekeyInterval = interval
 	if bytes.Equal(p2, msg2Payload) {
 		if offered && o.pq == PQRequire {
 			// Authenticated by the node's X25519 key only: whoever can forge that may have stripped the upgrade.
@@ -393,11 +429,20 @@ func initiateHandshake(ctx context.Context, conn relay.Conn, kind byte, nodeID s
 		}
 		return pending, nil
 	}
-	if !offered {
-		return bad()
-	}
 	ek, ok := pqAccept(p2)
 	if !ok {
+		// A classical answer may still echo the rekey offer. Anything else is a bad message 2.
+		if offered && o.pq == PQRequire {
+			conn.Close(wire.CodeCrypto)
+			return nil, fmt.Errorf("%w: %w: %w", ErrPQRequired, ErrBadMessage2, &relay.CloseError{Code: wire.CodeCrypto})
+		}
+		again, aerr := EncodePayload(pqAcceptLine{V: 1, Rekey: int(NegotiatedRekeyInterval)})
+		if aerr != nil || interval != NegotiatedRekeyInterval || !bytes.Equal(again, p2) {
+			return bad()
+		}
+		return pending, nil
+	}
+	if !offered {
 		return bad()
 	}
 	ss, ct, err := o.kem.encapsulate(ek)
@@ -442,6 +487,9 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 	if len(m1) < 1 || len(m1) > maxFirstMessage || (m1[0] != KindSession && m1[0] != KindJoin && m1[0] != KindAccount) {
 		return fail(wire.CodeCrypto)
 	}
+	if len(m1) >= 33 && !ident.ValidX25519Public(m1[1:33]) {
+		return fail(wire.CodeCrypto)
+	}
 	kind := m1[0]
 	hs, err := noise.NewHandshakeState(config(kind, nodeID, false, local, nil, o.rng))
 	if err != nil {
@@ -455,11 +503,16 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 	if err := decodeLine(line, &p); err != nil || p.V != 1 {
 		return fail(wire.CodeCrypto)
 	}
+	interval, badRekey := rekeyOf(line)
+	if badRekey {
+		return fail(wire.CodeCrypto)
+	}
 	offered := p.PQ == pqKEM && o.pq != PQOff
 	if o.pq == PQRequire && !offered {
 		// Phase 2: a classical initiator is refused before admission, with 4400 (never 4401, which a phone may read
-		// as "this key is no longer listed").
-		return fail(wire.CodeCrypto)
+		// as this key is no longer listed). The error is PQ_REQUIRED.
+		conn.Close(wire.CodeCrypto)
+		return nil, fmt.Errorf("%w: %w", ErrPQRequired, &relay.CloseError{Code: wire.CodeCrypto})
 	}
 	remote := append([]byte(nil), hs.PeerStatic()...)
 	psk, err := admit(kind, remote, p)
@@ -486,11 +539,19 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 	}
 	answer := msg2Payload
 	var dk *mlkem.DecapsulationKey768
+	rekeyEcho := 0
+	if interval == NegotiatedRekeyInterval {
+		rekeyEcho = int(NegotiatedRekeyInterval)
+	}
 	if offered {
 		if dk, err = o.kem.generate(); err != nil {
 			return fail(wire.CodeCrypto)
 		}
-		if answer, err = EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes())}); err != nil {
+		if answer, err = EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes()), Rekey: rekeyEcho}); err != nil {
+			return fail(wire.CodeCrypto)
+		}
+	} else if rekeyEcho != 0 {
+		if answer, err = EncodePayload(pqAcceptLine{V: 1, Rekey: rekeyEcho}); err != nil {
 			return fail(wire.CodeCrypto)
 		}
 	}
@@ -502,7 +563,7 @@ func respond(ctx context.Context, conn relay.Conn, local *ident.Identity, nodeID
 		return nil, err
 	}
 	s := &Secure{conn: conn, send: cs2, recv: cs1, RemoteStatic: remote, Kind: kind, Payload: p,
-		HandshakeHash: append([]byte(nil), hs.ChannelBinding()...)}
+		HandshakeHash: append([]byte(nil), hs.ChannelBinding()...), rekeyInterval: interval}
 	confirm, err := s.Recv(ctx)
 	if err != nil {
 		if relay.CodeOf(err) == wire.CodeCrypto {

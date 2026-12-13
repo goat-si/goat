@@ -39,6 +39,7 @@ export {
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
   isOnlyMacOsEphemeralTempPaths,
+  isSensitiveLocalFilePath,
   isUncOrNetworkPath,
   summarizeComposerContextBudget,
   type ComposerAttachmentFingerprint,

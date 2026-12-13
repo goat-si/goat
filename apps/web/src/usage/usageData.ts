@@ -22,15 +22,6 @@ export const PRICE_OVERRIDES_STORAGE_KEY = "goat2:usage-price-overrides.v1";
 
 const FALLBACK_V1_DRIVER: ServerProvider["driver"] = ProviderDriverKind.make("acpRegistry");
 
-export function providerLabelForDriver(driver: string): string {
-  const kind = driverToUsageProviderKind(driver);
-  if (kind) return PROVIDER_PRESENTATION[kind].label;
-  if (isProviderDriverKind(driver)) {
-    return providerClients.get(driver)?.label ?? driver;
-  }
-  return driver;
-}
-
 export function providerColorForDriver(driver: string): string {
   const kind = driverToUsageProviderKind(driver);
   if (kind) return PROVIDER_PRESENTATION[kind].color;

@@ -21,6 +21,10 @@ import (
 // ErrReplaced is returned by Uplink.Run when a newer uplink for this nodeId took over (4409).
 var ErrReplaced = errors.New("relay: uplink replaced by a newer one (4409)")
 
+// ErrNotLiveMember is a hosted relay refusing this node because it is not a live member.
+// The uplink parks itself and retries with backoff. Direct LAN and Tailscale sessions are not on this socket.
+var ErrNotLiveMember = errors.New("relay: not-live-member")
+
 // errSilent ends an uplink that received nothing for two ping intervals: the path died without a
 // close (sleep, a dropped NAT mapping), and writes alone would not notice for minutes.
 var errSilent = errors.New("relay sent nothing for two ping intervals")
@@ -51,6 +55,8 @@ type Uplink struct {
 	// or 403 (e.g. expired or pre-register entitlement JWT) so the daemon can trigger a bounded
 	// entitlement refresh.
 	OnAuthRejected func(status int)
+	// OnNotLiveMember is called when the relay answers not-live-member. Only this uplink parks.
+	OnNotLiveMember func()
 	// Headers, when set, is called before each dial attempt and returns extra HTTP headers for
 	// the WebSocket upgrade request.
 	Headers func() http.Header
@@ -245,6 +251,12 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	ws, status, err := dialWSWithHeadersStatus(dctx, wsURL, nil, headers)
 	if err != nil {
 		dcancel()
+		if errors.Is(err, ErrNotLiveMember) {
+			if u.OnNotLiveMember != nil {
+				u.OnNotLiveMember()
+			}
+			return err
+		}
 		if (status == http.StatusForbidden || status == http.StatusUnauthorized) && u.OnAuthRejected != nil {
 			u.OnAuthRejected(status)
 		}

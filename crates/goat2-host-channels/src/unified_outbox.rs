@@ -25,7 +25,7 @@ use crate::slack_native::token::SecretToken as SlackSecretToken;
 use crate::slack_native::web_api::{ApiCtx, HttpMethod, SlackHttp};
 use crate::telegram::config_store::TelegramOutboxEnqueueRequest;
 use crate::telegram::format::{
-    chunk_telegram_text, markdown_to_telegram_html, normalize_message_thread_id,
+    chunk_telegram_html_safe, markdown_to_telegram_html, normalize_message_thread_id,
 };
 
 use super::unified_discord_outbox::flush_managed_discord;
@@ -38,10 +38,19 @@ use super::{
 const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
 
 pub(super) enum BridgeOutcome {
-    Delivered { message_id: String },
-    Retryable { message: String },
-    Ambiguous { message: String },
-    Permanent { message: String },
+    Delivered {
+        message_id: String,
+    },
+    Retryable {
+        message: String,
+        retry_after_ms: Option<u64>,
+    },
+    Ambiguous {
+        message: String,
+    },
+    Permanent {
+        message: String,
+    },
 }
 
 pub(super) async fn run_outbound_loop(
@@ -241,7 +250,7 @@ async fn dispatch_outbound_for_thread(
             let chunks: Vec<(u64, usize, String)> = replies
                 .into_iter()
                 .flat_map(|(seq, text)| {
-                    chunk_telegram_text(&text)
+                    chunk_telegram_html_safe(&text)
                         .into_iter()
                         .enumerate()
                         .map(move |(idx, chunk)| (seq, idx, chunk))
@@ -275,21 +284,31 @@ async fn dispatch_outbound_for_thread(
             }
             deps.managed_outbox_notify.notify_one();
         } else if let Some(lease_seq) = ensure_telegram_lease(deps, &conv.connection_id) {
-            let (now, mut all_ok) = (now_ms(), true);
-            for (seq, text) in replies {
+            let chunks: Vec<(u64, usize, String)> = replies
+                .into_iter()
+                .flat_map(|(seq, text)| {
+                    chunk_telegram_html_safe(&text)
+                        .into_iter()
+                        .enumerate()
+                        .map(move |(idx, chunk)| (seq, idx, chunk))
+                })
+                .collect();
+            let (now, total, mut all_ok) = (now_ms(), chunks.len(), true);
+            for (i, (seq, idx, chunk)) in chunks.into_iter().enumerate() {
+                let ts = now.saturating_sub((total - 1 - i) as u64);
                 let req = TelegramOutboxEnqueueRequest {
                     connection_id: conv.connection_id.clone(),
-                    idempotency_key: format!("reply:{tid_str}:{seq}"),
+                    idempotency_key: format!("reply:{tid_str}:{seq}#{idx}"),
                     lease_seq,
                     chat_id: conv.chat_id.clone(),
                     message_thread_id: conv.message_thread_id,
                     reply_to_message_id: None,
                     target_external_user_id: None,
-                    text,
+                    text: chunk,
                     parse_mode: Some("HTML".into()),
                     max_attempts: None,
                 };
-                if deps.telegram.enqueue_reply(req, now).is_err() {
+                if deps.telegram.enqueue_reply(req, ts).is_err() {
                     all_ok = false;
                     break;
                 }
@@ -453,10 +472,34 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
             }
             let body =
                 json!({ "chatId": entry.chat_id, "method": "sendMessage", "payload": payload });
-            let res = deps
+            let mut res = deps
                 .bridge_http
                 .send_managed_outbound(jwt, nid, ChannelPlatform::Telegram, body)
                 .await;
+            if is_html
+                && let Err(BridgeError::HttpStatus {
+                    status: 400,
+                    ref message,
+                    ..
+                }) = res
+                && message
+                    .to_ascii_lowercase()
+                    .contains("can't parse entities")
+            {
+                let mut fallback_payload = json!({ "chat_id": entry.chat_id, "text": entry.text });
+                if let Some(mt) = normalize_message_thread_id(entry.message_thread_id) {
+                    fallback_payload["message_thread_id"] = json!(mt);
+                }
+                let fallback_body = json!({
+                    "chatId": entry.chat_id,
+                    "method": "sendMessage",
+                    "payload": fallback_payload,
+                });
+                res = deps
+                    .bridge_http
+                    .send_managed_outbound(jwt, nid, ChannelPlatform::Telegram, fallback_body)
+                    .await;
+            }
             let done_now = now_ms();
             match classify_bridge_result(res, &[jwt]) {
                 BridgeOutcome::Delivered { message_id } => {
@@ -468,8 +511,13 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
                         done_now,
                     );
                 }
-                BridgeOutcome::Retryable { message } => {
-                    let delay = retry_backoff_ms(deps.outbox_flush_interval, entry.attempts);
+                BridgeOutcome::Retryable {
+                    message,
+                    retry_after_ms,
+                } => {
+                    let delay = retry_after_ms.unwrap_or_else(|| {
+                        retry_backoff_ms(deps.outbox_flush_interval, entry.attempts)
+                    });
                     let _ = deps.telegram.store().mark_outbox_retryable_failure(
                         &entry.outbox_id,
                         lease_seq,
@@ -713,9 +761,14 @@ pub(super) fn classify_bridge_result(
         Err(err) => {
             let redacted = redact_err(&err.to_string(), secrets);
             match err {
-                BridgeError::HttpStatus { status: 429, .. } => {
-                    BridgeOutcome::Retryable { message: redacted }
-                }
+                BridgeError::HttpStatus {
+                    status: 429,
+                    retry_after_secs,
+                    ..
+                } => BridgeOutcome::Retryable {
+                    message: redacted,
+                    retry_after_ms: retry_after_secs.map(|s| s.saturating_mul(1_000)),
+                },
                 BridgeError::HttpStatus { status, .. } if status >= 500 || status == 408 => {
                     BridgeOutcome::Ambiguous { message: redacted }
                 }
@@ -723,7 +776,10 @@ pub(super) fn classify_bridge_result(
                     BridgeOutcome::Permanent { message: redacted }
                 }
                 BridgeError::Transport(ref raw) if is_pre_connect_transport_error(raw) => {
-                    BridgeOutcome::Retryable { message: redacted }
+                    BridgeOutcome::Retryable {
+                        message: redacted,
+                        retry_after_ms: None,
+                    }
                 }
                 BridgeError::InvalidRequest(_) | BridgeError::InvalidConfig(_) => {
                     BridgeOutcome::Permanent { message: redacted }

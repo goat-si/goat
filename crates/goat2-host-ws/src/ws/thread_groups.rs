@@ -57,19 +57,48 @@ pub(super) fn store(ui: Option<&dyn OrchestrationUi>) -> Result<Arc<ThreadGroupS
     }
 }
 
-/// `subscribe_thread_groups`: the list now, then once after each change (a burst of changes sends the
-/// latest list once). Holds the store, so it stays open while anyone watches.
+/// Bounded page size for `subscribe_thread_groups` snapshots so large orchestration boards never
+/// emit a single unbounded WebSocket frame.
+pub const THREAD_GROUPS_SNAPSHOT_PAGE_SIZE: usize = 64;
+
+/// `subscribe_thread_groups`: the list now (paginated in bounded chunks), then once after each change
+/// (a burst of changes sends the latest list once). Holds the store, so it stays open while anyone watches.
 pub(super) async fn feed(store: Arc<ThreadGroupStore>, tx: Tx, sub_id: String) {
     let mut changes = store.subscribe();
     loop {
         changes.borrow_and_update();
-        send(
-            &tx.unbounded(),
-            HostFrame::ThreadGroups {
-                sub_id: sub_id.clone(),
-                groups: store.list(&ThreadGroupListInput::default()),
-            },
-        );
+        let all = store.list(&ThreadGroupListInput::default());
+        if all.len() <= THREAD_GROUPS_SNAPSHOT_PAGE_SIZE {
+            send(
+                &tx.unbounded(),
+                HostFrame::ThreadGroups {
+                    sub_id: sub_id.clone(),
+                    groups: all,
+                    cursor: None,
+                    next_cursor: None,
+                    has_more: None,
+                },
+            );
+        } else {
+            let mut offset = 0usize;
+            while offset < all.len() {
+                let end = offset
+                    .saturating_add(THREAD_GROUPS_SNAPSHOT_PAGE_SIZE)
+                    .min(all.len());
+                let has_more = end < all.len();
+                send(
+                    &tx.unbounded(),
+                    HostFrame::ThreadGroups {
+                        sub_id: sub_id.clone(),
+                        groups: all[offset..end].to_vec(),
+                        cursor: (offset > 0).then(|| offset.to_string()),
+                        next_cursor: has_more.then(|| end.to_string()),
+                        has_more: has_more.then_some(true),
+                    },
+                );
+                offset = end;
+            }
+        }
         if changes.changed().await.is_err() {
             return;
         }

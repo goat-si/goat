@@ -32,7 +32,7 @@ use chrono::{DateTime, Utc};
 use goat2_contracts::{MemoryMatchKind, MemorySearchHit, MemorySearchResult, ThreadId, ThreadKind};
 use goat2_memory::MemoryError;
 
-use super::access::LaunchMemoryCeiling;
+use super::access::{LaunchMemoryCeiling, SessionMemoryPolicy};
 use super::bot_notes::{BotNotesError, bot_allows_shared_memory};
 use super::receipts::RecalledReceiptItem;
 use super::service::MemoryService;
@@ -106,6 +106,18 @@ pub struct TurnRecallRequest {
     pub prior_recall_turns: u32,
     /// True when the current turn already injected legacy bot standing notes in a fresh brief.
     pub brief_included_bot_notes: bool,
+}
+
+impl TurnRecallRequest {
+    /// Resolves the authoritative 3-state [`SessionMemoryPolicy`] for this turn.
+    pub fn resolved_policy(&self) -> SessionMemoryPolicy {
+        SessionMemoryPolicy::resolve(
+            self.memory_enabled,
+            self.incognito,
+            &self.thread_kind,
+            self.ceiling,
+        )
+    }
 }
 
 /// Scope label rendered in each recalled snippet line.
@@ -657,9 +669,12 @@ async fn fetch_candidates_with_fallback(
 
 mod backend;
 mod enrich;
+pub mod prewarm;
 mod proactive;
 mod render;
 mod terms;
+
+pub use prewarm::{PrewarmedRecallResult, TurnMemoryPrewarm, append_recalled_block_to_inputs};
 
 #[cfg(test)]
 mod tests;

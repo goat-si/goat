@@ -39,4 +39,28 @@ describe("boundedZip", () => {
       ["a.txt", "ASCII"],
     ]);
   });
+
+  it("blocks zip-slip traversal paths before extraction", async () => {
+    const zip = new JSZip();
+    zip.file("safe.txt", "ok");
+    const buf = await zip.generateAsync({ type: "arraybuffer", compression: "STORE" });
+    const bytes = new Uint8Array(buf);
+    const text = new TextDecoder("latin1").decode(bytes);
+    const patched = new TextEncoder().encode("../x.txt");
+    for (const match of text.matchAll(/safe\.txt/g)) {
+      bytes.set(patched, match.index);
+    }
+    await expect(boundedZip(bytes.buffer)).rejects.toThrow(/zip-slip|path traversal|Archive path rejected|unsafe/i);
+  });
+
+  it("blocks high compression ratio zip bombs using the default 64 KiB floor", async () => {
+    const zip = new JSZip();
+    zip.file("zeros.txt", "0".repeat(300 * 1024));
+    const buf = await zip.generateAsync({
+      type: "arraybuffer",
+      compression: "DEFLATE",
+      compressionOptions: { level: 9 },
+    });
+    await expect(boundedZip(buf)).rejects.toThrow(/too large|ratio/i);
+  });
 });

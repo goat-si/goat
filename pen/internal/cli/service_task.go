@@ -400,7 +400,7 @@ func runSupervised(st *state.Store, stderr io.Writer, req string) int {
 	return superviseLoop(func() int {
 		// --service: a daemon that refuses its start exits 0 and ends this loop instead of restarting.
 		cmd := exec.Command(exe, "up", "--foreground", "--service")
-		cmd.Env = append(os.Environ(), state.Env("START_REQUEST")+"="+req)
+		cmd.Env = WithPQEnv(append(os.Environ(), state.Env("START_REQUEST")+"="+req))
 		cmd.Stdout, cmd.Stderr = logf, logf
 		hideWindow(cmd)
 		err := cmd.Run()

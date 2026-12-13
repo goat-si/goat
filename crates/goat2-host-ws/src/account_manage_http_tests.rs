@@ -530,3 +530,48 @@ async fn delete_timeout_inflight_and_failed_status_reread_fail_closed_without_wi
     assert_eq!(b["inFlight"], true);
     handle_t.abort();
 }
+
+#[tokio::test]
+async fn remote_logout_and_unbind_are_blocked_before_pen() {
+    let called = Arc::new(AtomicBool::new(false));
+    let flag = called.clone();
+    let client = Arc::new(ScriptedPenClient {
+        handler: Box::new(move |_| {
+            flag.store(true, Ordering::SeqCst);
+            Ok(json!({}))
+        }),
+    });
+    let app = super::manage::phone_account_router_with_client(
+        client,
+        None,
+        AccountHttpEnv::for_test(false, false, "https://login.example"),
+        None,
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app.into_make_service()).await;
+    });
+    let c = http();
+    let base = format!("http://127.0.0.1:{port}");
+    for (path, body) in [
+        ("/api/account/logout", "{}"),
+        ("/api/account/unbind", "{\"confirm\":true}"),
+    ] {
+        let response = c
+            .post(format!("{base}{path}"))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN, "{path}");
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(payload["error"], "REMOTE_SELF_LOCKOUT_BLOCKED");
+    }
+    assert!(
+        !called.load(Ordering::SeqCst),
+        "pen was called for a remote logout or unbind"
+    );
+    handle.abort();
+}

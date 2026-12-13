@@ -95,6 +95,7 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
             access_token: "xoxb-workspace-secret-token-999",
             refresh_token: "xoxe-1-refresh-token-888",
             bot_user_id: "U_BOT_1",
+            authed_user: { id: "U_INSTALLER_1", access_token: "xoxp-never-forward" },
             scope: "chat:write,files:read",
             team: { id: "T_VERIFIED_1", name: "Acme Workspace" },
           }),
@@ -119,7 +120,10 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     );
     expect(initRes.status).toBe(200);
     const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
-    const outerState = new URL(authorizeUrl).searchParams.get("state") ?? "";
+    const authParsed = new URL(authorizeUrl);
+    const scopes = (authParsed.searchParams.get("scope") ?? "").split(",");
+    expect(scopes).toContain("commands");
+    const outerState = authParsed.searchParams.get("state") ?? "";
     expect(outerState.length).toBeGreaterThan(20);
 
     // Callback derives team_id solely from oauth.v2.access and redirects to loopback callback
@@ -160,9 +164,17 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     expect(redeemRes.status).toBe(200);
     const redeemed = (await redeemRes.json()) as {
       ok: boolean;
-      handoff: { botToken: string; refreshToken: string; teamId: string; bindingVersion: number };
+      handoff: {
+        botToken: string;
+        refreshToken: string;
+        teamId: string;
+        authedUserId?: string;
+        bindingVersion: number;
+      };
     };
     expect(redeemed.handoff.teamId).toBe("T_VERIFIED_1");
+    expect(redeemed.handoff.authedUserId).toBe("U_INSTALLER_1");
+    expect(JSON.stringify(redeemed.handoff)).not.toContain("xoxp-never-forward");
     expect(redeemed.handoff.botToken).toBe("xoxb-workspace-secret-token-999");
     expect(redeemed.handoff.refreshToken).toBe("xoxe-1-refresh-token-888");
     expect(redeemed.handoff.bindingVersion).toBe(1);

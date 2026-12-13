@@ -21,6 +21,7 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `packages/pen-protocol` | TS | `@goat2/pen-protocol`: Pen wire + client (formerly `packages/v1/pen-protocol`) | F | real |
 | `packages/provider-icons` | TS | Real provider marks from v1 + `ProviderChip` | F | real |
 | `packages/runtime-stamp` | TS | RuntimeStamp schema | F | real |
+| `packages/motion` | TS | `@goat2/motion`: pure, layout-free motion core (tokens, MotionClock with the 20 s rest and zero idle frames, idle governor, grapheme-safe streaming text reveal, shimmer arbiter, media reveal); web binds it in `apps/web/src/motion/`, mobile still reads the token/shimmer subset from `@goat2/client/motion` | F | real |
 | `packages/bot-face` | TS | Face poses + motion tokens | F | real |
 | `DESIGN.md` | md | Canonical UI design philosophy, token table, chrome, Settings IA, Memory, motion & stability SSOT | owner | real |
 | `design/paper/part1/` | - | Historical Part 1 Paper exports (reference only; superseded by root `DESIGN.md` for Phase 1 Desktop) | owner | legacy |

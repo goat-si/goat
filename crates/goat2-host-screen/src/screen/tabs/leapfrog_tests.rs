@@ -256,6 +256,8 @@ async fn wait_for_function_keeps_the_cookie_fence_and_bounds_and_download_waits_
     assert_eq!(
         seen,
         vec![
+            // Part 4-2: the opened tab's page was unknown, so the first call that could act on it read its status.
+            json!({"op":"status"}),
             json!({"op":"wait_for_function","expression":"window.appReady === true","timeoutMs":5000,"pollingMs":100}),
             json!({"op":"wait_for_download","filename":".csv","timeoutMs":60000}),
             json!({"op":"wait_for_download","timeoutMs":30000}),
@@ -524,6 +526,7 @@ async fn routes_are_sent_target_scoped_refused_on_blocked_hosts_and_cleared_when
     assert_eq!(
         seen,
         vec![
+            json!({"op":"status"}),
             json!({"op":"route","route":{"pattern":"*/api/user","action":{"kind":"fulfill","status":200,"body":"{\"name\":\"Ada\"}","contentType":"application/json"},"times":1}}),
             json!({"op":"route","route":{"pattern":"*.png","action":{"kind":"abort"}}}),
             json!({"op":"route","route":{"pattern":"*/api/*","action":{"kind":"continue","setHeaders":[{"name":"x-trace","value":"abc"}],"removeHeaders":["x-debug"]}}}),

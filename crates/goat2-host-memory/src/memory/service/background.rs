@@ -87,11 +87,17 @@ impl MemoryService {
     /// Increments the non-incognito completed session counter for automatic dreaming and enqueues
     /// the structured turn digest into the async episodic extractor.
     pub fn on_session_run_completed(self: &Arc<Self>, digest: TurnDigest) -> bool {
-        if !digest.is_incognito {
-            let _ = self.dream.cursor_store().record_completed_session();
-            self.mark_status_dirty();
-            self.maybe_trigger_pressure_dream();
+        let policy = crate::memory::access::SessionMemoryPolicy::from_ceiling(
+            self.is_enabled(),
+            digest.is_incognito,
+            digest.access_ceiling,
+        );
+        if !policy.allows_extraction() {
+            return false;
         }
+        let _ = self.dream.cursor_store().record_completed_session();
+        self.mark_status_dirty();
+        self.maybe_trigger_pressure_dream();
         self.ensure_extractor_started();
         let guard = self.extractor.lock().unwrap_or_else(|p| p.into_inner());
         guard.as_ref().is_some_and(|ex| ex.enqueue(digest))

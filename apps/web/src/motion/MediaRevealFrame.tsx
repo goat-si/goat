@@ -3,7 +3,7 @@ import {
   resolveMediaAspectRatio,
   resolveMediaRevealState,
   type MediaRevealPhase,
-} from "@goat2/client/motion";
+} from "@goat2/motion";
 import { observeVisibleAnimation } from "../uiHelpersEntry.ts";
 import type { CSSProperties, ReactNode } from "react";
 import { isDocumentReducedMotion } from "./motionClock.ts";
