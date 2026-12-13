@@ -3,7 +3,7 @@
 //! HARD INVARIANT: GOAT NEVER proxies consumer OAuth tokens or consumer session
 //! cookies. BYOS sessions delegate exclusively to official `codex app-server`
 //! JSON-RPC; BYOK sessions accept only explicit, positively validated provider
-//! API keys (`OPENAI_API_KEY` / `GEMINI_API_KEY`).
+//! API keys (`OPENAI_API_KEY`).
 
 use std::fmt;
 
@@ -137,12 +137,6 @@ pub fn validate_byok_api_key(
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         }
-        LiveVoiceByokProvider::Gemini => {
-            raw_key.starts_with("AIza")
-                && raw_key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        }
     };
     if !matches_provider {
         return Err(AuthGuardError::InvalidProviderFormat);
@@ -154,14 +148,12 @@ pub fn validate_byok_api_key(
     })
 }
 
-/// Reads an explicit BYOK API key from the host environment (`OPENAI_API_KEY` or
-/// `GEMINI_API_KEY`). Never reads consumer OAuth stores (`auth.json`, Keychain OAuth).
+/// Reads an explicit BYOK API key from the host environment (`OPENAI_API_KEY`). Never reads consumer OAuth stores (`auth.json`, Keychain OAuth).
 pub fn resolve_byok_api_key_from_env(
     provider: LiveVoiceByokProvider,
 ) -> Result<ValidatedByokApiKey, AuthGuardError> {
     let env_name = match provider {
         LiveVoiceByokProvider::Openai => "OPENAI_API_KEY",
-        LiveVoiceByokProvider::Gemini => "GEMINI_API_KEY",
     };
     let raw = std::env::var(env_name).map_err(|_| AuthGuardError::Missing)?;
     validate_byok_api_key(provider, &raw)
@@ -182,13 +174,6 @@ mod tests {
         let debug = format!("{openai:?}");
         assert!(!debug.contains("1234567890"));
         assert!(debug.contains("<redacted-api-key>"));
-
-        let gemini = validate_byok_api_key(
-            LiveVoiceByokProvider::Gemini,
-            "AIzaSyD-1234567890abcdefghijklm",
-        )
-        .expect("valid gemini key");
-        assert_eq!(gemini.provider(), LiveVoiceByokProvider::Gemini);
     }
 
     #[test]
@@ -204,7 +189,7 @@ mod tests {
             "__Secure-next-auth.session-token=abc",
         ];
         for sample in forbidden_samples {
-            for provider in [LiveVoiceByokProvider::Openai, LiveVoiceByokProvider::Gemini] {
+            for provider in [LiveVoiceByokProvider::Openai] {
                 let err = validate_byok_api_key(provider, sample)
                     .expect_err("must reject consumer OAuth token");
                 assert!(
@@ -228,13 +213,6 @@ mod tests {
             validate_byok_api_key(
                 LiveVoiceByokProvider::Openai,
                 "AIzaSyD-1234567890abcdefghijklm"
-            ),
-            Err(AuthGuardError::InvalidProviderFormat)
-        ));
-        assert!(matches!(
-            validate_byok_api_key(
-                LiveVoiceByokProvider::Gemini,
-                "sk-proj-1234567890abcdefghij"
             ),
             Err(AuthGuardError::InvalidProviderFormat)
         ));

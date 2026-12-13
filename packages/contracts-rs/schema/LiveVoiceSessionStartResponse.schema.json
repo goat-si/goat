@@ -10,7 +10,7 @@
         },
         {
           "const": "explicit_api_key_only",
-          "description": "Uses only an explicit provider API key (`sk-...` / `AIza...`); consumer OAuth\ntokens and session cookies are rejected fail-closed.",
+          "description": "Uses only an explicit provider API key (`sk-...`); consumer OAuth\ntokens and session cookies are rejected fail-closed.",
           "type": "string"
         },
         {
@@ -37,36 +37,6 @@
           "required": [
             "kind",
             "sdpAnswer"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Gemini Live `BidiGenerateContent` ephemeral token minted via `v1alpha/auth_tokens`\nusing the `x-goog-api-key` header (never query-string API keys).",
-          "properties": {
-            "ephemeralToken": {
-              "type": "string"
-            },
-            "expiresAtMs": {
-              "format": "uint64",
-              "maximum": 9007199254740991,
-              "minimum": 0,
-              "type": [
-                "integer",
-                "null"
-              ]
-            },
-            "kind": {
-              "const": "websocket_ephemeral",
-              "type": "string"
-            },
-            "websocketUrl": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "websocketUrl",
-            "ephemeralToken"
           ],
           "type": "object"
         }
@@ -111,12 +81,12 @@
         },
         {
           "const": "byok_realtime",
-          "description": "Direct BYOK realtime session using an explicit user-supplied API key only\n(OpenAI Realtime WebRTC SDP or Gemini Live ephemeral WebSocket auth token).\nConsumer OAuth tokens are strictly rejected.",
+          "description": "Direct BYOK realtime session using an explicit user-supplied API key only\n(OpenAI Realtime WebRTC SDP negotiated by the host with the host's own key).\nConsumer OAuth tokens are strictly rejected.",
           "type": "string"
         },
         {
           "const": "composable_pipeline",
-          "description": "Composable local-first voice pipeline: Local STT (`EnergyVad` + `SpeechBackend`)\n-> LLM turn -> TTS output with monotonic turn-ID barge-in cancellation.",
+          "description": "Composable local-first hands-free voice input: host STT (`SpeechBackend`) with\n`EnergyVad` end-of-speech commits; each finished utterance becomes a transcript for\nthe composer that opened the session. No upstream model or credential is involved.",
           "type": "string"
         }
       ]

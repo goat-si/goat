@@ -1,7 +1,7 @@
 // Unified Realtime Live Voice & macOS stealth pasteboard preferences (separate localStorage key
 // from dictation preferences so existing `goat2:voice-preferences:v1` remains strictly unchanged).
 import { useSyncExternalStore } from "react";
-import type { LiveVoiceByokProvider, LiveVoiceTransportKind } from "@goat2/contracts-rs";
+import type { LiveVoiceTransportKind } from "@goat2/contracts-rs";
 
 export type LiveVoiceTransportPreference = "auto" | LiveVoiceTransportKind;
 
@@ -20,9 +20,9 @@ export const LIVE_VOICE_CHOICES = [
 
 export interface LiveVoicePreferences {
   readonly liveTransport: LiveVoiceTransportPreference;
-  readonly liveByokProvider: LiveVoiceByokProvider;
   readonly liveVoice: string;
   readonly liveBargeInEnabled: boolean;
+  /** Opt-in (macOS desktop only): also copy each dictation to the clipboard, hidden from clipboard history. */
   readonly stealthPasteHandoff: boolean;
 }
 
@@ -31,10 +31,9 @@ export const LIVE_VOICE_PREFERENCES_CHANGED_EVENT = "goat2:live-voice-preference
 
 export const DEFAULT_LIVE_VOICE_PREFERENCES: LiveVoicePreferences = {
   liveTransport: "auto",
-  liveByokProvider: "openai",
   liveVoice: "marin",
   liveBargeInEnabled: true,
-  stealthPasteHandoff: true,
+  stealthPasteHandoff: false,
 };
 
 export function isLiveVoiceTransportPreference(value: unknown): value is LiveVoiceTransportPreference {
@@ -44,10 +43,6 @@ export function isLiveVoiceTransportPreference(value: unknown): value is LiveVoi
     value === "byok_realtime" ||
     value === "composable_pipeline"
   );
-}
-
-export function isLiveVoiceByokProvider(value: unknown): value is LiveVoiceByokProvider {
-  return value === "openai" || value === "gemini";
 }
 
 function normalizeLiveVoice(value: unknown): string {
@@ -75,9 +70,6 @@ export function parseLiveVoicePreferences(raw: string | null): LiveVoicePreferen
     liveTransport: isLiveVoiceTransportPreference(record["liveTransport"])
       ? record["liveTransport"]
       : DEFAULT_LIVE_VOICE_PREFERENCES.liveTransport,
-    liveByokProvider: isLiveVoiceByokProvider(record["liveByokProvider"])
-      ? record["liveByokProvider"]
-      : DEFAULT_LIVE_VOICE_PREFERENCES.liveByokProvider,
     liveVoice: normalizeLiveVoice(record["liveVoice"]),
     liveBargeInEnabled:
       typeof record["liveBargeInEnabled"] === "boolean"

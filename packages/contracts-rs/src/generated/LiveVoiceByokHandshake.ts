@@ -3,4 +3,4 @@
 /**
  * Provider-specific BYOK realtime handshake returned when starting a BYOK session.
  */
-export type LiveVoiceByokHandshake = { "kind": "webrtc_sdp", sdpAnswer: string, } | { "kind": "websocket_ephemeral", websocketUrl: string, ephemeralToken: string, expiresAtMs?: number, };
+export type LiveVoiceByokHandshake = { "kind": "webrtc_sdp", sdpAnswer: string, };

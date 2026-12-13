@@ -7,6 +7,9 @@
 //!   and into `SpeechBackend` when running in `ComposablePipeline` mode
 //! - JSON control frames (`barge_in`, `assistant_state`, `commit_utterance`, `stop`)
 //! - Strict monotonic turn-ID gating: drops any stale event whose `turn_id < active_turn_id`
+//! - Composable turns commit on `EnergyVad` end of speech (or an explicit `commit_utterance`)
+//! - The socket owns its session: when it closes for any reason the session is stopped,
+//!   its open STT turn is cancelled and the host audio lock is released
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +27,7 @@ use tokio::sync::broadcast;
 
 use crate::http_guard::constant_time_token_eq;
 use crate::speech::relay::{MAX_WS_FRAME_BYTES, SpeechRouteState, is_valid_session_id, json_error};
-use crate::speech::{EnergyVad, SpeechSessionConfig, VadConfig, VadEventKind};
+use crate::speech::{EnergyVad, SpeechService, SpeechSessionConfig, VadConfig, VadEventKind};
 
 use super::LiveVoiceSession;
 use super::auth_guard::CONSUMER_OAUTH_PROXYING_ALLOWED;
@@ -162,11 +165,96 @@ fn assistant_output_turn_id(event: &LiveVoiceServerEvent) -> Option<u64> {
     }
 }
 
+fn composable_stt_session(session: &LiveVoiceSession, turn_id: u64) -> String {
+    format!("{}-t{turn_id}", session.session_id)
+}
+
+/// Finishes the current composable STT turn: a non-empty transcript becomes `TranscriptDone`
+/// for the composer and the session moves to the next turn.
+async fn commit_composable_turn(
+    service: &SpeechService,
+    session: &LiveVoiceSession,
+    speech_cfg: &SpeechSessionConfig,
+    composable_bytes: &mut u64,
+) {
+    if session.transport != LiveVoiceTransportKind::ComposablePipeline || *composable_bytes == 0 {
+        return;
+    }
+    let Some(backend) = service.current_backend() else {
+        return;
+    };
+    let accel = service.fallback().snapshot().active_backend;
+    let turn_id = session.gate.active_turn_id();
+    let stt_session = composable_stt_session(session, turn_id);
+    let finished = backend
+        .finish_session(&stt_session, speech_cfg, *composable_bytes, &accel)
+        .await;
+    *composable_bytes = 0;
+    match finished {
+        Ok(text) if !text.trim().is_empty() && session.gate.should_accept_output(turn_id) => {
+            session.emit_event(LiveVoiceServerEvent::TranscriptDone {
+                session_id: session.session_id.clone(),
+                turn_id,
+                role: "user".into(),
+                text,
+            });
+            let next_turn = session
+                .gate
+                .begin_next_turn(LiveVoiceSessionState::Listening);
+            session.emit_event(LiveVoiceServerEvent::TurnStarted {
+                session_id: session.session_id.clone(),
+                turn_id: next_turn,
+            });
+        }
+        Ok(_) => {}
+        Err(err) => session.emit_event(LiveVoiceServerEvent::Error {
+            session_id: session.session_id.clone(),
+            code: "transcription_failed".into(),
+            message: err.to_string(),
+        }),
+    }
+}
+
 async fn run_live_ws(
-    mut socket: WebSocket,
-    service: Arc<crate::speech::SpeechService>,
+    socket: WebSocket,
+    service: Arc<SpeechService>,
     session: Arc<LiveVoiceSession>,
     sample_rate_hz: u32,
+) {
+    session.mark_attached();
+    let mut composable_bytes: u64 = 0;
+    drive_live_ws(
+        socket,
+        &service,
+        &session,
+        sample_rate_hz,
+        &mut composable_bytes,
+    )
+    .await;
+    if session.transport == LiveVoiceTransportKind::ComposablePipeline
+        && composable_bytes > 0
+        && let Some(backend) = service.current_backend()
+    {
+        backend
+            .cancel_session(&composable_stt_session(
+                &session,
+                session.gate.active_turn_id(),
+            ))
+            .await;
+    }
+    // The socket owns the session: a client stop already removed it (NotFound is fine).
+    let _ = service
+        .live_voice()
+        .stop_session(&session.session_id, "client_disconnected")
+        .await;
+}
+
+async fn drive_live_ws(
+    mut socket: WebSocket,
+    service: &Arc<SpeechService>,
+    session: &Arc<LiveVoiceSession>,
+    sample_rate_hz: u32,
+    composable_bytes: &mut u64,
 ) {
     let ready = LiveVoiceServerEvent::Ready {
         session_id: session.session_id.clone(),
@@ -187,7 +275,9 @@ async fn run_live_ws(
         sample_rate_hz,
         locale: session.locale.clone(),
     };
-    let mut composable_bytes: u64 = 0;
+    let composable = session.transport == LiveVoiceTransportKind::ComposablePipeline;
+    // Composable turns are cut by end of speech, so its VAD always runs.
+    let run_vad = session.vad_enabled || composable;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -267,32 +357,7 @@ async fn run_live_ws(
                                 }
                             }
                             LiveWsClientFrame::CommitUtterance => {
-                                if session.transport == LiveVoiceTransportKind::ComposablePipeline
-                                    && let Some(backend) = service.current_backend()
-                                {
-                                    let accel = service.fallback().snapshot().active_backend;
-                                    let turn_id = session.gate.active_turn_id();
-                                    let stt_session = format!("{}-t{turn_id}", session.session_id);
-                                    if let Ok(text) = backend
-                                        .finish_session(&stt_session, &speech_cfg, composable_bytes, &accel)
-                                        .await
-                                        && !text.trim().is_empty()
-                                        && session.gate.should_accept_output(turn_id)
-                                    {
-                                        session.emit_event(LiveVoiceServerEvent::TranscriptDone {
-                                            session_id: session.session_id.clone(),
-                                            turn_id,
-                                            role: "user".into(),
-                                            text,
-                                        });
-                                        let next_turn = session.gate.begin_next_turn(LiveVoiceSessionState::Thinking);
-                                        session.emit_event(LiveVoiceServerEvent::TurnStarted {
-                                            session_id: session.session_id.clone(),
-                                            turn_id: next_turn,
-                                        });
-                                    }
-                                    composable_bytes = 0;
-                                }
+                                commit_composable_turn(service, session, &speech_cfg, composable_bytes).await;
                             }
                             LiveWsClientFrame::Stop => {
                                 let _ = service.live_voice().stop_session(&session.session_id, "client_stop").await;
@@ -301,13 +366,17 @@ async fn run_live_ws(
                         }
                     }
                     Some(Ok(Message::Binary(pcm))) => {
-                        if session.vad_enabled {
+                        let mut end_of_speech = false;
+                        if run_vad {
                             let summary = vad.push_pcm16(&pcm);
                             let rms_dbfs = crate::speech::rms_to_dbfs(summary.peak_rms).round() as i32;
                             for vad_ev in summary.events {
                                 let label = match vad_ev {
                                     VadEventKind::SpeechStart => "speech_start",
-                                    VadEventKind::EndOfSpeech => "end_of_speech",
+                                    VadEventKind::EndOfSpeech => {
+                                        end_of_speech = true;
+                                        "end_of_speech"
+                                    }
                                 };
                                 if let Some(barge) = session.gate.evaluate_vad_barge_in(vad_ev) {
                                     session.emit_event(LiveVoiceServerEvent::BargeInAck {
@@ -330,13 +399,15 @@ async fn run_live_ws(
                                 });
                             }
                         }
-                        if session.transport == LiveVoiceTransportKind::ComposablePipeline
+                        // STT runs after the VAD (speech that barges in belongs to the new turn)
+                        // and before the commit (the committed turn holds this frame's audio).
+                        if composable
                             && let Some(backend) = service.current_backend()
                         {
-                            composable_bytes = composable_bytes.saturating_add(pcm.len() as u64);
+                            *composable_bytes = composable_bytes.saturating_add(pcm.len() as u64);
                             let accel = service.fallback().snapshot().active_backend;
                             let turn_id = session.gate.active_turn_id();
-                            let stt_session = format!("{}-t{turn_id}", session.session_id);
+                            let stt_session = composable_stt_session(session, turn_id);
                             if let Ok(Some(partial)) = backend
                                 .transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel)
                                 .await
@@ -349,6 +420,9 @@ async fn run_live_ws(
                                     delta: partial,
                                 });
                             }
+                        }
+                        if composable && end_of_speech {
+                            commit_composable_turn(service, session, &speech_cfg, composable_bytes).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,

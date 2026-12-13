@@ -4,9 +4,11 @@ import type { LiveVoiceMode, LiveVoiceTransportKind } from "@goat2/contracts-rs"
 import { useWebT } from "../i18n/index.ts";
 import {
   getLiveVoiceSnapshot,
+  refreshLiveVoiceCapabilities,
   startLiveVoiceSession,
   stopLiveVoiceSession,
   triggerLiveVoiceBargeIn,
+  useLiveVoiceCapabilities,
   useLiveVoiceSnapshot,
 } from "./liveVoiceSession.ts";
 
@@ -56,6 +58,23 @@ function WaveformIcon() {
   );
 }
 
+function CloseIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  );
+}
+
 function transportLabelKey(
   transport: LiveVoiceTransportKind | null,
 ): "voice.live.transportByos" | "voice.live.transportByok" | "voice.live.transportComposable" {
@@ -74,6 +93,13 @@ export function ComposerLiveVoiceControl({
 }: ComposerLiveVoiceConfig) {
   const t = useWebT();
   const snap = useLiveVoiceSnapshot();
+  const caps = useLiveVoiceCapabilities();
+  // Known only once the host answered: then a host with no usable transport disables Live.
+  const noTransport =
+    caps.phase === "loaded" && !caps.capabilities.transports.some((entry) => entry.available);
+  const loadCapabilities = () => {
+    if (caps.phase === "idle") void refreshLiveVoiceCapabilities();
+  };
   const isThisScope = snap.scopeKey === scopeKey;
   const isActive =
     isThisScope &&
@@ -105,7 +131,9 @@ export function ComposerLiveVoiceControl({
           data-live-voice-mode={mode}
           aria-label={startLabel}
           aria-pressed={false}
-          disabled={disabled === true}
+          disabled={disabled === true || noTransport}
+          onPointerEnter={loadCapabilities}
+          onFocus={loadCapabilities}
           onClick={() =>
             void startLiveVoiceSession({
               scopeKey,
@@ -137,7 +165,7 @@ export function ComposerLiveVoiceControl({
             data-live-voice-barge-in=""
             aria-label={t("voice.live.bargeInAria")}
             onClick={() => void triggerLiveVoiceBargeIn("user_button")}
-            className="rounded-full px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-background/70"
+            className="rounded-full px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-background/70"
           >
             {t("voice.live.bargeIn")}
           </button>
@@ -146,9 +174,9 @@ export function ComposerLiveVoiceControl({
             data-live-voice-stop=""
             aria-label={t("voice.live.stopAria")}
             onClick={() => void stopLiveVoiceSession()}
-            className="flex size-5 items-center justify-center rounded-full text-sm text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+            className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
           >
-            ×
+            <CloseIcon />
           </button>
         </span>
       )}

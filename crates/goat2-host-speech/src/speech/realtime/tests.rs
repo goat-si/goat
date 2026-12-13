@@ -52,7 +52,7 @@ struct FakeByokBroker {
 #[async_trait]
 impl ByokRealtimeBroker for FakeByokBroker {
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
-        vec![LiveVoiceByokProvider::Openai, LiveVoiceByokProvider::Gemini]
+        vec![LiveVoiceByokProvider::Openai]
     }
 
     async fn negotiate(
@@ -64,16 +64,13 @@ impl ByokRealtimeBroker for FakeByokBroker {
                 AuthGuardError::ConsumerOAuthForbidden("jwt_token"),
             ));
         }
-        match request.provider {
-            LiveVoiceByokProvider::Openai => Ok(LiveVoiceByokHandshake::WebrtcSdp {
-                sdp_answer: "v=0\r\na=openai-byok-answer\r\n".into(),
-            }),
-            LiveVoiceByokProvider::Gemini => Ok(LiveVoiceByokHandshake::WebsocketEphemeral {
-                websocket_url: super::byok::GEMINI_LIVE_WS_URL.to_owned(),
-                ephemeral_token: "auth_tokens/ephemeral-xyz".into(),
-                expires_at_ms: Some(1_800_000_000_000),
-            }),
+        assert_eq!(request.provider, LiveVoiceByokProvider::Openai);
+        if request.sdp_offer.as_deref().is_none_or(str::is_empty) {
+            return Err(ByokRealtimeError::MissingSdpOffer);
         }
+        Ok(LiveVoiceByokHandshake::WebrtcSdp {
+            sdp_answer: "v=0\r\na=openai-byok-answer\r\n".into(),
+        })
     }
 }
 
@@ -245,8 +242,8 @@ async fn thread_live_and_bot_live_modes_validate_scope_and_start_codex_v3_and_by
         voice: Some("marin".into()),
         model: None,
         locale: None,
-        sdp_offer: None,
-        byok_provider: Some(LiveVoiceByokProvider::Gemini),
+        sdp_offer: Some("v=0\r\na=bot-offer\r\n".into()),
+        byok_provider: Some(LiveVoiceByokProvider::Openai),
         vad_enabled: Some(true),
         remote_audio: Some(false),
         initial_items: None,
@@ -260,7 +257,7 @@ async fn thread_live_and_bot_live_modes_validate_scope_and_start_codex_v3_and_by
         .expect("resp");
     assert_eq!(busy.status(), StatusCode::CONFLICT);
 
-    // Remote audio BotLive Gemini BYOK session succeeds without contending for local mic lock.
+    // Remote audio BotLive OpenAI BYOK session succeeds without contending for local mic lock.
     let bot_remote_req = LiveVoiceSessionStartRequest {
         remote_audio: Some(true),
         ..bot_local_req
@@ -277,7 +274,7 @@ async fn thread_live_and_bot_live_modes_validate_scope_and_start_codex_v3_and_by
     assert_eq!(bot_started.mode, LiveVoiceMode::BotLive);
     assert!(matches!(
         bot_started.byok_handshake,
-        Some(LiveVoiceByokHandshake::WebsocketEphemeral { .. })
+        Some(LiveVoiceByokHandshake::WebrtcSdp { .. })
     ));
 
     // Monotonic barge-in via HTTP advances turnId from 1 -> 2.
@@ -485,6 +482,190 @@ async fn composable_ws_triggers_vad_barge_in_and_commits_transcript() {
     }
     assert!(saw_done);
     assert!(saw_turn_3);
+
+    let _ = ws.close(None).await;
+    service.shutdown().await;
+    server.abort();
+}
+
+fn byok_local_request(bot_id: &str) -> LiveVoiceSessionStartRequest {
+    LiveVoiceSessionStartRequest {
+        mode: LiveVoiceMode::BotLive,
+        transport: LiveVoiceTransportKind::ByokRealtime,
+        thread_id: None,
+        bot_id: Some(bot_id.into()),
+        voice: Some("marin".into()),
+        model: None,
+        locale: None,
+        sdp_offer: Some("v=0\r\na=offer\r\n".into()),
+        byok_provider: Some(LiveVoiceByokProvider::Openai),
+        vad_enabled: Some(true),
+        remote_audio: Some(false),
+        initial_items: None,
+    }
+}
+
+async fn wait_for_closed(
+    rx: &mut tokio::sync::broadcast::Receiver<LiveVoiceServerEvent>,
+) -> String {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("session closed in time")
+            .expect("event");
+        if let LiveVoiceServerEvent::Closed { reason, .. } = event {
+            return reason;
+        }
+    }
+}
+
+#[tokio::test]
+async fn closing_the_live_socket_stops_the_session_and_frees_the_audio_lock() {
+    let (_dir, service, base, server) = spawn_test_server(false).await;
+    let manager = service.live_voice();
+    let started = manager
+        .start_session(&service, byok_local_request("bot_close_1"))
+        .await
+        .expect("start local session");
+    // The audio lock is held: a second local session is refused.
+    assert!(matches!(
+        manager
+            .start_session(&service, byok_local_request("bot_close_2"))
+            .await,
+        Err(super::LiveVoiceError::AudioBusy(_))
+    ));
+    let mut events = manager
+        .get_session(&started.session_id)
+        .expect("session")
+        .subscribe();
+
+    let ws_url = format!(
+        "{}/ws/speech/live/{}?token=secret-ui-token",
+        base.replacen("http://", "ws://", 1),
+        started.session_id
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connect");
+    let _ready = ws.next().await.expect("ready frame").expect("ok");
+    ws.close(None).await.expect("close");
+
+    assert_eq!(wait_for_closed(&mut events).await, "client_disconnected");
+    assert_eq!(manager.active_session_count(), 0);
+    let again = manager
+        .start_session(&service, byok_local_request("bot_close_3"))
+        .await
+        .expect("audio lock released after the socket closed");
+    manager
+        .stop_session(&again.session_id, "test_done")
+        .await
+        .expect("stop");
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_session_no_socket_attaches_to_is_reaped_and_frees_the_audio_lock() {
+    let (_dir, service, _base, server) = spawn_test_server(false).await;
+    let manager = service.live_voice();
+    manager.set_attach_timeout(std::time::Duration::from_millis(50));
+    let started = manager
+        .start_session(&service, byok_local_request("bot_reap_1"))
+        .await
+        .expect("start local session");
+    let mut events = manager
+        .get_session(&started.session_id)
+        .expect("session")
+        .subscribe();
+
+    assert_eq!(wait_for_closed(&mut events).await, "attach_timeout");
+    assert_eq!(manager.active_session_count(), 0);
+    let again = manager
+        .start_session(&service, byok_local_request("bot_reap_2"))
+        .await
+        .expect("audio lock released after the reaper stopped the session");
+    manager
+        .stop_session(&again.session_id, "test_done")
+        .await
+        .expect("stop");
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn composable_commits_a_transcript_on_end_of_speech_without_a_commit_frame() {
+    let (_dir, service, base, server) = spawn_test_server(false).await;
+    let started = service
+        .live_voice()
+        .start_session(
+            &service,
+            LiveVoiceSessionStartRequest {
+                mode: LiveVoiceMode::ThreadLive,
+                transport: LiveVoiceTransportKind::ComposablePipeline,
+                thread_id: Some("thr_eos_1".into()),
+                bot_id: None,
+                voice: None,
+                model: None,
+                locale: Some("en-US".into()),
+                sdp_offer: None,
+                byok_provider: None,
+                // Composable runs its VAD even when the caller turns barge-in VAD off.
+                vad_enabled: Some(false),
+                remote_audio: Some(true),
+                initial_items: None,
+            },
+        )
+        .await
+        .expect("start composable");
+    let ws_url = format!(
+        "{}/ws/speech/live/{}?token=secret-ui-token",
+        base.replacen("http://", "ws://", 1),
+        started.session_id
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connect");
+    let _ready = ws.next().await.expect("ready frame").expect("ok");
+
+    // 400 ms of speech, then 2 s of silence (40 ms frames at 16 kHz).
+    let mut loud = Vec::with_capacity(640 * 2);
+    for _ in 0..640 {
+        loud.extend_from_slice(&12_000i16.to_le_bytes());
+    }
+    let silence = vec![0u8; 640 * 2];
+    for _ in 0..10 {
+        ws.send(WsMsg::Binary(loud.clone().into()))
+            .await
+            .expect("pcm");
+    }
+    for _ in 0..50 {
+        ws.send(WsMsg::Binary(silence.clone().into()))
+            .await
+            .expect("pcm");
+    }
+
+    let mut done_turn = None;
+    let mut next_turn = None;
+    while done_turn.is_none() || next_turn.is_none() {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("transcript in time")
+            .expect("frame")
+            .expect("ok");
+        let Ok(event) = serde_json::from_str::<LiveVoiceServerEvent>(msg.to_text().expect("text"))
+        else {
+            continue;
+        };
+        match event {
+            LiveVoiceServerEvent::TranscriptDone { turn_id, text, .. } => {
+                assert_eq!(text, "hello live world");
+                done_turn = Some(turn_id);
+            }
+            LiveVoiceServerEvent::TurnStarted { turn_id, .. } => next_turn = Some(turn_id),
+            _ => {}
+        }
+    }
+    assert_eq!(next_turn, done_turn.map(|t| t + 1));
 
     let _ = ws.close(None).await;
     service.shutdown().await;

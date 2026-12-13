@@ -15,9 +15,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, mpsc};
 
 use crate::process::{ChildProcess, Launch};
-use crate::protocol::client::{
-    InitializeParams, ThreadOpenResponse, ThreadResumeParams, ThreadStartParams,
-};
+use crate::protocol::client::{InitializeParams, ThreadOpenResponse, ThreadStartParams};
 use crate::protocol::server::{
     CommandApprovalResponse, CommandDecision, ElicitationAction, ElicitationResponse,
     FileChangeApprovalResponse, FileChangeDecision, Notification, PermissionsApprovalResponse,
@@ -338,26 +336,9 @@ pub(crate) fn parse_realtime_notification(method: &str, params: Value) -> Option
     })
 }
 
-/// How the Codex realtime V3 bridge opens its backing Codex thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CodexRealtimeThreadTarget {
-    /// Bot Live: opens an ephemeral, read-only locked-down thread (`shell_tool = false`,
-    /// `unified_exec = false`, `approval_policy = "untrusted"`).
-    BotEphemeral,
-    /// Thread Live: attempts to attach to `codex_thread_id` via `thread/resume`. If Codex
-    /// reports `-32600` (`already has an active writer`), falls back to an ephemeral
-    /// read-only sidecar thread when `allow_ephemeral_sidecar_on_conflict` is `true`,
-    /// otherwise returns [`CodexRealtimeError::ActiveWriterConflict`].
-    ThreadResume {
-        codex_thread_id: String,
-        allow_ephemeral_sidecar_on_conflict: bool,
-    },
-}
-
 /// Configuration for starting a WebRTC V3 session through [`CodexRealtimeBridge`].
 #[derive(Debug, Clone)]
 pub struct CodexRealtimeStartRequest {
-    pub target: CodexRealtimeThreadTarget,
     pub sdp_offer: String,
     pub voice: Option<String>,
     pub model: Option<String>,
@@ -377,8 +358,6 @@ pub enum CodexRealtimeError {
     Spawn(String),
     #[error("codex app-server call failed: {0}")]
     Rpc(#[from] CallError),
-    #[error("codex thread already has an active writer: {0}")]
-    ActiveWriterConflict(String),
     #[error("codex realtime session error: {0}")]
     RealtimeError(String),
     #[error("codex realtime session closed before SDP answer: {0}")]
@@ -489,6 +468,20 @@ impl Drop for CodexRealtimeBridge {
     }
 }
 
+/// Builds the `codex app-server` launch for a voice-only realtime bridge with the same
+/// environment scrubbing as the coding engine: no host identity (`GOAT_*`, gateway and
+/// legacy prefixes) and no unrelated provider credentials reach the child or its tools.
+#[must_use]
+pub fn realtime_launch(program: impl Into<std::path::PathBuf>) -> Launch {
+    let mut launch = Launch::new(program)
+        .without_host_identity()
+        .without_unrelated_provider_credentials(&["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    for arg in ["app-server", "-c", "thread_unload_delay_secs=0"] {
+        launch = launch.arg(arg);
+    }
+    launch
+}
+
 impl CodexRealtimeBridge {
     /// Spawns an official `codex app-server` child process (via `ChildProcess::spawn` using
     /// `spawn_guard` + scrubbed environment) and negotiates a WebRTC V3 realtime session.
@@ -545,52 +538,17 @@ impl CodexRealtimeBridge {
         let _: Value = conn.request_value(methods::INITIALIZE, &init).await?;
         conn.notify(methods::INITIALIZED, &Value::Null)?;
 
-        // 2. Open/resume backing Codex thread according to ThreadLive vs BotLive mode.
-        let codex_thread_id = match request.target {
-            CodexRealtimeThreadTarget::BotEphemeral => {
-                let opened: ThreadOpenResponse = conn
-                    .request(
-                        methods::THREAD_START,
-                        &locked_down_ephemeral_thread_params(request.model.clone()),
-                    )
-                    .await?;
-                opened.thread.id
-            }
-            CodexRealtimeThreadTarget::ThreadResume {
-                codex_thread_id,
-                allow_ephemeral_sidecar_on_conflict,
-            } => {
-                let resume = ThreadResumeParams {
-                    thread_id: codex_thread_id.clone(),
-                    model: request.model.clone(),
-                    exclude_turns: true,
-                    ..ThreadResumeParams::default()
-                };
-                match conn
-                    .request::<_, ThreadOpenResponse>(methods::THREAD_RESUME, &resume)
-                    .await
-                {
-                    Ok(opened) => opened.thread.id,
-                    Err(CallError::Rpc(rpc))
-                        if crate::retry::active_writer_message(rpc.code, &rpc.message)
-                            .is_some() =>
-                    {
-                        if allow_ephemeral_sidecar_on_conflict {
-                            let opened: ThreadOpenResponse = conn
-                                .request(
-                                    methods::THREAD_START,
-                                    &locked_down_ephemeral_thread_params(request.model.clone()),
-                                )
-                                .await?;
-                            opened.thread.id
-                        } else {
-                            return Err(CodexRealtimeError::ActiveWriterConflict(rpc.message));
-                        }
-                    }
-                    Err(other) => return Err(CodexRealtimeError::Rpc(other)),
-                }
-            }
-        };
+        // 2. Open the backing Codex thread. Both Thread Live and Bot Live talk to a fresh
+        // ephemeral, locked-down thread in this voice-only app-server: GOAT thread ids are not
+        // Codex thread ids, and a second app-server must never become a writer of a thread the
+        // engine owns. Thread Live carries its context in `initial_items`.
+        let opened: ThreadOpenResponse = conn
+            .request(
+                methods::THREAD_START,
+                &locked_down_ephemeral_thread_params(request.model.clone()),
+            )
+            .await?;
+        let codex_thread_id = opened.thread.id;
 
         // 3. Best-effort voice catalog query (always passing `{}` for params!).
         let voices = match conn
@@ -1027,7 +985,6 @@ mod tests {
             conn,
             inbound,
             CodexRealtimeStartRequest {
-                target: CodexRealtimeThreadTarget::BotEphemeral,
                 sdp_offer: "v=0\r\na=offer\r\n".into(),
                 voice: Some("marin".into()),
                 model: None,
@@ -1054,7 +1011,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn thread_live_handles_single_writer_conflict_with_ephemeral_sidecar() {
+    async fn thread_live_context_opens_a_locked_down_thread_and_forwards_initial_items() {
         let (client_to_server, server_read) = tokio::io::duplex(64 * 1024);
         let (server_write, server_to_client) = tokio::io::duplex(64 * 1024);
         let (conn, inbound) = Connection::start_with(
@@ -1079,19 +1036,6 @@ mod tests {
                             .await
                             .unwrap();
                     }
-                    "thread/resume" => {
-                        let err = json!({
-                            "id": id,
-                            "error": {
-                                "code": -32600,
-                                "message": "thread thr_busy already has an active writer"
-                            }
-                        });
-                        writer
-                            .write_all(format!("{err}\n").as_bytes())
-                            .await
-                            .unwrap();
-                    }
                     "thread/start" => {
                         assert_eq!(frame["params"]["ephemeral"], true);
                         let resp = json!({ "id": id, "result": { "thread": { "id": "codex_sidecar_1" } } });
@@ -1109,6 +1053,10 @@ mod tests {
                     }
                     "thread/realtime/start" => {
                         assert_eq!(frame["params"]["threadId"], "codex_sidecar_1");
+                        assert_eq!(
+                            frame["params"]["initialItems"][0]["text"],
+                            "Context from busy coding thread"
+                        );
                         let resp = json!({ "id": id, "result": {} });
                         let sdp = json!({
                             "method": "thread/realtime/sdp",
@@ -1136,10 +1084,6 @@ mod tests {
             conn,
             inbound,
             CodexRealtimeStartRequest {
-                target: CodexRealtimeThreadTarget::ThreadResume {
-                    codex_thread_id: "thr_busy".into(),
-                    allow_ephemeral_sidecar_on_conflict: true,
-                },
                 sdp_offer: "v=0\r\na=offer\r\n".into(),
                 voice: Some("cedar".into()),
                 model: None,

@@ -245,6 +245,7 @@ let activeDataChannel: RTCDataChannel | null = null;
 let activeCapture: VoiceCapture | null = null;
 let activeEncoder: StreamingPcmEncoder | null = null;
 let activeAudioElement: HTMLAudioElement | null = null;
+let activeMicStream: MediaStream | null = null;
 let activeEscapeCleanup: (() => void) | null = null;
 let activeOnTranscript: ((text: string) => void) | null = null;
 
@@ -304,7 +305,30 @@ async function fetchWsAuthQuery(httpBase: string, token: string | null): Promise
   return null;
 }
 
+function stopMicStream(stream: MediaStream | null): void {
+  for (const track of stream?.getTracks() ?? []) {
+    try {
+      track.stop();
+    } catch {
+      // Stopping anyway.
+    }
+  }
+}
+
+/** Tells the host to end a session this page no longer drives (cancelled or failed start). */
+function postLiveVoiceStop(base: string, sessionId: string): void {
+  void fetch(`${base}/api/speech/live/sessions/${encodeURIComponent(sessionId)}/stop`, {
+    method: "POST",
+    headers: authHeaders(),
+  }).catch(() => {
+    // The host also stops a session whose socket closes or never attaches.
+  });
+}
+
 function detachMediaAndListeners(): void {
+  // Closing a peer connection does not stop its local tracks: stop the microphone itself.
+  stopMicStream(activeMicStream);
+  activeMicStream = null;
   activeEscapeCleanup?.();
   activeEscapeCleanup = null;
   activeCapture?.cancel();
@@ -365,28 +389,36 @@ function installEscapeStopListener(): void {
 async function createWebRtcOffer(): Promise<{
   readonly peer: RTCPeerConnection;
   readonly dataChannel: RTCDataChannel;
+  readonly media: MediaStream | null;
   readonly sdpOffer: string;
 } | null> {
   if (typeof RTCPeerConnection === "undefined") return null;
   const peer = new RTCPeerConnection();
-  const dataChannel = peer.createDataChannel("oai-events");
-  peer.ontrack = (event) => {
-    const stream = event.streams[0];
-    if (!stream || typeof Audio === "undefined") return;
-    const audio = new Audio();
-    audio.autoplay = true;
-    audio.srcObject = stream;
-    activeAudioElement = audio;
-  };
-  if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
-    const media = await navigator.mediaDevices.getUserMedia({ audio: true });
-    for (const track of media.getAudioTracks()) {
-      peer.addTrack(track, media);
+  let media: MediaStream | null = null;
+  try {
+    const dataChannel = peer.createDataChannel("oai-events");
+    peer.ontrack = (event) => {
+      const stream = event.streams[0];
+      if (!stream || typeof Audio === "undefined") return;
+      const audio = new Audio();
+      audio.autoplay = true;
+      audio.srcObject = stream;
+      activeAudioElement = audio;
+    };
+    if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+      media = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const track of media.getAudioTracks()) {
+        peer.addTrack(track, media);
+      }
     }
+    const offer = await peer.createOffer();
+    await peer.setLocalDescription(offer);
+    return { peer, dataChannel, media, sdpOffer: offer.sdp ?? "" };
+  } catch (err) {
+    stopMicStream(media);
+    peer.close();
+    throw err;
   }
-  const offer = await peer.createOffer();
-  await peer.setLocalDescription(offer);
-  return { peer, dataChannel, sdpOffer: offer.sdp ?? "" };
 }
 
 function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
@@ -432,7 +464,11 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
       break;
     }
     case "error": {
-      patchLiveSnapshot({ state: "error", error: event.message });
+      // An error ends the session: release the mic and the host session, keep the message.
+      const { scopeKey, mode, transport } = liveSnapshot;
+      void stopLiveVoiceSession().then(() => {
+        setLiveSnapshot({ ...IDLE_SNAPSHOT, scopeKey, mode, transport, state: "error", error: event.message });
+      });
       break;
     }
     case "closed": {
@@ -486,19 +522,25 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
   });
   installEscapeStopListener();
 
+  // Set once the host created the session: every later bail-out must end it there too.
+  let startedSessionId: string | null = null;
+  const abandonStarted = () => {
+    if (startedSessionId !== null) postLiveVoiceStop(base, startedSessionId);
+    startedSessionId = null;
+  };
   try {
     let sdpOffer: string | undefined;
-    const needsWebRtc =
-      transport === "codex_webrtc_v3_byos" ||
-      (transport === "byok_realtime" && prefs.liveByokProvider === "openai");
+    const needsWebRtc = transport === "codex_webrtc_v3_byos" || transport === "byok_realtime";
 
     if (needsWebRtc) {
       const created = await createWebRtcOffer();
       if (gen !== activeGeneration) {
+        stopMicStream(created?.media ?? null);
         created?.peer.close();
         return;
       }
       if (created) {
+        activeMicStream = created.media;
         activePeer = created.peer;
         activeDataChannel = created.dataChannel;
         sdpOffer = created.sdpOffer;
@@ -515,7 +557,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       locale: voiceLocale(dictationPrefs),
       vadEnabled: prefs.liveBargeInEnabled,
       ...(sdpOffer !== undefined ? { sdpOffer } : {}),
-      ...(transport === "byok_realtime" ? { byokProvider: prefs.liveByokProvider } : {}),
+      ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
     };
 
     const response = await fetch(`${base}/api/speech/live/sessions`, {
@@ -523,7 +565,14 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       headers: authHeaders(),
       body: JSON.stringify(startBody),
     });
-    if (gen !== activeGeneration) return;
+    if (gen !== activeGeneration) {
+      // Cancelled while the host was creating the session: end the session it created.
+      if (response.ok) {
+        const late = (await response.json().catch(() => null)) as { sessionId?: unknown } | null;
+        if (typeof late?.sessionId === "string") postLiveVoiceStop(base, late.sessionId);
+      }
+      return;
+    }
     if (!response.ok) {
       const errBody = (await response.json().catch(() => null)) as { message?: unknown } | null;
       const msg =
@@ -534,7 +583,11 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
     }
 
     const started = (await response.json()) as LiveVoiceSessionStartResponse;
-    if (gen !== activeGeneration) return;
+    startedSessionId = started.sessionId;
+    if (gen !== activeGeneration) {
+      abandonStarted();
+      return;
+    }
     turnGuard.reset(started.turnId);
 
     if (activePeer && started.sdpAnswer) {
@@ -549,61 +602,67 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       turnId: started.turnId,
     });
 
-    // Attach authenticated live event / composable PCM WebSocket.
+    // Attach authenticated live event / composable PCM WebSocket. From here on the snapshot
+    // holds the session id, so stopLiveVoiceSession ends it on the host.
+    startedSessionId = null;
     const authQuery = await fetchWsAuthQuery(base, hostAuthToken());
     if (gen !== activeGeneration) return;
-    if (authQuery) {
-      const wsUrl = new URL(base);
-      wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-      wsUrl.pathname = `/ws/speech/live/${started.sessionId}`;
-      const socket = new WebSocket(`${wsUrl.toString().replace(/\?$/, "")}?${authQuery}`);
-      socket.binaryType = "arraybuffer";
-      activeSocket = socket;
-      socket.onmessage = (msg: MessageEvent) => {
-        if (gen !== activeGeneration || typeof msg.data !== "string") return;
-        try {
-          const ev = JSON.parse(msg.data) as LiveVoiceServerEvent;
-          handleServerEvent(ev, gen);
-        } catch {
-          // Ignore malformed event frames.
-        }
-      };
-      socket.onclose = () => {
-        if (gen === activeGeneration && liveSnapshot.sessionId === started.sessionId) {
-          detachMediaAndListeners();
-          setLiveSnapshot(IDLE_SNAPSHOT);
-        }
-      };
-
-      if (started.transport === "composable_pipeline" && voiceCaptureSupported()) {
-        const captured = await startVoiceCapture({
-          maxSeconds: 30 * 60,
-          isCurrent: () => gen === activeGeneration,
-          onLimit: () => {
-            if (gen === activeGeneration) void stopLiveVoiceSession();
-          },
-          onNoInput: () => {},
-          onSamples: (samples, sampleRate) => {
-            if (gen !== activeGeneration || socket.readyState !== WebSocket.OPEN) return;
-            const enc =
-              activeEncoder ??
-              new StreamingPcmEncoder(sampleRate, (frame) => {
-                if (socket.readyState === WebSocket.OPEN) socket.send(frame);
-              });
-            activeEncoder = enc;
-            enc.push(samples);
-          },
-        });
-        if (gen !== activeGeneration) {
-          captured.cancel();
-          return;
-        }
-        activeCapture = captured;
+    if (!authQuery) throw new Error("Live voice could not authenticate its event socket.");
+    const wsUrl = new URL(base);
+    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+    wsUrl.pathname = `/ws/speech/live/${started.sessionId}`;
+    const socket = new WebSocket(`${wsUrl.toString().replace(/\?$/, "")}?${authQuery}`);
+    socket.binaryType = "arraybuffer";
+    activeSocket = socket;
+    socket.onmessage = (msg: MessageEvent) => {
+      if (gen !== activeGeneration || typeof msg.data !== "string") return;
+      try {
+        const ev = JSON.parse(msg.data) as LiveVoiceServerEvent;
+        handleServerEvent(ev, gen);
+      } catch {
+        // Ignore malformed event frames.
       }
+    };
+    socket.onclose = () => {
+      // The host stops a session when its socket closes; end it here as well.
+      if (gen === activeGeneration && liveSnapshot.sessionId === started.sessionId) {
+        void stopLiveVoiceSession();
+      }
+    };
+
+    if (started.transport === "composable_pipeline" && voiceCaptureSupported()) {
+      const captured = await startVoiceCapture({
+        // StreamingPcmEncoder stops sending at VOICE_STREAM_MAX_AUDIO_BYTES (9.6 MB of 16 kHz
+        // PCM16, 300 s): end the session there instead of going silently deaf.
+        maxSeconds: 300,
+        isCurrent: () => gen === activeGeneration,
+        onLimit: () => {
+          if (gen === activeGeneration) void stopLiveVoiceSession();
+        },
+        onNoInput: () => {},
+        onSamples: (samples, sampleRate) => {
+          if (gen !== activeGeneration || socket.readyState !== WebSocket.OPEN) return;
+          const enc =
+            activeEncoder ??
+            new StreamingPcmEncoder(sampleRate, (frame) => {
+              if (socket.readyState === WebSocket.OPEN) socket.send(frame);
+            });
+          activeEncoder = enc;
+          enc.push(samples);
+        },
+      });
+      if (gen !== activeGeneration) {
+        captured.cancel();
+        return;
+      }
+      activeCapture = captured;
     }
   } catch (err: unknown) {
+    abandonStarted();
     if (gen !== activeGeneration) return;
+    const sessionId = liveSnapshot.sessionId;
     detachMediaAndListeners();
+    if (sessionId) postLiveVoiceStop(base, sessionId);
     setLiveSnapshot({
       ...IDLE_SNAPSHOT,
       scopeKey: input.scopeKey,

@@ -3,4 +3,4 @@
 /**
  * Supported BYOK realtime voice providers (explicit API keys only).
  */
-export type LiveVoiceByokProvider = "openai" | "gemini";
+export type LiveVoiceByokProvider = "openai";

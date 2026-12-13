@@ -1,8 +1,9 @@
-//! BYOK Realtime session broker (OpenAI WebRTC SDP + Gemini Live ephemeral token).
+//! BYOK Realtime session broker (OpenAI Realtime WebRTC, server-side SDP exchange).
 //!
-//! Uses fixed official provider HTTPS endpoints only (zero SSRF surface) and
-//! requires a [`ValidatedByokApiKey`] from [`super::auth_guard`]. Consumer OAuth
-//! tokens are structurally refused before any network request can run.
+//! Uses the fixed official provider HTTPS endpoint only (zero SSRF surface) and
+//! requires a [`ValidatedByokApiKey`] from [`super::auth_guard`]. The host's own
+//! `OPENAI_API_KEY` signs the `/v1/realtime/calls` request; the browser only ever sees the
+//! SDP answer. Consumer OAuth tokens are structurally refused before any network request.
 
 use std::time::Duration;
 
@@ -12,17 +13,10 @@ use serde_json::json;
 
 use super::auth_guard::{AuthGuardError, ValidatedByokApiKey, resolve_byok_api_key_from_env};
 
-/// Fixed official OpenAI Realtime WebRTC SDP call endpoint.
+/// Fixed official OpenAI Realtime WebRTC call endpoint.
 pub const OPENAI_REALTIME_CALLS_URL: &str = "https://api.openai.com/v1/realtime/calls";
 /// Default OpenAI Realtime model when caller omits `model`.
 pub const DEFAULT_OPENAI_REALTIME_MODEL: &str = "gpt-realtime";
-/// Fixed official Gemini Live ephemeral auth token endpoint (never uses `?key=` query strings).
-pub const GEMINI_LIVE_AUTH_TOKENS_URL: &str =
-    "https://generativelanguage.googleapis.com/v1alpha/auth_tokens";
-/// Fixed official Gemini Live constrained WebSocket URL used with ephemeral auth tokens.
-pub const GEMINI_LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained";
-/// Default Gemini Live model when caller omits `model`.
-pub const DEFAULT_GEMINI_LIVE_MODEL: &str = "models/gemini-2.5-flash-native-audio-preview";
 
 const BYOK_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -44,6 +38,8 @@ pub enum ByokRealtimeError {
     MissingSdpOffer,
     #[error("invalid model identifier")]
     InvalidModel,
+    #[error("invalid voice identifier")]
+    InvalidVoice,
     #[error("BYOK upstream handshake failed (status {status})")]
     UpstreamStatus { status: u16 },
     #[error("BYOK upstream request failed: {0}")]
@@ -65,7 +61,7 @@ pub trait ByokRealtimeBroker: Send + Sync {
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError>;
 }
 
-/// Production BYOK broker talking only to fixed official HTTPS endpoints.
+/// Production BYOK broker talking only to the fixed official HTTPS endpoint.
 pub struct HttpByokRealtimeBroker {
     client: reqwest::Client,
 }
@@ -89,23 +85,59 @@ fn is_safe_model_id(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
 }
 
+fn is_safe_voice_id(voice: &str) -> bool {
+    !voice.is_empty()
+        && voice.len() <= 64
+        && voice
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Builds the `multipart/form-data` body of the documented server-side WebRTC flow: an
+/// `sdp` part with the browser's offer and a `session` part with the realtime session
+/// configuration (model and output voice).
+fn openai_calls_multipart(
+    boundary: &str,
+    sdp_offer: &str,
+    model: &str,
+    voice: Option<&str>,
+) -> Vec<u8> {
+    let mut session = json!({ "type": "realtime", "model": model });
+    if let Some(voice) = voice {
+        session["audio"] = json!({ "output": { "voice": voice } });
+    }
+    let mut body = String::new();
+    body.push_str(&format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"sdp\"\r\nContent-Type: application/sdp\r\n\r\n"
+    ));
+    body.push_str(sdp_offer);
+    body.push_str(&format!(
+        "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"session\"\r\nContent-Type: application/json\r\n\r\n"
+    ));
+    body.push_str(&session.to_string());
+    body.push_str(&format!("\r\n--{boundary}--\r\n"));
+    body.into_bytes()
+}
+
 impl HttpByokRealtimeBroker {
     async fn negotiate_openai(
         &self,
         key: &ValidatedByokApiKey,
         model: &str,
+        voice: Option<&str>,
         sdp_offer: &str,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
-        let mut url = reqwest::Url::parse(OPENAI_REALTIME_CALLS_URL)
-            .map_err(|err| ByokRealtimeError::Transport(err.to_string()))?;
-        url.query_pairs_mut().append_pair("model", model);
-
+        let boundary = format!("goat-live-voice-{}", uuid::Uuid::new_v4().simple());
         let resp = self
             .client
-            .post(url)
+            .post(OPENAI_REALTIME_CALLS_URL)
             .bearer_auth(key.expose())
-            .header(reqwest::header::CONTENT_TYPE, "application/sdp")
-            .body(sdp_offer.to_owned())
+            .header(reqwest::header::ACCEPT, "application/sdp")
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(openai_calls_multipart(&boundary, sdp_offer, model, voice))
             .send()
             .await
             .map_err(|_| {
@@ -130,65 +162,15 @@ impl HttpByokRealtimeBroker {
         }
         Ok(LiveVoiceByokHandshake::WebrtcSdp { sdp_answer })
     }
-
-    async fn negotiate_gemini(
-        &self,
-        key: &ValidatedByokApiKey,
-        model: &str,
-    ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
-        let body = json!({
-            "uses": 1,
-            "bidiGenerateContentSetup": {
-                "model": model
-            }
-        });
-        // Always pass Gemini API key in the `x-goog-api-key` header, NEVER in the URL query string.
-        let resp = self
-            .client
-            .post(GEMINI_LIVE_AUTH_TOKENS_URL)
-            .header("x-goog-api-key", key.expose())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| {
-                ByokRealtimeError::Transport("failed to reach Gemini Live auth endpoint".into())
-            })?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(ByokRealtimeError::UpstreamStatus {
-                status: status.as_u16(),
-            });
-        }
-        let payload: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|_| ByokRealtimeError::InvalidResponse("invalid JSON payload".into()))?;
-        let token = payload
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                ByokRealtimeError::InvalidResponse("missing ephemeral auth token name".into())
-            })?;
-        Ok(LiveVoiceByokHandshake::WebsocketEphemeral {
-            websocket_url: GEMINI_LIVE_WS_URL.to_owned(),
-            ephemeral_token: token.to_owned(),
-            expires_at_ms: None,
-        })
-    }
 }
 
 #[async_trait]
 impl ByokRealtimeBroker for HttpByokRealtimeBroker {
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
-        let mut out = Vec::new();
-        for provider in [LiveVoiceByokProvider::Openai, LiveVoiceByokProvider::Gemini] {
-            if resolve_byok_api_key_from_env(provider).is_ok() {
-                out.push(provider);
-            }
-        }
-        out
+        [LiveVoiceByokProvider::Openai]
+            .into_iter()
+            .filter(|provider| resolve_byok_api_key_from_env(*provider).is_ok())
+            .collect()
     }
 
     async fn negotiate(
@@ -196,32 +178,24 @@ impl ByokRealtimeBroker for HttpByokRealtimeBroker {
         request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
         let key = resolve_byok_api_key_from_env(request.provider)?;
-        let model = match request.provider {
-            LiveVoiceByokProvider::Openai => request
-                .model
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(DEFAULT_OPENAI_REALTIME_MODEL),
-            LiveVoiceByokProvider::Gemini => request
-                .model
-                .as_deref()
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(DEFAULT_GEMINI_LIVE_MODEL),
-        };
+        let model = request
+            .model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(DEFAULT_OPENAI_REALTIME_MODEL);
         if !is_safe_model_id(model) {
             return Err(ByokRealtimeError::InvalidModel);
         }
-        match request.provider {
-            LiveVoiceByokProvider::Openai => {
-                let sdp = request
-                    .sdp_offer
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or(ByokRealtimeError::MissingSdpOffer)?;
-                self.negotiate_openai(&key, model, sdp).await
-            }
-            LiveVoiceByokProvider::Gemini => self.negotiate_gemini(&key, model).await,
+        let voice = request.voice.as_deref().filter(|v| !v.trim().is_empty());
+        if voice.is_some_and(|v| !is_safe_voice_id(v)) {
+            return Err(ByokRealtimeError::InvalidVoice);
         }
+        let sdp = request
+            .sdp_offer
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(ByokRealtimeError::MissingSdpOffer)?;
+        self.negotiate_openai(&key, model, voice, sdp).await
     }
 }
 
@@ -230,20 +204,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_id_validation_rejects_url_or_query_injection() {
+    fn model_and_voice_validation_rejects_injection() {
         assert!(is_safe_model_id("gpt-realtime"));
-        assert!(is_safe_model_id(
-            "models/gemini-2.5-flash-native-audio-preview"
-        ));
         assert!(!is_safe_model_id(""));
         assert!(!is_safe_model_id("gpt-realtime&key=evil"));
         assert!(!is_safe_model_id("https://evil.example/realtime"));
+        assert!(is_safe_voice_id("marin"));
+        assert!(!is_safe_voice_id("marin\"}, \"x\": {"));
+        assert!(!is_safe_voice_id(""));
     }
 
     #[test]
-    fn gemini_url_never_contains_api_key_query_param() {
-        assert!(!GEMINI_LIVE_AUTH_TOKENS_URL.contains("key="));
-        assert!(!GEMINI_LIVE_WS_URL.contains("key="));
+    fn calls_body_carries_the_offer_model_and_voice_and_never_the_key() {
         assert!(OPENAI_REALTIME_CALLS_URL.starts_with("https://api.openai.com/"));
+        let body = String::from_utf8(openai_calls_multipart(
+            "b0",
+            "v=0\r\na=offer\r\n",
+            "gpt-realtime",
+            Some("marin"),
+        ))
+        .expect("utf8");
+        assert!(body.starts_with("--b0\r\nContent-Disposition: form-data; name=\"sdp\"\r\n"));
+        assert!(
+            body.contains("Content-Type: application/sdp\r\n\r\nv=0\r\na=offer\r\n\r\n--b0\r\n")
+        );
+        let session_start = body
+            .find("Content-Type: application/json\r\n\r\n")
+            .expect("session part")
+            + "Content-Type: application/json\r\n\r\n".len();
+        let session_end = body.rfind("\r\n--b0--\r\n").expect("closing boundary");
+        let session: serde_json::Value =
+            serde_json::from_str(&body[session_start..session_end]).expect("session json");
+        assert_eq!(
+            session,
+            json!({ "type": "realtime", "model": "gpt-realtime", "audio": { "output": { "voice": "marin" } } })
+        );
+        assert!(!body.contains("sk-"));
+
+        let no_voice = String::from_utf8(openai_calls_multipart("b1", "v=0", "gpt-realtime", None))
+            .expect("utf8");
+        assert!(!no_voice.contains("\"audio\""));
     }
 }

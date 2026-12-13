@@ -287,7 +287,7 @@ describe("VoiceSettingsMain", () => {
                 transport: "byok_realtime",
                 available: true,
                 authPolicy: "explicit_api_key_only",
-                byokProviders: ["openai", "gemini"],
+                byokProviders: ["openai"],
                 voices: ["marin", "cedar"],
               },
               {
@@ -314,9 +314,8 @@ describe("VoiceSettingsMain", () => {
       "[data-voice-live-transport-select]",
     );
     expect(transportSelect?.value).toBe("auto");
-    const stealthToggle = host.querySelector<HTMLButtonElement>(
-      '[data-voice-toggle="stealth-paste-handoff"]',
-    );
-    expect(stealthToggle?.getAttribute("aria-checked")).toBe("true");
+    // The hidden clipboard copy exists only in the macOS desktop app; the browser shows no switch.
+    expect(host.querySelector('[data-voice-toggle="stealth-paste-handoff"]')).toBeNull();
+    expect(host.querySelector("[data-voice-live-byok-select]")).toBeNull();
   });
 });

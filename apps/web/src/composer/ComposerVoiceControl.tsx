@@ -13,7 +13,7 @@ import { openSpeechStream, type SpeechStream } from "../voice/speechStream.ts";
 import { StreamingPcmEncoder } from "../voice/streamingPcmEncoder.ts";
 import { readVoicePreferences, useVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
 import { readLiveVoicePreferences } from "../voice/liveVoicePreferences.ts";
-import { handoffDictationWithStealthPasteboard } from "../voice/dictationPasteHandoff.ts";
+import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 
 export interface ComposerVoiceConfig {
   readonly scopeKey: string;
@@ -205,7 +205,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       if (disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
       if (readLiveVoicePreferences().stealthPasteHandoff) {
-        void handoffDictationWithStealthPasteboard(text);
+        void copyDictationHiddenFromHistory(text);
       }
       transcript.current(text);
       setPhase("idle");
@@ -232,7 +232,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       if (text === null || disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
       if (readLiveVoicePreferences().stealthPasteHandoff) {
-        void handoffDictationWithStealthPasteboard(text);
+        void copyDictationHiddenFromHistory(text);
       }
       transcript.current(text);
       setPhase("idle");

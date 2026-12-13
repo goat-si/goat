@@ -960,7 +960,6 @@ mainQuit.registerBeforeQuit();
 app.on("will-quit", (event) => {
   // The quit goes ahead (before-quit let it through): startup work still waiting for the first paint never starts.
   afterFirstPaint.cancel();
-  mainIpc.disposeVoiceStealthPasteboard();
   mainQuit.finishWillQuit(event);
 });
 registerDesktopSettingsIpc({

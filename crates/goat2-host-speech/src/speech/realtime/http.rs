@@ -56,9 +56,6 @@ fn map_live_error(err: LiveVoiceError) -> Response {
             "session_not_found",
             "Live voice session not found.",
         ),
-        LiveVoiceError::ActiveWriterConflict(msg) => {
-            json_error(StatusCode::CONFLICT, "active_writer_conflict", msg)
-        }
         LiveVoiceError::AuthForbidden(msg) => {
             json_error(StatusCode::FORBIDDEN, "consumer_oauth_forbidden", msg)
         }

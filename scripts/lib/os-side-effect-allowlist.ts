@@ -37,6 +37,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "apps/web/src/components/settings/settingsSearch.ts": { maxMatches: 1, rules: "OS-SLEEP", reason: "search keyword, not a call" },
   "apps/web/src/NotificationSettingsScreen.tsx": { maxMatches: 5, rules: "OS-NOTIFY", reason: "the notification permission prompt from the person's Enable / Allow buttons in Settings, and the one banner (with its prompt) the person's Send test notification button shows" },
   "apps/web/src/surfaces.shell.ts": { maxMatches: 1, rules: "OS-LAUNCH", reason: "openExternalUrl API, called from the person's link and button actions" },
+  "apps/desktop/src/voice/stealthPasteboard.ts": { maxMatches: 1, rules: "OS-CLIPBOARD", reason: "copies dictated text to the macOS clipboard, tagged so clipboard history managers skip it, only after the person turned on the opt-in Settings switch and finished a dictation" },
   "apps/web/src/voice/voiceCapture.ts": { maxMatches: 1, rules: "OS-TCC", reason: "microphone capture when the person presses the voice button" },
   "apps/web/src/voice/liveVoiceSession.ts": { maxMatches: 2, rules: "OS-SOUND, OS-TCC", reason: "WebRTC live voice microphone capture and remote assistant audio playback only after the person explicitly starts Thread Live or Bot Live" },
   "crates/goat2-host-cli/src/cli/service_cmd.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "goat2-host service install, an explicit CLI command" },

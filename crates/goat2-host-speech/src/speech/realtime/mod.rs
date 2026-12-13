@@ -3,8 +3,12 @@
 //! Coordinates three clean-room transports under one monotonic turn-ID barge-in
 //! engine:
 //! 1. `CodexWebrtcV3Byos` — official `codex app-server` WebRTC V3 signaling
-//! 2. `ByokRealtime` — explicit user API key only (OpenAI WebRTC SDP / Gemini ephemeral WS)
-//! 3. `ComposablePipeline` — local STT (`EnergyVad` + `SpeechBackend`) -> LLM -> TTS
+//! 2. `ByokRealtime` — the host's explicit `OPENAI_API_KEY` only (server-side WebRTC SDP exchange)
+//! 3. `ComposablePipeline` — local STT (`SpeechBackend`) with `EnergyVad` end-of-speech commits
+//!
+//! Every session is stopped when its WebSocket closes, and reaped when no WebSocket attaches
+//! within [`LIVE_VOICE_ATTACH_TIMEOUT`], so a dropped page never keeps the audio lock or a
+//! `codex app-server` child alive.
 //!
 //! Consumer OAuth tokens are NEVER proxied (`CONSUMER_OAUTH_PROXYING_ALLOWED == false`).
 
@@ -16,7 +20,9 @@ pub mod ws;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
@@ -25,11 +31,10 @@ use goat2_contracts::{
     LiveVoiceSessionStartRequest, LiveVoiceSessionStartResponse, LiveVoiceSessionState,
     LiveVoiceTransportCapability, LiveVoiceTransportKind,
 };
-use goat2_engine_codex::process::Launch;
 use goat2_engine_codex::realtime::{
     CodexRealtimeBridge, CodexRealtimeError, CodexRealtimeHandshake, CodexRealtimeStartRequest,
-    CodexRealtimeThreadTarget, ConversationTextRole, DEFAULT_SDP_HANDSHAKE_TIMEOUT,
-    RealtimeNotification, ThreadRealtimeInitialItem,
+    ConversationTextRole, DEFAULT_SDP_HANDSHAKE_TIMEOUT, RealtimeNotification,
+    ThreadRealtimeInitialItem, realtime_launch,
 };
 use tokio::sync::{broadcast, mpsc};
 
@@ -55,6 +60,9 @@ pub const LIVE_VOICE_WS_PATH: &str = "/ws/speech/live/{session_id}";
 pub const DEFAULT_REALTIME_VOICES: &[&str] = &[
     "marin", "alloy", "ash", "ballad", "cedar", "coral", "echo", "sage", "shimmer", "verse",
 ];
+
+/// How long a started session may wait for its WebSocket before the host reaps it.
+pub const LIVE_VOICE_ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Bounded broadcast capacity for live voice events sent to WS subscribers.
 const LIVE_EVENT_CHANNEL_CAPACITY: usize = 128;
@@ -108,11 +116,7 @@ impl CodexRealtimeStarter for DefaultCodexRealtimeStarter {
                 "codex CLI is not installed on this host PATH".into(),
             ));
         };
-        let mut launch = Launch::new(program);
-        launch = launch
-            .arg("app-server")
-            .arg("-c")
-            .arg("thread_unload_delay_secs=0");
+        let launch = realtime_launch(program);
         let CodexRealtimeHandshake {
             bridge,
             realtime_session_id,
@@ -144,8 +148,6 @@ pub enum LiveVoiceError {
     AudioBusy(String),
     #[error("live voice session not found")]
     NotFound,
-    #[error("codex thread already has an active writer: {0}")]
-    ActiveWriterConflict(String),
     #[error("consumer OAuth token proxying is forbidden: {0}")]
     AuthForbidden(String),
     #[error("transport unavailable: {0}")]
@@ -165,7 +167,8 @@ pub struct LiveVoiceSession {
     pub vad_enabled: bool,
     pub gate: Arc<MonotonicTurnGate>,
     pub events_tx: broadcast::Sender<LiveVoiceServerEvent>,
-    _audio_lock: Option<AudioCaptureLock>,
+    audio_lock: Mutex<Option<AudioCaptureLock>>,
+    attached: AtomicBool,
     codex_bridge: Mutex<Option<CodexRealtimeBridge>>,
     forwarder: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -177,6 +180,12 @@ impl LiveVoiceSession {
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveVoiceServerEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Records that a WebSocket took ownership of this session (it now stops the session when
+    /// it closes, so the attach reaper leaves it alone).
+    pub(crate) fn mark_attached(&self) {
+        self.attached.store(true, Ordering::SeqCst);
     }
 
     pub fn trigger_barge_in(&self, req: &LiveVoiceBargeInRequest) -> LiveVoiceBargeInResponse {
@@ -225,6 +234,14 @@ impl LiveVoiceSession {
         if let Some(bridge) = bridge {
             bridge.stop().await;
         }
+        // Release the host audio lock before announcing Closed, so the next dictation or Live
+        // start never races a session that is already gone.
+        drop(
+            self.audio_lock
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take(),
+        );
         let turn_id = self.gate.active_turn_id();
         self.gate
             .set_state_for_turn(turn_id, LiveVoiceSessionState::Closed);
@@ -238,7 +255,8 @@ impl LiveVoiceSession {
 /// Host manager for Unified Realtime Live Voice sessions.
 pub struct LiveVoiceManager {
     data_dir: PathBuf,
-    sessions: Mutex<HashMap<String, Arc<LiveVoiceSession>>>,
+    sessions: Arc<Mutex<HashMap<String, Arc<LiveVoiceSession>>>>,
+    attach_timeout: Mutex<Duration>,
     codex_starter: RwLock<Arc<dyn CodexRealtimeStarter>>,
     byok_broker: RwLock<Arc<dyn ByokRealtimeBroker>>,
 }
@@ -248,7 +266,8 @@ impl LiveVoiceManager {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             data_dir,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            attach_timeout: Mutex::new(LIVE_VOICE_ATTACH_TIMEOUT),
             codex_starter: RwLock::new(Arc::new(DefaultCodexRealtimeStarter)),
             byok_broker: RwLock::new(Arc::new(HttpByokRealtimeBroker::default())),
         }
@@ -260,6 +279,14 @@ impl LiveVoiceManager {
             .codex_starter
             .write()
             .unwrap_or_else(|p| p.into_inner()) = starter;
+    }
+
+    /// Shortens the attach window (tests only need milliseconds).
+    pub fn set_attach_timeout(&self, timeout: Duration) {
+        *self
+            .attach_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = timeout;
     }
 
     /// Replaces the BYOK broker (used by tests to inject deterministic mock handshakes).
@@ -327,7 +354,7 @@ impl LiveVoiceManager {
                     available: !byok_providers.is_empty(),
                     auth_policy: LiveVoiceAuthPolicy::ExplicitApiKeyOnly,
                     reason: byok_providers.is_empty().then(|| {
-                        "Configure OPENAI_API_KEY or GEMINI_API_KEY (explicit API keys only; consumer OAuth tokens are never proxied).".into()
+                        "Set OPENAI_API_KEY on this host (explicit API keys only; consumer OAuth tokens are never proxied).".into()
                     }),
                     byok_providers,
                     voices: voices.clone(),
@@ -423,13 +450,6 @@ impl LiveVoiceManager {
                     .read()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                let target = match req.mode {
-                    LiveVoiceMode::BotLive => CodexRealtimeThreadTarget::BotEphemeral,
-                    LiveVoiceMode::ThreadLive => CodexRealtimeThreadTarget::ThreadResume {
-                        codex_thread_id: req.thread_id.clone().unwrap_or_default(),
-                        allow_ephemeral_sidecar_on_conflict: true,
-                    },
-                };
                 let initial_items = req
                     .initial_items
                     .unwrap_or_default()
@@ -445,7 +465,6 @@ impl LiveVoiceManager {
                     .collect();
                 let started = starter
                     .start(CodexRealtimeStartRequest {
-                        target,
                         sdp_offer,
                         voice: req.voice.clone(),
                         model: req.model.clone(),
@@ -457,9 +476,6 @@ impl LiveVoiceManager {
                     })
                     .await
                     .map_err(|err| match err {
-                        CodexRealtimeError::ActiveWriterConflict(msg) => {
-                            LiveVoiceError::ActiveWriterConflict(msg)
-                        }
                         CodexRealtimeError::Spawn(msg) => LiveVoiceError::Unavailable(msg),
                         other => LiveVoiceError::Upstream(other.to_string()),
                     })?;
@@ -494,17 +510,17 @@ impl LiveVoiceManager {
                         ByokRealtimeError::Auth(auth_err) => {
                             LiveVoiceError::Unavailable(auth_err.to_string())
                         }
-                        ByokRealtimeError::MissingSdpOffer | ByokRealtimeError::InvalidModel => {
+                        ByokRealtimeError::MissingSdpOffer
+                        | ByokRealtimeError::InvalidModel
+                        | ByokRealtimeError::InvalidVoice => {
                             LiveVoiceError::InvalidRequest(err.to_string())
                         }
                         other => LiveVoiceError::Upstream(other.to_string()),
                     })?;
-                if let LiveVoiceByokHandshake::WebrtcSdp {
+                let LiveVoiceByokHandshake::WebrtcSdp {
                     sdp_answer: ref answer,
-                } = handshake
-                {
-                    sdp_answer = Some(answer.clone());
-                }
+                } = handshake;
+                sdp_answer = Some(answer.clone());
                 byok_handshake = Some(handshake);
                 LiveVoiceAuthPolicy::ExplicitApiKeyOnly
             }
@@ -592,7 +608,8 @@ impl LiveVoiceManager {
             vad_enabled: req.vad_enabled.unwrap_or(true),
             gate,
             events_tx,
-            _audio_lock: audio_lock,
+            audio_lock: Mutex::new(audio_lock),
+            attached: AtomicBool::new(false),
             codex_bridge: Mutex::new(codex_bridge),
             forwarder: Mutex::new(forwarder),
         });
@@ -610,6 +627,7 @@ impl LiveVoiceManager {
             session.stop("capacity_reached").await;
             return Err(LiveVoiceError::CapacityReached);
         }
+        self.spawn_attach_reaper(&session);
 
         Ok(LiveVoiceSessionStartResponse {
             session_id,
@@ -624,6 +642,35 @@ impl LiveVoiceManager {
             auth_policy,
             consumer_oauth_proxying_allowed: CONSUMER_OAUTH_PROXYING_ALLOWED,
         })
+    }
+
+    /// Stops the session if no WebSocket attached within the attach window: a page that
+    /// started a session and then went away (reload, cancel, crash) must not keep the
+    /// audio lock or a Codex child alive until host restart.
+    fn spawn_attach_reaper(&self, session: &Arc<LiveVoiceSession>) {
+        let timeout = *self
+            .attach_timeout
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let sessions = Arc::clone(&self.sessions);
+        let weak: Weak<LiveVoiceSession> = Arc::downgrade(session);
+        let session_id = session.session_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            if session.attached.load(Ordering::SeqCst) {
+                return;
+            }
+            let removed = sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&session_id);
+            if removed.is_some() {
+                session.stop("attach_timeout").await;
+            }
+        });
     }
 
     pub fn barge_in(
