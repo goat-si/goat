@@ -8,7 +8,13 @@ const harness = vi.hoisted(() => {
     if (focused) focusedOwners.add(key);
     else focusedOwners.delete(key);
   };
-  return { focusedOwners, setOwnerFocused, start: vi.fn(), stop: vi.fn(), recording: false };
+  return {
+    focusedOwners,
+    setOwnerFocused,
+    start: vi.fn(),
+    stop: vi.fn(),
+    phase: "idle" as "idle" | "recording" | "transcribing",
+  };
 });
 
 vi.mock("@react-navigation/native", () => ({
@@ -18,11 +24,11 @@ vi.mock("./VoiceInputProvider", () => ({
   useGlobalVoiceInput: () => ({
     isAvailable: true,
     isAvailableForEnvironment: () => true,
-    state: { phase: harness.recording ? "recording" : "idle", error: null, errorAction: null },
+    state: { phase: harness.phase, error: null, errorAction: null },
     audioLevels: [],
     elapsedSeconds: 0,
-    isBusy: false,
-    ownerKey: harness.recording ? "editor" : null,
+    isBusy: harness.phase !== "idle",
+    ownerKey: harness.phase !== "idle" ? "editor" : null,
     label: null,
     focusedOwners: harness.focusedOwners,
     setOwnerFocused: harness.setOwnerFocused,
@@ -145,19 +151,22 @@ it("only sends an explicitly confirmed dictation once after its draft is committ
     for (const send of [false, true]) {
       await act(async () => root.render(<Editor />));
       seen.current?.start();
-      harness.recording = true;
+      harness.phase = "recording";
       await act(async () => root.render(<Editor />));
       if (send) seen.current?.stopAndSend();
       else seen.current?.stop();
+      harness.phase = "transcribing";
+      await act(async () => root.render(<Editor />));
+      expect(seen.current?.takeDictatedSend("")).toBe(false);
       const target = harness.start.mock.calls.at(-1)?.[0];
       target.commitDraft("dictated", { start: 8, end: 8 });
-      harness.recording = false;
+      harness.phase = "idle";
       await act(async () => root.render(<Editor />));
       expect(seen.current?.takeDictatedSend("dictated")).toBe(send);
       expect(seen.current?.takeDictatedSend("dictated")).toBe(false);
     }
   } finally {
-    harness.recording = false;
+    harness.phase = "idle";
     await act(async () => root.unmount());
   }
 });
