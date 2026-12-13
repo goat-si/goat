@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
-import { app, BrowserWindow, dialog, nativeImage, Notification, shell, type IpcMain } from "electron";
+import { app, BrowserWindow, dialog, nativeImage, Notification, screen, shell, type IpcMain } from "electron";
 import { DesktopPowerGuard, isPowerSaveBlockMode, validatePowerSaveKey } from "./app/DesktopPowerGuard.ts";
 import { handleSecretCapture, SecretCaptureGuard } from "./app/SecretCaptureGuard.ts";
 import {
@@ -554,9 +554,40 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     return loaded;
   };
 
+  const installStageModeTilingIpc = (ipcMain: IpcMain) => {
+    let controller: ReturnType<Subsystems["createStageModeTilingController"]> | null = null;
+    const ensureController = () => {
+      if (!b.subsystemsInstalled()) return null;
+      if (controller === null) {
+        controller = b.lazy().createStageModeTilingController({
+          getWorkAreaForBounds: (bounds) => screen.getDisplayMatching(bounds).workArea,
+          getAllWorkAreas: () => screen.getAllDisplays().map((d) => d.workArea),
+        });
+      }
+      return controller;
+    };
+    ipcMain.handle(IPC_CHANNELS.STAGE_MODE_TILE, (event, payload) => {
+      if (!b.trustedInvoke(event)) return { active: false, preset: null, applied: false, reason: "no_window" as const };
+      const ctrl = ensureController();
+      if (!ctrl) return { active: false, preset: null, applied: false, reason: "no_window" as const };
+      const parsed = b.lazy().parseStageModeTilingRequest(payload);
+      if (!parsed) return { active: false, preset: null, applied: false, reason: "invalid_preset" as const };
+      const win = BrowserWindow.fromWebContents(event.sender);
+      return ctrl.apply(win, parsed.preset);
+    });
+    ipcMain.handle(IPC_CHANNELS.STAGE_MODE_GET_STATE, (event) => {
+      if (!b.trustedInvoke(event)) return { active: false, preset: null, applied: false, reason: "no_window" as const };
+      const ctrl = ensureController();
+      if (!ctrl) return { active: false, preset: null, applied: false, reason: "no_window" as const };
+      const win = BrowserWindow.fromWebContents(event.sender);
+      return ctrl.getState(win);
+    });
+  };
+
   return {
     setSecretCapture,
     installNotificationIpc,
+    installStageModeTilingIpc,
     installThreadPopoutIpc,
     openThreadPopout,
     closeThreadPopout,

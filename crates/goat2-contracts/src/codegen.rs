@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 330] = [
+pub const ROOTS: [&str; 334] = [
     "IssueWriteInput",
     "IssueWriteResult",
     "PullRequestPermissionsResult",
@@ -359,6 +359,10 @@ pub const ROOTS: [&str; 330] = [
     "ProactiveBriefing",
     "ProactiveDraft",
     "ProactiveAuditEntry",
+    "GenUiCardSpec",
+    "GenUiNode",
+    "GenUiStateBinding",
+    "GenUiIntent",
 ];
 
 const HEADER: &str =
@@ -417,6 +421,10 @@ pub fn read_tree(base: &Path, dir: &Path, out: &mut Files) -> Result<(), String>
 
 fn export<T: TS + 'static>(cfg: &ts_rs::Config) -> Result<(), String> {
     T::export_all(cfg).map_err(|e| format!("ts-rs export {}: {e}", std::any::type_name::<T>()))
+}
+
+fn export_one<T: TS + 'static>(cfg: &ts_rs::Config) -> Result<(), String> {
+    T::export(cfg).map_err(|e| format!("ts-rs export {}: {e}", std::any::type_name::<T>()))
 }
 
 mod fixtures;

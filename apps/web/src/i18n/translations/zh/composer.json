@@ -226,6 +226,8 @@
   "composer.snapshotCapturing": "捕捉快照",
   "composer.snapshotCapturingHint": "正在捕获快照...按 Esc 取消",
   "composer.snapshotContext": "快照上下文",
+  "composer.snapshotCopied": "已复制",
+  "composer.snapshotCopy": "复制",
   "composer.snapshotShortcut": "拍摄快照 ({shortcut})",
   "composer.snapshotTake": "拍摄快照",
   "composer.snapshotUnsupported": "macOS 目前支持快照",

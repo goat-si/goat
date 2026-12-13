@@ -373,6 +373,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "proactive_briefing" => roundtrip::<ProactiveBriefing>(value),
         "proactive_draft" => roundtrip::<ProactiveDraft>(value),
         "proactive_audit_entry" => roundtrip::<ProactiveAuditEntry>(value),
+        "genui_card_spec" => roundtrip::<GenUiCardSpec>(value),
+        "genui_node" => roundtrip::<GenUiNode>(value),
+        "genui_state_binding" => roundtrip::<GenUiStateBinding>(value),
+        "genui_intent" => roundtrip::<GenUiIntent>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -715,6 +719,10 @@ fn schema(root: &str) -> Value {
         "proactive_briefing" => s!(ProactiveBriefing),
         "proactive_draft" => s!(ProactiveDraft),
         "proactive_audit_entry" => s!(ProactiveAuditEntry),
+        "genui_card_spec" => s!(GenUiCardSpec),
+        "genui_node" => s!(GenUiNode),
+        "genui_state_binding" => s!(GenUiStateBinding),
+        "genui_intent" => s!(GenUiIntent),
         _ => panic!("unknown root {root}"),
     }
 }

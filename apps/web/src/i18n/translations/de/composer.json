@@ -226,6 +226,8 @@
   "composer.snapshotCapturing": "Schnappschuss aufnehmen",
   "composer.snapshotCapturingHint": "Schnappschuss wird aufgenommen... Drücken Sie Esc, um den Vorgang abzubrechen",
   "composer.snapshotContext": "Snapshot-Kontext",
+  "composer.snapshotCopied": "Kopiert",
+  "composer.snapshotCopy": "Kopieren",
   "composer.snapshotShortcut": "Schnappschuss machen ({shortcut})",
   "composer.snapshotTake": "Machen Sie einen Schnappschuss",
   "composer.snapshotUnsupported": "Snapshots werden derzeit auf macOS unterstützt",

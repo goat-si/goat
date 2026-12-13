@@ -10,6 +10,9 @@ import { useWebT } from "../i18n/index.ts";
 import { isMacPlatform } from "../ui-state/shortcuts.ts";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
 import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
+import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
+import { useWebLocale } from "../i18n/index.ts";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 
 /** Card-driven workspace effects subscribe to the host directly: thread read baselines (threads/readState.ts), remote threads' read marks sent to the machine that
  * owns them (threads/useRemoteReadSync.ts), and the desktop bridges (deep links, the power-save hold while a local run
@@ -71,6 +74,38 @@ function readDesktopBusyPort(): number | null {
 
 const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border, #ECECEC)", background: "var(--goat2-surface-subtle, #FAFAFA)", color: "var(--goat2-ink, #111215)", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 12, lineHeight: "17px", overflowWrap: "anywhere" };
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
+
+/** Shell-level H-41 reconnect & disk-full fallback banner for screens without ThreadColumn or BotChat. */
+export function WorkspaceStatusBannerFallback() {
+  const client = useClient();
+  const locale = useWebLocale();
+  const navigate = useNavigate();
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  const everConnected = useHostSelector((s) => s.everConnected, Object.is);
+  const disconnectCount = useHostSelector((s) => s.disconnectCount, Object.is);
+  const intentionallyClosed = useHostSelector((s) => s.intentionallyClosed, Object.is);
+  const demo = useHostSelector((s) => s.demo, Object.is);
+  const items = deriveStatusBanners({
+    connection,
+    everConnected,
+    disconnectCount,
+    intentionallyClosed,
+    demo,
+    locale,
+  });
+  if (items.length === 0) return null;
+  return (
+    <div data-workspace-status-banner-fallback="" style={{ paddingTop: 6 }}>
+      <StatusBanners
+        items={items}
+        maxWidth={920}
+        paddingInline={20}
+        onReconnect={() => client.reconnectNow()}
+        onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
+      />
+    </div>
+  );
+}
 
 export function Disconnected() {
   const webT = useWebT();

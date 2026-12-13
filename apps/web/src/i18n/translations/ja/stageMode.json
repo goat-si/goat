@@ -10,6 +10,9 @@
   "stageMode.railLabel": "計画とアクション",
   "stageMode.region": "ステージ",
   "stageMode.surfaces": "ライブ画面",
+  "stageMode.tileLeft": "左に並べる",
+  "stageMode.tileRestore": "元に戻す",
+  "stageMode.tileRight": "右に並べる",
   "stageMode.yielding": "エージェントを一時停止しています…",
   "stageMode.yourDevice": "あなたのデバイス — GOAT は電源を切りません"
 }

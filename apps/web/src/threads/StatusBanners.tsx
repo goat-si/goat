@@ -22,7 +22,7 @@ export {
   type ComposerUsageThresholdState,
 };
 
-export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "rate-limit" | "pressure-hold";
+export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "disk-full" | "rate-limit" | "pressure-hold";
 
 export interface StatusBannerItem {
   readonly id: string;
@@ -30,7 +30,7 @@ export interface StatusBannerItem {
   readonly label: string;
   readonly detail: string;
   readonly urgent?: boolean;
-  readonly recovery?: "switch-model" | "retry-or-switch" | undefined;
+  readonly recovery?: "switch-model" | "retry-or-switch" | "reconnect" | "open-storage" | undefined;
 }
 
 const RATE_LIMIT_RE =
@@ -96,6 +96,8 @@ export function deriveStatusBanners(input: {
   readonly intentionallyClosed?: boolean | undefined;
   readonly demo?: string | null | undefined;
   readonly fenced?: boolean | undefined;
+  readonly fencedReason?: string | null | undefined;
+  readonly diskFull?: boolean | undefined;
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly usageLimitRecovery?: boolean | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
@@ -115,8 +117,12 @@ export function deriveStatusBanners(input: {
         id: "host-crash",
         kind: "host-crash",
         label: webT("status.hostDisconnected.label", undefined, locale),
-        detail: webT("status.hostDisconnected.detail", undefined, locale),
+        detail:
+          disconnectCount > 1
+            ? webT("status.hostDisconnected.detailWithCount", { count: disconnectCount }, locale)
+            : webT("status.hostDisconnected.detail", undefined, locale),
         urgent: true,
+        recovery: "reconnect",
       });
     } else if (!input.demo) {
       items.push({
@@ -124,6 +130,7 @@ export function deriveStatusBanners(input: {
         kind: "offline",
         label: webT("status.offline.label", undefined, locale),
         detail: webT("status.offline.detail", undefined, locale),
+        recovery: "reconnect",
       });
     }
   } else if (input.connection === "connecting" && everConnected) {
@@ -131,11 +138,25 @@ export function deriveStatusBanners(input: {
       id: "reconnecting",
       kind: "reconnecting",
       label: webT("status.reconnecting.label", undefined, locale),
-      detail: webT("status.reconnecting.detail", undefined, locale),
+      detail:
+        disconnectCount > 0
+          ? webT("status.reconnecting.detailWithAttempt", { count: disconnectCount }, locale)
+          : webT("status.reconnecting.detail", undefined, locale),
+      recovery: "reconnect",
     });
   }
 
-  if (input.fenced) {
+  const isDiskFull = input.diskFull === true || (input.fenced === true && input.fencedReason === "disk_full");
+  if (isDiskFull) {
+    items.push({
+      id: "disk-full",
+      kind: "disk-full",
+      label: webT("status.diskFull.label", undefined, locale),
+      detail: webT("status.diskFull.detail", undefined, locale),
+      urgent: true,
+      recovery: "open-storage",
+    });
+  } else if (input.fenced) {
     items.push({
       id: "fenced",
       kind: "fenced",
@@ -190,7 +211,7 @@ const RECOVERY_BUTTON_STYLE = {
   borderRadius: 6,
   color: "var(--goat2-ink, #111113)",
   cursor: "pointer",
-  fontSize: 11,
+  fontSize: 12,
   fontWeight: 500,
   lineHeight: "16px",
   padding: "2px 8px",
@@ -223,6 +244,8 @@ export function StatusBanners(props: {
   readonly workspace?: ReactNode;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
+  readonly onReconnect?: (() => void) | undefined;
+  readonly onOpenStorage?: (() => void) | undefined;
 }) {
   const tr = useWebT();
   if (props.items.length === 0 && !props.workspace) return null;
@@ -243,13 +266,18 @@ export function StatusBanners(props: {
       }}
     >
       {props.items.map((item) => {
-        const showRecovery = item.kind === "rate-limit" || item.recovery !== undefined;
+        const showRateLimitRecovery =
+          item.kind === "rate-limit" ||
+          item.recovery === "switch-model" ||
+          item.recovery === "retry-or-switch";
+        const showReconnect = item.recovery === "reconnect" && props.onReconnect !== undefined;
+        const showOpenStorage = item.recovery === "open-storage" && props.onOpenStorage !== undefined;
         return (
           <div
             key={item.id}
             role={item.urgent ? "alert" : "status"}
             data-status-banner={item.kind}
-            data-thread-fenced={item.kind === "fenced" ? "" : undefined}
+            data-thread-fenced={item.kind === "fenced" || item.kind === "disk-full" ? "" : undefined}
             style={{
               alignItems: "flex-start",
               backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)",
@@ -280,7 +308,7 @@ export function StatusBanners(props: {
               <strong style={{ fontWeight: 600, marginRight: 6 }}>{item.label}</strong>
               <span style={{ color: "var(--goat2-muted, #5E5E64)" }}>{item.detail}</span>
             </span>
-            {showRecovery ? (
+            {showRateLimitRecovery ? (
               <span
                 style={{
                   alignItems: "center",
@@ -308,6 +336,26 @@ export function StatusBanners(props: {
                   {tr("status.action.switchModel")}
                 </button>
               </span>
+            ) : null}
+            {showReconnect ? (
+              <button
+                type="button"
+                data-status-banner-action="reconnect"
+                onClick={props.onReconnect}
+                style={RECOVERY_BUTTON_STYLE}
+              >
+                {tr("status.action.reconnect")}
+              </button>
+            ) : null}
+            {showOpenStorage ? (
+              <button
+                type="button"
+                data-status-banner-action="open-storage"
+                onClick={props.onOpenStorage}
+                style={RECOVERY_BUTTON_STYLE}
+              >
+                {tr("status.action.openStorage")}
+              </button>
             ) : null}
           </div>
         );

@@ -177,6 +177,7 @@ import {
   type LiveVisualFollowUpRequest,
 } from "./chat/LiveVisualFrame";
 import { ChartJsonCard } from "./chat/ChartJsonCard";
+import { GenUiCardHost } from "../genui/GenUiCardHost";
 import { parseLiveHtmlFenceMeta } from "./chat/liveVisualShell";
 import { ChatMarkdownVisualScopeContext } from "./chat/chatMarkdownVisualScope";
 import { MarkdownTable } from "./chat/MarkdownTable";
@@ -856,6 +857,7 @@ function useChatMarkdownState({
     diffThemeName,
     environmentId,
     expandMedia,
+    fileActions,
     fileLinkChip,
     sourceControlMedia,
     sourceControlMediaRepository,
@@ -1564,6 +1566,8 @@ const CHAT_MARKDOWN_COMPONENTS = {
   },
   pre: function MarkdownPre({ node, children, ...props }) {
     const {
+      canOperateHost,
+      fileActions,
       resolvedTheme,
       diffThemeName,
       expandMedia,
@@ -1625,6 +1629,30 @@ const CHAT_MARKDOWN_COMPONENTS = {
             code={codeBlock.code}
             isFinal={isFinal}
             title={fenceTitle ?? undefined}
+            fallback={highlightedCode}
+          />
+        </RenderErrorBoundary>
+      );
+    }
+    if ((languageLower === "genui" || languageLower === "interactive-card") && !inline) {
+      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      return (
+        <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
+          <GenUiCardHost
+            code={codeBlock.code}
+            isFinal={isFinal}
+            title={fenceTitle ?? undefined}
+            canOperateHost={canOperateHost}
+            canOpenFiles={fileActions !== false && threadRef !== undefined}
+            onFollowUp={
+              onVisualFollowUp
+                ? (prompt) => onVisualFollowUp({ prompt, title: fenceTitle ?? undefined })
+                : undefined
+            }
+            onOpenFile={(relativePath, line) => {
+              if (!threadRef) return;
+              useRightPanelStore.getState().openFile(threadRef, relativePath, line);
+            }}
             fallback={highlightedCode}
           />
         </RenderErrorBoundary>

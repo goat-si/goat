@@ -4,7 +4,7 @@ import { desktopText, DESKTOP_TEXT_EN } from "../i18n/desktopText.ts";
 // Adapted from GOAT v1 apps/desktop/src/preview/BrowserSession.ts @ 916b5ccc1b2 to plain TypeScript with
 // injectable ports (no Effect/Schema) and strict local-dev-only certificate-error scope.
 import { createHash } from "node:crypto";
-import { mkdir as fsMkdir, readFile as fsReadFile, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
+import { mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AsyncLock } from "./asyncLock.ts";
 import { GOAT2_BROWSER_PARTITION } from "./previewContracts.ts";
@@ -113,6 +113,7 @@ export interface BrowserSessionManagerDeps<TSession extends BrowserSessionLike =
   readonly showErrorBox: (title: string, content: string) => void | Promise<void>;
   readonly readFile?: (filePath: string) => Promise<string>;
   readonly writeFile?: (filePath: string, content: string) => Promise<void>;
+  readonly renameFile?: (oldPath: string, newPath: string) => Promise<void>;
   readonly removeFile?: (filePath: string) => Promise<void>;
   readonly mkdir?: (dirPath: string) => Promise<void>;
   readonly platform?: NodeJS.Platform;
@@ -122,6 +123,13 @@ export interface BrowserSessionManagerDeps<TSession extends BrowserSessionLike =
     partition: string,
   ) => BrowserSessionCreatedHooks | void;
   readonly log?: (line: string) => void;
+}
+
+export interface TrustedCertificateRecord {
+  readonly partition: string;
+  readonly origin: string;
+  readonly fingerprint: string;
+  readonly error: string;
 }
 
 export interface BrowserSessionManager<TSession extends BrowserSessionLike = BrowserSessionLike> {
@@ -136,6 +144,13 @@ export interface BrowserSessionManager<TSession extends BrowserSessionLike = Bro
   readonly clearCookies: (partitions?: ReadonlyArray<string>) => Promise<void>;
   readonly cookiesCleared: (session: TSession) => Promise<void>;
   readonly clearCache: (partitions?: ReadonlyArray<string>) => Promise<void>;
+  readonly listCertificateApprovals: () => Promise<ReadonlyArray<TrustedCertificateRecord>>;
+  readonly revokeCertificateApproval: (input: {
+    readonly partition: string;
+    readonly origin: string;
+    readonly fingerprint: string;
+  }) => Promise<boolean>;
+  readonly revokeAllCertificateApprovals: () => Promise<void>;
   readonly handleCertificateError: (
     event: BrowserCertificateErrorEvent,
     contents: BrowserCertificateWebContents<TSession>,
@@ -410,7 +425,25 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
       return;
     }
     await mkdir(dirname(file));
-    await writeFile(file, JSON.stringify([...approvals.values()]));
+    const serialized = JSON.stringify([...approvals.values()]);
+    // Atomic temp-file + rename when using real fs or when an explicit renameFile dep is supplied.
+    if (deps.writeFile === undefined || deps.renameFile !== undefined) {
+      const renameFile = deps.renameFile ?? ((from: string, to: string) => fsRename(from, to));
+      const tmp = `${file}.${String(process.pid)}.tmp`;
+      try {
+        await writeFile(tmp, serialized);
+        await renameFile(tmp, file);
+      } catch (error) {
+        try {
+          await removeFile(tmp);
+        } catch {
+          // Best-effort cleanup of partial .tmp file (e.g. ENOSPC).
+        }
+        throw error;
+      }
+      return;
+    }
+    await writeFile(file, serialized);
   };
 
   /**
@@ -706,6 +739,77 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     confirmCertificate(contents, trust, approval, certificate, reason, callback);
   };
 
+  const ensureDefaultSessionPrimed = async (): Promise<void> => {
+    if (!sessions.has(GOAT2_BROWSER_PARTITION)) {
+      await getSession({ environmentId: DEFAULT_BROWSER_PROFILE_ID });
+    }
+  };
+
+  const listCertificateApprovals = async (): Promise<ReadonlyArray<TrustedCertificateRecord>> => {
+    await ensureDefaultSessionPrimed();
+    const records: TrustedCertificateRecord[] = [];
+    for (const [partition, entry] of sessions) {
+      if (EPHEMERAL_PARTITION_PATTERN.test(partition)) continue;
+      const trust = certificateTrust.get(entry.session);
+      if (!trust) continue;
+      for (const approval of trust.approvals.values()) {
+        records.push({
+          partition,
+          origin: approval.origin,
+          fingerprint: approval.fingerprint,
+          error: approval.error,
+        });
+      }
+    }
+    records.sort(
+      (a, b) =>
+        a.origin.localeCompare(b.origin) ||
+        a.fingerprint.localeCompare(b.fingerprint) ||
+        a.partition.localeCompare(b.partition),
+    );
+    return records;
+  };
+
+  const revokeCertificateApproval = async (input: {
+    readonly partition: string;
+    readonly origin: string;
+    readonly fingerprint: string;
+  }): Promise<boolean> => {
+    if (!isBrowserPartition(input.partition)) return false;
+    await ensureDefaultSessionPrimed();
+    const entry = sessions.get(input.partition);
+    if (!entry) return false;
+    const trust = certificateTrust.get(entry.session);
+    if (!trust) return false;
+    let removed = false;
+    for (const [key, approval] of [...trust.approvals.entries()]) {
+      if (approval.origin === input.origin && approval.fingerprint === input.fingerprint) {
+        trust.approvals.delete(key);
+        removed = true;
+      }
+    }
+    if (!removed) return false;
+    trust.revocations += 1;
+    try {
+      await saveCertificateApprovals(trust);
+    } catch (error) {
+      deps.log?.(`browser session failed to persist certificate revocation: ${String(error)}`);
+    }
+    await entry.session.closeAllConnections();
+    return true;
+  };
+
+  const revokeAllCertificateApprovals = async (): Promise<void> => {
+    await ensureDefaultSessionPrimed();
+    for (const [, entry] of sessions) {
+      try {
+        await revokeCertificates(entry.session);
+      } catch (error) {
+        deps.log?.(`browser session failed to persist certificate revocation: ${String(error)}`);
+      }
+    }
+  };
+
   return {
     resolvePartition: (input) => resolvePartitionScope(input.environmentId, input.profileId, input.incognito, input.tabNonce),
     isPartition: isBrowserPartition,
@@ -726,6 +830,9 @@ export function createBrowserSessionManager<TSession extends BrowserSessionLike 
     clearCookies,
     cookiesCleared,
     clearCache,
+    listCertificateApprovals,
+    revokeCertificateApproval,
+    revokeAllCertificateApprovals,
     handleCertificateError,
   };
 }

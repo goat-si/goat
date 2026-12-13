@@ -116,6 +116,9 @@ function useStageCopy(): StageCopy {
     actions: t("stageMode.actions"),
     noActions: t("stageMode.noActions"),
     typing: t("screenCell.live.typing"),
+    tileLeft: t("stageMode.tileLeft"),
+    tileRight: t("stageMode.tileRight"),
+    tileRestore: t("stageMode.tileRestore"),
     status: {
       working: t("previewSessions.working"),
       waiting: t("previewSessions.waiting"),
@@ -168,6 +171,25 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const { lines, running } = useThreadActivity(client, threadId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [appLock, setAppLock] = useState(true);
+  const [tilePreset, setTilePreset] = useState<"split-left" | "split-right" | "focus-stage" | null>(null);
+  const desktopTile = typeof window !== "undefined" ? window.goat2Desktop?.setStageModeTiling : undefined;
+  const applyTile = (preset: "split-left" | "split-right" | "focus-stage" | "restore") => {
+    if (!desktopTile) return;
+    void desktopTile(preset).then((res) => {
+      if (res.applied) {
+        setTilePreset(res.active && res.preset && res.preset !== "restore" ? res.preset : null);
+      }
+    }).catch(() => undefined);
+  };
+  const [paneCleanupRef] = useState(() => (node: HTMLElement | null) => {
+    const offCursor = client ? cursorSubscriptionRef(client)(node) : undefined;
+    if (!node) return undefined;
+    return () => {
+      offCursor?.();
+      const restore = typeof window !== "undefined" ? window.goat2Desktop?.setStageModeTiling : undefined;
+      if (restore) void restore("restore").catch(() => undefined);
+    };
+  });
   // This stage's own pane: one thread can show in two panes, each with its own chosen surface.
   const paneKey = useId();
 
@@ -278,7 +300,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
       hud={hud}
       appLock={appLock}
       onAppLockChange={setAppLock}
-      paneRef={client ? cursorSubscriptionRef(client) : undefined}
+      paneRef={paneCleanupRef}
+      tiling={desktopTile ? { activePreset: tilePreset, onTile: applyTile } : undefined}
       renderPicture={(surface) => {
         const card = cardFor(surface);
         if (!card) return null;
@@ -328,7 +351,10 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         const card = cardFor(surface);
         if (card) controls.stop(card);
       }}
-      onExit={() => setStage(threadId, false)}
+      onExit={() => {
+        if (tilePreset !== null) applyTile("restore");
+        setStage(threadId, false);
+      }}
     />
   );
 }
