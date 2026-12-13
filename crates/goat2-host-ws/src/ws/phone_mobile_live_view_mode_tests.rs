@@ -286,6 +286,10 @@ fn phone_update_settings_allows_memory_and_dreaming_choices_under_settings_write
             phone_frame_allowed_for_scopes(&decoded, &["settings:write"]),
             "{allowed}"
         );
+        assert!(
+            !temporary_web_frame_allowed(&decoded),
+            "temporary web stays read-only: {allowed}"
+        );
     }
 
     for blocked in [

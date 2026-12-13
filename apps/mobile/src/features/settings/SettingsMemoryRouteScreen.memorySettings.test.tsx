@@ -36,7 +36,8 @@ async function settle(shown: () => void) {
 async function setup(
   initial: Goat2MemorySettingsState,
   update = vi.fn((_patch: unknown) => Effect.void),
-  subscribe?: () => Stream.Stream<Goat2MemorySettingsState>,
+  subscribe?: () => Stream.Stream<Goat2MemorySettingsState, Error>,
+  dreamProviders?: () => Effect.Effect<readonly { instanceId: string; name: string; canAuthorize: boolean }[]>,
 ) {
   const h = harness = createNativeMemoryHarness();
   vi.doUnmock("./MemoryV2Screen");
@@ -59,11 +60,11 @@ async function setup(
   const client = {
     [GOAT2_MEMORY_SETTINGS_METHODS.subscribe]: subscribe ?? (() => Stream.concat(Stream.succeed(initial), Stream.fromPubSub(feed))),
     [GOAT2_MEMORY_SETTINGS_METHODS.update]: update,
-    [GOAT2_MEMORY_SETTINGS_METHODS.dreamProviders]: () => Effect.succeed([
+    [GOAT2_MEMORY_SETTINGS_METHODS.dreamProviders]: dreamProviders ?? (() => Effect.succeed([
       { instanceId: "codex", name: "Codex", canAuthorize: true },
       { instanceId: "claudeAgent", name: "Claude", canAuthorize: true },
       { instanceId: "cursor", name: "Cursor", canAuthorize: false },
-    ]),
+    ])),
   };
   const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
   // Set right before the render mounts them: an unmounted atom value can be dropped while an import is awaited.
@@ -195,4 +196,35 @@ it("says the settings could not be loaded when the feed ends without an answer",
   expect(control(view.container, DREAM)).toBeUndefined();
   expect(anyButton(view.container, DREAM)).toBeUndefined();
   expect(update).not.toHaveBeenCalled();
+});
+
+it("goes read-only when the settings feed fails after its first answer", async () => {
+  const { view, update } = await setup(
+    { state: "writable", settings: baseSettings },
+    undefined,
+    () => Stream.concat(Stream.succeed<Goat2MemorySettingsState>({ state: "writable", settings: baseSettings }), Stream.fail(new Error("feed closed"))),
+  );
+  expect(view.container.textContent).toContain("Memory settings could not be loaded from Test hub.");
+  for (const label of [MEMORY, DREAM, "Codex"]) expect(control(view.container, label), label).toBeUndefined();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("keeps a grant made on another device when the phone revokes a different provider", async () => {
+  const { view, update, publish } = await setup({ state: "writable", settings: baseSettings });
+  // The desktop grants Claude while the phone shows Codex granted.
+  await publish({ state: "writable", settings: { ...baseSettings, dreamAuthorizedProviders: ["codex", "claudeAgent"] } }, () =>
+    expect(control(view.container, "Claude")!.getAttribute("aria-checked")).toBe("true"));
+  await act(async () => { control(view.container, "Codex")!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamAuthorizedProviders: ["claudeAgent"] });
+});
+
+it("does not claim there are no providers while the provider list is loading", async () => {
+  const { view } = await setup(
+    { state: "writable", settings: { ...baseSettings, dreamAuthorizedProviders: [] } },
+    undefined,
+    undefined,
+    () => Effect.never,
+  );
+  expect(view.container.querySelector('section[aria-label="Provider access"]')).not.toBeNull();
+  expect(view.container.textContent).not.toContain("Sign in to a ready provider to authorize it.");
 });

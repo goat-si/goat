@@ -182,7 +182,8 @@ export interface MemoryV2DreamProvider {
 }
 
 export interface MemoryV2DreamConsent {
-  readonly providers: readonly MemoryV2DreamProvider[];
+  /** Null while the host's providers are loading or could not be read; saved grants still show by id. */
+  readonly providers: readonly MemoryV2DreamProvider[] | null;
   readonly authorized: readonly string[];
   /** Absent when this connection cannot change consent; the rows are then read-only. */
   readonly onSetConsent?: (instanceId: string, allowed: boolean) => Promise<void>;
@@ -777,12 +778,13 @@ function MemoryV2ConnectedScreen({
     }
   };
   const authorizedProviders = new Set(dreamConsent?.authorized ?? []);
+  const consentProviders = dreamConsent?.providers ?? [];
   const consentRows = dreamConsent
     ? [
-        ...dreamConsent.providers.filter((provider) => provider.canAuthorize || authorizedProviders.has(provider.instanceId)),
+        ...consentProviders.filter((provider) => provider.canAuthorize || authorizedProviders.has(provider.instanceId)),
         // A disconnected or removed provider can still hold a grant the person needs to revoke.
         ...dreamConsent.authorized
-          .filter((id) => !dreamConsent.providers.some((provider) => provider.instanceId === id))
+          .filter((id) => !consentProviders.some((provider) => provider.instanceId === id))
           .map((id): MemoryV2DreamProvider => ({ instanceId: id, name: id, canAuthorize: false })),
       ]
     : [];
@@ -1279,11 +1281,14 @@ function MemoryV2ConnectedScreen({
                   options={retentionOptions}
                   selected={retention}
                   onSelect={(next) => {
-                    if (settingsBusy || next === retention) return;
-                    void runAction(
-                      actions?.onChangeRetention ? () => actions.onChangeRetention?.(next) : undefined,
+                    if (settingsBusy || next === retention || !actions?.onChangeRetention) return;
+                    const change = actions.onChangeRetention;
+                    void runSettingsAction(
+                      () => change(next),
                       () => setOverrides((prev) => ({ ...prev, retention: next })),
-                    );
+                    ).catch(() => {
+                      // runSettingsAction already showed the error; the selection stays on the host value.
+                    });
                   }}
                 /> : <Text textRole="body" className="text-foreground">{retentionOptions.find((option) => option.value === retention)?.label}</Text>}
               </View>
@@ -1366,7 +1371,7 @@ function MemoryV2ConnectedScreen({
                 title={gt("Provider access")}
                 footer={gt("Dreaming can send sanitized memory from this machine to the providers you allow. Turning a provider off stops future Dreaming runs from using it.")}
               >
-                {consentRows.length === 0 ? (
+                {consentRows.length === 0 && dreamConsent.providers !== null ? (
                   <View className="px-4 py-3">
                     <Text textRole="footnote" className="text-foreground-muted">{gt("Sign in to a ready provider to authorize it.")}</Text>
                   </View>

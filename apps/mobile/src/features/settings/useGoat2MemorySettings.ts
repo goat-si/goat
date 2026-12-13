@@ -46,9 +46,11 @@ export function useGoat2MemorySettings(input: {
   const gt = useSafeGT();
   const [feed, setFeed] = useState<Owned<Goat2MemorySettingsState> | null>(null);
   const [feedFailed, setFeedFailed] = useState<Goat2MemoryClient | null>(null);
-  const [providers, setProviders] = useState<Owned<readonly Goat2DreamProvider[]> | null>(null);
+  // A null list means the host's providers are not known (still loading, or the read failed).
+  const [providers, setProviders] = useState<Owned<readonly Goat2DreamProvider[] | null> | null>(null);
   const [busy, setBusy] = useState(false);
-  const inFlight = useRef(false);
+  // The one save in flight, for this client only; a reconnect forgets it so the new client can save.
+  const inFlight = useRef<object | null>(null);
   const clientRef = useRef(client);
   const feedRef = useRef(feed);
   useLayoutEffect(() => {
@@ -58,6 +60,9 @@ export function useGoat2MemorySettings(input: {
 
   // oxlint-disable-next-line goat/react-effect-budget -- Own the host settings feed and abort it on retry, reconnect, or unmount.
   useEffect(() => {
+    inFlight.current = null;
+    setBusy(false);
+    setFeedFailed(null);
     if (!client) return;
     let active = true;
     const abort = new AbortController();
@@ -83,7 +88,7 @@ export function useGoat2MemorySettings(input: {
       })
       .catch(() => {
         // Without the provider list the saved grants still show by id, so consent stays revocable.
-        if (active) setProviders({ client, value: [] });
+        if (active) setProviders({ client, value: null });
       });
     return () => {
       active = false;
@@ -92,8 +97,9 @@ export function useGoat2MemorySettings(input: {
   }, [client, retryVersion]);
 
   const current = feed !== null && feed.client === client ? feed.value : null;
-  const failed = client !== null && feedFailed === client && current === null;
-  const writable = online && client !== null && current?.state === "writable";
+  // A feed that failed, even after earlier values, may be stale: the controls go read-only until a retry.
+  const failed = client !== null && feedFailed === client;
+  const writable = online && client !== null && !failed && current?.state === "writable";
   const unavailableReason = !online || client === null
     ? gt("Reconnect this environment to change memory settings.")
     : failed
@@ -112,7 +118,8 @@ export function useGoat2MemorySettings(input: {
       throw new Error(gt("Reconnect this environment to change memory settings."));
     }
     if (inFlight.current) throw new Error(gt("Another memory setting is still saving."));
-    inFlight.current = true;
+    const request = {};
+    inFlight.current = request;
     setBusy(true);
     await runWithFinally(
       async () => {
@@ -122,7 +129,8 @@ export function useGoat2MemorySettings(input: {
         }
       },
       () => {
-        inFlight.current = false;
+        if (inFlight.current !== request) return;
+        inFlight.current = null;
         setBusy(false);
       },
     );
@@ -137,7 +145,7 @@ export function useGoat2MemorySettings(input: {
       }
     : {};
 
-  const providerList = providers !== null && providers.client === client ? providers.value : [];
+  const providerList = providers !== null && providers.client === client ? providers.value : null;
   const dreamConsent: MemoryV2DreamConsent | null = current
     ? {
         providers: providerList,
@@ -146,7 +154,10 @@ export function useGoat2MemorySettings(input: {
           ? {
               onSetConsent: (instanceId: string, allowed: boolean) => {
                 // Build the next list from the latest feed, so a grant made elsewhere is kept.
-                const latest = feedRef.current?.value.settings.dreamAuthorizedProviders ?? current.settings.dreamAuthorizedProviders;
+                const latestFeed = feedRef.current;
+                const latest = latestFeed !== null && latestFeed.client === client
+                  ? latestFeed.value.settings.dreamAuthorizedProviders
+                  : current.settings.dreamAuthorizedProviders;
                 const next = allowed
                   ? [...new Set([...latest, instanceId])]
                   : latest.filter((id) => id !== instanceId);

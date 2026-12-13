@@ -174,7 +174,7 @@ export function goat2DreamProviderCanAuthorize(entry: ServerProviderEntry): bool
   const auth = entry.probe.auth;
   const signedIn = auth.status === "authenticated" || (auth.status === "unknown" && Boolean(auth.endpoint));
   const blocked = auth.expired === true || auth.planRequired === true || Boolean(auth.action);
-  return entry.enabled && entry.probe.installed && entry.probe.status === "ready" && signedIn && !blocked;
+  return entry.enabled && entry.probe.installed && entry.probe.cli !== "missing" && entry.probe.status === "ready" && signedIn && !blocked;
 }
 
 /** The host's providers as Dreaming consent rows. */
