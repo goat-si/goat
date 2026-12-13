@@ -519,6 +519,14 @@ async function main(): Promise<void> {
       `E2E Chromium launched (${activeHarness.chromeBin}), extensionId=${activeHarness.extensionId}, profileKey=${activeHarness.handshake.profileKey}`,
     );
 
+    // Explicit loopback allowlist for local E2E fixture servers (default UrlGuard fails closed on loopback).
+    assertOkValue(
+      await activeHarness.lifecycleReq("sync_allowlisted_hosts", {
+        hosts: ["127.0.0.1", "localhost"],
+      }),
+      "sync_allowlisted_hosts",
+    );
+
     const suites: ReadonlyArray<{
       readonly name: string;
       readonly run: () => Promise<string>;

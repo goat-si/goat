@@ -59,6 +59,11 @@ export interface DebuggerManagerCallbacks {
   readonly emitHumanYield: (frame: HumanYieldFrame) => void;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onAttachedTabsChanged?: (attachedTabIds: readonly number[]) => void;
+  readonly onCdpNetworkInspect?: (
+    tabId: number,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+  ) => boolean | void;
 }
 
 interface ChildSessionMeta {
@@ -86,6 +91,7 @@ interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   pinned: boolean;
   mainFrameId: string | null;
+  hostEnabledNetwork: boolean;
 }
 
 // Debugger.* can pause the page and rewrite its scripts; the host never uses it.
@@ -478,7 +484,14 @@ export class DebuggerManager {
       }
 
       try {
+        if (method === "Network.disable") {
+          runtime.hostEnabledNetwork = false;
+          return {};
+        }
         const result = await this.api.sendCommand(target, method, params);
+        if (method === "Network.enable") {
+          runtime.hostEnabledNetwork = true;
+        }
         this.humanYield.recordObservationCompleted(tabId, method);
         return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
       } catch (err) {
@@ -565,7 +578,19 @@ export class DebuggerManager {
     const runtime = this.attachedTabs.get(tabId);
     const safeParams = params ?? {};
 
-    if (runtime) {
+    if (!runtime) {
+      // Suppress late internal Network.* events that race after detach/purge.
+      if (method.startsWith("Network.")) {
+        return;
+      }
+    } else {
+      if (this.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true) {
+        // Violation triggered fail-closed detach: do not remount overlay or emit violating event.
+        return;
+      }
+      if (method.startsWith("Network.") && !runtime.hostEnabledNetwork) {
+        return;
+      }
       if (method === "Target.attachedToTarget") {
         this.handleChildTargetAttached(runtime, source.sessionId, safeParams);
       } else if (method === "Target.detachedFromTarget") {
@@ -576,7 +601,10 @@ export class DebuggerManager {
       } else if (method === "Page.frameNavigated") {
         const frame = isRecord(safeParams["frame"]) ? safeParams["frame"] : undefined;
         const mainFrameId =
-          frame !== undefined && frame["parentId"] === undefined && typeof frame["id"] === "string"
+          source.sessionId === undefined &&
+          frame !== undefined &&
+          frame["parentId"] === undefined &&
+          typeof frame["id"] === "string"
             ? frame["id"]
             : undefined;
         const isBfCacheRestore = safeParams["type"] === "BackForwardCacheRestore";
@@ -903,6 +931,7 @@ export class DebuggerManager {
       idleTimer: null,
       pinned: false,
       mainFrameId: null,
+      hostEnabledNetwork: false,
     };
     this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
@@ -944,8 +973,12 @@ export class DebuggerManager {
   }
 
   private async rearmAttachedDomainsAndOverlay(tabId: number): Promise<void> {
-    // Enable Page domain & active lifecycle + focus emulation (NO Runtime.enable by default!)
+    // Enable Page domain & zero-buffer Network domain (for DNS-rebinding remoteIPAddress checks,
+    // never passing enableDurableMessages and never forwarding unsubscribed Network.* events).
     await this.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
+    await this.api
+      .sendCommand({ tabId }, "Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+      .catch(() => {});
     await this.api
       .sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" })
       .catch(() => {});
@@ -975,6 +1008,7 @@ export class DebuggerManager {
       idleTimer: null,
       pinned: false,
       mainFrameId: null,
+      hostEnabledNetwork: false,
     };
     const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
@@ -1052,8 +1086,20 @@ export class DebuggerManager {
     }
 
     runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
+    const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
+    // Arm zero-buffer Network + Page domains on child OOPIF sessions so cross-origin iframes
+    // cannot bypass DNS-rebinding or blocked-host navigation defense.
+    void this.api
+      .sendCommand(childTarget, "Page.enable")
+      .catch(() => {});
+    void this.api
+      .sendCommand(childTarget, "Network.enable", {
+        maxTotalBufferSize: 0,
+        maxResourceBufferSize: 0,
+      })
+      .catch(() => {});
     if (nextDepth < MAX_OOPIF_DEPTH) {
-      void this.armFlatAutoAttach({ tabId: runtime.tabId, sessionId: childSessionId });
+      void this.armFlatAutoAttach(childTarget);
     }
   }
 

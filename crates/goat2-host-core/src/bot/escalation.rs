@@ -278,6 +278,11 @@ pub fn open(
     axes: Vec<String>,
     approval_digest: String,
 ) -> Result<SurfaceResult, String> {
+    if matches!(mode, Some(InputMode::Unknown(_))) {
+        return Ok(crate::core::peer_exec::thread_send_refusal(
+            crate::core::actor::unknown_send_mode(),
+        ));
+    }
     let _guard = STORE_LOCK
         .lock()
         .map_err(|_| "approval store unavailable")?;

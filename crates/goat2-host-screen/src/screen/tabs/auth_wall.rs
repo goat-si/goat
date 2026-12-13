@@ -219,7 +219,8 @@ fn reads_or_leaves(method: TabMethod) -> bool {
         | TabMethod::Evaluate
         | TabMethod::WaitForFunction
         | TabMethod::Route
-        | TabMethod::ClearStorage => false,
+        | TabMethod::ClearStorage
+        | TabMethod::Batch => false,
     }
 }
 

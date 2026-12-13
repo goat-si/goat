@@ -182,16 +182,14 @@ pub async fn handle_deliver_origin_report(
 
     // Deduplicate against origin thread's log.
     {
-        let store = host.inner.store.clone();
-        let origin_id = dispatched.origin_thread_id.clone();
-        let check_key = req_key.clone();
-        if let Ok(Ok(lines)) =
-            tokio::task::spawn_blocking(move || store.read_after(&origin_id, 0)).await
-            && let Some(input_id) = lines.into_iter().find_map(|l| match l.event {
-                LogEvent::InputAccepted(i) if i.client_request_id == check_key => Some(i.input_id),
-                _ => None,
-            })
+        let prior = match host
+            .input_with_key(&dispatched.origin_thread_id, &req_key)
+            .await
         {
+            Ok(prior) => prior,
+            Err(error) => return *error,
+        };
+        if let Some(input_id) = prior {
             if let Some(grant) = &granted {
                 host.inner
                     .mesh

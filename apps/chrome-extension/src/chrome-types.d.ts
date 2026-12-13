@@ -62,6 +62,8 @@ declare namespace chrome {
     interface Manifest {
       readonly version: string;
       readonly name: string;
+      readonly permissions?: readonly string[];
+      readonly optional_permissions?: readonly string[];
     }
 
     interface Port {
@@ -237,10 +239,45 @@ declare namespace chrome {
       readonly message: string;
     }
   }
+
+  namespace webRequest {
+    interface RequestFilter {
+      readonly urls: string[];
+      readonly types?: string[];
+      readonly tabId?: number;
+    }
+
+    interface BlockingResponse {
+      readonly cancel?: boolean;
+    }
+
+    interface WebRequestDetails {
+      readonly requestId: string;
+      readonly url: string;
+      readonly tabId: number;
+      readonly frameId?: number;
+      readonly type?: string;
+      readonly ip?: string;
+    }
+
+    interface WebRedirectionResponseDetails extends WebRequestDetails {
+      readonly redirectUrl: string;
+      readonly statusCode?: number;
+    }
+  }
+
+  namespace webNavigation {
+    interface WebNavigationDetails {
+      readonly tabId: number;
+      readonly url: string;
+      readonly frameId: number;
+      readonly parentFrameId?: number;
+    }
+  }
 }
 
 interface ChromeGlobalApi {
-  readonly debugger: ChromeDebuggerNamespace;
+  readonly debugger?: ChromeDebuggerNamespace;
   readonly runtime: {
     readonly id: string;
     readonly lastError: { message?: string } | undefined;
@@ -265,7 +302,7 @@ interface ChromeGlobalApi {
         ) => boolean | undefined,
       ): void;
     };
-    readonly onUpdateAvailable: {
+    readonly onUpdateAvailable?: {
       addListener(callback: (details: chrome.runtime.UpdateAvailableDetails) => void): void;
       removeListener(callback: (details: chrome.runtime.UpdateAvailableDetails) => void): void;
     };
@@ -282,8 +319,8 @@ interface ChromeGlobalApi {
     query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
     create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
     remove(tabIds: number | number[]): Promise<void>;
-    group(options: chrome.tabs.GroupOptions): Promise<number>;
-    ungroup(tabIds: number | number[]): Promise<void>;
+    group?(options: chrome.tabs.GroupOptions): Promise<number>;
+    ungroup?(tabIds: number | number[]): Promise<void>;
     readonly onUpdated: {
       addListener(
         callback: (
@@ -315,7 +352,7 @@ interface ChromeGlobalApi {
       ): void;
     };
   };
-  readonly tabGroups: {
+  readonly tabGroups?: {
     readonly TAB_GROUP_ID_NONE: -1;
     get(groupId: number): Promise<chrome.tabGroups.TabGroup>;
     query(queryInfo: chrome.tabGroups.QueryInfo): Promise<chrome.tabGroups.TabGroup[]>;
@@ -329,7 +366,7 @@ interface ChromeGlobalApi {
   };
   readonly storage: {
     readonly local: chrome.storage.StorageArea;
-    readonly session: chrome.storage.StorageArea;
+    readonly session?: chrome.storage.StorageArea;
   };
   readonly alarms: {
     create(name: string, alarmInfo: chrome.alarms.AlarmCreateInfo): Promise<void> | void;
@@ -344,9 +381,9 @@ interface ChromeGlobalApi {
     request(permissions: chrome.permissions.Permissions): Promise<boolean>;
     remove(permissions: chrome.permissions.Permissions): Promise<boolean>;
   };
-  readonly downloads: {
+  readonly downloads?: {
     cancel(downloadId: number): Promise<void>;
-    readonly onDeterminingFilename: {
+    readonly onDeterminingFilename?: {
       addListener(
         callback: (
           downloadItem: chrome.downloads.DownloadItem,
@@ -365,11 +402,53 @@ interface ChromeGlobalApi {
       removeListener(callback: (downloadDelta: chrome.downloads.DownloadDelta) => void): void;
     };
   };
-  readonly notifications: {
+  readonly notifications?: {
     create(notificationId: string, options: chrome.notifications.NotificationOptions): Promise<string> | void;
   };
-  readonly extension: {
-    isAllowedFileSchemeAccess(): Promise<boolean>;
+  readonly webRequest?: {
+    readonly onBeforeRequest: {
+      addListener(
+        callback: (
+          details: chrome.webRequest.WebRequestDetails,
+        ) => chrome.webRequest.BlockingResponse | undefined,
+        filter: chrome.webRequest.RequestFilter,
+        extraInfoSpec?: string[],
+      ): void;
+      removeListener(
+        callback: (
+          details: chrome.webRequest.WebRequestDetails,
+        ) => chrome.webRequest.BlockingResponse | undefined,
+      ): void;
+    };
+    readonly onBeforeRedirect: {
+      addListener(
+        callback: (details: chrome.webRequest.WebRedirectionResponseDetails) => void,
+        filter: chrome.webRequest.RequestFilter,
+      ): void;
+      removeListener(
+        callback: (details: chrome.webRequest.WebRedirectionResponseDetails) => void,
+      ): void;
+    };
+    readonly onResponseStarted: {
+      addListener(
+        callback: (details: chrome.webRequest.WebRequestDetails) => void,
+        filter: chrome.webRequest.RequestFilter,
+      ): void;
+      removeListener(callback: (details: chrome.webRequest.WebRequestDetails) => void): void;
+    };
+  };
+  readonly webNavigation?: {
+    readonly onBeforeNavigate: {
+      addListener(callback: (details: chrome.webNavigation.WebNavigationDetails) => void): void;
+      removeListener(callback: (details: chrome.webNavigation.WebNavigationDetails) => void): void;
+    };
+    readonly onCommitted: {
+      addListener(callback: (details: chrome.webNavigation.WebNavigationDetails) => void): void;
+      removeListener(callback: (details: chrome.webNavigation.WebNavigationDetails) => void): void;
+    };
+  };
+  readonly extension?: {
+    isAllowedFileSchemeAccess?(): Promise<boolean>;
   };
   readonly action: {
     setBadgeText(details: { text: string }): Promise<void> | void;

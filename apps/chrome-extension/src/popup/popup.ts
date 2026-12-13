@@ -1,3 +1,4 @@
+import { getBrowserApi } from "../browserRuntime.ts";
 import { isRecord, type BridgeConnectionStatus, type BridgeUiSnapshot, type UiMessage } from "../protocol.ts";
 
 const STATUS_LABELS: Readonly<Record<BridgeConnectionStatus, string>> = {
@@ -14,7 +15,9 @@ function requireElement<T extends HTMLElement>(id: string): T | null {
 }
 
 async function sendUiMessage(message: UiMessage): Promise<BridgeUiSnapshot | null> {
-  const raw: unknown = await chrome.runtime.sendMessage(message);
+  const api = getBrowserApi();
+  if (!api) return null;
+  const raw: unknown = await api.runtime.sendMessage(message);
   if (isRecord(raw) && raw["ok"] === true && isRecord(raw["data"])) {
     return raw["data"] as unknown as BridgeUiSnapshot;
   }
@@ -133,7 +136,8 @@ function renderSnapshot(snapshot: BridgeUiSnapshot): void {
 function initPopup(): void {
   const optionsBtn = requireElement<HTMLButtonElement>("open-options-btn");
   optionsBtn?.addEventListener("click", () => {
-    void chrome.runtime.openOptionsPage();
+    const api = getBrowserApi();
+    if (api) void api.runtime.openOptionsPage();
   });
 
   const reconnectBtn = requireElement<HTMLButtonElement>("reconnect-btn");

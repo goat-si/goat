@@ -13,26 +13,16 @@ pub(in crate::screen) fn clipboard_paste_blocked_error() -> Value {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TabClipboardChord {
+pub(in crate::screen) enum TabClipboardChord {
     Copy,
     Paste,
 }
 
-/// Normalizes a tab `press_key` payload (`{ key: "c", modifiers: ["meta"] }` or `{ key: "cmd+c" }`)
-/// into a clipboard copy/cut or paste intent so `screen.tab()` and `screen.app()` share the cell's
-/// `CellClipboard` provenance ledger.
-fn classify_tab_clipboard_chord(
-    method: screen::tabs::TabMethod,
-    frame: &Value,
+/// Classifies a `press_key` argument object (`{ key: "c", modifiers: ["meta"] }` or `{ key: "cmd+c" }`)
+/// into a clipboard copy/cut or paste intent. Shared by `tab_call.rs` and `tabs/batch.rs`.
+pub(in crate::screen) fn classify_tab_press_key_clipboard_chord(
+    args: &serde_json::Map<String, Value>,
 ) -> Option<TabClipboardChord> {
-    if method != screen::tabs::TabMethod::PressKey {
-        return None;
-    }
-    let args = frame
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_object)?;
     let raw_key = args.get("key").and_then(Value::as_str)?.trim();
     if raw_key.is_empty() {
         return None;
@@ -89,6 +79,24 @@ fn classify_tab_clipboard_chord(
     None
 }
 
+/// Normalizes a tab `press_key` payload (`{ key: "c", modifiers: ["meta"] }` or `{ key: "cmd+c" }`)
+/// into a clipboard copy/cut or paste intent so `screen.tab()` and `screen.app()` share the cell's
+/// `CellClipboard` provenance ledger.
+fn classify_tab_clipboard_chord(
+    method: screen::tabs::TabMethod,
+    frame: &Value,
+) -> Option<TabClipboardChord> {
+    if method != screen::tabs::TabMethod::PressKey {
+        return None;
+    }
+    let args = frame
+        .get("args")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_object)?;
+    classify_tab_press_key_clipboard_chord(args)
+}
+
 impl CellState<'_> {
     /// A routed tab method: emergency stop, vault permit, relay call and reply bookkeeping.
     pub(super) async fn on_tab_call(
@@ -124,6 +132,7 @@ impl CellState<'_> {
         let thread_id = goat2_contracts::ThreadId::new(thread);
         let CellState {
             input,
+            call_budget,
             cell_halted_by,
             halt_lift,
             ..
@@ -172,6 +181,44 @@ impl CellState<'_> {
             )
             .await?;
             return Ok(Flow::Continue);
+        }
+        // Charge additional per-step call slots atomically for `tab_batch` (1..=25) AFTER
+        // `cell_halted_by`, `emergency_stop`, and structural batch preflight so invalid
+        // batches never burn extra call slots or falsely mark `actions.open`.
+        if method == screen::tabs::TabMethod::Batch
+            && let Some((extra, has_open)) =
+                screen::tabs::preflight_batch_budget_info(turn_id, &frame, bindings)
+        {
+            if extra > 0 && !call_budget.admit_n(extra) {
+                actions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_tab(method);
+                let err_obj = json!({
+                    "code": "call_limit",
+                    "message": "The screen cell call limit would be exceeded by this tab.batch; nothing was sent.",
+                    "effectStarted": false,
+                    "nothingSent": true,
+                });
+                record_screen_call(actions, &frame, &json!({"error": err_obj}), call_started);
+                send_frame(
+                    input,
+                    &json!({
+                        "t": "reply",
+                        "cellId": cell_id,
+                        "callId": frame["callId"],
+                        "error": err_obj,
+                    }),
+                )
+                .await?;
+                return Ok(Flow::Continue);
+            }
+            if has_open {
+                actions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_tab_open();
+            }
         }
         let vault_permit = if matches!(
             method,
@@ -333,7 +380,7 @@ impl CellState<'_> {
                 screen::tabs::TabCallReply {
                     body: json!({"error": err_obj}),
                     may_have_landed,
-                    delivered_site_note_origin: None,
+                    delivered_site_note_origins: Vec::new(),
                 }
             }
             outcome = screen::tabs::call_with_delivery(
@@ -368,7 +415,7 @@ impl CellState<'_> {
         let mut delivery_guard = DeliveryGuard {
             store: site_notes,
             thread,
-            origin: reply_outcome.delivered_site_note_origin,
+            origins: reply_outcome.delivered_site_note_origins,
         };
         if !may_have_landed {
             landed.lock().unwrap().remove(&call_id);

@@ -132,19 +132,21 @@ pub(super) fn spawn_write_task(
 pub(super) struct DeliveryGuard<'a> {
     pub(super) store: Option<&'a crate::screen::site_notes::SiteNotesStore>,
     pub(super) thread: &'a str,
-    pub(super) origin: Option<String>,
+    pub(super) origins: Vec<String>,
 }
 
 impl DeliveryGuard<'_> {
     pub(super) fn commit(&mut self) {
-        self.origin = None;
+        self.origins.clear();
     }
 }
 
 impl Drop for DeliveryGuard<'_> {
     fn drop(&mut self) {
-        if let (Some(store), Some(origin)) = (self.store, self.origin.take()) {
-            store.release_delivery(self.thread, &origin);
+        if let Some(store) = self.store {
+            for origin in self.origins.drain(..) {
+                store.release_delivery(self.thread, &origin);
+            }
         }
     }
 }

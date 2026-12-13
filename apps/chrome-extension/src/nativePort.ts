@@ -189,6 +189,7 @@ export interface NativePortDeps {
   readonly getExtensionId: () => string;
   readonly getExtensionVersion: () => string;
   readonly getUserAgent: () => string;
+  readonly getCapabilities?: () => readonly string[];
   readonly identityStore: PersistentIdentityStore;
   readonly clock?: ClockAdapter;
   readonly hostName?: string;
@@ -346,6 +347,7 @@ export class NativePortManager {
         instanceId: identity.instanceId,
         profileLabel: identity.profileLabel,
         clientNonce,
+        ...(this.deps.getCapabilities ? { capabilities: this.deps.getCapabilities() } : {}),
       });
       this.postRawFrame(hello);
     } catch (err) {

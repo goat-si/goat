@@ -444,7 +444,8 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     };
     pasteText("/");
     await act(async () => {
-      await Promise.resolve();
+      // The first trigger lazy-loads ComposerTriggerMenu behind a null Suspense fallback.
+      await vi.dynamicImportSettled();
     });
     const menuText = document.body.querySelector('[data-composer-trigger-menu], [role="listbox"]')?.textContent ?? "";
     expect(menuText).toContain("/model");

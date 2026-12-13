@@ -364,6 +364,15 @@ pub(super) fn build_observation(
         .flatten()
         .map(|(kind, count)| json!({"kind": kind, "count": count}))
         .collect();
+    let by_reason_sum: u64 = value["omitted"]["byReason"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, count)| count.as_u64())
+        .fold(0u64, u64::saturating_add);
+    let backend_omitted_nodes = by_reason_sum.max(value["omitted"]["total"].as_u64().unwrap_or(0));
+    let total_chars = (indexed_text.chars().count() as u64)
+        .max(value.get("totalChars").and_then(Value::as_u64).unwrap_or(0));
     let scope_label = value
         .get("scope")
         .and_then(Value::as_str)
@@ -388,6 +397,8 @@ pub(super) fn build_observation(
         "scope": scope_label,
         "complete": complete,
         "truncated": truncated,
+        "totalChars": total_chars,
+        "omittedNodes": backend_omitted_nodes,
         "loading": loading,
         "omitted": omitted,
         "elements": elements,

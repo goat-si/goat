@@ -370,6 +370,10 @@ pub(super) async fn handle_remote_send(
             false,
         );
     }
+    // A mixed-version peer can send an open enum. Reject even a replay before consulting the log.
+    if matches!(mode, Some(InputMode::Unknown(_))) {
+        return crate::core::peer_exec::thread_send_refusal(crate::core::actor::unknown_send_mode());
+    }
     if text.len() > BLOB_THRESHOLD_BYTES {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -403,41 +407,23 @@ pub(super) async fn handle_remote_send(
                 FOREIGN = crate::core::actor::FOREIGN_PEER_SEND
             ),
         ];
-        let store = host.inner.store.clone();
-        let tid = card.id.clone();
-        let read = tokio::task::spawn_blocking(move || store.read_after(&tid, 0)).await;
-        match read {
-            Ok(Ok(lines)) => {
-                if let Some((input_id, seq)) = lines.into_iter().find_map(|l| match l.event {
-                    LogEvent::InputAccepted(i) if spellings.contains(&i.client_request_id) => {
-                        Some((i.input_id, l.seq))
-                    }
-                    _ => None,
-                }) {
-                    return SurfaceResult::ok(json!({
-                        "threadId": card.id,
-                        "inputId": input_id,
-                        "baselineSeq": seq.saturating_sub(1),
-                        "deduplicated": true,
-                    }));
-                }
+        let lines = match host.whole_log(&card.id).await {
+            Ok(lines) => lines,
+            Err(e) => return *e,
+        };
+        if let Some((input_id, seq)) = lines.into_iter().find_map(|l| match l.event {
+            LogEvent::InputAccepted(i) if spellings.contains(&i.client_request_id) => {
+                Some((i.input_id, l.seq))
             }
-            Ok(Err(e)) => {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "log_unreadable",
-                    format!("cannot read remote thread log to check key: {e}"),
-                    true,
-                );
-            }
-            Err(e) => {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "log_unreadable",
-                    format!("cannot read remote thread log to check key: {e}"),
-                    true,
-                );
-            }
+            _ => None,
+        }) {
+            return SurfaceResult::ok(json!({
+                "threadId": card.id,
+                "inputId": input_id,
+                "messageId": input_id,
+                "baselineSeq": seq.saturating_sub(1),
+                "deduplicated": true,
+            }));
         }
     }
     let (device, name) = host
@@ -527,6 +513,7 @@ pub(super) async fn handle_remote_send(
             let mut value = json!({
                 "threadId": card.id,
                 "inputId": input_id,
+                "messageId": input_id,
                 "steeredInto": run_id,
             });
             host.add_baseline(&mut value, &card.id, &input_id, before_send)
