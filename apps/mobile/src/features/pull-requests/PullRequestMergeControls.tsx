@@ -220,7 +220,7 @@ export function PullRequestMergeControls(props: {
         }
         accessibilityLabel={
           status
-            ? pr.autoMergeEnabled
+            ? status.autoMergePending
               ? gt("{status}, merges once its requirements are met", { status: status.label })
               : status.label
             : scope

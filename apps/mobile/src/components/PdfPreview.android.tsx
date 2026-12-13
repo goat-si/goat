@@ -11,7 +11,7 @@ import { ControlPill } from "./ui/ControlPill";
 function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () => void }) {
   const gt = useSafeGT();
   const [localUri, setLocalUri] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ readonly message: string | null } | null>(null);
   const cached = useRef<Awaited<ReturnType<typeof preparePdfPreview>>>(null);
 
   useEffect(() => {
@@ -26,7 +26,7 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : gt("The PDF could not be loaded."));
+          setError({ message: cause instanceof Error ? cause.message : null });
         }
       });
     return () => {
@@ -34,12 +34,14 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
       cached.current?.dispose();
       cached.current = null;
     };
-  }, [props.uri, gt]);
+  }, [props.uri]);
 
   if (error) {
     return (
       <View className="flex-1 gap-4 bg-card">
-        <FilePreviewNotice title={gt("Could not load PDF")}>{error}</FilePreviewNotice>
+        <FilePreviewNotice title={gt("Could not load PDF")}>
+          {error.message ?? gt("The PDF could not be loaded.")}
+        </FilePreviewNotice>
         <View className="items-center">
           <ControlPill label={gt("Try again")} variant="pill" onPress={props.onRetry} />
         </View>
@@ -61,7 +63,9 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
       onError={() => {
         cached.current?.dispose();
         cached.current = null;
-        setError(gt("The PDF could not be rendered. It may be damaged or password protected."));
+        setError({
+          message: gt("The PDF could not be rendered. It may be damaged or password protected."),
+        });
       }}
       style={{ flex: 1, width: "100%" }}
     />

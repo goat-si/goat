@@ -118,7 +118,13 @@ export function mergeControlStatus(
   busy: boolean,
   terminology: ChangeRequestTerminology,
   gt: SafeGTFn = fallbackTranslate,
-): { label: string; icon: AppSymbolName; final?: boolean; action?: "ready" | "reopen" } | null {
+): {
+  label: string;
+  icon: AppSymbolName;
+  final?: boolean;
+  action?: "ready" | "reopen";
+  autoMergePending?: boolean;
+} | null {
   const action =
     pr.state === "closed" ? "reopen" : pr.state === "open" && pr.isDraft ? "ready" : null;
   if (action && actionAvailable)
@@ -143,6 +149,7 @@ export function mergeControlStatus(
           })
         : gt("Auto-merge pending"),
       icon: "clock",
+      autoMergePending: true,
     };
   return checkingStack && !busy
     ? { label: gt("Checking stack…"), icon: PullRequestGlyph.merged }

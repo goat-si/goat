@@ -68,17 +68,32 @@ Audit every non-settings, non-media-gen mobile screen under `apps/mobile/src/fea
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/470eb9d1` | Polish-L1 | Mobile full-screen zero-raw-text polish + 9-locale i18n | `12d3a8cefa07ff231c6d759b831ad49cfe6e3b3f` (baseline, 2026-12-13) |
+| `goat/470eb9d1` | Polish-L1 | Mobile full-screen zero-raw-text polish + 9-locale i18n | `866c2eaa815003c3a7ef006ea16f02df7972c116` (Phase B/C) + Dual C-Gate P1/P2 follow-up commit (2026-12-13) |
+
+## Review Gates
+- **Dual A-Gate (plan review, 2026-12-13):**
+  - Opus 5.5 (`codex / anthropic/claude-opus-5-5`): 4 P1 plan notes resolved before Phase B (CI handoff clarity, expanded `goat-bot/` NO_REPLY exclusion list, `RenderFailureView` prop/hook invariants, `ThreadComputerUseHistoryView` test assertions).
+  - Gemini 4 Neon (`antigravity / gemini-4-neon`): 1 P0 + 4 P1 plan notes resolved before Phase B (type-only `SafeGTFn` import in `statusLabels.ts`, `RenderFailureView` `<Button>` invariant for out-of-scope `layout/` test, `NoteStatus` contract alignment, `EmptyState` optional `icon` prop, missed raw-enum screens).
+- **Dual C-Gate (code review on `866c2eaa815003c3a7ef006ea16f02df7972c116`, 2026-12-13):**
+  - Opus 5.5 (`codex / anthropic/claude-opus-5-5`): **APPROVE** (0 P0, 0 P1, 4 P2 notes).
+  - Gemini 4 Neon (`antigravity / gemini-4-neon`): **REQUEST_CHANGES** — 1 P1 + 3 P2:
+    - **P1 fixed:** `apps/mobile/src/components/PdfPreview.android.tsx` removed `gt` from the PDF download `useEffect` dependency array (`[props.uri]` only) and resolves the fallback load error text at render time so `I18nProvider` re-renders never dispose and re-download the active PDF.
+    - **P2 fixed:** `apps/mobile/src/features/pull-requests/pullRequestActions.ts` + `PullRequestMergeControls.tsx` return and check an explicit `autoMergePending` flag instead of `pr.autoMergeEnabled`.
+    - **P2 fixed:** `apps/mobile/src/i18n/translations/ko.json` refined 15 Korean copy entries (`{action}?`, `패스트포워드 병합`, `diff 불러오는 중…`, `서브에이전트`, `크래시` for crash diagnostics, consistent 해요체/개조식, aligned `정리된 스레드`).
 
 ## Verification Proofs
-- Baseline AST & disk preflight (2026-12-13):
+- Preflight (2026-12-13):
   - `scripts/disk-preflight.sh` -> ok, 409 GB free, kache 2.4.0 ok
   - `pnpm install --frozen-lockfile` -> exit 0
-- NOT RUN (pending Phase B/C): `pnpm --filter @goat/mobile test`, `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:i18n`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`.
-- NOT RUN (host environment): Release Hermes iOS Simulator build/screenshot (`xcrun simctl` unavailable on this Mac mini; coordinator will run simulator proof via `thr_9e715430`).
+- Full verification on `866c2eaa815003c3a7ef006ea16f02df7972c116` (2026-12-13):
+  - `LC_ALL=C pnpm --filter @goat/mobile test` -> **1084 passed (1084)**, **10,040 passed | 1 skipped** (includes `reactCompilerCoverage` 1,975/1,975, `colorClassCoverage` 7/7, `startupModuleGraph` 37/37, `hermesRuntimeSafety` 5/5, `i18n/catalogs` 9/9, `i18n/safeGT.hermes`, and 3 new regression test suites)
+  - `pnpm -r typecheck` -> exit 0 (all workspace packages)
+  - `pnpm lint:oxlint` -> 0 warnings, 0 errors (12,309 files)
+  - `pnpm check:i18n` -> 0 missing keys, 0 problems (web)
+  - `pnpm check:ratchets` -> exit 0 (all ratchets pass)
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`
+- Post Dual C-Gate P1/P2 fix re-verification runs on the final commit before PR open.
+- `NOT RUN:` Release Hermes iOS Simulator build & screenshot (`xcrun simctl` unavailable on this build host; coordinator runs simulator proof via `thr_9e715430` after Ready PR opens).
 
 ## Open Gaps
-1. Dual A-Gate plan review (`codex / anthropic/claude-opus-5-5` + `antigravity / gemini-4-neon`).
-2. Phase B implementation across Pillars 1–4 + 9-locale catalog updates + focused regression tests.
-3. Phase C full verification + Dual C-Gate review.
-4. Phase D Ready PR with 0 `ci:*` labels + Fast CI green + `origin.report` handoff.
+- Coordinator to run Release Hermes iOS Simulator proof (`thr_9e715430`), upload simulator screenshot on the exact PR head SHA, apply `ci:mobile`, and serially squash-merge.
