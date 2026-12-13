@@ -211,6 +211,34 @@ pub(crate) async fn execute_peer_panel_frame(
             let value = super::remote_settings::boxed_command(host, frame).await?;
             serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))
         }
+        // Thread-scoped Codex hooks (MESH_CAP_UI_REMOTE_CODEX_HOOKS): the thread's workspace cwd
+        // is resolved locally; any sender-supplied cwd is ignored.
+        ClientFrame::CodexHooks { request, .. } => {
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Read).await?;
+            let own_request = match request {
+                goat2_contracts::CodexHooksRequest::List {
+                    instance_id,
+                    force_refresh,
+                    ..
+                } => goat2_contracts::CodexHooksRequest::List {
+                    instance_id: instance_id.clone(),
+                    cwd: None,
+                    thread_id: Some(thread_id.clone()),
+                    force_refresh: *force_refresh,
+                },
+                goat2_contracts::CodexHooksRequest::Update {
+                    instance_id,
+                    updates,
+                    ..
+                } => goat2_contracts::CodexHooksRequest::Update {
+                    instance_id: instance_id.clone(),
+                    cwd: None,
+                    thread_id: Some(thread_id.clone()),
+                    updates: updates.clone(),
+                },
+            };
+            super::remote_settings::run_filtered_codex_hooks(host, own_request).await
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",

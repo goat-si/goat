@@ -499,6 +499,25 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
+        // Codex hooks: remote-machine requests, arbitrary folder probes (`cwd`), and all
+        // trust/enablement writes stay LocalUiOnly; local global/thread list stays orchestration:read.
+        ClientFrame::CodexHooks {
+            machine, request, ..
+        } => {
+            if machine.is_some() {
+                PhoneFramePolicy::LocalUiOnly
+            } else {
+                match request {
+                    goat2_contracts::CodexHooksRequest::List { cwd: Some(_), .. }
+                    | goat2_contracts::CodexHooksRequest::Update { .. } => {
+                        PhoneFramePolicy::LocalUiOnly
+                    }
+                    goat2_contracts::CodexHooksRequest::List { cwd: None, .. } => {
+                        PhoneFramePolicy::Scope("orchestration:read")
+                    }
+                }
+            }
+        }
 
         // Host-local settings: paired phones may ONLY update notification preferences (`notifications`
         // and/or `goat_bot_alerts`) for this host (`machine: None`) under `settings:write`. Every field
@@ -996,5 +1015,69 @@ mod tests {
             PhoneFramePolicy::LocalUiOnly
         );
         assert!(!phone_frame_allowed(&remote_update));
+    }
+
+    #[test]
+    fn codex_hooks_phone_policy_blocks_remote_pivot_and_mutations() {
+        let local_list: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "codex_hooks",
+            "reqId": "req-ch1",
+            "clientRequestId": "cid-ch1",
+            "request": { "op": "list", "instanceId": "codex" },
+        }))
+        .expect("decode local codex_hooks list");
+        assert_eq!(
+            phone_frame_policy(&local_list),
+            PhoneFramePolicy::Scope("orchestration:read")
+        );
+        assert!(phone_frame_allowed_for_scopes(
+            &local_list,
+            &["orchestration:read"]
+        ));
+        assert!(!phone_frame_allowed_for_scopes::<&str>(&local_list, &[]));
+
+        let remote_list: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "codex_hooks",
+            "reqId": "req-ch2",
+            "clientRequestId": "cid-ch2",
+            "request": { "op": "list", "instanceId": "codex" },
+            "machine": { "nodeId": "peer-device-1", "name": "Peer Mac" },
+        }))
+        .expect("decode remote codex_hooks list");
+        assert_eq!(
+            phone_frame_policy(&remote_list),
+            PhoneFramePolicy::LocalUiOnly
+        );
+        assert!(!phone_frame_allowed(&remote_list));
+
+        let local_update: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "codex_hooks",
+            "reqId": "req-ch3",
+            "clientRequestId": "cid-ch3",
+            "request": {
+                "op": "update",
+                "instanceId": "codex",
+                "updates": [{ "hookId": "codex_hook_0123456789abcdef0123456789abcdef", "trustedHash": "abc/def" }]
+            },
+        }))
+        .expect("decode local codex_hooks update");
+        assert_eq!(
+            phone_frame_policy(&local_update),
+            PhoneFramePolicy::LocalUiOnly
+        );
+        assert!(!phone_frame_allowed(&local_update));
+
+        let local_cwd_list: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "codex_hooks",
+            "reqId": "req-ch4",
+            "clientRequestId": "cid-ch4",
+            "request": { "op": "list", "cwd": "/Users/owner/secret-repo" },
+        }))
+        .expect("decode local codex_hooks list with cwd");
+        assert_eq!(
+            phone_frame_policy(&local_cwd_list),
+            PhoneFramePolicy::LocalUiOnly
+        );
+        assert!(!phone_frame_allowed(&local_cwd_list));
     }
 }

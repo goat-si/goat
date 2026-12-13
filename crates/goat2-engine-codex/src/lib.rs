@@ -14,6 +14,7 @@ pub mod contract;
 pub mod detail;
 pub mod engine;
 pub mod home_layout;
+pub mod hooks;
 pub mod items;
 pub mod output;
 pub mod probe;

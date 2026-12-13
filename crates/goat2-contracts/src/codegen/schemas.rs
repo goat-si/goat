@@ -427,5 +427,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GenUiNode>(&mut files, "GenUiNode");
     schema_file::<GenUiStateBinding>(&mut files, "GenUiStateBinding");
     schema_file::<GenUiIntent>(&mut files, "GenUiIntent");
+    schema_file::<CodexHooksRequest>(&mut files, "CodexHooksRequest");
+    schema_file::<CodexHooksResult>(&mut files, "CodexHooksResult");
     files
 }

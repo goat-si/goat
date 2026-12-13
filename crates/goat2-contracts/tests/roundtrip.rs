@@ -381,6 +381,8 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "genui_node" => roundtrip::<GenUiNode>(value),
         "genui_state_binding" => roundtrip::<GenUiStateBinding>(value),
         "genui_intent" => roundtrip::<GenUiIntent>(value),
+        "codex_hooks_request" => roundtrip::<CodexHooksRequest>(value),
+        "codex_hooks_result" => roundtrip::<CodexHooksResult>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -731,6 +733,8 @@ fn schema(root: &str) -> Value {
         "genui_node" => s!(GenUiNode),
         "genui_state_binding" => s!(GenUiStateBinding),
         "genui_intent" => s!(GenUiIntent),
+        "codex_hooks_request" => s!(CodexHooksRequest),
+        "codex_hooks_result" => s!(CodexHooksResult),
         _ => panic!("unknown root {root}"),
     }
 }

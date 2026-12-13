@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "CodexHookStateUpdate": {
+      "additionalProperties": false,
+      "description": "One hook trust or enablement mutation in a `codex_hooks` update batch.",
+      "properties": {
+        "enabled": {
+          "description": "Optional enablement toggle (refused server-side for `isManaged` hooks).",
+          "type": "boolean"
+        },
+        "hookId": {
+          "description": "Opaque `hookId` from `codex_hooks` `list`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "trustedHash": {
+          "description": "Exact `currentHash` approved by the person. Verified against live `hooks/list` before write.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "hookId"
+      ],
+      "type": "object"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Operation requested by a `codex_hooks` UI frame.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "List discovered Codex hooks for a provider instance, thread, or working directory.",
+      "properties": {
+        "cwd": {
+          "description": "Optional working directory on this host (refused on remote Pen 2 `UiSettings` requests).",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "forceRefresh": {
+          "description": "Bypass the host's short TTL cache and re-query Codex directly.",
+          "type": "boolean"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId",
+          "description": "Codex provider instance ID (defaults to `\"codex\"` when omitted and `threadId` is absent)."
+        },
+        "op": {
+          "const": "list",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "Optional Codex thread whose instance and workspace `cwd` are resolved server-side."
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Atomically approve trust hashes and/or toggle enablement for one or more Codex hooks.",
+      "properties": {
+        "cwd": {
+          "description": "Scope working directory matching the prior `list` so project hooks resolve cleanly.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "op": {
+          "const": "update",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "Optional Codex thread whose instance and workspace `cwd` are resolved server-side."
+        },
+        "updates": {
+          "items": {
+            "$ref": "#/$defs/CodexHookStateUpdate"
+          },
+          "maxItems": 512,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "op",
+        "updates"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "CodexHooksRequest"
+}

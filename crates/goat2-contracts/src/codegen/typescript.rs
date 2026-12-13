@@ -481,6 +481,16 @@ pub fn render_typescript() -> Result<Files, String> {
         export_one::<GenUiStateBinding>(&cfg)?;
         export_one::<GenUiIntent>(&cfg)?;
         export_one::<GenUiCardSpec>(&cfg)?;
+        export::<CodexHookSource>(&cfg)?;
+        export::<CodexHookTrustStatus>(&cfg)?;
+        export::<CodexHookHandler>(&cfg)?;
+        export::<CodexHookMetadata>(&cfg)?;
+        export::<CodexHookErrorInfo>(&cfg)?;
+        export::<CodexHooksListEntry>(&cfg)?;
+        export::<CodexHooksStatus>(&cfg)?;
+        export::<CodexHookStateUpdate>(&cfg)?;
+        export::<CodexHooksRequest>(&cfg)?;
+        export::<CodexHooksResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

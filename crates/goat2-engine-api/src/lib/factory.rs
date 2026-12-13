@@ -314,4 +314,32 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = operation_id;
         Err(EngineError::Unsupported("install_cancel".into()))
     }
+    /// Resolved canonical Codex config-home directory for `target` (shared across AuthOverlay
+    /// instances whose `config.toml` symlinks to the shared home). Returns `None` for non-Codex
+    /// drivers.
+    fn codex_config_home(&self, _target: &ProviderTarget) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// List discovered Codex lifecycle hooks for `target` and `cwds` without exposing raw hook
+    /// keys or private provider-home paths.
+    async fn list_codex_hooks(
+        &self,
+        target: &ProviderTarget,
+        cwds: &[String],
+    ) -> Result<goat2_contracts::CodexHooksResult, EngineError> {
+        let _ = (target, cwds);
+        Err(EngineError::Unsupported("codex_hooks".into()))
+    }
+    /// Atomically verify and apply Codex hook trust/enablement updates for `target` and `cwds`.
+    /// On `CodexHooksStatus::Ok`, advances the config-home hook generation so idle sessions
+    /// sharing that `config.toml` report [`ProgramStatus::Stale`].
+    async fn update_codex_hooks(
+        &self,
+        target: &ProviderTarget,
+        cwds: &[String],
+        updates: &[goat2_contracts::CodexHookStateUpdate],
+    ) -> Result<goat2_contracts::CodexHooksResult, EngineError> {
+        let _ = (target, cwds, updates);
+        Err(EngineError::Unsupported("codex_hooks".into()))
+    }
 }

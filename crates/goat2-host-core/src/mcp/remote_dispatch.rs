@@ -222,6 +222,8 @@ pub struct PeerRpcClient {
     pub supports_ui_remote_skills_mcp: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT].
     pub supports_ui_remote_mcp_edit: bool,
+    /// Peer advertises [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS].
+    pub supports_ui_remote_codex_hooks: bool,
     pub supports_ui_watch_policy: bool,
     /// Peer advertises [goat2_contracts::LIVE_ACCESS_CAPABILITY] (it enforces remote live access).
     pub supports_live_access: bool,

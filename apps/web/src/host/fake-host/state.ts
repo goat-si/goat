@@ -13,6 +13,7 @@ import { FakeTerminals } from "../fakeTerminals.ts";
 import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { FakeProactiveStore } from "./proactive.ts";
+import { createDefaultFakeCodexHooksState, type FakeCodexHooksState } from "./codexHooks.ts";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import type { ProactiveBotSettings } from "@goat2/contracts-rs";
 import { createProject,deleteProject,openProjectFolder,updateProject,type ProjectOutcome } from "../fakeProjects.ts";
@@ -47,6 +48,7 @@ export abstract class FakeHostState {
   protected keybindingsServed = true;
   /** Opt-in demo scene (`?fake=bot-channels` or `enableBotChannelsScene()`): off by default, matching `slackChannel`. */
   protected botChannelsServed = false;
+  protected codexHooksState: FakeCodexHooksState = createDefaultFakeCodexHooksState();
   protected worktreeRemovalAvailable = true;
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
   protected cleanupServed = false;

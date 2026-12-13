@@ -15,6 +15,8 @@ import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
+import { seedDemoCodexHooksEntries } from "./codexHooks.ts";
+import type { CodexHooksListEntry, CodexHooksStatus } from "@goat2/contracts-rs";
 
 export abstract class FakeHostScenes extends FakeHostState {
 
@@ -47,6 +49,28 @@ export abstract class FakeHostScenes extends FakeHostState {
   enableBotChannelsScene(served = true): void {
     this.botChannelsServed = served;
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
+  /** Tests & `?fake=codex-hooks`: advertise `host_status.codexHooks` and serve fake `codex_hooks` commands. */
+  enableCodexHooksScene(
+    entries: ReadonlyArray<CodexHooksListEntry> = seedDemoCodexHooksEntries(),
+    options?: { readonly bypassHookTrust?: boolean; readonly nextUpdateStatus?: CodexHooksStatus | null },
+  ): void {
+    this.codexHooksState.served = true;
+    this.codexHooksState.bypassHookTrust = options?.bypassHookTrust === true;
+    this.codexHooksState.nextUpdateStatus = options?.nextUpdateStatus ?? null;
+    this.codexHooksState.entries = entries.map((entry) => ({
+      ...entry,
+      hooks: entry.hooks.map((h) => ({ ...h })),
+      warnings: [...entry.warnings],
+      errors: entry.errors.map((e) => ({ ...e })),
+    }));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+
+  /** Tests: force the next `codex_hooks` update to return `conflict` or `overridden`. */
+  setNextCodexHooksUpdateStatus(status: CodexHooksStatus | null): void {
+    this.codexHooksState.nextUpdateStatus = status;
   }
 
   /** Whether host_status advertises keybindings and the frames are answered (an older host: false). */
@@ -330,6 +354,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
       ...(this.botChannelsServed ? { botChannels: true } : {}),
+      ...(this.codexHooksState.served ? { codexHooks: true } : {}),
       ...(this.world.forgePullRequests
         ? {
             forge: true,

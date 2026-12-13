@@ -352,6 +352,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "genui_node",
         "genui_state_binding",
         "genui_intent",
+        "codex_hooks_request",
+        "codex_hooks_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

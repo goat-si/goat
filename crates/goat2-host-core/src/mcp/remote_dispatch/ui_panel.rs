@@ -137,6 +137,18 @@ pub(crate) async fn ui_thread_panel(
             details: None,
         });
     }
+    if matches!(frame, goat2_contracts::ClientFrame::CodexHooks { .. })
+        && !client.supports_ui_remote_codex_hooks
+    {
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+        return Err(goat2_contracts::CommandError {
+            code: ErrorCode::FailedPrecondition,
+            reason: "remote_outdated".into(),
+            message: format!("Update GOAT 2 on {label} to manage its Codex hooks from here"),
+            retryable: false,
+            details: None,
+        });
+    }
     if matches!(frame, goat2_contracts::ClientFrame::IssueGet { .. })
         && !client.supports_ui_issue_get
     {
@@ -403,6 +415,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::Secrets
     } else if goat2_host_peer::remote_settings::is_computer_use_frame(&frame) {
         RemoteMachineSurface::ComputerUse
+    } else if goat2_host_peer::remote_settings::is_codex_hooks_frame(&frame) {
+        RemoteMachineSurface::CodexHooks
     } else if goat2_host_peer::remote_settings::is_mcp_edit_frame(&frame) {
         RemoteMachineSurface::McpEdit
     } else if goat2_host_peer::remote_settings::is_skills_mcp_frame(&frame) {
@@ -653,6 +667,8 @@ pub(super) enum RemoteMachineSurface {
     SkillsMcp,
     /// Add or change an MCP server (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT]).
     McpEdit,
+    /// Settings > Providers > Codex hooks (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS]).
+    CodexHooks,
     WatchPolicy,
     /// Remote live access in Settings (`update_settings.remoteLiveAccess`, [goat2_contracts::LIVE_ACCESS_CAPABILITY]).
     LiveAccess,
@@ -718,6 +734,9 @@ impl RemoteMachineSurface {
             Self::McpEdit => format!(
                 "{label} runs an older GOAT 2; update it to add or change its MCP servers from this machine"
             ),
+            Self::CodexHooks => format!(
+                "{label} runs an older GOAT 2; update it to manage its Codex hooks from this machine"
+            ),
             Self::ProviderFlows => format!(
                 "{label} runs an older GOAT 2; update it to install or sign in to providers there from this machine"
             ),
@@ -761,6 +780,9 @@ impl RemoteMachineSurface {
                 client.supports_ui_remote_settings
                     && client.supports_ui_remote_skills_mcp
                     && client.supports_ui_remote_mcp_edit
+            }
+            Self::CodexHooks => {
+                client.supports_ui_remote_settings && client.supports_ui_remote_codex_hooks
             }
             Self::WatchPolicy => {
                 client.supports_ui_remote_settings && client.supports_ui_watch_policy
