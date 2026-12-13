@@ -534,8 +534,8 @@ impl Host {
             }
         }
         let memory = self.inner.secrets.memory().clone();
-        crate::memory::dream::install_dream_bridge(
-            memory.dream_engine(),
+        crate::memory::install_memory_llm_bridge(
+            &memory,
             Arc::new(HostDreamLookup {
                 providers: Arc::clone(&self.inner.providers),
                 settings: Arc::clone(&self.inner.settings),

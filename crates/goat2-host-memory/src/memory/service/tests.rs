@@ -2136,6 +2136,143 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
 }
 
 #[tokio::test]
+async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+
+    // Seed MEMORY.md and USER.md on disk.
+    svc.write_file(EditRequest {
+        path: "MEMORY.md".to_owned(),
+        content: "# Memory\n\n## Current\n- Initial rule.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .unwrap();
+    svc.write_file(EditRequest {
+        path: "USER.md".to_owned(),
+        content: "# User\n\n## Current\n- Prefers Rust.\n".to_owned(),
+        base_revision: None,
+        require_base_if_exists: false,
+        allow_shrink: false,
+        actor: "ui".to_owned(),
+        source: None,
+    })
+    .await
+    .unwrap();
+
+    // 1. Write a stale single-object pending_l1_approval.json (mismatched baseSha256).
+    let pending_path = svc.memory_root().join(".dream/pending_l1_approval.json");
+    fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
+    let stale_single = serde_json::json!({
+        "runId": "dream-stale-single",
+        "at": "2026-12-10T00:00:00Z",
+        "baseSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "proposedContent": "# Memory\n\n## Current\n- Stale proposal.\n",
+        "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n",
+        "path": "MEMORY.md"
+    });
+    fs::write(
+        &pending_path,
+        serde_json::to_vec_pretty(&stale_single).unwrap(),
+    )
+    .unwrap();
+
+    // Reopening MemoryService (host startup) MUST auto-expire the stale entry immediately.
+    drop(svc);
+    let reopened = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    assert!(
+        reopened.pending_l1_approval().unwrap().is_none(),
+        "stale pending_l1_approval.json must auto-expire on host startup"
+    );
+    assert!(
+        reopened
+            .watch_status()
+            .borrow()
+            .pending_l1_approval
+            .is_none(),
+        "initial status snapshot must not surface expired pending approval"
+    );
+    assert!(
+        !pending_path.exists(),
+        "stale pending_l1_approval.json must be removed when no fresh entries remain"
+    );
+
+    // 2. Write a multi-file envelope where MEMORY.md is stale and USER.md matches disk SHA-256.
+    let user_doc = reopened
+        .read_file("USER.md".to_owned(), false)
+        .await
+        .unwrap();
+    let user_sha = goat2_memory::io::sha256_hex(user_doc.content.as_bytes());
+    let mixed_envelope = serde_json::json!({
+        "items": [
+            {
+                "runId": "dream-mixed",
+                "at": "2026-12-12T00:00:00Z",
+                "baseSha256": "deadbeef00000000000000000000000000000000000000000000000000000000",
+                "proposedContent": "# Memory\n\n## Current\n- Stale memory edit.\n",
+                "unifiedDiff": "--- a/MEMORY.md\n+++ b/MEMORY.md\n",
+                "path": "MEMORY.md"
+            },
+            {
+                "runId": "dream-mixed",
+                "at": "2026-12-12T00:00:00Z",
+                "baseSha256": user_sha,
+                "proposedContent": "# User\n\n## Current\n- Prefers Rust.\n- Likes concise summaries.\n",
+                "unifiedDiff": "--- a/USER.md\n+++ b/USER.md\n",
+                "path": "USER.md"
+            }
+        ],
+        "cleanupMigration": true
+    });
+    fs::write(
+        &pending_path,
+        serde_json::to_vec_pretty(&mixed_envelope).unwrap(),
+    )
+    .unwrap();
+
+    // Dry-run dreaming MUST NOT mutate pending_l1_approval.json.
+    let _ = reopened
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            dry_run: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .dream_engine()
+            .pending_l1_approvals()
+            .unwrap()
+            .len(),
+        2,
+        "dry-run dreaming must not expire pending_l1_approval.json"
+    );
+
+    // Real dreaming start MUST expire ONLY the stale MEMORY.md item and keep fresh USER.md.
+    let _ = reopened
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            dry_run: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let remaining = reopened.dream_engine().pending_l1_approvals().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].path.as_deref(), Some("USER.md"));
+    let raw_after = fs::read_to_string(&pending_path).unwrap();
+    assert!(
+        raw_after.contains("\"cleanupMigration\": true"),
+        "cleanupMigration flag must be preserved on remaining fresh items"
+    );
+}
+
+#[tokio::test]
 async fn watcher_suppresses_remove_revert_forget_remote_sync_and_retention_and_exposes_tombstone_progress()
  {
     let dir = tempfile::tempdir().expect("tempdir");

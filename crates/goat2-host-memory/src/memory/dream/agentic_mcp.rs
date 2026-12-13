@@ -421,16 +421,19 @@ async fn spawn_ephemeral_dream_mcp_server(
 }
 
 /// Checks whether a candidate tool name token matches one of the 4 allowed memory sandbox tools
-/// on the built-in `goat` MCP server (and nothing else).
+/// on the built-in `goat` MCP server (bare or provider-prefixed, and nothing else).
 pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
     let normalized = raw.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return false;
     }
     for allowed in ALLOWED_DREAM_MCP_TOOLS {
-        if normalized == format!("mcp__goat__{allowed}")
+        if normalized == *allowed
+            || normalized == format!("mcp__goat__{allowed}")
+            || normalized == format!("mcp:goat:{allowed}")
             || normalized == format!("goat__{allowed}")
             || normalized == format!("goat:{allowed}")
+            || normalized == format!("goat: {allowed}")
             || normalized == format!("goat/{allowed}")
             || normalized == format!("goat.{allowed}")
         {
@@ -441,7 +444,7 @@ pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
 }
 
 /// Fail-closed permission gate for Dreaming engine approval requests (defense in depth behind
-/// each driver's `start_strict_mcp_session` isolation).
+/// each driver's `start_strict_mcp_session` isolation). Never permits `Command` approvals.
 pub fn is_allowed_dream_permission_request(
     kind: &RequestKind,
     summary: &str,
@@ -459,9 +462,7 @@ pub fn is_allowed_dream_permission_request(
             } => {
                 if !matches!(
                     request_kind,
-                    ProviderRequestKind::Permission
-                        | ProviderRequestKind::McpElicitation
-                        | ProviderRequestKind::Command
+                    ProviderRequestKind::Permission | ProviderRequestKind::McpElicitation
                 ) {
                     return false;
                 }
@@ -631,6 +632,7 @@ pub async fn run_agentic_dream_with_factory(
     let mut output_tokens: Option<u64> = None;
     let mut cached_input_tokens: Option<u64> = None;
     let mut denied_requests: u32 = 0;
+    let mut last_assistant_summary: Option<String> = None;
     let mut finished_err: Option<DreamSemanticError> = None;
 
     loop {
@@ -784,8 +786,12 @@ pub async fn run_agentic_dream_with_factory(
                 }
             }
             EngineEvent::ItemCompleted { item, .. } => {
-                if matches!(item.body, TurnItemBody::AssistantMessage { .. }) {
+                if let TurnItemBody::AssistantMessage { text, .. } = &item.body {
                     turns = turns.saturating_add(1);
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        last_assistant_summary = Some(trimmed.chars().take(300).collect());
+                    }
                 }
                 if turns > req.bounds.max_turns {
                     let _ = handle.session.interrupt(&active_turn_id).await;
@@ -830,6 +836,7 @@ pub async fn run_agentic_dream_with_factory(
 
     let staged_edits = req.sandbox.snapshot_staged_edits();
     let tool_calls = req.sandbox.tool_call_count();
+    req.sandbox.add_permission_denials(denied_requests);
     Ok(AgenticDreamOutput {
         staged_edits,
         turns: turns.max(1),
@@ -837,7 +844,7 @@ pub async fn run_agentic_dream_with_factory(
         duration_ms: started.elapsed().as_millis() as u64,
         input_tokens,
         output_tokens,
-        summary: None,
+        summary: last_assistant_summary,
     })
 }
 

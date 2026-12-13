@@ -40,7 +40,10 @@ use super::dream::{
     DreamThreadInput, DreamTurnSource, MemoryDreamEngine, TransactionalDreamOptions,
     TransactionalDreamResult, spawn_dream_scheduler, spawn_transactional_dream_scheduler,
 };
-use super::extract::{EpisodicExtractor, ExtractionOutcome, TurnDigest};
+use super::extract::{
+    EXTRACTOR_QUEUE_CAPACITY, EpisodicExtractor, EpisodicLlmExtractor, ExtractionOutcome,
+    TurnDigest,
+};
 use super::model_manager::BekkoModelManager;
 use super::receipts::TurnMemoryReceiptStore;
 use super::search_embed::{PrecomputedQueryEmbedder, precompute_query_vectors};
@@ -246,6 +249,7 @@ pub struct MemoryService {
     /// before it takes the store lock.
     search_time_budget_ms: u64,
     extractor: Mutex<Option<EpisodicExtractor>>,
+    episodic_llm: Arc<std::sync::RwLock<Option<Arc<dyn EpisodicLlmExtractor>>>>,
     watcher: Mutex<Option<Arc<MemoryWatcherHandle>>>,
     dream_scheduler: Mutex<Option<DreamSchedulerHandle>>,
     peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
@@ -550,6 +554,9 @@ impl MemoryService {
         initial_status.dream_stage = dream.current_stage().map(|s| s.as_str().to_owned());
 
         let initial_cursor = dream.cursor_store().load().unwrap_or_default();
+        if let Err(err) = dream.expire_stale_pending_l1_approvals_sync() {
+            tracing::warn!(%err, "failed to expire stale pending L1 approvals on startup");
+        }
         let initial_pending_l1_list = dream.pending_l1_approvals().ok().unwrap_or_default();
         let initial_pending_l1 = initial_pending_l1_list.first().cloned();
         let initial_dream_model = goat2_contracts::MemoryDreamModelConfig::default();
@@ -578,6 +585,7 @@ impl MemoryService {
             model_manager,
             search_time_budget_ms,
             extractor: Mutex::new(None),
+            episodic_llm: Arc::new(std::sync::RwLock::new(None)),
             watcher: Mutex::new(None),
             dream_scheduler: Mutex::new(None),
             peer_access: Mutex::new(None),
@@ -612,6 +620,12 @@ impl MemoryService {
             pressure_pending: AtomicBool::new(false),
             pressure_worker: AtomicBool::new(false),
         }))
+    }
+
+    /// Installs or clears the Stage 1 structured LLM episodic extractor. Updates the shared slot
+    /// directly so an already-spawned [`EpisodicExtractor`] worker immediately picks it up.
+    pub fn set_episodic_llm_extractor(&self, extractor: Option<Arc<dyn EpisodicLlmExtractor>>) {
+        *self.episodic_llm.write().unwrap_or_else(|p| p.into_inner()) = extractor;
     }
 
     /// Overrides whether [`Self::start_background`] triggers an automatic non-blocking Bekko model

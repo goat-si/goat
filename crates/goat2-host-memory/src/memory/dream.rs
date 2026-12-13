@@ -55,6 +55,7 @@ use topic_routing::ConceptFactIndex;
 
 pub mod agentic;
 pub mod agentic_mcp;
+pub mod agentic_telemetry;
 mod apply;
 mod bullets;
 mod candidates;
@@ -77,6 +78,7 @@ mod transaction;
 
 pub use agentic::*;
 pub use agentic_mcp::*;
+pub use agentic_telemetry::*;
 use apply::*;
 use bullets::*;
 pub use candidates::*;
@@ -625,6 +627,7 @@ pub struct TransactionalDreamResult {
     pub agent_turns: Option<u32>,
     pub duration_ms: Option<u64>,
     pub usage_summary: Option<String>,
+    pub agentic_telemetry: Option<AgenticRunTelemetry>,
 }
 
 /// Recovery summary returned by [`MemoryDreamEngine::recover_incomplete_dreams`].

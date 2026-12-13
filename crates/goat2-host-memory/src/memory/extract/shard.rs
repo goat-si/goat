@@ -36,7 +36,7 @@ pub(super) struct TombstoneIndex {
 }
 
 impl TombstoneIndex {
-    fn is_suppressed(&self, shard_path: &str, thread_id: &str, text: &str) -> bool {
+    pub(super) fn is_suppressed(&self, shard_path: &str, thread_id: &str, text: &str) -> bool {
         if self
             .tombstones
             .iter()

@@ -186,6 +186,7 @@ pub(super) fn cancelled_transactional_result(
         agent_turns: None,
         duration_ms: None,
         usage_summary: None,
+        agentic_telemetry: None,
     }
 }
 
