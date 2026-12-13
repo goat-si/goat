@@ -1,3 +1,4 @@
+const withFeedStartupGuards = require("./lib/withFeedStartupGuards.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const { withAppBuildGradle, withDangerousMod } = require("expo/config-plugins");
@@ -92,6 +93,7 @@ function copyArtProfiles(projectRoot, platformProjectRoot) {
 }
 
 function withAndroidReleasePerf(config) {
+  config = withFeedStartupGuards(config);
   config = withAppBuildGradle(config, (nextConfig) => {
     if (nextConfig.modResults.language !== "groovy") {
       throw new Error(`${PLUGIN}: expected a Groovy app/build.gradle.`);
