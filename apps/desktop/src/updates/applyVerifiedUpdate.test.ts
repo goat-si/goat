@@ -532,8 +532,12 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     assert.deepEqual(Object.keys(env).filter((key) => key.startsWith("GOAT2_")), [], "the helper itself inherits no GOAT2_ variable");
   });
 
-  it("drops a relative data folder and a host port that is not 1-65535 (#5946)", async () => {
-    for (const [relaunchDataDir, port] of [["relative/data", "0"], ["./data", "65536"], [undefined, "3974 "], ["", "abc"], [undefined, "-1"]] as const) {
+  it("drops a relative data folder and a host port that is not 0-65535, and normalizes the port like the app (#5946)", async () => {
+    const cases = [
+      ["relative/data", "65536", "", ""], ["./data", "abc", "", ""], ["", "-1", "", ""], [undefined, "1e3", "", ""],
+      [undefined, "0", "", "0"], [undefined, " 03974 ", "", "3974"],
+    ] as const;
+    for (const [relaunchDataDir, port, wantDir, wantPort] of cases) {
       const f = await linuxFixture("GOAT-2-nightly-0.2.0-linux-x64.tar.gz");
       const deps = makeFakeInPlaceDeps();
       await applyVerifiedUpdateInPlace({
@@ -541,7 +545,7 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
         ...(relaunchDataDir !== undefined ? { relaunchDataDir } : {}),
         env: { PATH: "/usr/bin:/bin", GOAT2_HOST_PORT: port },
       }, deps);
-      assert.deepEqual(deps.spawns[0]!.args.slice(-2), ["", ""], String(relaunchDataDir) + " " + port);
+      assert.deepEqual(deps.spawns[0]!.args.slice(-2), [wantDir, wantPort], String(relaunchDataDir) + " " + port);
     }
   });
 

@@ -8,12 +8,14 @@ export const SWAP_HELPER_MAX_WAIT_S = 900;
 /**
  * The data folder and host port a relaunched app gets back (#5946). helperEnvironment drops every GOAT2_ variable,
  * and under systemd-run the helper does not see the caller's environment at all, so both travel as helper arguments
- * and the helper exports them only for the app it starts. Only an absolute folder and a decimal port 1-65535 pass;
+ * and the helper exports them only for the app it starts. Only an absolute folder and a decimal port 0-65535 pass
+ * (0 asks for a free port; the port is normalized as desktopChannel's Number() reads it, so "03974" stays 3974);
  * anything else becomes "" and the relaunched app uses its channel default.
  */
 export function relaunchIdentityArgs(dataDir: string | undefined, hostPort: string | undefined): [string, string] {
   const dir = typeof dataDir === "string" && posix.isAbsolute(dataDir) && !dataDir.includes("\0") ? dataDir : "";
-  const port = typeof hostPort === "string" && /^[1-9][0-9]{0,4}$/.test(hostPort) && Number(hostPort) <= 65535 ? hostPort : "";
+  const digits = typeof hostPort === "string" ? hostPort.trim() : "";
+  const port = /^[0-9]{1,5}$/.test(digits) && Number(digits) <= 65535 ? String(Number(digits)) : "";
   return [dir, port];
 }
 
@@ -23,7 +25,7 @@ export function relaunchIdentityArgs(dataDir: string | undefined, hostPort: stri
  */
 export const RELAUNCH_IDENTITY_SH = [
   "export_relaunch_identity() {",
-  '  if [ -n "$RELAUNCH_DATA_DIR" ]; then GOAT2_DATA_DIR=$RELAUNCH_DATA_DIR; export GOAT2_DATA_DIR; fi',
+  '  case "$RELAUNCH_DATA_DIR" in /*) GOAT2_DATA_DIR=$RELAUNCH_DATA_DIR; export GOAT2_DATA_DIR ;; esac',
   '  case "$RELAUNCH_HOST_PORT" in ""|*[!0-9]*) ;; *) GOAT2_HOST_PORT=$RELAUNCH_HOST_PORT; export GOAT2_HOST_PORT ;; esac',
   "}",
 ].join("\n");
