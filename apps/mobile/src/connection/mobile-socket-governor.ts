@@ -34,21 +34,11 @@ export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
  */
 export const NATIVE_BACKGROUND_MARK_TOLERANCE_MS = 1_000;
 /**
- * A background timer that runs this much after its deadline ran late because JS was suspended (iOS) or paused
- * (Android). JS only runs again on a return to the foreground or a background wake, and on iOS the timers restart
- * before React Native reports "active": such a timer is the return itself, not a background deadline.
- */
-export const LATE_BACKGROUND_TIMER_MS = 2_000;
-/**
- * How long a late background timer waits for the "active" event before it acts: an "active" event inside this window
- * cancels it, a real background wake (no "active") still runs it.
+ * How long a background release or close confirms after its deadline before it acts. iOS suspends JS in the
+ * background and restarts its timers before React Native reports "active", so a background deadline often runs at the
+ * moment of the return: an "active" event inside this window cancels it, a real background stay still runs it.
  */
 export const MOBILE_RESUME_SETTLE_MS = 3_000;
-
-/** True when a timer due at deadlineMs runs late enough that JS must have been suspended in between. */
-export function isLateAfterSuspension(deadlineMs: number, nowMs: number): boolean {
-  return nowMs - deadlineMs > LATE_BACKGROUND_TIMER_MS;
-}
 export const PEN_OVER_CAP_CLOSE_CODE = 4430;
 export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
@@ -258,7 +248,7 @@ export function createMobileSocketGovernor(
     directTimerReason = reason;
     directLastActivityAtMs = nowFn();
     directCloseDeadlineMs = directLastActivityAtMs + delayMs;
-    // A background close waits for the return once per arming; a second late run closes.
+    // A background close confirms once after the settle window; a second run closes.
     let deferredForResume = false;
     const arm = (waitMs: number) => {
       directCloseTimer = setTimeout(() => {
@@ -266,9 +256,9 @@ export function createMobileSocketGovernor(
         if (directSlot === null || directSlot.socketId !== targetSocketId) return;
         if (reason === "background") {
           const nowMs = nowFn();
-          if (!deferredForResume && isLateAfterSuspension(directCloseDeadlineMs, nowMs)) {
-            // JS was suspended past the deadline: this run is the return (iOS restarts timers before "active").
-            // Wait once for the "active" event, which re-arms the idle timer, and close only if the app stays away.
+          if (!deferredForResume) {
+            // iOS restarts JS timers before it reports "active", so this run is often the return itself. Confirm
+            // once after the settle window: the "active" event re-arms the idle timer, a real background closes.
             deferredForResume = true;
             directCloseDeadlineMs = nowMs + MOBILE_RESUME_SETTLE_MS;
             arm(MOBILE_RESUME_SETTLE_MS);

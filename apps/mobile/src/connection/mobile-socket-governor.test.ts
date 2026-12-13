@@ -128,7 +128,7 @@ describe("MobileSocketGovernor", () => {
     expect(closed).toEqual(["direct-m1"]);
     expect(gov.getActiveSocketCount()).toBe(1);
 
-    // Background close: backgrounding closes Socket #2 after 30s; Home Socket #1 remains.
+    // Background close: backgrounding closes Socket #2 after 30s plus the resume settle window; Home Socket #1 remains.
     gov.focusMachine({ nodeId: "m-2", name: "M2" });
     gov.acquireSocket({
       socketId: "direct-m2",
@@ -138,7 +138,7 @@ describe("MobileSocketGovernor", () => {
       close: () => closed.push("direct-m2"),
     });
     gov.onAppStateChange("background");
-    vi.advanceTimersByTime(29_999);
+    vi.advanceTimersByTime(29_999 + MOBILE_RESUME_SETTLE_MS);
     expect(closed).toEqual(["direct-m1"]);
     vi.advanceTimersByTime(1);
     expect(closed).toEqual(["direct-m1", "direct-m2"]);
@@ -287,7 +287,7 @@ describe("MobileSocketGovernor", () => {
       close: () => closed.push("direct-peer-2"),
     });
     gov.onAppStateChange("background");
-    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS + MOBILE_RESUME_SETTLE_MS);
     expect(closed).toContain("direct-peer-2");
     expect(gov.getSnapshot().focusedNodeId).toBeNull();
 
@@ -509,7 +509,7 @@ describe("MobileSocketGovernor resume race", () => {
     gov.acquireSocket({ socketId: "direct", nodeId: "m1", routeKind: "relay", close: () => closed.push("direct") });
     gov.acquireSocket({ socketId: "direct-racer", nodeId: "m1", routeKind: "relay", racing: true, close: () => closed.push("direct-racer") });
     gov.onAppStateChange("background");
-    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS + MOBILE_RESUME_SETTLE_MS);
     expect(closed).toEqual(["direct-racer", "direct"]);
     gov.acquireSocket({ socketId: "home-racer", nodeId: "home-node", routeKind: "relay", racing: true, close: () => closed.push("home-racer") });
     gov.acquireSocket({ socketId: "home-2", nodeId: "home-node", routeKind: "relay", close: () => closed.push("home-2") });

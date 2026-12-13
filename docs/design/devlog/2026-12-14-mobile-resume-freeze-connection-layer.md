@@ -29,11 +29,12 @@ Line numbers below are at the baseline.
   wins (review round 1 P2). A pending-unanswered-request race keeps the route's budget. The penUpgrade test that pinned
   the old 15 s on a relay wake now asserts the cutover on both paths, and a new test keeps the direct-as-LAN budget
   (3 s against 15 s) of the pending-request race covered.
-- R2/R3: a background timer that runs more than `LATE_BACKGROUND_TIMER_MS` (2 s) past its deadline ran late because JS
-  was suspended, so it is the return itself. It re-arms for `MOBILE_RESUME_SETTLE_MS` (3 s); the "active" event
-  cancels it (one-hop) or re-arms the idle timer (governor). A real background wake with no "active" still releases or
-  closes after the settle window. A timer defers once per background stay; a second late run releases or closes
-  (review round 1 P2). On-time timers and Android's native background marks are unchanged.
+- R2/R3: the background release (10 s) and the background close (30 s) confirm once, `MOBILE_RESUME_SETTLE_MS` (3 s)
+  after their deadline, before they act; the "active" event cancels the release (one-hop) or re-arms the idle timer
+  (governor). A real background stay releases or closes 3 s later than before. A first version only deferred timers
+  that ran more than 2 s late; a return 10-12 s in (the timer only 1 s late, still before "active") slipped through,
+  so every run now confirms once (found while tracing the Gemini review; the test covers an 11 s return). Defer once
+  per background stay (review round 1 P2). Android's native background marks are unchanged.
 - R4: `createResumeDeferredRunner` runs the retry 1.5 s after the app settles in "active", folds bounces into one run
   and cancels when the app leaves again (the background flush hook covers that path).
 

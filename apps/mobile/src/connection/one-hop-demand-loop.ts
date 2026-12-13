@@ -19,7 +19,6 @@ import type { HubCandidate } from "./hubFailover";
 import {
   MOBILE_RESUME_SETTLE_MS,
   NATIVE_BACKGROUND_MARK_TOLERANCE_MS,
-  isLateAfterSuspension,
   type MobileSocketGovernor,
   type MobileSocketRole,
 } from "./mobile-socket-governor";
@@ -251,10 +250,11 @@ export function runMobileOneHopDemand(
     const onBackgroundTimer = () => {
       backgroundTimer = null;
       const nowMs = now();
-      if (!deferredForResume && isLateAfterSuspension(backgroundReleaseAtMs, nowMs)) {
-        // JS was suspended past the deadline, so this run is the return to the foreground (iOS restarts timers
-        // before it reports "active"). Releasing now would drop the machine on screen and redial it a moment
-        // later; wait once for the "active" event, which cancels this, and release only if the app stays away.
+      if (!deferredForResume) {
+        // iOS suspends JS a few seconds into the background and restarts its timers before it reports "active",
+        // so this run is often the return itself, a moment before the "active" event (also when it is only a
+        // little late, a return 10-12 s in). Releasing now would drop the machine on screen and redial it a
+        // moment later; confirm once after the settle window, which "active" cancels.
         deferredForResume = true;
         backgroundReleaseAtMs = nowMs + MOBILE_RESUME_SETTLE_MS;
         backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_RESUME_SETTLE_MS);

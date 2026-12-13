@@ -589,7 +589,7 @@ describe("mobile 1-hop connection demand (D6)", () => {
         yield* TestClock.adjust("1 second");
         expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
         change("background");
-        vi.advanceTimersByTime(9_999);
+        vi.advanceTimersByTime(9_999 + MOBILE_RESUME_SETTLE_MS);
         expect(demand.activePeer()).not.toBeNull();
         vi.advanceTimersByTime(1);
         yield* TestClock.adjust("1 second");
@@ -640,6 +640,15 @@ describe("mobile 1-hop connection demand (D6)", () => {
         );
         yield* TestClock.adjust("1 second");
         peerStates.length = 0;
+
+        // A return 11 s in: the timer runs only 1 s late, still a moment before "active".
+        change("background");
+        nowMs += 11_000;
+        vi.advanceTimersByTime(MOBILE_BACKGROUND_PEER_RELEASE_MS);
+        expect(demand.activePeer()).not.toBeNull();
+        change("active");
+        vi.advanceTimersByTime(60_000);
+        expect(demand.activePeer()).not.toBeNull();
 
         // Backgrounded, suspended for a minute: the wall clock moves, the timer does not.
         change("background");
