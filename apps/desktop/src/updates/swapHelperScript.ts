@@ -1,12 +1,35 @@
 import { existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join, posix, resolve, sep } from "node:path";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 /** The longest a swap helper waits for the app to quit before it gives up and leaves the app unchanged. */
 export const SWAP_HELPER_MAX_WAIT_S = 900;
 
 /**
- * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$23),
+ * The data folder and host port a relaunched app gets back (#5946). helperEnvironment drops every GOAT2_ variable,
+ * and under systemd-run the helper does not see the caller's environment at all, so both travel as helper arguments
+ * and the helper exports them only for the app it starts. Only an absolute folder and a decimal port 1-65535 pass;
+ * anything else becomes "" and the relaunched app uses its channel default.
+ */
+export function relaunchIdentityArgs(dataDir: string | undefined, hostPort: string | undefined): [string, string] {
+  const dir = typeof dataDir === "string" && posix.isAbsolute(dataDir) && !dataDir.includes("\0") ? dataDir : "";
+  const port = typeof hostPort === "string" && /^[1-9][0-9]{0,4}$/.test(hostPort) && Number(hostPort) <= 65535 ? hostPort : "";
+  return [dir, port];
+}
+
+/**
+ * sh function: exports $RELAUNCH_DATA_DIR / $RELAUNCH_HOST_PORT as GOAT2_DATA_DIR / GOAT2_HOST_PORT when set.
+ * Called right before the app is started, so no other helper step sees them.
+ */
+export const RELAUNCH_IDENTITY_SH = [
+  "export_relaunch_identity() {",
+  '  if [ -n "$RELAUNCH_DATA_DIR" ]; then GOAT2_DATA_DIR=$RELAUNCH_DATA_DIR; export GOAT2_DATA_DIR; fi',
+  '  case "$RELAUNCH_HOST_PORT" in ""|*[!0-9]*) ;; *) GOAT2_HOST_PORT=$RELAUNCH_HOST_PORT; export GOAT2_HOST_PORT ;; esac',
+  "}",
+].join("\n");
+
+/**
+ * POSIX sh helper. Constant argv-only script: every path reaches it as a positional parameter ($1..$25),
  * so names such as "GOAT 2 (Nightly).app" or paths with shell metacharacters are never parsed as code.
  *   $1  pid
  *   $2  target
@@ -31,12 +54,14 @@ export const SWAP_HELPER_MAX_WAIT_S = 900;
  *   $21 optional expected dev:ino of $NEWTMP (pre-swap TOCTOU identity check)
  *   $22 optional old target dev:ino (for positively identifying old-bundle stray SingletonLock PIDs)
  *   $23 old install relaunch path (defaults to $9)
+ *   $24 optional absolute data folder the relaunched app gets as GOAT2_DATA_DIR (relaunchIdentityArgs)
+ *   $25 optional host port the relaunched app gets as GOAT2_HOST_PORT (relaunchIdentityArgs)
  */
 export const SWAP_HELPER_SCRIPT = [
   "set -u",
   'PID=$1; TARGET=$2; STAGED=$3; NEWTMP=$4; BACKUP=$5; STAGING=$6; LOG=$7; KIND=$8; RELAUNCH=$9; WAIT=${10}; KEEP=${11}; ACTIVATION=${12:-foreground}; CANCEL=${13:-}',
   'HOST_PID=${14:-}; SWAP_LOCK=${15:-}; SWAP_GEN=${16:-}; EXPECTED_MANIFEST=${17:-}; SWAP_BIN=${18:-}; USER_DATA=${19:-}; OLD_APPDIR=${20:-}; EXPECTED_DEVINO=${21:-}; OLD_TARGET_DEVINO=${22:-}',
-  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}',
+  'NEW_RELAUNCH=$RELAUNCH; RELAUNCH=${23:-$RELAUNCH}; RELAUNCH_DATA_DIR=${24:-}; RELAUNCH_HOST_PORT=${25:-}',
   "log() { printf '%s goat2-update-helper: %s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" \"$1\" >>\"$LOG\" 2>/dev/null || true; }",
   // Compare-and-remove swap.lock strictly under the kernel-atomic swap.lock.mu mkdir mutex (C-Gate P1 #2).
   "release_lock() {",
@@ -56,7 +81,9 @@ export const SWAP_HELPER_SCRIPT = [
   'cancelled() { [ -n "$CANCEL" ] && [ -e "$CANCEL" ]; }',
   // Authenticated ready handshake when generation is set.
   'if [ -n "$SWAP_GEN" ] && [ -d "$STAGING" ]; then printf "%s:%s\\n" "$SWAP_GEN" "$$" >"$STAGING/helper.ready.tmp" 2>/dev/null && mv -f -- "$STAGING/helper.ready.tmp" "$STAGING/helper.ready" 2>/dev/null || true; fi',
+  RELAUNCH_IDENTITY_SH,
   "relaunch() {",
+  "  export_relaunch_identity",
   '  case "$KIND" in',
   "    open)",
   "      rc=1",
