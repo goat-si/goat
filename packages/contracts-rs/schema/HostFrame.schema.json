@@ -420,6 +420,60 @@
       ],
       "type": "object"
     },
+    "AgentCursorAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "looking",
+            "clicking",
+            "typing",
+            "scrolling",
+            "swiping",
+            "navigating"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AgentCursorBounds": {
+      "description": "Normalized target bounding box highlight as fractions of the target's width and height.\nGuaranteed finite, non-empty (`fw > 0`, `fh > 0`), and strictly inside `[0, 1] x [0, 1]`\n(`fx + fw <= 1.0` and `fy + fh <= 1.0`).",
+      "properties": {
+        "fh": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fw": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fx": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fy": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "fx",
+        "fy",
+        "fw",
+        "fh"
+      ],
+      "type": "object"
+    },
     "AgentCursorOwner": {
       "description": "v1 `AgentCursorOwner`: who owns the cursor and which update this is.",
       "properties": {
@@ -503,8 +557,19 @@
       "type": "object"
     },
     "AgentCursorSnapshot": {
-      "description": "v1 `AgentCursorSnapshot` plus the GOAT 2 point, label and needs-you flag.",
+      "description": "v1 `AgentCursorSnapshot` plus the GOAT 2 point, label, needs-you flag, and live mirroring\naction / target-bounds / swipe-trail telemetry.",
       "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCursorAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Current live mirroring verb (`looking`, `clicking`, `typing`, `scrolling`, `swiping`, `navigating`)."
+        },
         "identity": {
           "$ref": "#/$defs/AgentCursorOwner"
         },
@@ -535,11 +600,49 @@
             }
           ],
           "description": "Absent while hidden or yielded, or before the first action."
+        },
+        "swipeTrail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCursorTrail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Normalized drag or swipe trail vector rendered over the live mirroring surface."
+        },
+        "targetBounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCursorBounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Normalized target element bounding box highlighted while acting on a matched element."
         }
       },
       "required": [
         "identity",
         "phase"
+      ],
+      "type": "object"
+    },
+    "AgentCursorTrail": {
+      "description": "Normalized start-to-end gesture vector for drag / swipe trail overlays.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/AgentCursorPoint"
+        },
+        "to": {
+          "$ref": "#/$defs/AgentCursorPoint"
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "type": "object"
     },
@@ -11224,7 +11327,7 @@
           "type": "object"
         },
         "memoryDreamAuthorizedProviders": {
-          "description": "Provider instance IDs explicitly authorized by a person to receive sanitized memory pages\nfor Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).",
+          "description": "Provider instance IDs / opt-out rules (`!<id>`, `!*`) for Tier 1 / Tier 2 LLM dreaming\nconsolidation (default empty = connected authenticated ready providers authorized by default).",
           "items": {
             "type": "string"
           },

@@ -672,7 +672,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                 hidden={dockedHidden}
                 large={large}
                 controls={controls}
-                agentCursor={card.kind === "desktop" && card.threadId !== undefined}
+                agentCursor={(card.kind === "desktop" || card.kind === "browser") && card.threadId !== undefined}
                 allowUnscopedCursor={activeDesktopForThread <= 1}
                 isPinned={isPinned}
                 appClosed={Boolean(closedAppCards[card.id])}

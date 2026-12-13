@@ -1673,6 +1673,9 @@ fn admit_frame_emits_window_id_and_pair_frame_cursor_checks_window_and_freshness
         point: Some(AgentCursorPoint { fx: 0.4, fy: 0.6 }),
         label: Some("Notes".into()),
         needs_you: None,
+        action: None,
+        target_bounds: None,
+        swipe_trail: None,
     };
 
     // Wrong window is rejected.
@@ -1786,6 +1789,9 @@ async fn hub_deliver_pairs_cursor_on_single_host_clock_and_rejects_post_capture_
         point: Some(AgentCursorPoint { fx: 0.25, fy: 0.75 }),
         label: Some("Notes".into()),
         needs_you: None,
+        action: None,
+        target_bounds: None,
+        swipe_trail: None,
     };
 
     // 1. Host-clock cursor observed before/at frame capture pairs into delivered frame.

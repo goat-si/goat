@@ -13,9 +13,7 @@ use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform, ChatAttachment,
-    DISCORD_CONVERSATION_THREAD_PREFIX, DISCORD_UNLINKED_THREAD_PREFIX, InputSource, LogLine,
-    ReplyAddress, RuntimeMode, SLACK_CONVERSATION_THREAD_PREFIX, SlackConnectionStatus,
-    TELEGRAM_CONVERSATION_THREAD_PREFIX, TELEGRAM_UNLINKED_THREAD_PREFIX, ThreadId,
+    InputSource, ReplyAddress, RuntimeMode, SlackConnectionStatus, ThreadId,
 };
 use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
 use serde_json::Value;
@@ -59,12 +57,19 @@ use crate::telegram::{
 };
 use zeroize::Zeroizing;
 
+#[path = "unified_conversations.rs"]
+mod unified_conversations;
 #[path = "unified_discord_interactions.rs"]
 mod unified_discord_interactions;
 #[path = "unified_discord_outbox.rs"]
 mod unified_discord_outbox;
 #[path = "unified_outbox.rs"]
 mod unified_outbox;
+
+use unified_conversations::{ManagedSlackConv, ManagedSlackConvs};
+pub use unified_conversations::{
+    extract_reply_texts, is_unified_channel_thread, read_replies, unified_wake_ids,
+};
 
 use unified_discord_interactions::{
     DISCORD_INTERACTION_TTL_MS, DiscordInteractionTracker, PendingDiscordInteraction,
@@ -183,25 +188,6 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     }
 }
 
-pub fn is_unified_channel_thread(tid: &str) -> bool {
-    tid.starts_with(DISCORD_CONVERSATION_THREAD_PREFIX)
-        || tid.starts_with(DISCORD_UNLINKED_THREAD_PREFIX)
-        || tid.starts_with(TELEGRAM_CONVERSATION_THREAD_PREFIX)
-        || tid.starts_with(TELEGRAM_UNLINKED_THREAD_PREFIX)
-        || tid.starts_with(SLACK_CONVERSATION_THREAD_PREFIX)
-        || tid.starts_with("thr_slack_unlinked_")
-}
-
-pub fn extract_reply_texts(lines: &[LogLine], after: u64) -> (Vec<(u64, String)>, u64) {
-    let last = lines.last().map_or(after, |l| l.seq);
-    let replies = crate::slack_attachments_extract::collect_slack_scan_items(lines)
-        .replies
-        .into_iter()
-        .map(|(s, r)| (s, r.text))
-        .collect();
-    (replies, last)
-}
-
 struct SupervisedTask {
     shutdown_tx: watch::Sender<bool>,
     handles: Vec<JoinHandle<()>>,
@@ -236,12 +222,6 @@ struct ActiveLeases {
     telegram: BTreeMap<String, u64>,
     slack: BTreeMap<String, u64>,
 }
-#[derive(Clone)]
-struct ManagedSlackConv {
-    connection_id: String,
-    reply_address: ReplyAddress,
-    notified_seq: u64,
-}
 #[derive(Default)]
 struct SupervisorState {
     started: bool,
@@ -272,7 +252,7 @@ struct RuntimeDeps {
     managed_flush_ticks: watch::Sender<u64>,
     leases: Arc<Mutex<ActiveLeases>>,
     slack_agent: Arc<AgentState>,
-    managed_slack_convs: Arc<Mutex<BTreeMap<String, ManagedSlackConv>>>,
+    managed_slack_convs: Arc<ManagedSlackConvs>,
     discord_interactions: Arc<DiscordInteractionTracker>,
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
     tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
@@ -301,6 +281,7 @@ impl UnifiedChannelSupervisor {
     ) -> Self {
         let (managed_flush_ticks, _) = watch::channel(0u64);
         let state = Arc::new(Mutex::new(SupervisorState::default()));
+        let managed_slack_convs = Arc::new(ManagedSlackConvs::open(&data_dir));
         Self {
             deps: RuntimeDeps {
                 slack,
@@ -319,7 +300,7 @@ impl UnifiedChannelSupervisor {
                 managed_flush_ticks,
                 leases: Arc::new(Mutex::new(ActiveLeases::default())),
                 slack_agent: Arc::new(AgentState::default()),
-                managed_slack_convs: Arc::new(Mutex::new(BTreeMap::new())),
+                managed_slack_convs,
                 discord_interactions: Arc::new(DiscordInteractionTracker::default()),
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
                 tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
@@ -2769,17 +2750,9 @@ async fn process_managed_slack_frame(
             tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, "managed slack inbound ignored: handled by app_mention");
             return Ok(());
         }
-        let tracked = thread_ts.as_deref().is_some_and(|ts| {
-            deps.managed_slack_convs
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .values()
-                .any(|c| {
-                    c.connection_id == cid
-                        && c.reply_address.channel_id == channel_id
-                        && c.reply_address.thread_ts.as_deref() == Some(ts)
-                })
-        });
+        let tracked = thread_ts
+            .as_deref()
+            .is_some_and(|ts| deps.managed_slack_convs.tracks(&cid, &channel_id, ts));
         if !tracked {
             tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, "managed slack inbound ignored: untracked channel message");
             return Ok(());
@@ -2943,33 +2916,18 @@ async fn process_managed_slack_frame(
         auth_header_value,
     };
     // Pre-register before deliver_inbound so an immediate CardUpdate::Changed cannot miss the map.
-    let pre_inserted = {
-        let mut convs = deps
-            .managed_slack_convs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if convs.contains_key(&suggested_tid_str) {
-            false
-        } else {
-            convs.insert(
-                suggested_tid_str.clone(),
-                ManagedSlackConv {
-                    connection_id: cid.clone(),
-                    reply_address: addr.clone(),
-                    notified_seq: 0,
-                },
-            );
-            true
-        }
+    let new_conv = |connection_id: String, reply_address: ReplyAddress| ManagedSlackConv {
+        connection_id,
+        reply_address,
+        notified_seq: 0,
     };
+    let convs = &deps.managed_slack_convs;
+    let pre_inserted = convs.insert_new(&suggested_tid_str, new_conv(cid.clone(), addr.clone()));
     let tid = match sink.deliver_inbound(msg).await {
         Ok(tid) => tid,
         Err(err) => {
             if pre_inserted {
-                deps.managed_slack_convs
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .remove(&suggested_tid_str);
+                convs.remove(&suggested_tid_str);
             }
             return Err(err);
         }
@@ -2981,20 +2939,10 @@ async fn process_managed_slack_frame(
             .insert(dm_scope_key, conv_key);
     }
     if tid.as_str() != suggested_tid_str {
-        let mut convs = deps
-            .managed_slack_convs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
         if pre_inserted {
             convs.remove(&suggested_tid_str);
         }
-        convs
-            .entry(tid.as_str().to_owned())
-            .or_insert(ManagedSlackConv {
-                connection_id: cid,
-                reply_address: addr,
-                notified_seq: 0,
-            });
+        convs.insert_new(tid.as_str(), new_conv(cid, addr));
     }
     let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
     Ok(())

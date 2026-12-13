@@ -645,3 +645,57 @@ fn multi_run_overlay_disable_holds_until_disabling_run_finishes() {
     p.finish_run("run-a");
     assert!(p.native_overlay_enabled());
 }
+
+#[test]
+fn track_with_action_and_pointed_with_meta_preserve_and_clear_on_settle() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+    let t = target("tab-meta", 1);
+
+    {
+        let _guard = p.track_with_action(&t, 1.into(), Some(AgentCursorAction::Looking));
+        // Positionless Looking must not invent a point (view().visible stays false).
+        assert!(!p.view(&t.run_id).visible);
+        let first = events.lock().unwrap().last().unwrap().snapshot.clone();
+        assert_eq!(first.phase, AgentCursorPhase::Thinking);
+        assert_eq!(first.point, None);
+        assert_eq!(first.action, Some(AgentCursorAction::Looking));
+
+        let bounds = AgentCursorBounds {
+            fx: 0.1,
+            fy: 0.2,
+            fw: 0.3,
+            fh: 0.2,
+        };
+        let trail = AgentCursorTrail {
+            from: AgentCursorPoint { fx: 0.1, fy: 0.2 },
+            to: AgentCursorPoint { fx: 0.4, fy: 0.4 },
+        };
+        p.pointed_with_meta(
+            &t,
+            AgentCursorPoint { fx: 0.4, fy: 0.4 },
+            true,
+            CursorPointMeta {
+                action: Some(AgentCursorAction::Swiping),
+                target_bounds: Some(bounds),
+                swipe_trail: Some(trail),
+            },
+        );
+        assert!(p.view(&t.run_id).visible);
+
+        // Overlay-only toggle preserves active action, target_bounds, and swipe_trail.
+        p.set_enabled(&t.run_id, false);
+        let toggled = events.lock().unwrap().last().unwrap().snapshot.clone();
+        assert_eq!(toggled.action, Some(AgentCursorAction::Swiping));
+        assert_eq!(toggled.target_bounds, Some(bounds));
+        assert_eq!(toggled.swipe_trail, Some(trail));
+    }
+
+    // Dropping the guard settles to Resting and clears action, target_bounds, and swipe_trail.
+    let settled = events.lock().unwrap().last().unwrap().snapshot.clone();
+    assert_eq!(settled.phase, AgentCursorPhase::Resting);
+    assert_eq!(settled.action, None);
+    assert_eq!(settled.target_bounds, None);
+    assert_eq!(settled.swipe_trail, None);
+}

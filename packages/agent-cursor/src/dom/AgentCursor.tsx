@@ -29,6 +29,20 @@ export interface AgentCursorProps {
   readonly labelStackIndex?: number;
   /** Explicit reduced-motion override; falls back to OS prefers-reduced-motion when omitted. */
   readonly reducedMotion?: boolean;
+  /** Localized semantic verb shown in the mirroring badge (e.g. "Looking", "Clicking", "Typing"). */
+  readonly actionLabel?: string | null;
+  /** Active per-run model display name paired with actionLabel in the mirroring badge. */
+  readonly modelLabel?: string | null;
+}
+
+function formatActionBadge(
+  modelLabel: string | null | undefined,
+  actionLabel: string | null | undefined,
+): string | null {
+  const action = actionLabel?.trim() || "";
+  if (!action) return null;
+  const model = modelLabel?.trim() || "";
+  return model ? `${model} · ${action}` : action;
 }
 
 export function AgentCursor(props: AgentCursorProps) {
@@ -40,6 +54,8 @@ export function AgentCursor(props: AgentCursorProps) {
     showLabel = false,
     labelStackIndex = 0,
     reducedMotion: reducedMotionOverride,
+    actionLabel = null,
+    modelLabel = null,
   } = props;
   const osReducedMotion = usePrefersReducedMotion();
   const reducedMotion = reducedMotionOverride ?? osReducedMotion;
@@ -50,11 +66,13 @@ export function AgentCursor(props: AgentCursorProps) {
   const { element, body, think: thinkRing } = useAgentCursorMotion(point, seed, phase, reducedMotion);
   const rippleRing = useRef<HTMLSpanElement>(null);
   const drawable = point !== null;
+  const actionKind = snapshot?.action ?? null;
+  const shouldRipple = phase === "acting";
 
-  // One ring per click report, off under reduced motion.
+  // One ring per acting (click/tap) report, off under reduced motion.
   useEffect(() => {
     const node = rippleRing.current;
-    if (node === null || phase !== "acting" || reducedMotion || typeof node.animate !== "function") return;
+    if (node === null || !shouldRipple || reducedMotion || typeof node.animate !== "function") return;
     const animation = node.animate(
       [
         { opacity: ripple.fromOpacity, transform: "scale(1)" },
@@ -63,113 +81,287 @@ export function AgentCursor(props: AgentCursorProps) {
       { duration: ripple.durationMs, easing: "linear" },
     );
     return () => animation.cancel();
-  }, [phase, seed, reducedMotion, drawable]);
+  }, [shouldRipple, seed, reducedMotion, drawable]);
 
-  if (snapshot === null || look === null || point === null) return null;
+  const hasSurfaceSize = size.width > 0 && size.height > 0;
+  if (snapshot === null || look === null || !look.visible || !hasSurfaceSize) return null;
+
   const needsYou = snapshot.needsYou === true;
   const accent = needsYou ? arrow.needsYouFill : arrow.fill;
-  const tag = snapshot.label !== undefined && (showLabel || needsYou) ? snapshot.label : null;
-  const rippleBox = ripple.radiusPx * 2 + ripple.strokeWidthPx;
+  const badgeText = formatActionBadge(modelLabel, actionLabel);
 
-  return (
-    <div
-      ref={element}
-      aria-hidden="true"
-      data-agent-cursor
-      data-phase={snapshot.phase}
-      data-human-input={humanInput ? "true" : undefined}
-      style={{
-        position: "absolute",
-        left: 0,
-        top: 0,
-        zIndex: 40,
-        pointerEvents: "none",
-        opacity: look.opacity,
-        transform: `translate3d(${point.x}px, ${point.y}px, 0)`,
-      }}
-    >
-      <div ref={body}>
-        {phase === "thinking" && !reducedMotion ? (
-          <span
-            ref={thinkRing}
-            data-agent-cursor-think=""
-            style={{
-              position: "absolute",
-              left: -think.diameterPx / 2,
-              top: -think.diameterPx / 2,
-              width: think.diameterPx,
-              height: think.diameterPx,
-              boxSizing: "border-box",
-              borderRadius: "50%",
-              border: `${think.strokeWidthPx}px solid ${withAlpha(accent, think.strokeAlpha)}`,
-              opacity: think.opacityFrom,
-            }}
-          />
-        ) : null}
+  // Positionless active phases (e.g. initial Navigating / Looking before the first pointer action)
+  // still surface the compact recessed model+action badge without inventing a cursor coordinate.
+  if (point === null) {
+    if (badgeText === null) return null;
+    return (
+      <div
+        aria-hidden="true"
+        data-agent-cursor-status-pill=""
+        data-phase={snapshot.phase}
+        data-action={actionKind ?? undefined}
+        style={{
+          position: "absolute",
+          left: 10,
+          top: 10,
+          zIndex: 40,
+          pointerEvents: "none",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          height: 22,
+          maxWidth: 220,
+          padding: "0 8px",
+          borderRadius: 999,
+          border: "1px solid rgba(255, 255, 255, 0.16)",
+          background: "rgba(17, 17, 19, 0.86)",
+          boxShadow: "0 2px 8px rgba(0, 0, 0, 0.24)",
+          color: "#FFFFFF",
+          fontFamily: "system-ui, -apple-system, sans-serif",
+          fontSize: 11,
+          fontWeight: 500,
+          lineHeight: "20px",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          opacity: look.opacity,
+        }}
+      >
         <span
-          ref={rippleRing}
-          key={seed}
-          data-agent-cursor-ripple=""
           style={{
-            position: "absolute",
-            left: -rippleBox / 2,
-            top: -rippleBox / 2,
-            width: rippleBox,
-            height: rippleBox,
-            boxSizing: "border-box",
+            width: 6,
+            height: 6,
             borderRadius: "50%",
-            border: `${ripple.strokeWidthPx}px solid ${accent}`,
-            background: withAlpha(accent, ripple.fillAlpha),
-            opacity: 0,
+            background: accent,
+            flexShrink: 0,
           }}
         />
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{badgeText}</span>
+      </div>
+    );
+  }
+
+  const tag = snapshot.label !== undefined && (showLabel || needsYou) ? snapshot.label : null;
+  const rippleBox = ripple.radiusPx * 2 + ripple.strokeWidthPx;
+  const boundsBox =
+    hasSurfaceSize && snapshot.targetBounds
+      ? {
+          left: snapshot.targetBounds.fx * size.width,
+          top: snapshot.targetBounds.fy * size.height,
+          width: snapshot.targetBounds.fw * size.width,
+          height: snapshot.targetBounds.fh * size.height,
+        }
+      : null;
+  const trailPoints =
+    hasSurfaceSize && snapshot.swipeTrail
+      ? {
+          from: pointToPixels(snapshot.swipeTrail.from, size),
+          to: pointToPixels(snapshot.swipeTrail.to, size),
+        }
+      : null;
+  const validTrail =
+    trailPoints !== null && trailPoints.from !== null && trailPoints.to !== null
+      ? { from: trailPoints.from, to: trailPoints.to }
+      : null;
+  const actionBadgeTop =
+    label.offsetPx.y + (labelStackIndex + (tag !== null ? 1 : 0)) * label.stackStepPx;
+  const flipBadgeLeft = hasSurfaceSize && size.width - point.x < 190 && point.x > 120;
+  const flipBadgeAbove =
+    hasSurfaceSize && size.height - point.y < actionBadgeTop + 28 && point.y > 36;
+  const resolvedBadgeTop = flipBadgeAbove ? -24 : actionBadgeTop;
+
+  return (
+    <>
+      {boundsBox !== null ? (
+        <div
+          aria-hidden="true"
+          data-agent-cursor-target-bounds=""
+          style={{
+            position: "absolute",
+            left: boundsBox.left,
+            top: boundsBox.top,
+            width: boundsBox.width,
+            height: boundsBox.height,
+            zIndex: 38,
+            pointerEvents: "none",
+            boxSizing: "border-box",
+            borderRadius: 6,
+            border: `1.5px solid ${withAlpha(accent, 0.85)}`,
+            background: withAlpha(accent, 0.1),
+            opacity: look.opacity,
+          }}
+        />
+      ) : null}
+      {validTrail !== null ? (
         <svg
-          data-agent-cursor-arrow=""
-          width={arrow.widthPx}
-          height={arrow.heightPx}
-          viewBox={`0 0 ${arrow.widthPx} ${arrow.heightPx}`}
-          style={{ position: "absolute", left: 0, top: 0, overflow: "visible", filter: SHADOW }}
+          aria-hidden="true"
+          data-agent-cursor-swipe-trail=""
+          width={size.width}
+          height={size.height}
+          viewBox={`0 0 ${size.width} ${size.height}`}
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            zIndex: 39,
+            pointerEvents: "none",
+            overflow: "visible",
+            opacity: look.opacity,
+          }}
         >
-          <path
-            d={ARROW_PATH}
-            fill={accent}
-            stroke={arrow.stroke}
-            strokeWidth={arrow.strokeWidthPx}
-            strokeLinejoin={arrow.strokeLinejoin as "miter"}
+          <circle
+            cx={validTrail.from.x}
+            cy={validTrail.from.y}
+            r={4}
+            fill={withAlpha(accent, 0.25)}
+            stroke={accent}
+            strokeWidth={1.5}
           />
+          <line
+            x1={validTrail.from.x}
+            y1={validTrail.from.y}
+            x2={validTrail.to.x}
+            y2={validTrail.to.y}
+            stroke={accent}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeDasharray={reducedMotion ? undefined : "4 4"}
+          />
+          <circle cx={validTrail.to.x} cy={validTrail.to.y} r={3} fill={accent} />
         </svg>
-        {tag !== null ? (
+      ) : null}
+      <div
+        ref={element}
+        aria-hidden="true"
+        data-agent-cursor
+        data-phase={snapshot.phase}
+        data-action={actionKind ?? undefined}
+        data-human-input={humanInput ? "true" : undefined}
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          zIndex: 40,
+          pointerEvents: "none",
+          opacity: look.opacity,
+          transform: `translate3d(${point.x}px, ${point.y}px, 0)`,
+        }}
+      >
+        <div ref={body}>
+          {phase === "thinking" && !reducedMotion ? (
+            <span
+              ref={thinkRing}
+              data-agent-cursor-think=""
+              style={{
+                position: "absolute",
+                left: -think.diameterPx / 2,
+                top: -think.diameterPx / 2,
+                width: think.diameterPx,
+                height: think.diameterPx,
+                boxSizing: "border-box",
+                borderRadius: "50%",
+                border: `${think.strokeWidthPx}px solid ${withAlpha(accent, think.strokeAlpha)}`,
+                opacity: think.opacityFrom,
+              }}
+            />
+          ) : null}
           <span
-            data-agent-cursor-label
-            data-needs-you={needsYou ? "" : undefined}
+            ref={rippleRing}
+            key={seed}
+            data-agent-cursor-ripple=""
             style={{
               position: "absolute",
-              left: label.offsetPx.x,
-              top: label.offsetPx.y + labelStackIndex * label.stackStepPx,
-              height: label.heightPx,
-              minWidth: label.minWidthPx,
-              maxWidth: label.maxWidthPx,
+              left: -rippleBox / 2,
+              top: -rippleBox / 2,
+              width: rippleBox,
+              height: rippleBox,
               boxSizing: "border-box",
-              padding: `0 ${label.paddingXPx}px`,
-              borderRadius: label.radiusPx,
-              border: `${label.borderWidthPx}px solid ${label.border}`,
-              background: needsYou ? label.needsYouBackground : label.background,
-              boxShadow: label.shadow,
-              color: label.color,
-              fontFamily: "system-ui, -apple-system, sans-serif",
-              fontSize: label.fontSizePx,
-              fontWeight: label.fontWeight,
-              lineHeight: `${label.heightPx - 2 * label.borderWidthPx}px`,
-              textAlign: "center",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
+              borderRadius: "50%",
+              border: `${ripple.strokeWidthPx}px solid ${accent}`,
+              background: withAlpha(accent, ripple.fillAlpha),
+              opacity: 0,
             }}
+          />
+          <svg
+            data-agent-cursor-arrow=""
+            width={arrow.widthPx}
+            height={arrow.heightPx}
+            viewBox={`0 0 ${arrow.widthPx} ${arrow.heightPx}`}
+            style={{ position: "absolute", left: 0, top: 0, overflow: "visible", filter: SHADOW }}
           >
-            {tag}
-          </span>
-        ) : null}
+            <path
+              d={ARROW_PATH}
+              fill={accent}
+              stroke={arrow.stroke}
+              strokeWidth={arrow.strokeWidthPx}
+              strokeLinejoin={arrow.strokeLinejoin as "miter"}
+            />
+          </svg>
+          {tag !== null ? (
+            <span
+              data-agent-cursor-label
+              data-needs-you={needsYou ? "" : undefined}
+              style={{
+                position: "absolute",
+                left: label.offsetPx.x,
+                top: label.offsetPx.y + labelStackIndex * label.stackStepPx,
+                height: label.heightPx,
+                minWidth: label.minWidthPx,
+                maxWidth: label.maxWidthPx,
+                boxSizing: "border-box",
+                padding: `0 ${label.paddingXPx}px`,
+                borderRadius: label.radiusPx,
+                border: `${label.borderWidthPx}px solid ${label.border}`,
+                background: needsYou ? label.needsYouBackground : label.background,
+                boxShadow: label.shadow,
+                color: label.color,
+                fontFamily: "system-ui, -apple-system, sans-serif",
+                fontSize: label.fontSizePx,
+                fontWeight: label.fontWeight,
+                lineHeight: `${label.heightPx - 2 * label.borderWidthPx}px`,
+                textAlign: "center",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {tag}
+            </span>
+          ) : null}
+          {badgeText !== null ? (
+            <span
+              data-agent-cursor-action-badge=""
+              data-action={actionKind ?? undefined}
+              data-edge-flipped-x={flipBadgeLeft ? "left" : undefined}
+              data-edge-flipped-y={flipBadgeAbove ? "above" : undefined}
+              style={{
+                position: "absolute",
+                left: flipBadgeLeft ? -6 : label.offsetPx.x,
+                top: resolvedBadgeTop,
+                transform: flipBadgeLeft ? "translateX(-100%)" : undefined,
+                height: 20,
+                maxWidth: 220,
+                boxSizing: "border-box",
+                padding: "0 7px",
+                borderRadius: 999,
+                border: "1px solid rgba(255, 255, 255, 0.16)",
+                background: "rgba(17, 17, 19, 0.86)",
+                boxShadow: "0 2px 6px rgba(0, 0, 0, 0.22)",
+                color: "#FFFFFF",
+                fontFamily: "system-ui, -apple-system, sans-serif",
+                fontSize: 10.5,
+                fontWeight: 500,
+                lineHeight: "18px",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {badgeText}
+            </span>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

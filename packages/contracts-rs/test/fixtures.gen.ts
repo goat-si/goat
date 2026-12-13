@@ -70,6 +70,41 @@ export const agent_cursor_snapshot__hidden = {
   "phase": "hidden"
 } satisfies AgentCursorSnapshot;
 
+export const agent_cursor_snapshot__rich_action_bounds_trail = {
+  "action": "swiping",
+  "identity": {
+    "environmentId": "goat2-local",
+    "generation": 2,
+    "runId": "run_01",
+    "sequence": 9,
+    "targetId": "[\"goat2-local\",\"thr_01\",null,\"tab_01\"]",
+    "turnId": "turn_01"
+  },
+  "label": "Browser Bot",
+  "needsYou": false,
+  "phase": "acting",
+  "point": {
+    "fx": 0.62,
+    "fy": 0.44
+  },
+  "swipeTrail": {
+    "from": {
+      "fx": 0.22,
+      "fy": 0.44
+    },
+    "to": {
+      "fx": 0.62,
+      "fy": 0.44
+    }
+  },
+  "targetBounds": {
+    "fh": 0.18,
+    "fw": 0.24,
+    "fx": 0.5,
+    "fy": 0.35
+  }
+} satisfies AgentCursorSnapshot;
+
 export const appearance_theme_read_result__example = {
   "activeThemeId": "studio-night",
   "enableAgentThemeWrites": true,

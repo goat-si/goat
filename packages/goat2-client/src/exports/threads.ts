@@ -1,8 +1,10 @@
 export {
   extractBrowserTabIdFromCursorTargetId,
+  extractPhoneDeviceIdFromCursorTargetId,
   extractRuntimeTabId,
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
+  isPhoneCursorTargetId,
   selectPrimaryDesktopAgentCursor,
 } from "../agentCursor.ts";
 export { approvalRequestKind, type ApprovalRequestKind } from "../approvalKind.ts";

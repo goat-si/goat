@@ -280,3 +280,98 @@ it("stacks a further name pill one step lower", () => {
   render({ snapshot: snap("moving", 1, { label: "Writer" }), size, showLabel: true, labelStackIndex: 2 });
   expect(host.querySelector<HTMLElement>("[data-agent-cursor-label]")?.style.top).toBe("64px");
 });
+
+it("renders target bounding box highlight, swipe trail SVG, and active model+action badge", () => {
+  render({
+    snapshot: snap("acting", 1, {
+      action: "swiping",
+      targetBounds: { fx: 0.1, fy: 0.2, fw: 0.25, fh: 0.3 },
+      swipeTrail: { from: { fx: 0.1, fy: 0.5 }, to: { fx: 0.6, fy: 0.5 } },
+      label: "Browser Bot",
+    }),
+    size,
+    showLabel: true,
+    actionLabel: "Swiping",
+    modelLabel: "gemini-4-neon",
+  });
+  const bounds = host.querySelector<HTMLElement>("[data-agent-cursor-target-bounds]");
+  expect(bounds?.style.left).toBe("80px");
+  expect(bounds?.style.top).toBe("120px");
+  expect(bounds?.style.width).toBe("200px");
+  expect(bounds?.style.height).toBe("180px");
+
+  const trail = host.querySelector<SVGSVGElement>("svg[data-agent-cursor-swipe-trail]");
+  expect(trail).not.toBeNull();
+  const line = trail?.querySelector("line");
+  expect(line?.getAttribute("x1")).toBe("80");
+  expect(line?.getAttribute("y1")).toBe("300");
+  expect(line?.getAttribute("x2")).toBe("480");
+  expect(line?.getAttribute("y2")).toBe("300");
+
+  const badge = host.querySelector<HTMLElement>("[data-agent-cursor-action-badge]");
+  expect(badge?.textContent).toBe("gemini-4-neon · Swiping");
+  // Stacked cleanly beneath the name pill so the two pills never collide.
+  expect(badge?.style.top).toBe("42px");
+});
+
+it("renders a floating status pill for positionless Looking/Navigating phases without inventing coordinates", () => {
+  const { point: _omitted, ...positionless } = snap("thinking", 1, { action: "looking" });
+  render({
+    snapshot: positionless,
+    size,
+    actionLabel: "Looking",
+    modelLabel: "claude-opus-5-5",
+  });
+  expect(mark()).toBeNull();
+  const pill = host.querySelector<HTMLElement>("[data-agent-cursor-status-pill]");
+  expect(pill?.textContent).toBe("claude-opus-5-5 · Looking");
+  expect(pill?.getAttribute("data-action")).toBe("looking");
+});
+
+it("flips the action badge left and above when the cursor approaches right or bottom edges", () => {
+  render({
+    snapshot: snap("acting", 2, {
+      action: "clicking",
+      point: { fx: 0.9, fy: 0.95 },
+    }),
+    size: { width: 400, height: 250 },
+    actionLabel: "Clicking",
+    modelLabel: "gpt-6.1-terra",
+  });
+  const badge = host.querySelector<HTMLElement>("[data-agent-cursor-action-badge]");
+  expect(badge?.getAttribute("data-edge-flipped-x")).toBe("left");
+  expect(badge?.getAttribute("data-edge-flipped-y")).toBe("above");
+  expect(badge?.style.transform).toBe("translateX(-100%)");
+  expect(badge?.style.top).toBe("-24px");
+});
+
+it("ripples only on acting phase, never on thinking/moving snapshots even when action is clicking", () => {
+  render({ snapshot: snap("thinking", 1, { action: "clicking", point: { fx: 0.2, fy: 0.2 } }), size });
+  const rippleCountAfterThinking = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterThinking).toBe(0);
+
+  render({ snapshot: snap("moving", 2, { action: "clicking", point: { fx: 0.4, fy: 0.4 } }), size });
+  const rippleCountAfterMoving = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterMoving).toBe(0);
+
+  render({ snapshot: snap("acting", 3, { action: "clicking", point: { fx: 0.4, fy: 0.4 } }), size });
+  const rippleCountAfterActing = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterActing).toBe(1);
+});
+
+it("suppresses positionless status pill when surface size is 0x0", () => {
+  const { point: _omitted, ...positionless } = snap("thinking", 1, { action: "looking" });
+  render({
+    snapshot: positionless,
+    size: { width: 0, height: 0 },
+    actionLabel: "Looking",
+    modelLabel: "claude-opus-5-5",
+  });
+  expect(host.querySelector("[data-agent-cursor-status-pill]")).toBeNull();
+});

@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import {
   extractBrowserTabIdFromCursorTargetId,
+  extractPhoneDeviceIdFromCursorTargetId,
   extractRuntimeTabId,
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
+  isPhoneCursorTargetId,
   selectPrimaryDesktopAgentCursor,
 } from "./agentCursor.ts";
 
@@ -63,12 +65,29 @@ describe("isBrowserTabCursorTargetId", () => {
   });
 });
 
+describe("isPhoneCursorTargetId", () => {
+  it("recognizes phone/device surfaces and extracts device ids without matching desktop or browser targets", () => {
+    for (const id of ["phone", "device", "phone:sim-1", "phone_1", "phone-1", "device:ios-1", " Phone:abc "]) {
+      expect(isPhoneCursorTargetId(id)).toBe(true);
+    }
+    expect(extractPhoneDeviceIdFromCursorTargetId("phone:sim-1")).toBe("sim-1");
+    expect(extractPhoneDeviceIdFromCursorTargetId("device:ios-9")).toBe("ios-9");
+    expect(extractPhoneDeviceIdFromCursorTargetId("phone:")).toBeNull();
+    expect(extractPhoneDeviceIdFromCursorTargetId("com.apple.Safari")).toBeNull();
+    for (const id of [null, undefined, "", "  ", "com.apple.Safari", "window:12", "tab:1", runtime("t")]) {
+      expect(isPhoneCursorTargetId(id)).toBe(false);
+    }
+  });
+});
+
 describe("isDesktopComputerUseCursor", () => {
-  it("counts only active desktop targets", () => {
+  it("counts only active desktop targets and excludes both browser tabs and phones", () => {
     expect(isDesktopComputerUseCursor(null)).toBe(false);
     expect(isDesktopComputerUseCursor({ phase: "acting" })).toBe(false);
     expect(isDesktopComputerUseCursor(cursor(" ", "acting"))).toBe(false);
     expect(isDesktopComputerUseCursor(cursor("tab:1", "acting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(cursor("phone:sim-1", "acting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(cursor("device:ios-1", "moving"))).toBe(false);
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "hidden"))).toBe(false);
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "resting"))).toBe(false);
     expect(isDesktopComputerUseCursor(cursor("com.apple.Finder", "yielded"))).toBe(true);
