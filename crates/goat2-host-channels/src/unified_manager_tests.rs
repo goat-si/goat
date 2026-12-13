@@ -2996,3 +2996,333 @@ async fn start_oauth_refuses_a_browser_callback_the_bridge_gave_no_reference_for
     );
     assert_eq!(mgr.pending_oauth.len(), 1);
 }
+
+#[tokio::test]
+async fn managed_discord_e2e_oauth_autolink_dm_slash_interaction_outbox_notices_and_fallback() {
+    let sent_outbounds = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sent_notify = Arc::new(tokio::sync::Notify::new());
+    let fail_mode = Arc::new(Mutex::new(Option::<(StatusCode, Value)>::None));
+    let (ws_in_tx, ws_in_rx) = mpsc::unbounded_channel::<Value>();
+    let ws_rx = Arc::new(tokio::sync::Mutex::new(Some(ws_in_rx)));
+
+    let so = sent_outbounds.clone();
+    let sn = sent_notify.clone();
+    let fm = fail_mode.clone();
+    let app = Router::new()
+        .route(
+            "/v1/channels/discord/oauth/init",
+            post(|| async {
+                Json(json!({
+                    "authorizeUrl": "https://discord.com/oauth2/authorize?state=outer",
+                    "stateJti": "jti-disc-e2e",
+                    "expiresAt": 4_000_000_000u64,
+                }))
+            }),
+        )
+        .route(
+            "/v1/channels/oauth/redeem",
+            post(|| async {
+                Json(json!({
+                    "ok": true,
+                    "handoff": {
+                        "platform": "discord",
+                        "connectionId": "discord-oauth",
+                        "guildId": "G_LIVE_1",
+                        "guildName": "Opencodex",
+                        "authedUserId": "U_OWNER_99",
+                        "authedUsername": "Jun",
+                        "bindingVersion": 1,
+                    }
+                }))
+            }),
+        )
+        .route("/v1/channels/oauth/ack", post(|| async { Json(json!({ "ok": true })) }))
+        .route(
+            "/v1/channels/discord/send",
+            post(move |Json(body): Json<Value>| {
+                let so = so.clone();
+                let sn = sn.clone();
+                let fm = fm.clone();
+                async move {
+                    so.lock().unwrap().push(body.clone());
+                    sn.notify_waiters();
+                    if let Some((status, err_body)) = fm.lock().unwrap().take() {
+                        return (status, Json(err_body));
+                    }
+                    (StatusCode::OK, Json(json!({ "ok": true, "messageId": "d-msg-1" })))
+                }
+            }),
+        )
+        .route(
+            "/v1/host/connect",
+            get(move |ws: WebSocketUpgrade| {
+                let ws_rx = ws_rx.clone();
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        let _ = socket
+                            .send(AxumMsg::Text(
+                                json!({ "type": "connected", "nodeId": "node-1", "accountId": "acct-1", "expiresAt": 4_000_000_000u64 }).to_string().into(),
+                            ))
+                            .await;
+                        if let Some(mut rx) = ws_rx.lock().await.take() {
+                            while let Some(frame) = rx.recv().await {
+                                if socket
+                                    .send(AxumMsg::Text(frame.to_string().into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        let _ = socket.next().await;
+                    })
+                }
+            }),
+        );
+
+    let bridge_url = spawn_router(app).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url)
+        .with_outbox_flush_interval(Duration::from_millis(20));
+
+    // 1. OAuth start + complete automatically links installer U_OWNER_99 -> "owner"
+    let BotChannelResult::OAuthStart { oauth_start } = mgr
+        .handle_op(
+            BotChannelOp::StartOAuth {
+                platform: ChannelPlatform::Discord,
+                connection_id: None,
+                target_bot_id: None,
+                callback_origin: Some("manual".into()),
+                client_surface: None,
+            },
+            test_ctx(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected OAuthStart");
+    };
+    let BotChannelResult::Connection {
+        connection,
+        linked_users,
+    } = mgr
+        .handle_op(
+            BotChannelOp::CompleteOAuth {
+                platform: ChannelPlatform::Discord,
+                state: oauth_start.state,
+                handoff_code: "handoff-disc-1".into(),
+            },
+            test_ctx(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Connection");
+    };
+    assert_eq!(connection.connection_id, "discord-G_LIVE_1");
+    assert_eq!(linked_users.len(), 1);
+    assert_eq!(linked_users[0].external_user_id, "U_OWNER_99");
+    assert_eq!(linked_users[0].goat_account_id, "owner");
+    assert_eq!(linked_users[0].display_name.as_deref(), Some("Jun"));
+
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-1".into(), "node-1".into())));
+    mgr.start(sink.clone());
+
+    // 2. Managed Bot DM `/goat hello dm` with placeholder connectionId="discord-oauth" resolves
+    //    discord-G_LIVE_1, strips `/goat`, and sends reply via `edit_interaction_original` + followup!
+    ws_in_tx
+        .send(json!({
+            "type": "inbound_event",
+            "deliveryId": "del-dm-1",
+            "event": {
+                "platform": "discord",
+                "kind": "interaction",
+                "externalScopeId": "user:U_OWNER_99",
+                "isDirectMessage": true,
+                "connectionId": "discord-oauth",
+                "dedupKey": "discord:interaction:int-dm-1",
+                "channelId": "dm-ch-99",
+                "senderId": "U_OWNER_99",
+                "senderName": "Jun",
+                "text": "/goat hello dm",
+                "interactionId": "int-dm-1",
+                "interactionToken": "tok-dm-secret-0123456789",
+                "applicationId": "app-1",
+                "attachments": [],
+                "receivedAt": 1_700_000_000u64,
+            }
+        }))
+        .unwrap();
+
+    let in1 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(in1.text, "hello dm");
+    assert!(in1.linked);
+
+    let tid1 = ThreadId::new(in1.suggested_thread_id.clone());
+    // Emit a >2000-char reply so chunk #0 edits @original and chunk #1 sends a followup!
+    let long_reply = format!("{}\n\n{}", "A".repeat(1500), "B".repeat(1500));
+    sink.emit_bot_reply(&tid1, 1, long_reply);
+
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            let notified = sent_notify.notified();
+            if sent_outbounds.lock().unwrap().len() >= 2 {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let sent = sent_outbounds.lock().unwrap();
+        assert_eq!(sent[0]["action"], json!("edit_interaction_original"));
+        assert_eq!(sent[0]["externalScopeId"], json!("user:U_OWNER_99"));
+        assert_eq!(sent[1]["action"], json!("send_interaction_followup"));
+        assert_eq!(sent[1]["externalScopeId"], json!("user:U_OWNER_99"));
+    }
+
+    // 3. `/new fresh topic` creates a brand-new thread and resets notified_seq
+    ws_in_tx
+        .send(json!({
+            "type": "inbound_event",
+            "deliveryId": "del-dm-new",
+            "event": {
+                "platform": "discord",
+                "kind": "interaction",
+                "externalScopeId": "user:U_OWNER_99",
+                "isDirectMessage": true,
+                "connectionId": "discord-oauth",
+                "dedupKey": "discord:interaction:int-dm-new",
+                "channelId": "dm-ch-99",
+                "senderId": "U_OWNER_99",
+                "senderName": "Jun",
+                "text": "/new fresh topic",
+                "interactionId": "int-dm-new",
+                "interactionToken": "tok-new-secret-0123456789",
+                "applicationId": "app-1",
+                "attachments": [],
+                "receivedAt": 1_700_000_010u64,
+            }
+        }))
+        .unwrap();
+    let in2 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(in2.text, "fresh topic");
+    assert_ne!(in2.suggested_thread_id, in1.suggested_thread_id);
+    assert!(in2.existing_thread_id.is_none());
+
+    // 4. Unlinked guild user interaction receives AccountNotLinked notice via edit_interaction_original (never silent!)
+    let before_unlinked = sent_outbounds.lock().unwrap().len();
+    ws_in_tx
+        .send(json!({
+            "type": "inbound_event",
+            "deliveryId": "del-unlinked-1",
+            "event": {
+                "platform": "discord",
+                "kind": "interaction",
+                "externalScopeId": "G_LIVE_1",
+                "guildId": "G_LIVE_1",
+                "isDirectMessage": false,
+                "connectionId": "discord-oauth",
+                "dedupKey": "discord:interaction:int-unlinked-1",
+                "channelId": "ch-guild-1",
+                "senderId": "U_UNLINKED_77",
+                "senderName": "guest",
+                "text": "/goat hi",
+                "interactionId": "int-unlinked-1",
+                "interactionToken": "tok-unlinked-0123456789ab",
+                "applicationId": "app-1",
+                "attachments": [],
+                "receivedAt": 1_700_000_020u64,
+            }
+        }))
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            let notified = sent_notify.notified();
+            if sent_outbounds.lock().unwrap().len() > before_unlinked {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let sent = sent_outbounds.lock().unwrap();
+        let notice = &sent[before_unlinked];
+        assert_eq!(notice["action"], json!("edit_interaction_original"));
+        assert!(
+            notice["content"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("/link")
+        );
+    }
+
+    // 5. Expired Discord webhook token (404 discord_upstream_error) in guild falls back to send_message
+    let before_fallback = sent_outbounds.lock().unwrap().len();
+    *fail_mode.lock().unwrap() = Some((
+        StatusCode::NOT_FOUND,
+        json!({
+            "error": "discord_upstream_error",
+            "upstreamStatus": 404,
+            "upstreamCode": 10015,
+            "detail": "Unknown Webhook"
+        }),
+    ));
+    ws_in_tx
+        .send(json!({
+            "type": "inbound_event",
+            "deliveryId": "del-expired-1",
+            "event": {
+                "platform": "discord",
+                "kind": "interaction",
+                "externalScopeId": "G_LIVE_1",
+                "guildId": "G_LIVE_1",
+                "isDirectMessage": false,
+                "connectionId": "discord-oauth",
+                "dedupKey": "discord:interaction:int-exp-1",
+                "channelId": "ch-guild-1",
+                "senderId": "U_UNLINKED_77",
+                "senderName": "guest",
+                "text": "/goat expired check",
+                "interactionId": "int-exp-1",
+                "interactionToken": "tok-expired-secret-012345",
+                "applicationId": "app-1",
+                "attachments": [],
+                "receivedAt": 1_700_000_030u64,
+            }
+        }))
+        .unwrap();
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            let notified = sent_notify.notified();
+            if sent_outbounds.lock().unwrap().len() >= before_fallback + 2 {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let sent = sent_outbounds.lock().unwrap();
+        assert_eq!(
+            sent[before_fallback]["action"],
+            json!("edit_interaction_original")
+        );
+        assert_eq!(sent[before_fallback + 1]["guildId"], json!("G_LIVE_1"));
+        assert_eq!(sent[before_fallback + 1]["channelId"], json!("ch-guild-1"));
+    }
+
+    mgr.shutdown().await;
+}

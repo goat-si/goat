@@ -349,6 +349,37 @@ impl DiscordStateStore {
         self.maybe_maintain_locked(&conn);
         Ok(RedeemLinkOutcome::Linked { account_id })
     }
+
+    /// Finds the enabled Managed Discord connection owning an active, unconsumed link code so
+    /// multi-server `/link <code>` in Bot DM routes directly to the matching connection.
+    pub fn find_managed_connection_for_link_code(
+        &self,
+        code: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, DiscordStoreError> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let code_hash = hash_link_code(trimmed);
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT lc.connection_id
+             FROM discord_link_codes lc
+             INNER JOIN discord_connections dc ON dc.connection_id = lc.connection_id
+             WHERE lc.code_hash = ?1
+               AND lc.consumed_at_ms IS NULL
+               AND lc.expires_at_ms > ?2
+               AND dc.mode = 'oauthManaged'
+               AND dc.enabled = 1
+             ORDER BY lc.created_at_ms DESC
+             LIMIT 1",
+            params![code_hash, u64_to_i64(now_ms)],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
 }
 
 fn record_failed_link_attempt(

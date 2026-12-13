@@ -670,6 +670,8 @@ impl UnifiedBotChannelsManager {
                     guild_id,
                     guild_name,
                     bot_user_id,
+                    authed_user_id,
+                    authed_username,
                     ..
                 },
             ) => {
@@ -679,6 +681,9 @@ impl UnifiedBotChannelsManager {
                     "discord-oauth",
                     &format!("discord-{guild_id}"),
                 );
+                let linked_account = authed_user_id
+                    .as_ref()
+                    .map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned());
                 self.discord
                     .complete_oauth_managed(DiscordCompleteOAuthRequest {
                         connection_id: cid.clone(),
@@ -687,6 +692,10 @@ impl UnifiedBotChannelsManager {
                         bot_user_id,
                         bot_handle: None,
                         target_bot_id: p.target_bot_id,
+                        linked_external_user_id: authed_user_id,
+                        linked_external_username: authed_username,
+                        linked_goat_account_id: linked_account,
+                        now_ms: now_ms(),
                     })
                     .map_err(map_discord_err)?;
                 self.discord

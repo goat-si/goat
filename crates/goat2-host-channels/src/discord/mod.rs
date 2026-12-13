@@ -13,6 +13,7 @@ mod manager_tests;
 mod outbox_store;
 pub mod rate_limit;
 pub mod rest;
+mod rest_interactions;
 #[cfg(test)]
 mod tests;
 pub mod tools;
@@ -51,6 +52,7 @@ pub use self::manager::{
     DiscordDedupKeys, DiscordInboundEvent, DiscordIngestOutcome, DiscordManagerError,
     DiscordRemoveResult, DiscordUnlinkResult, DiscordUpdateRoutingRequest,
 };
+pub(crate) use self::manager_inbound::extract_discord_link_code;
 pub use self::rate_limit::{
     DISCORD_DEFAULT_RETRY_AFTER_MS, DISCORD_GLOBAL_RPS, DISCORD_MAX_RETRY_AFTER_MS,
     DiscordRateLimitHeaders, DiscordRateLimiter, DiscordRateLimiterStats,
@@ -65,7 +67,7 @@ pub use self::rest::{
 pub const DEFAULT_DISCORD_LEASE_TTL_MS: u64 = 15_000;
 
 /// Exact capability note surfaced for Managed OAuth2 Discord connections (§5.3).
-pub const DISCORD_MANAGED_ATTACHMENT_NOTE: &str = "Direct inbound files & active interaction replies; switch to BYOB Bot Token for ambient outbound file uploads.";
+pub const DISCORD_MANAGED_ATTACHMENT_NOTE: &str = "Use /goat, /new, and /link slash commands in Discord (plain DMs require BYOB). Direct inbound files & active interaction replies; switch to BYOB Bot Token for ambient outbound file uploads.";
 
 /// Zeroized Discord credential wrapper whose `Debug` output never reveals secret bytes.
 #[derive(Clone)]

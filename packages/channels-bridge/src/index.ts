@@ -27,8 +27,8 @@ import {
   type Env,
   type ExecutionContextLike,
 } from "./types.ts";
+import { handleDiscordInteractionsWebhook } from "./discordWebhooks.ts";
 import {
-  handleDiscordInteractionsWebhook,
   handleSlackEventsWebhook,
   handleSlackInteractionsWebhook,
   handleTelegramWebhook,

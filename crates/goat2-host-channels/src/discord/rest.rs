@@ -220,6 +220,42 @@ pub trait DiscordApiClient: Send + Sync {
         file: &DiscordOutboundFile,
     ) -> SendOutcome;
 
+    async fn ack_interaction_deferred(
+        &self,
+        _interaction_id: &str,
+        _interaction_token: &str,
+        _ephemeral: bool,
+    ) -> Result<(), DiscordRestError> {
+        Ok(())
+    }
+
+    async fn edit_interaction_original(
+        &self,
+        _application_id: &str,
+        _interaction_token: &str,
+        _content: &str,
+    ) -> SendOutcome {
+        SendOutcome::Permanent {
+            status: 501,
+            code: None,
+            message: "interaction edit unsupported".into(),
+        }
+    }
+
+    async fn send_interaction_followup(
+        &self,
+        _application_id: &str,
+        _interaction_token: &str,
+        _content: &str,
+        _ephemeral: bool,
+    ) -> SendOutcome {
+        SendOutcome::Permanent {
+            status: 501,
+            code: None,
+            message: "interaction followup unsupported".into(),
+        }
+    }
+
     async fn trigger_typing(
         &self,
         token: &SecretToken,
@@ -245,9 +281,9 @@ pub trait DiscordApiClient: Send + Sync {
 
 /// Native Discord REST v10 HTTP client.
 pub struct DiscordRestClient {
-    http: reqwest::Client,
-    base_url: String,
-    rate_limiter: Arc<DiscordRateLimiter>,
+    pub(super) http: reqwest::Client,
+    pub(super) base_url: String,
+    pub(super) rate_limiter: Arc<DiscordRateLimiter>,
 }
 
 impl DiscordRestClient {
@@ -348,7 +384,7 @@ impl DiscordRestClient {
         serde_json::from_str(&body).map_err(|err| DiscordRestError::Parse(err.to_string()))
     }
 
-    async fn classify_send_response(
+    pub(super) async fn classify_send_response(
         &self,
         route_key: &str,
         result: Result<reqwest::Response, reqwest::Error>,
@@ -740,6 +776,37 @@ impl DiscordApiClient for DiscordRestClient {
         self.classify_send_response(&route_key, result).await
     }
 
+    async fn ack_interaction_deferred(
+        &self,
+        interaction_id: &str,
+        interaction_token: &str,
+        ephemeral: bool,
+    ) -> Result<(), DiscordRestError> {
+        self.ack_interaction_deferred_impl(interaction_id, interaction_token, ephemeral)
+            .await
+    }
+
+    async fn edit_interaction_original(
+        &self,
+        application_id: &str,
+        interaction_token: &str,
+        content: &str,
+    ) -> SendOutcome {
+        self.edit_interaction_original_impl(application_id, interaction_token, content)
+            .await
+    }
+
+    async fn send_interaction_followup(
+        &self,
+        application_id: &str,
+        interaction_token: &str,
+        content: &str,
+        ephemeral: bool,
+    ) -> SendOutcome {
+        self.send_interaction_followup_impl(application_id, interaction_token, content, ephemeral)
+            .await
+    }
+
     async fn trigger_typing(
         &self,
         token: &SecretToken,
@@ -823,7 +890,7 @@ impl DiscordApiClient for DiscordRestClient {
 }
 
 impl DiscordRestClient {
-    async fn handle_empty_response(
+    pub(super) async fn handle_empty_response(
         &self,
         route_key: &str,
         resp: reqwest::Response,
@@ -881,12 +948,18 @@ fn build_file_payload_json(
     obj.to_string()
 }
 
-fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, DiscordRestError> {
+pub(super) fn validate_path_segment<'a>(
+    label: &str,
+    raw: &'a str,
+) -> Result<&'a str, DiscordRestError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('%')
         || trimmed.chars().any(char::is_whitespace)
     {
         return Err(DiscordRestError::InvalidSegment(label.to_owned()));

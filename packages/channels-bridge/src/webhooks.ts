@@ -7,7 +7,6 @@ import {
   randomBase64Url,
   readBodyWithLimit,
   readStringField,
-  verifyEd25519RawHexSignature,
 } from "./crypto.ts";
 import { verifyTelegramDeepLinkNonce } from "./oauth.ts";
 import { claimChannelBinding } from "./oauthState.ts";
@@ -29,7 +28,7 @@ import {
   type Platform,
 } from "./types.ts";
 
-const WEBHOOK_TIMESTAMP_WINDOW_SECS = 300;
+export const WEBHOOK_TIMESTAMP_WINDOW_SECS = 300;
 const WEBHOOK_DEDUP_TTL_SECS = 24 * 3600;
 const PENDING_WEBHOOK_DELIVERY_TTL_SECS = 24 * 3600;
 const TELEGRAM_HANDOFF_TTL_SECS = 300;
@@ -40,7 +39,7 @@ export interface WebhookRuntime {
 
 type DeliverableBridgeHostFrame = Extract<BridgeHostFrame, { readonly deliveryId: string }>;
 
-async function isWebhookDedupRecorded(db: D1Database, dedupKey: string): Promise<boolean> {
+export async function isWebhookDedupRecorded(db: D1Database, dedupKey: string): Promise<boolean> {
   const row = await db
     .prepare("SELECT dedup_key FROM webhook_dedup WHERE dedup_key = ?")
     .bind(dedupKey)
@@ -59,7 +58,7 @@ function prepareStrictWebhookDedup(
     .bind(dedupKey, platform, nowSec + WEBHOOK_DEDUP_TTL_SECS);
 }
 
-async function lookupActiveBinding(
+export async function lookupActiveBinding(
   db: D1Database,
   platform: Platform,
   externalScopeId: string,
@@ -165,7 +164,7 @@ async function commitAtomicWebhookDelivery(
   return { duplicate: false, delivered: pushed.delivered, queued: pushed.queued };
 }
 
-async function deliverToHostHub(
+export async function deliverToHostHub(
   env: Env,
   hostNodeId: string,
   event: NormalizedInboundEvent,
@@ -419,144 +418,6 @@ export async function handleSlackInteractionsWebhook(
     return jsonResponse({ ok: true, duplicate: true });
   }
   return jsonResponse({ ok: true, delivered: delivery.delivered, queued: delivery.queued });
-}
-
-function extractDiscordAttachments(interaction: Record<string, unknown>): NormalizedAttachmentRef[] {
-  const dataObj = isRecord(interaction["data"]) ? interaction["data"] : null;
-  const resolved = dataObj !== null && isRecord(dataObj["resolved"]) ? dataObj["resolved"] : null;
-  const attachmentsObj = resolved !== null && isRecord(resolved["attachments"]) ? resolved["attachments"] : null;
-  if (attachmentsObj === null) {
-    return [];
-  }
-  const out: NormalizedAttachmentRef[] = [];
-  for (const val of Object.values(attachmentsObj)) {
-    if (!isRecord(val)) {
-      continue;
-    }
-    const id = readStringField(val, "id");
-    const fileName = readStringField(val, "filename");
-    const mimeType = readStringField(val, "content_type");
-    const directUrl = readStringField(val, "url");
-    const sizeRaw = val["size"];
-    const sizeBytes = typeof sizeRaw === "number" && Number.isFinite(sizeRaw) ? sizeRaw : undefined;
-    out.push({
-      ...(id !== undefined ? { id } : {}),
-      ...(fileName !== undefined ? { fileName } : {}),
-      ...(mimeType !== undefined ? { mimeType } : {}),
-      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-      ...(directUrl !== undefined ? { directUrl } : {}),
-    });
-  }
-  return out;
-}
-
-export async function handleDiscordInteractionsWebhook(
-  request: Request,
-  env: Env,
-  runtime: WebhookRuntime,
-): Promise<Response> {
-  const rawBody = await readBodyWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
-  const nowSec = runtime.nowSec();
-
-  const pubKeyHex = env.DISCORD_PUBLIC_KEY?.trim() ?? "";
-  if (pubKeyHex.length === 0) {
-    throw new BridgeError(503, "discord_unconfigured", "DISCORD_PUBLIC_KEY is not configured");
-  }
-  const sigHex = request.headers.get("x-signature-ed25519")?.trim() ?? "";
-  const tsHeader = request.headers.get("x-signature-timestamp")?.trim() ?? "";
-  if (sigHex.length === 0 || tsHeader.length === 0) {
-    throw new BridgeError(401, "invalid_signature", "Missing Discord signature headers");
-  }
-  if (!/^\d+$/.test(tsHeader)) {
-    throw new BridgeError(401, "timestamp_out_of_window", "Invalid Discord signature timestamp");
-  }
-  const ts = Number.parseInt(tsHeader, 10);
-  if (Math.abs(nowSec - ts) > WEBHOOK_TIMESTAMP_WINDOW_SECS) {
-    throw new BridgeError(401, "timestamp_out_of_window", "Discord signature timestamp outside 300s window");
-  }
-  const validSig = await verifyEd25519RawHexSignature(pubKeyHex, `${tsHeader}${rawBody}`, sigHex);
-  if (!validSig) {
-    throw new BridgeError(401, "invalid_signature", "Invalid Discord Ed25519 signature");
-  }
-
-  let payload: unknown;
-  try {
-    payload = JSON.parse(rawBody);
-  } catch {
-    throw new BridgeError(400, "invalid_json", "Invalid Discord interaction JSON");
-  }
-  if (!isRecord(payload)) {
-    throw new BridgeError(400, "invalid_json", "Expected Discord interaction object");
-  }
-
-  const interactionType = payload["type"];
-  if (interactionType === 1) {
-    return jsonResponse({ type: 1 });
-  }
-
-  const interactionId = readStringField(payload, "id")?.trim() ?? "";
-  if (interactionId.length === 0) {
-    throw new BridgeError(400, "missing_interaction_id", "Discord interaction missing id");
-  }
-  const dedupKey = `discord:interaction:${interactionId}`;
-  if (await isWebhookDedupRecorded(env.DB, dedupKey)) {
-    return jsonResponse({ type: interactionType === 3 ? 6 : 5 });
-  }
-
-  const guildId = readStringField(payload, "guild_id")?.trim() ?? "";
-  const channelId = readStringField(payload, "channel_id")?.trim();
-  const channelObj = isRecord(payload["channel"]) ? payload["channel"] : null;
-  const channelTypeRaw = channelObj !== null ? channelObj["type"] : undefined;
-  const channelType = typeof channelTypeRaw === "number" ? channelTypeRaw : 0;
-
-  const extraStmts: D1PreparedStatement[] = [];
-  if (channelId !== undefined && channelId.length > 0 && guildId.length > 0) {
-    extraStmts.push(
-      env.DB.prepare(
-        "INSERT INTO discord_channel_guilds (channel_id, guild_id, channel_type, verified_at) " +
-          "VALUES (?, ?, ?, ?) " +
-          "ON CONFLICT(channel_id) DO UPDATE SET guild_id = excluded.guild_id, channel_type = excluded.channel_type, verified_at = excluded.verified_at",
-      ).bind(channelId, guildId, channelType, nowSec),
-    );
-  }
-
-  if (guildId.length > 0) {
-    const binding = await lookupActiveBinding(env.DB, "discord", guildId);
-    if (binding !== null) {
-      const memberObj = isRecord(payload["member"]) ? payload["member"] : null;
-      const memberUser = memberObj !== null && isRecord(memberObj["user"]) ? memberObj["user"] : null;
-      const rootUser = isRecord(payload["user"]) ? payload["user"] : null;
-      const userObj = memberUser ?? rootUser;
-      const senderId = userObj !== null ? readStringField(userObj, "id") : undefined;
-      const senderName = userObj !== null ? readStringField(userObj, "username") : undefined;
-      const interactionToken = readStringField(payload, "token");
-      const applicationId = readStringField(payload, "application_id");
-      const dataObj = isRecord(payload["data"]) ? payload["data"] : null;
-      const commandName = dataObj !== null ? readStringField(dataObj, "name") : undefined;
-
-      const normalized: NormalizedInboundEvent = {
-        platform: "discord",
-        kind: "interaction",
-        externalScopeId: guildId,
-        connectionId: binding.connection_id,
-        dedupKey,
-        ...(channelId !== undefined ? { channelId } : {}),
-        ...(senderId !== undefined ? { senderId } : {}),
-        ...(senderName !== undefined ? { senderName } : {}),
-        ...(commandName !== undefined ? { text: `/${commandName}` } : {}),
-        interactionId,
-        ...(interactionToken !== undefined ? { interactionToken } : {}),
-        ...(applicationId !== undefined ? { applicationId } : {}),
-        attachments: extractDiscordAttachments(payload),
-        receivedAt: nowSec,
-      };
-      await deliverToHostHub(env, binding.host_node_id, normalized, nowSec, extraStmts);
-    } else if (extraStmts.length > 0) {
-      await env.DB.batch(extraStmts);
-    }
-  }
-
-  return jsonResponse({ type: interactionType === 3 ? 6 : 5 });
 }
 
 function extractTelegramAttachments(message: Record<string, unknown>): NormalizedAttachmentRef[] {

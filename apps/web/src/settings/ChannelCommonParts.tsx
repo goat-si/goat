@@ -365,9 +365,10 @@ export function ChannelBotBindingsEditor({ bindings, availableBots, scopeOptions
 }
 
 export function ChannelLinkedUsersCard({
-  platform, linkedUsers, linkCode, generating, unlinkingUserId, error, disabled, onGenerateCode, onUnlinkUser,
+  platform, mode, linkedUsers, linkCode, generating, unlinkingUserId, error, disabled, onGenerateCode, onUnlinkUser,
 }: {
   readonly platform: ChannelPlatform;
+  readonly mode?: ChannelConnectionMode | undefined;
   readonly linkedUsers: readonly ChannelLinkedUserView[];
   readonly linkCode: ChannelLinkCodeView | null;
   readonly generating: boolean;
@@ -379,7 +380,19 @@ export function ChannelLinkedUsersCard({
 }) {
   const t = useWebT();
   const [copied, setCopied] = useState(false);
-  const command = linkCode ? (platform === "telegram" ? `/start ${linkCode.code}` : `link ${linkCode.code}`) : null;
+  const command = linkCode
+    ? platform === "telegram"
+      ? `/start ${linkCode.code}`
+      : platform === "discord" && mode === "oauthManaged"
+        ? `/link ${linkCode.code}`
+        : `link ${linkCode.code}`
+    : null;
+  const discordLinkHintKey: WebTranslationKey | null =
+    platform === "discord"
+      ? mode === "oauthManaged"
+        ? "settings.channels.discord.linkingManagedHint"
+        : "settings.channels.discord.linkingByobHint"
+      : null;
   const copyCommand = async () => { if (command && (await copySlackText(command))) setCopied(true); };
 
   return (
@@ -410,6 +423,11 @@ export function ChannelLinkedUsersCard({
               </button>
             ) : null}
           </div>
+          {discordLinkHintKey ? (
+            <div data-discord-link-hint="" style={text(12, MUTED)}>
+              {t(discordLinkHintKey)}
+            </div>
+          ) : null}
         </div>
       ) : null}
       <ErrorLine error={error} />
@@ -673,7 +691,7 @@ export function ChannelConnectionCard({
           </div>
           <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12 }}>
             <ChannelLinkedUsersCard
-              platform={connection.platform} linkedUsers={linkedUsers} linkCode={linkCode} generating={generatingCode}
+              platform={connection.platform} mode={connection.mode} linkedUsers={linkedUsers} linkCode={linkCode} generating={generatingCode}
               unlinkingUserId={unlinkingUserId} error={linkingError} disabled={busy}
               onGenerateCode={() => void generateLinkCode()} onUnlinkUser={(userId) => void unlinkUser(userId)}
             />

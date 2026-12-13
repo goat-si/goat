@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
-    BotId, ChannelConnectionMode, ChannelPlatform, ChatAttachment,
+    BotId, ChannelConnectionMode, ChannelConnectionStatus, ChannelPlatform, ChatAttachment,
     DISCORD_CONVERSATION_THREAD_PREFIX, DISCORD_UNLINKED_THREAD_PREFIX, InputSource, LogLine,
     ReplyAddress, RuntimeMode, SLACK_CONVERSATION_THREAD_PREFIX, SlackConnectionStatus,
     TELEGRAM_CONVERSATION_THREAD_PREFIX, TELEGRAM_UNLINKED_THREAD_PREFIX, ThreadId,
@@ -32,7 +32,10 @@ use crate::bridge_client::{
 };
 use crate::discord::config_store::{DiscordConversation, DiscordOutboxEnqueueRequest};
 use crate::discord::gateway::{DISCORD_DEFAULT_INTENTS, GatewayLoopEvent, run_gateway_loop};
-use crate::discord::{DiscordChannelManager, DiscordInboundEvent, DiscordIngestOutcome};
+use crate::discord::rest::DiscordRestError;
+use crate::discord::{
+    DiscordAuthDenyReason, DiscordChannelManager, DiscordInboundEvent, DiscordIngestOutcome,
+};
 use crate::slack::{
     SLACK_OWNER_ACCOUNT_ID, SlackChannelManager, SlackInboundEvent, SlackIngestOutcome,
 };
@@ -48,9 +51,18 @@ use crate::telegram::{
     TelegramInboundAttachmentMeta, TelegramInboundEvent, TelegramIngestOutcome,
     redact_telegram_error,
 };
+use zeroize::Zeroizing;
 
+#[path = "unified_discord_interactions.rs"]
+mod unified_discord_interactions;
+#[path = "unified_discord_outbox.rs"]
+mod unified_discord_outbox;
 #[path = "unified_outbox.rs"]
 mod unified_outbox;
+
+use unified_discord_interactions::{
+    DISCORD_INTERACTION_TTL_MS, DiscordInteractionTracker, PendingDiscordInteraction,
+};
 
 const DEFAULT_OUTBOX_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
@@ -248,6 +260,7 @@ struct RuntimeDeps {
     managed_flush_ticks: watch::Sender<u64>,
     leases: Arc<Mutex<ActiveLeases>>,
     managed_slack_convs: Arc<Mutex<BTreeMap<String, ManagedSlackConv>>>,
+    discord_interactions: Arc<DiscordInteractionTracker>,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
@@ -289,6 +302,7 @@ impl UnifiedChannelSupervisor {
                 managed_flush_ticks,
                 leases: Arc::new(Mutex::new(ActiveLeases::default())),
                 managed_slack_convs: Arc::new(Mutex::new(BTreeMap::new())),
+                discord_interactions: Arc::new(DiscordInteractionTracker::default()),
             },
             state: Mutex::new(SupervisorState::default()),
         }
@@ -667,7 +681,19 @@ fn spawn_discord_byob_worker(
             match d_gw.discord.api().get_gateway_bot(&token).await {
                 Ok(info) => break info.url,
                 Err(err) => {
-                    tracing::warn!(connection_id = %c_gw, %err, "discord get_gateway_bot failed");
+                    let redacted = redact_err(&err.to_string(), &[token.expose()]);
+                    tracing::warn!(connection_id = %c_gw, error = %redacted, "discord get_gateway_bot failed");
+                    if matches!(
+                        err,
+                        DiscordRestError::Unauthorized { .. } | DiscordRestError::InvalidToken
+                    ) {
+                        let _ = d_gw.discord.record_runtime_status(
+                            &c_gw,
+                            ChannelConnectionStatus::Error,
+                            Some("invalid_token".into()),
+                        );
+                        return;
+                    }
                     if !wait_backoff(&mut backoff, &rx_gw).await {
                         return;
                     }
@@ -690,7 +716,7 @@ fn spawn_discord_byob_worker(
             let ev = tokio::select! { biased; _ = rx_in.changed() => if *rx_in.borrow() { break; } else { continue; }, m = events_rx.recv() => match m { Some(e) => e, None => break } };
             match ev {
                 GatewayLoopEvent::InboundMessage(msg) => {
-                    let atts = msg
+                    let atts: Vec<ChannelAttachmentRef> = msg
                         .attachments
                         .into_iter()
                         .filter(|a| !a.url.trim().is_empty())
@@ -703,6 +729,21 @@ fn spawn_discord_byob_worker(
                             declared_size_bytes: (a.size > 0).then_some(a.size),
                         })
                         .collect();
+                    let conv_key = crate::discord::manager::build_conversation_key(
+                        msg.guild_id.as_deref(),
+                        &msg.channel_id,
+                        msg.thread_id.as_deref(),
+                        msg.guild_id.is_none(),
+                    );
+                    if let Ok(Some(conv)) = d_in
+                        .discord
+                        .store()
+                        .get_conversation_by_key(&c_in, &conv_key)
+                    {
+                        d_in.discord_interactions
+                            .evict_edited_for_thread(&conv.thread_id);
+                    }
+                    let has_attachments = !atts.is_empty();
                     let inbound = DiscordInboundEvent {
                         connection_id: c_in.clone(),
                         holder_machine_id: d_in.holder_id.clone(),
@@ -717,23 +758,74 @@ fn spawn_discord_byob_worker(
                         username: Some(msg.author_username),
                         author_is_bot: msg.author_is_bot,
                         text: msg.content,
+                        has_attachments,
                         requested_runtime_mode: None,
                     };
-                    let _ = process_discord_inbound(&d_in, &sink, lease_seq, inbound, atts).await;
+                    let _ = process_discord_inbound(
+                        &d_in, &sink, lease_seq, inbound, atts, None, false,
+                    )
+                    .await;
                 }
                 GatewayLoopEvent::InboundInteraction(i) => {
+                    if i.kind == 4 {
+                        continue;
+                    }
+                    let is_link = i
+                        .command_name
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case("link"));
+                    if matches!(i.kind, 2 | 3 | 5) && !i.interaction_token.trim().is_empty() {
+                        let _ = d_in
+                            .discord
+                            .api()
+                            .ack_interaction_deferred(
+                                &i.interaction_id,
+                                &i.interaction_token,
+                                is_link,
+                            )
+                            .await;
+                    }
                     let text = i
                         .text
                         .or_else(|| i.command_name.map(|c| format!("/{c}")))
                         .or(i.custom_id)
                         .unwrap_or_default();
+                    let atts: Vec<ChannelAttachmentRef> = i
+                        .attachments
+                        .into_iter()
+                        .filter(|a| !a.url.trim().is_empty())
+                        .map(|a| ChannelAttachmentRef {
+                            channel_kind: "discord".into(),
+                            external_id: a.id,
+                            download_url: a.url,
+                            filename: Some(a.filename),
+                            declared_mime_type: a.content_type,
+                            declared_size_bytes: (a.size > 0).then_some(a.size),
+                        })
+                        .collect();
+                    let is_dm = i.guild_id.is_none();
+                    let pending_inter = (!i.interaction_token.trim().is_empty()).then(|| {
+                        PendingDiscordInteraction {
+                            application_id: i.application_id.clone(),
+                            interaction_token: Zeroizing::new(i.interaction_token.clone()),
+                            external_scope_id: i
+                                .guild_id
+                                .clone()
+                                .unwrap_or_else(|| format!("user:{}", i.user_id)),
+                            is_direct_message: is_dm,
+                            ephemeral: is_link,
+                            original_edited: false,
+                            expires_at_ms: now_ms().saturating_add(DISCORD_INTERACTION_TTL_MS),
+                        }
+                    });
+                    let has_attachments = !atts.is_empty();
                     let inbound = DiscordInboundEvent {
                         connection_id: c_in.clone(),
                         holder_machine_id: d_in.holder_id.clone(),
                         lease_seq,
                         message_id: None,
                         interaction_id: Some(i.interaction_id),
-                        is_direct_message: i.guild_id.is_none(),
+                        is_direct_message: is_dm,
                         guild_id: i.guild_id,
                         channel_id: i.channel_id.unwrap_or_default(),
                         discord_thread_id: None,
@@ -741,13 +833,48 @@ fn spawn_discord_byob_worker(
                         username: Some(i.username),
                         author_is_bot: i.user_is_bot,
                         text,
+                        has_attachments,
                         requested_runtime_mode: None,
                     };
-                    let _ =
-                        process_discord_inbound(&d_in, &sink, lease_seq, inbound, Vec::new()).await;
+                    let _ = process_discord_inbound(
+                        &d_in,
+                        &sink,
+                        lease_seq,
+                        inbound,
+                        atts,
+                        pending_inter,
+                        false,
+                    )
+                    .await;
                 }
-                GatewayLoopEvent::FatalError { .. } | GatewayLoopEvent::Disconnected => break,
-                GatewayLoopEvent::Ready { .. } | GatewayLoopEvent::Reconnecting { .. } => {}
+                GatewayLoopEvent::FatalError { code, reason } => {
+                    let msg = match code {
+                        Some(4014) => "Discord Gateway rejected intents (4014): enable Message Content Intent in Discord Developer Portal > Bot > Privileged Gateway Intents.".to_owned(),
+                        Some(4004) => "invalid_token".to_owned(),
+                        _ => reason,
+                    };
+                    let _ = d_in.discord.record_runtime_status(
+                        &c_in,
+                        ChannelConnectionStatus::Error,
+                        Some(msg),
+                    );
+                    break;
+                }
+                GatewayLoopEvent::Disconnected => break,
+                GatewayLoopEvent::Ready { .. } => {
+                    let _ = d_in.discord.record_runtime_status(
+                        &c_in,
+                        ChannelConnectionStatus::Connected,
+                        None,
+                    );
+                }
+                GatewayLoopEvent::Reconnecting { .. } => {
+                    let _ = d_in.discord.record_runtime_status(
+                        &c_in,
+                        ChannelConnectionStatus::Reconnecting,
+                        None,
+                    );
+                }
             }
         }
     });
@@ -765,10 +892,7 @@ fn spawn_discord_byob_worker(
         move || {
             let (d, c) = (d2.clone(), c2.clone());
             async move {
-                let _ = d
-                    .discord
-                    .flush_outbox(&c, &d.holder_id, lease_seq, now_ms(), OUTBOX_BATCH_LIMIT)
-                    .await;
+                unified_discord_outbox::flush_byob_discord(&d, &c, lease_seq).await;
             }
         },
     ));
@@ -778,14 +902,55 @@ fn spawn_discord_byob_worker(
     })
 }
 
+async fn send_direct_discord_interaction_notice(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    pending: &PendingDiscordInteraction,
+    managed: bool,
+    message: &str,
+) {
+    if managed {
+        let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) else {
+            return;
+        };
+        let mut payload = serde_json::json!({
+            "action": "edit_interaction_original",
+            "externalScopeId": pending.external_scope_id,
+            "interactionToken": pending.interaction_token.as_str(),
+            "content": message,
+        });
+        if !pending.application_id.is_empty() {
+            payload["applicationId"] = serde_json::json!(pending.application_id);
+        }
+        let _ = deps
+            .bridge_http
+            .send_managed_outbound(&jwt, &nid, ChannelPlatform::Discord, payload)
+            .await;
+    } else {
+        let _ = deps
+            .discord
+            .api()
+            .edit_interaction_original(
+                &pending.application_id,
+                pending.interaction_token.as_str(),
+                message,
+            )
+            .await;
+    }
+}
+
 async fn process_discord_inbound(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     lease_seq: u64,
     event: DiscordInboundEvent,
     attachments: Vec<ChannelAttachmentRef>,
+    pending_interaction: Option<PendingDiscordInteraction>,
+    managed: bool,
 ) -> Result<(), String> {
     let now = now_ms();
+    let is_interaction = event.interaction_id.is_some();
+    let is_direct_message = event.is_direct_message;
     let (cid, channel_id, guild_id, d_tid, sender_id) = (
         event.connection_id.clone(),
         event.channel_id.clone(),
@@ -804,6 +969,48 @@ async fn process_discord_inbound(
         .map_err(|e| e.to_string())?;
     match outcome {
         DiscordIngestOutcome::Accepted(acc) => {
+            let target_tid = acc
+                .existing_thread_id
+                .clone()
+                .unwrap_or_else(|| acc.suggested_thread_id.clone());
+            let token_for_rekey = pending_interaction
+                .as_ref()
+                .map(|p| p.interaction_token.as_str().to_owned());
+            if let Some(ref pi) = pending_interaction {
+                deps.discord_interactions
+                    .push_thread_interaction(&target_tid, pi.clone(), now);
+            }
+            let prev_conv = if acc.start_new_conversation {
+                deps.discord
+                    .store()
+                    .get_conversation_by_key(&cid, &acc.conversation_key)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let pre_conv = DiscordConversation {
+                connection_id: cid.clone(),
+                conversation_key: acc.conversation_key.clone(),
+                thread_id: target_tid.clone(),
+                pinned_bot_id: acc.target_bot_id.clone(),
+                guild_id: guild_id.clone(),
+                channel_id: channel_id.clone(),
+                discord_thread_id: d_tid.clone(),
+                notified_seq: 0,
+                created_at_ms: now,
+            };
+            let pre_inserted = if acc.start_new_conversation {
+                deps.discord.store().upsert_conversation(&pre_conv).is_ok()
+            } else if acc.existing_thread_id.is_none() {
+                deps.discord
+                    .store()
+                    .insert_or_get_conversation(&pre_conv)
+                    .is_ok()
+            } else {
+                false
+            };
+
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Discord,
                 connection_id: acc.connection_id.clone(),
@@ -820,33 +1027,158 @@ async fn process_discord_inbound(
                 attachments,
                 auth_header_value: None,
             };
-            let tid = sink.deliver_inbound(msg).await?;
-            let conv = DiscordConversation {
-                connection_id: cid,
-                conversation_key: acc.conversation_key,
-                thread_id: tid.as_str().to_owned(),
-                pinned_bot_id: acc.target_bot_id,
-                guild_id,
-                channel_id,
-                discord_thread_id: d_tid,
-                notified_seq: 0,
-                created_at_ms: now,
+            let tid = match sink.deliver_inbound(msg).await {
+                Ok(tid) => tid,
+                Err(err) => {
+                    if let Some(ref tok) = token_for_rekey {
+                        deps.discord_interactions
+                            .remove_thread_token(&target_tid, tok);
+                    }
+                    if pre_inserted {
+                        let _ = deps
+                            .discord
+                            .store()
+                            .delete_conversation_by_thread(&target_tid);
+                        if let Some(prev) = prev_conv {
+                            let _ = deps.discord.store().upsert_conversation(&prev);
+                        }
+                    }
+                    if let Some(ref pi) = pending_interaction {
+                        send_direct_discord_interaction_notice(
+                            deps,
+                            sink,
+                            pi,
+                            managed,
+                            "GOAT couldn't process that request right now. Please try again.",
+                        )
+                        .await;
+                    }
+                    return Err(err);
+                }
             };
-            let _ = deps.discord.store().insert_or_get_conversation(&conv);
+            if tid.as_str() != target_tid {
+                if let Some(ref tok) = token_for_rekey {
+                    deps.discord_interactions.rekey_thread_interaction(
+                        &target_tid,
+                        tid.as_str(),
+                        tok,
+                        now,
+                    );
+                }
+                if pre_inserted {
+                    let _ = deps
+                        .discord
+                        .store()
+                        .delete_conversation_by_thread(&target_tid);
+                }
+                let conv = DiscordConversation {
+                    connection_id: cid,
+                    conversation_key: acc.conversation_key,
+                    thread_id: tid.as_str().to_owned(),
+                    pinned_bot_id: acc.target_bot_id,
+                    guild_id,
+                    channel_id,
+                    discord_thread_id: d_tid,
+                    notified_seq: 0,
+                    created_at_ms: now,
+                };
+                if acc.start_new_conversation {
+                    let _ = deps.discord.store().upsert_conversation(&conv);
+                } else {
+                    let _ = deps.discord.store().insert_or_get_conversation(&conv);
+                }
+            }
             let _ = deps.discord.commit_admitted(&acc.dedup_keys, now_ms());
         }
-        DiscordIngestOutcome::AccountLinked { .. } | DiscordIngestOutcome::BotNotice { .. } => {
-            let (prefix, text) = match outcome {
-                DiscordIngestOutcome::AccountLinked { .. } => (
+        DiscordIngestOutcome::AccountLinked { .. }
+        | DiscordIngestOutcome::BotNotice { .. }
+        | DiscordIngestOutcome::LinkCodeRejected { .. }
+        | DiscordIngestOutcome::LinkCodeLockedOut { .. }
+        | DiscordIngestOutcome::Denied {
+            reason:
+                DiscordAuthDenyReason::AccountNotLinked
+                | DiscordAuthDenyReason::ChannelNotAllowed { .. }
+                | DiscordAuthDenyReason::GuildMismatch { .. }
+                | DiscordAuthDenyReason::ConnectionDisabled
+                | DiscordAuthDenyReason::EmptyChannelId,
+        } => {
+            let notice: Option<(&str, String, bool)> = match outcome {
+                DiscordIngestOutcome::AccountLinked { .. } => Some((
                     "linked",
                     "Your Discord account is now linked to GOAT.".into(),
-                ),
-                DiscordIngestOutcome::BotNotice { message, .. } => ("notice", message),
-                _ => return Ok(()),
+                    false,
+                )),
+                DiscordIngestOutcome::BotNotice { message, .. } => Some(("notice", message, false)),
+                DiscordIngestOutcome::LinkCodeRejected { remaining_attempts } => Some((
+                    "link-rejected",
+                    format!(
+                        "Invalid or expired link code. Remaining attempts: {remaining_attempts}."
+                    ),
+                    false,
+                )),
+                DiscordIngestOutcome::LinkCodeLockedOut { .. } => Some((
+                    "link-locked",
+                    "Too many failed link attempts. Wait 15 minutes and generate a new link code in GOAT Settings > Channels > Discord.".into(),
+                    false,
+                )),
+                DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::AccountNotLinked,
+                } if is_direct_message || is_interaction => {
+                    let text = if managed {
+                        "Your Discord account is not linked to GOAT yet. Generate a one-time code in GOAT Settings > Channels > Discord and run /link <code>."
+                    } else {
+                        "Your Discord account is not linked to GOAT yet. Generate a one-time code in GOAT Settings > Channels > Discord and send /link <code> or DM link <code>."
+                    };
+                    Some(("unlinked", text.into(), false))
+                }
+                DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::ChannelNotAllowed { .. },
+                } if is_direct_message || is_interaction => Some((
+                    "channel-denied",
+                    "This Discord channel is not enabled for GOAT. Update Channel Scope in GOAT Settings > Channels > Discord.".into(),
+                    false,
+                )),
+                DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::GuildMismatch { .. },
+                } if is_interaction => Some((
+                    "guild-denied",
+                    "This Discord server does not match the connected GOAT Discord integration."
+                        .into(),
+                    true,
+                )),
+                DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::ConnectionDisabled,
+                } if is_interaction => Some((
+                    "disabled",
+                    "This Discord connection is currently disabled in GOAT Settings > Channels > Discord.".into(),
+                    true,
+                )),
+                DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::EmptyChannelId,
+                } if is_interaction => Some((
+                    "invalid-channel",
+                    "Discord did not include a channel for this interaction. Try again from a server channel or DM.".into(),
+                    true,
+                )),
+                _ => None,
             };
+            let Some((prefix, text, direct_only)) = notice else {
+                return Ok(());
+            };
+            if direct_only || channel_id.trim().is_empty() {
+                if let Some(ref pi) = pending_interaction {
+                    send_direct_discord_interaction_notice(deps, sink, pi, managed, &text).await;
+                }
+                return Ok(());
+            }
+            let idem_key = format!("{prefix}:{msg_key}");
+            if let Some(pi) = pending_interaction {
+                deps.discord_interactions
+                    .insert_notice(&cid, &idem_key, pi, now);
+            }
             let req = DiscordOutboxEnqueueRequest {
-                connection_id: cid,
-                idempotency_key: format!("{prefix}:{msg_key}"),
+                connection_id: cid.clone(),
+                idempotency_key: idem_key.clone(),
                 lease_seq,
                 channel_id,
                 discord_thread_id: d_tid,
@@ -855,7 +1187,14 @@ async fn process_discord_inbound(
                 text,
                 max_attempts: None,
             };
-            let _ = deps.discord.enqueue_outbox_reply(req, &deps.holder_id, now);
+            if deps
+                .discord
+                .enqueue_outbox_reply(req, &deps.holder_id, now)
+                .is_err()
+            {
+                deps.discord_interactions.remove_notice(&cid, &idem_key);
+                return Ok(());
+            }
             deps.outbox_notify.notify_waiters();
             deps.managed_outbox_notify.notify_one();
         }
@@ -1453,37 +1792,100 @@ async fn handle_bridge_frame(
             Ok(())
         }
         BridgeInboundFrame::DiscordInteraction(v) => {
-            let guild_id = jstr(&v, "externalScopeId").or_else(|| jstr(&v, "guildId"));
-            let Some(cid) =
-                resolve_managed_discord_cid(deps, jstr(&v, "connectionId"), guild_id.as_deref())
-            else {
+            let raw_scope = jstr(&v, "externalScopeId");
+            let explicit_dm = v.get("isDirectMessage").and_then(Value::as_bool);
+            let is_dm = explicit_dm.unwrap_or_else(|| {
+                raw_scope.as_deref().is_some_and(|s| s.starts_with("user:"))
+                    || (jstr(&v, "guildId").is_none() && raw_scope.is_none())
+            });
+            let guild_id = if is_dm {
+                None
+            } else {
+                jstr(&v, "guildId")
+                    .or_else(|| raw_scope.clone().filter(|s| !s.starts_with("user:")))
+            };
+            let sender_id = id_str(&v, "senderId")
+                .or_else(|| id_str(&v, "userId"))
+                .unwrap_or_default();
+            let text = jstr(&v, "text").unwrap_or_default();
+            let is_link = crate::discord::extract_discord_link_code(&text).is_some()
+                || text
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("/link"));
+            let scope_for_reply = raw_scope
+                .clone()
+                .or_else(|| guild_id.clone())
+                .unwrap_or_else(|| format!("user:{sender_id}"));
+            let pending_inter = jstr(&v, "interactionToken").map(|tok| PendingDiscordInteraction {
+                application_id: jstr(&v, "applicationId").unwrap_or_default(),
+                interaction_token: Zeroizing::new(tok),
+                external_scope_id: scope_for_reply,
+                is_direct_message: is_dm,
+                ephemeral: is_link,
+                original_edited: false,
+                expires_at_ms: now_ms().saturating_add(DISCORD_INTERACTION_TTL_MS),
+            });
+            let Some((cid, enabled)) = resolve_managed_discord_cid(
+                deps,
+                jstr(&v, "connectionId"),
+                guild_id.as_deref(),
+                is_dm,
+                &sender_id,
+                &text,
+            ) else {
+                if let Some(ref pi) = pending_inter {
+                    send_direct_discord_interaction_notice(
+                        deps,
+                        sink,
+                        pi,
+                        true,
+                        "GOAT could not find a connected Discord integration on this host. Reconnect Discord in GOAT Settings > Channels.",
+                    )
+                    .await;
+                }
                 return Ok(());
             };
+            if !enabled {
+                if let Some(ref pi) = pending_inter {
+                    send_direct_discord_interaction_notice(
+                        deps,
+                        sink,
+                        pi,
+                        true,
+                        "This Discord connection is currently disabled in GOAT Settings > Channels > Discord.",
+                    )
+                    .await;
+                }
+                return Ok(());
+            }
             let Some(lease_seq) = ensure_discord_lease(deps, &cid) else {
                 return Err("failed to acquire discord lease".into());
             };
             let attachments = extract_discord_frame_attachments(&v);
+            let has_attachments = !attachments.is_empty();
+            let channel_id = jstr(&v, "channelId")
+                .or_else(|| guild_id.clone())
+                .unwrap_or_default();
             let ev = DiscordInboundEvent {
                 connection_id: cid,
                 holder_machine_id: deps.holder_id.clone(),
                 lease_seq,
                 message_id: jstr(&v, "messageId"),
                 interaction_id: jstr(&v, "interactionId").or_else(|| jstr(&v, "dedupKey")),
-                is_direct_message: guild_id.is_none(),
-                channel_id: jstr(&v, "channelId")
-                    .or_else(|| guild_id.clone())
-                    .unwrap_or_default(),
+                is_direct_message: is_dm,
+                channel_id,
                 guild_id,
                 discord_thread_id: jstr(&v, "threadId"),
-                user_id: id_str(&v, "senderId")
-                    .or_else(|| id_str(&v, "userId"))
-                    .unwrap_or_default(),
+                user_id: sender_id,
                 username: jstr(&v, "senderName").or_else(|| jstr(&v, "username")),
                 author_is_bot: false,
-                text: jstr(&v, "text").unwrap_or_default(),
+                text,
+                has_attachments,
                 requested_runtime_mode: None,
             };
-            process_discord_inbound(deps, sink, lease_seq, ev, attachments).await
+            process_discord_inbound(deps, sink, lease_seq, ev, attachments, pending_inter, true)
+                .await
         }
         BridgeInboundFrame::TelegramUpdate(v) => {
             let chat_id = id_str(&v, "externalScopeId")
@@ -1760,19 +2162,85 @@ fn resolve_managed_discord_cid(
     deps: &RuntimeDeps,
     hint: Option<String>,
     gid: Option<&str>,
-) -> Option<String> {
-    if let Some(cid) = hint
-        && deps.discord.get_connection(&cid).ok().flatten().is_some()
-    {
-        return Some(cid);
-    }
-    let gid = gid?;
-    deps.discord
+    is_dm: bool,
+    sender_id: &str,
+    text: &str,
+) -> Option<(String, bool)> {
+    let managed_conns: Vec<_> = deps
+        .discord
         .list_connections()
         .ok()?
         .into_iter()
-        .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(gid))
-        .map(|c| c.connection_id)
+        .filter(|c| c.mode == ChannelConnectionMode::OAuthManaged)
+        .collect();
+
+    // 1. Multi-server DM `/link <code>`: route directly to the enabled connection owning that code.
+    if is_dm
+        && let Some(code) = crate::discord::extract_discord_link_code(text)
+        && let Ok(Some(cid)) = deps
+            .discord
+            .store()
+            .find_managed_connection_for_link_code(code, now_ms())
+    {
+        return Some((cid, true));
+    }
+
+    // 2. Enabled exact hint match (OAuthManaged only; never matches BYOB).
+    if let Some(ref cid) = hint
+        && let Some(c) = managed_conns
+            .iter()
+            .find(|c| c.enabled && c.connection_id == *cid)
+    {
+        return Some((c.connection_id.clone(), true));
+    }
+
+    // 3. Enabled guild match.
+    if let Some(g) = gid
+        && let Some(c) = managed_conns
+            .iter()
+            .find(|c| c.enabled && c.external_scope_id.as_deref() == Some(g))
+    {
+        return Some((c.connection_id.clone(), true));
+    }
+
+    // 4. Bot DM routing: prefer enabled OAuthManaged connection where sender_id is linked,
+    //    then fall back to first enabled OAuthManaged connection (admit_event strictly enforces
+    //    AccountNotLinked on unlinked DMs even under Workspace auth_mode).
+    if is_dm {
+        if !sender_id.trim().is_empty()
+            && let Some(c) = managed_conns.iter().find(|c| {
+                c.enabled
+                    && deps
+                        .discord
+                        .store()
+                        .lookup_user_link(&c.connection_id, sender_id)
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
+        {
+            return Some((c.connection_id.clone(), true));
+        }
+        if let Some(c) = managed_conns.iter().find(|c| c.enabled) {
+            return Some((c.connection_id.clone(), true));
+        }
+    }
+
+    // 5. Disabled OAuthManaged fallback so interactions receive an immediate disabled notice
+    //    instead of hanging on "GOAT is thinking...".
+    if let Some(ref cid) = hint
+        && let Some(c) = managed_conns.iter().find(|c| c.connection_id == *cid)
+    {
+        return Some((c.connection_id.clone(), c.enabled));
+    }
+    if let Some(g) = gid
+        && let Some(c) = managed_conns
+            .iter()
+            .find(|c| c.external_scope_id.as_deref() == Some(g))
+    {
+        return Some((c.connection_id.clone(), c.enabled));
+    }
+    None
 }
 fn resolve_managed_telegram_cid(
     deps: &RuntimeDeps,

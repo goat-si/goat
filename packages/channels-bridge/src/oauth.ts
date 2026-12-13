@@ -26,7 +26,11 @@ import {
   verifyTelegramDeepLinkNonce,
   type OuterOAuthState,
 } from "./oauthState.ts";
-import { BridgeError, type Env, type VerifiedHostIdentity } from "./types.ts";
+import {
+  DISCORD_MANAGED_BOT_PERMISSIONS,
+  registerDiscordGuildCommands,
+} from "./discordCommands.ts";
+import { BridgeError, type ChannelBindingRow, type Env, type VerifiedHostIdentity } from "./types.ts";
 
 export {
   claimChannelBinding,
@@ -274,8 +278,9 @@ export async function handleDiscordOAuthInit(
   const authUrl = new URL("https://discord.com/oauth2/authorize");
   authUrl.searchParams.set("client_id", clientId);
   authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("scope", "bot applications.commands");
-  authUrl.searchParams.set("permissions", "68608");
+  authUrl.searchParams.set("scope", "bot applications.commands identify");
+  authUrl.searchParams.set("permissions", DISCORD_MANAGED_BOT_PERMISSIONS);
+  authUrl.searchParams.set("integration_type", "0");
   authUrl.searchParams.set("redirect_uri", redirectUri);
   authUrl.searchParams.set("state", outerState);
   authUrl.searchParams.set("code_challenge", pkceChallenge);
@@ -386,6 +391,7 @@ export async function handleDiscordOAuthCallback(
     throw new BridgeError(502, "discord_oauth_exchange_failed", "Discord token response missing guild.id");
   }
 
+  // Claim guild binding BEFORE any best-effort side effects (409 conflict must not mutate commands or DM bindings).
   const binding = await claimChannelBinding(
     env.DB,
     "discord",
@@ -396,7 +402,35 @@ export async function handleDiscordOAuthCallback(
     nowSec,
   );
 
-  // Managed Discord Bot Token NEVER leaves the bridge; hand back non-secret guild metadata only.
+  // Best-effort parallel fetch of installing user's identity (/users/@me, never storing access_token)
+  // and instant guild-scoped slash command registration (/goat, /new, /link).
+  const oauthAccessToken = readStringField(tokenJson, "access_token")?.trim() ?? "";
+  const [meOutcome, cmdOutcome] = await Promise.allSettled([
+    fetchDiscordAuthedUser(oauthAccessToken, runtime),
+    registerDiscordGuildCommands(env, runtime, guildId),
+  ]);
+
+  const authedUser = meOutcome.status === "fulfilled" ? meOutcome.value : null;
+  const commandsRegistered = cmdOutcome.status === "fulfilled" && cmdOutcome.value.ok;
+
+  if (authedUser !== null) {
+    // Best-effort DM routing binding (`user:<id>`): never fail guild OAuth if owned by another account.
+    try {
+      await claimChannelBinding(
+        env.DB,
+        "discord",
+        `user:${authedUser.userId}`,
+        state.accountId,
+        state.hostNodeId,
+        state.connectionId,
+        nowSec,
+      );
+    } catch {
+      // Ignore cross-account user binding conflict; guild binding already succeeded.
+    }
+  }
+
+  // Managed Discord Bot Token and user access_token NEVER leave the bridge; hand back non-secret metadata only.
   const handoffCode = randomBase64Url(24);
   const handoffExp = nowSec + OAUTH_HANDOFF_TTL_SECS;
   const handoffPayload = {
@@ -405,6 +439,9 @@ export async function handleDiscordOAuthCallback(
     guildId,
     guildName,
     bindingVersion: binding.version,
+    commandsRegistered,
+    ...(authedUser !== null ? { authedUserId: authedUser.userId } : {}),
+    ...(authedUser?.username !== undefined ? { authedUsername: authedUser.username } : {}),
   };
 
   await env.DB.prepare(
@@ -797,14 +834,60 @@ export async function handleBindingUnbind(
   }
 
   const nowSec = runtime.nowSec();
-  const res = await env.DB.prepare(
+  const existing = await env.DB.prepare(
+    "SELECT platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at " +
+      "FROM channel_bindings WHERE platform = ? AND external_scope_id = ? AND status = 'active'",
+  )
+    .bind(platform, externalScopeId)
+    .first<ChannelBindingRow>();
+
+  if (
+    existing === null ||
+    existing.account_id !== identity.accountId ||
+    existing.host_node_id !== identity.nodeId
+  ) {
+    throw new BridgeError(
+      404,
+      "binding_not_found",
+      "No active binding owned by this host for the requested scope",
+    );
+  }
+
+  const revokeScopeStmt = env.DB.prepare(
     "UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? " +
       "WHERE platform = ? AND external_scope_id = ? AND account_id = ? AND host_node_id = ? AND status = 'active'",
-  )
-    .bind(nowSec, platform, externalScopeId, identity.accountId, identity.nodeId)
-    .run();
+  ).bind(nowSec, platform, externalScopeId, identity.accountId, identity.nodeId);
 
-  if ((res.meta.changes ?? 0) === 0) {
+  let changes = 0;
+  if (platform === "discord" && !externalScopeId.startsWith("user:")) {
+    // Atomically revoke the guild binding and, if no other active guild binding remains
+    // for this connection, cascade-revoke its DM user:<id> routing in one D1 batch transaction.
+    const cascadeDmStmt = env.DB.prepare(
+      "UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? " +
+        "WHERE platform = 'discord' AND account_id = ? AND host_node_id = ? AND connection_id = ? " +
+        "AND external_scope_id LIKE 'user:%' AND status = 'active' " +
+        "AND NOT EXISTS (" +
+        "SELECT 1 FROM channel_bindings " +
+        "WHERE platform = 'discord' AND account_id = ? AND host_node_id = ? AND connection_id = ? " +
+        "AND external_scope_id NOT LIKE 'user:%' AND status = 'active'" +
+        ")",
+    ).bind(
+      nowSec,
+      identity.accountId,
+      identity.nodeId,
+      existing.connection_id,
+      identity.accountId,
+      identity.nodeId,
+      existing.connection_id,
+    );
+    const batchRes = await env.DB.batch([revokeScopeStmt, cascadeDmStmt]);
+    changes = batchRes[0]?.meta.changes ?? 0;
+  } else {
+    const res = await revokeScopeStmt.run();
+    changes = res.meta.changes ?? 0;
+  }
+
+  if (changes === 0) {
     throw new BridgeError(
       404,
       "binding_not_found",
@@ -818,4 +901,47 @@ export async function handleBindingUnbind(
     externalScopeId,
     status: "revoked",
   });
+}
+
+const DISCORD_USER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DISCORD_ME_TIMEOUT_MS = 4_000;
+
+async function fetchDiscordAuthedUser(
+  accessToken: string,
+  runtime: AuthRuntime,
+): Promise<{ readonly userId: string; readonly username?: string } | null> {
+  if (accessToken.length === 0) {
+    return null;
+  }
+  try {
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(DISCORD_ME_TIMEOUT_MS)
+        : undefined;
+    const resp = await runtime.fetch("https://discord.com/api/v10/users/@me", {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        accept: "application/json",
+      },
+      ...(signal !== undefined ? { signal } : {}),
+    });
+    if (!resp.ok) {
+      return null;
+    }
+    const me: unknown = await resp.json();
+    if (!isRecord(me)) {
+      return null;
+    }
+    const userId = readStringField(me, "id")?.trim() ?? "";
+    if (!DISCORD_USER_ID_RE.test(userId)) {
+      return null;
+    }
+    const globalName = readStringField(me, "global_name")?.trim() ?? "";
+    const rawUsername = readStringField(me, "username")?.trim() ?? "";
+    const username = globalName.length > 0 ? globalName : rawUsername.length > 0 ? rawUsername : undefined;
+    return { userId, ...(username !== undefined ? { username } : {}) };
+  } catch {
+    return null;
+  }
 }
