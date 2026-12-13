@@ -160,3 +160,79 @@ describe("B1a: BrowserJavaScriptDialogs sync prompt IPC", () => {
     assert.equal(ipc.listeners.get(channel)?.length ?? 0, 0);
   });
 });
+
+describe("#5783: a person-owned tab's beforeunload asks Leave or Cancel", () => {
+  it("asks synchronously each time, leaves only on Leave, and stays on Cancel or a prompt that fails", () => {
+    const { guest, emit } = makeFakeGuest(201, "http://127.0.0.1:48991/beforeunload?human=1");
+    const asked: unknown[] = [];
+    let answer: boolean | Error = false;
+    const dialogs = createBrowserJavaScriptDialogs();
+    dialogs.install(guest, {
+      tabId: "tab-person",
+      isAgentOrBackground: () => false,
+      onBeforeUnload: (request) => {
+        asked.push(request);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    });
+    const unload = (): number => {
+      let left = 0;
+      emit("will-prevent-unload", { preventDefault: () => { left += 1; } });
+      return left;
+    };
+    assert.equal(unload(), 0, "Cancel keeps the dirty page");
+    answer = true;
+    assert.equal(unload(), 1, "Leave lets the navigation go");
+    assert.equal(unload(), 1, "a second Leave on the same page asks again");
+    answer = new Error("prompt failed");
+    assert.equal(unload(), 0, "a prompt that fails keeps the page");
+    assert.deepEqual(asked, Array(4).fill({ webContentsId: 201, tabId: "tab-person", origin: "http://127.0.0.1:48991" }));
+  });
+
+  it("agent and background tabs leave without asking until a person takes over; the dialogs' own prompt serves every install", () => {
+    const asked: number[] = [];
+    let leave = true;
+    const dialogs = createBrowserJavaScriptDialogs({
+      onBeforeUnload: ({ webContentsId }) => {
+        asked.push(webContentsId);
+        return leave;
+      },
+    });
+    let agentOwned = true;
+    const tab = makeFakeGuest(202);
+    dialogs.install(tab.guest, { tabId: "tab-agent", isAgentOrBackground: () => agentOwned });
+    const unload = (): number => {
+      let left = 0;
+      tab.emit("will-prevent-unload", { preventDefault: () => { left += 1; } });
+      return left;
+    };
+    assert.equal(unload(), 1, "an agent tab never blocks on beforeunload");
+    assert.deepEqual(asked, []);
+    agentOwned = false;
+    leave = false;
+    assert.equal(unload(), 0, "after a takeover the person is asked, and Cancel stays");
+    assert.deepEqual(asked, [202]);
+    // Installing again (a popup or an early guest updates its options) keeps the prompt.
+    dialogs.install(tab.guest, { tabId: "tab-agent" });
+    leave = true;
+    assert.equal(unload(), 1);
+    assert.deepEqual(asked, [202, 202]);
+
+    // A person's tab that is only in the background (focus elsewhere) still asks; only the agent driving it leaves.
+    const backgroundPerson = makeFakeGuest(204);
+    dialogs.install(backgroundPerson.guest, { tabId: "tab-person", isAgentOrBackground: () => true, isAgentDriven: () => false });
+    leave = false;
+    let backgroundLeft = 0;
+    backgroundPerson.emit("will-prevent-unload", { preventDefault: () => { backgroundLeft += 1; } });
+    assert.equal(backgroundLeft, 0);
+    assert.deepEqual(asked, [202, 202, 204]);
+
+    const bare = createBrowserJavaScriptDialogs();
+    const unprompted = makeFakeGuest(203);
+    bare.install(unprompted.guest, { isAgentOrBackground: () => false });
+    let left = 0;
+    unprompted.emit("will-prevent-unload", { preventDefault: () => { left += 1; } });
+    assert.equal(left, 0, "without a prompt to ask, the page keeps its unsaved work");
+  });
+});

@@ -2,7 +2,7 @@
 // Synchronous Map swaps replace v1 SynchronizedRef; AsyncLock guards per-tab lifecycle transitions.
 import { createRequire } from "node:module";
 import { AsyncLock } from "./asyncLock.ts";
-import { createBrowserJavaScriptDialogs, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
+import { createBrowserJavaScriptDialogs, type BeforeUnloadPrompt, type JavaScriptDialogAnswer, type JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { trackEphemeralGuest, releaseEphemeralGuest } from "./BrowserSession.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -120,7 +120,7 @@ export const createTabLife = (deps: {
   readonly authorizedLoopbackOrigin?: (tabId: string) => string | null;
   readonly isExplicitAgentLoopbackNav?: (tabId: string, url: string) => boolean;
   readonly egress?: Pick<AgentEgressOptions, "lookup" | "failClosedOnDnsError">;
-  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void; readonly onGuestPromptReset?: (webContentsId: number) => void;
+  readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void; readonly onGuestPromptReset?: (webContentsId: number) => void; /** #5783: the person's Leave/Cancel answer to a person-owned tab's (or its popup's) beforeunload. */ readonly onBeforeUnload?: BeforeUnloadPrompt;
 }) => {
   const { port, store, control, input } = deps;
   const popupRegistry = deps.popupRegistry ?? createManagedPopupRegistry();
@@ -131,12 +131,11 @@ export const createTabLife = (deps: {
           return new BrowserWindow(windowOptions);
         }
       : undefined);
-  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
+  const jsDialogs = createBrowserJavaScriptDialogs({ now: () => port.now(), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}), ...(deps.onBeforeUnload ? { onBeforeUnload: deps.onBeforeUnload } : {}), ...(deps.onGuestPromptReset ? { onDialogsCancelled: deps.onGuestPromptReset } : {}) });
+  /** false: a person controls the tab; true: the agent drives it; undefined: a person's tab, where focus decides "background" for alerts (a beforeunload still asks, #5783). */ const isAgentDrivenFor = (tabId: string): boolean | undefined => { const tab = store.get().get(tabId); if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false; return deps.isAgentTab?.(tabId) === true || tab?.controller === "agent" || input.isAgentInjectingInput?.(tabId) === true ? true : undefined; };
   const isAgentOrBackgroundFor = (tabId: string, wc?: Electron.WebContents): boolean => {
-    const tab = store.get().get(tabId);
-    if (input.isHumanControlling?.(tabId) === true || input.isExplicitHumanTakeover?.(tabId) === true || tab?.controller === "human") return false;
-    if (deps.isAgentTab?.(tabId) === true || tab?.controller === "agent") return true;
-    if (typeof input.isAgentInjectingInput === "function" && input.isAgentInjectingInput(tabId)) return true;
+    const driven = isAgentDrivenFor(tabId);
+    if (driven !== undefined) return driven;
     const win = deps.mainWindow();
     if (win && !win.isDestroyed() && (win.isMinimized?.() === true || win.isVisible?.() === false || win.isFocused?.() === false)) return true;
     return wc !== undefined && typeof wc.isFocused === "function" && !wc.isFocused();
@@ -469,11 +468,11 @@ export const createTabLife = (deps: {
         if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
-          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)),
+          openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), isAgentDriven: () => input.isHumanControlling?.(meta.tabId) !== true && isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)),
         });
         popups = popupLifecycle;
         popupLifecycles.set(tabId, popupLifecycle);
-        jsDialogs.install(wc, { tabId, isAgentOrBackground, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
+        jsDialogs.install(wc, { tabId, isAgentOrBackground, isAgentDriven: () => isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
         wc.setIgnoreMenuShortcuts(true);
         wc.on("did-start-navigation", navigationStarted);
         wc.on("did-navigate", syncNavigation);
@@ -788,7 +787,7 @@ export const createTabLife = (deps: {
     } catch {
       return;
     }
-    jsDialogs.install(wc, { isAgentOrBackground: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null ? isAgentOrBackgroundFor(id, wc) : false; }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
+    jsDialogs.install(wc, { isAgentOrBackground: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null ? isAgentOrBackgroundFor(id, wc) : false; }, isAgentDriven: () => { const id = store.tabIdForWebContents(webContentsId); return id !== null && isAgentDrivenFor(id) === true; }, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) });
     egressRegistry.install(wc as never);
     trackEphemeralGuest(session, webContentsId);
     try { if (typeof wc.setBackgroundThrottling === "function") wc.setBackgroundThrottling(true); } catch { /* destroyed guest */ }

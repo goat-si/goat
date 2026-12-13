@@ -21,6 +21,8 @@ pub struct MeshState {
     live_heads: Mutex<Option<goat2_mesh::live_heads::LiveHeadTracker>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
+    /// The machine name the person chose in Pen, shown on this machine's fleet rows (#5795).
+    machine_name: crate::identity::ChosenMachineName,
     /// Remote machines' card links (R-D); unset = this host holds no remote cards.
     remote_links: OnceLock<Arc<crate::remote_links::RemoteLinks>>,
     /// This host's Pen service goat2 (R-D S14): stopped on shutdown.
@@ -83,6 +85,7 @@ impl MeshState {
             phones: OnceLock::new(),
             identity_alerts: Arc::default(),
             machine: OnceLock::new(),
+            machine_name: Default::default(),
             lan: Default::default(),
         }
     }
@@ -108,6 +111,11 @@ impl MeshState {
     /// This machine for the fleet feed, once read.
     pub(super) fn machine(&self) -> &OnceLock<Result<goat2_contracts::MachineRef, String>> {
         &self.machine
+    }
+
+    /// The machine name chosen in Pen for this machine's fleet rows.
+    pub(super) fn machine_name(&self) -> &crate::identity::ChosenMachineName {
+        &self.machine_name
     }
 
     /// Remote machines' card links, when this host holds remote cards.

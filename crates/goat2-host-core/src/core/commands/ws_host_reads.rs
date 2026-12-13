@@ -127,9 +127,9 @@ impl Host {
     }
 
     pub(super) fn fleet_snapshot(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
-        let machine = match self.inner.mesh.machine().get()? {
-            Ok(machine) => machine.clone(),
-            Err(reason) => return Some(Err(reason.clone())),
+        let machine = match self.fleet_machine()? {
+            Ok(machine) => machine,
+            Err(reason) => return Some(Err(reason)),
         };
         let status = crate::api::WsHost::host_status(self)?;
         let folders_not_responding = status.folders_not_responding;
@@ -177,9 +177,9 @@ impl Host {
     pub(super) fn fleet_usage_rows(
         &self,
     ) -> Option<Result<Vec<goat2_contracts::FleetMachineUsage>, String>> {
-        let machine = match self.inner.mesh.machine().get()? {
-            Ok(machine) => machine.clone(),
-            Err(reason) => return Some(Err(reason.clone())),
+        let machine = match self.fleet_machine()? {
+            Ok(machine) => machine,
+            Err(reason) => return Some(Err(reason)),
         };
         // This machine from its own providers list (account keys filled by the providers
         // module), the others from their last mesh status (no new connection).
@@ -215,5 +215,18 @@ impl Host {
         }
         machines.sort_by(|a, b| a.machine.node_id.cmp(&b.machine.node_id));
         Some(Ok(machines))
+    }
+
+    /// This machine as the fleet feeds show it: named by the machine name chosen in Pen (#5795).
+    fn fleet_machine(&self) -> Option<Result<goat2_contracts::MachineRef, String>> {
+        let machine = self.inner.mesh.machine().get()?.clone();
+        Some(machine.map(|m| self.inner.mesh.machine_name().name(m)))
+    }
+
+    /// Shows a Pen read's chosen machine name (taken under `ticket`) on the fleet rows; open fleet feeds wake on a change.
+    pub(crate) fn note_machine_identity(&self, ticket: u64, chosen: Option<Option<String>>) {
+        if self.inner.mesh.machine_name().apply(ticket, chosen) {
+            self.inner.sched.touch();
+        }
     }
 }

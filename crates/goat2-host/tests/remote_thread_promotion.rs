@@ -51,30 +51,6 @@ struct BoundHost {
 
 #[async_trait]
 impl WsHost for BoundHost {
-    fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_attention(&self.host)
-    }
-
-    fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
-        WsHost::watch_host_status(&self.host)
-    }
-
-    fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
-        WsHost::watch_settings(&self.host)
-    }
-
-    fn watch_project_clones(
-        &self,
-    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
-        WsHost::watch_project_clones(&self.host)
-    }
-
-    fn watch_projects(
-        &self,
-    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
-        WsHost::watch_projects(&self.host)
-    }
-
     fn live_access(&self) -> Option<goat2_host_kit::live_access::LiveAccessFence> {
         WsHost::live_access(&self.host)
     }

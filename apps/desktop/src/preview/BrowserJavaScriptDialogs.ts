@@ -4,8 +4,10 @@
 // BrowserWindow and stalls navigation/agent turns. Removing it and owning `-run-dialog` /
 // `-cancel-dialogs` / `will-prevent-unload` keeps background & agent tabs 100% non-blocking:
 // - `alert` is auto-accepted immediately while recorded for ObservedDialog / tab logs.
-// - `confirm`, `prompt`, and `beforeunload` are held for `tab.dialog({ accept, promptText })`.
-// - `beforeunload` is auto-accepted on tab close so tabs never hang teardown.
+// - `confirm` and `prompt` are held for `tab.dialog({ accept, promptText })`.
+// - A page's beforeunload reaches Electron only as `will-prevent-unload`, answered on the spot (calling
+//   `preventDefault()` leaves, anything else stays; no `-run-dialog` comes for it): agent/background tabs leave,
+//   a person-owned tab asks the person Leave or Cancel through `onBeforeUnload` (#5783).
 
 import { PREVIEW_SYNC_PROMPT_CHANNEL } from "./GuestProtocol.ts";
 
@@ -95,12 +97,27 @@ export interface JavaScriptDialogPresentation {
   readonly answer: (reply: JavaScriptDialogAnswer) => boolean;
 }
 
+/** A person-owned tab's page asks to keep its unsaved work before it is left (#5783). */
+export interface BeforeUnloadRequest {
+  readonly webContentsId: number;
+  readonly tabId?: string;
+  readonly origin: string;
+}
+
+/** Asks the person Leave or Cancel and answers right away: true leaves the page. */
+export type BeforeUnloadPrompt = (request: BeforeUnloadRequest) => boolean;
+
 export interface InstallJavaScriptDialogsOptions {
   readonly tabId?: string;
   /** Returns true when this guest is an agent/background tab (default: true when omitted). */
   readonly isAgentOrBackground?: () => boolean;
+  /** Whether the agent drives this guest now, whatever has focus (default: isAgentOrBackground). Only such a tab
+   * leaves a page without asking; a person's tab asks even while GOAT's toolbar or a popup has focus (#5783). */
+  readonly isAgentDriven?: () => boolean;
   /** Presenter callback invoked when a person-owned tab triggers a JS dialog. */
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+  /** Leave/Cancel prompt for a person-owned tab's beforeunload; without one the page is kept. */
+  readonly onBeforeUnload?: BeforeUnloadPrompt;
 }
 
 export type BrowserJavaScriptDialogs = ReturnType<typeof createBrowserJavaScriptDialogs>;
@@ -109,6 +126,7 @@ export function createBrowserJavaScriptDialogs(deps?: {
   readonly now?: () => number;
   readonly onDialogEvent?: (webContentsId: number, record: JavaScriptDialogRecord) => void;
   readonly onPersonDialog?: (presentation: JavaScriptDialogPresentation) => void;
+  readonly onBeforeUnload?: BeforeUnloadPrompt;
   readonly onDialogsCancelled?: (webContentsId: number) => void;
 }) {
   const now = deps?.now ?? Date.now;
@@ -376,10 +394,33 @@ export function createBrowserJavaScriptDialogs(deps?: {
     };
 
     const onWillPreventUnload = (event: Electron.Event): void => {
-      // BR-DIALOG-01: Only suppress native beforeunload sheets for agent/background tabs;
-      // person-owned tabs preserve unsaved-work protection!
-      if (!isAgentOrBackground()) return;
-      if (typeof event?.preventDefault === "function") event.preventDefault();
+      // BR-DIALOG-01: a tab the agent drives never blocks on beforeunload.
+      if ((activeOptions?.isAgentDriven ?? isAgentOrBackground)()) {
+        if (typeof event?.preventDefault === "function") event.preventDefault();
+        return;
+      }
+      // #5783: Electron shows nothing itself and wants the answer before this returns, so a person-owned tab asks
+      // now; Cancel, a prompt that fails and a tab with no prompt keep the page and its unsaved work.
+      const ask = activeOptions?.onBeforeUnload ?? deps?.onBeforeUnload;
+      if (!ask) return;
+      let guestUrl = "";
+      try {
+        if (!guest.isDestroyed() && typeof guest.getURL === "function") guestUrl = guest.getURL();
+      } catch {
+        guestUrl = "";
+      }
+      let leave = false;
+      try {
+        leave =
+          ask({
+            webContentsId: guestId,
+            ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
+            origin: safeOriginOf(guestUrl),
+          }) === true;
+      } catch {
+        leave = false;
+      }
+      if (leave && typeof event?.preventDefault === "function") event.preventDefault();
     };
 
     const onDidStartNavigation = (
@@ -443,7 +484,9 @@ export function createBrowserJavaScriptDialogs(deps?: {
         activeOptions = {
           ...(activeOptions?.tabId !== undefined ? { tabId: activeOptions.tabId } : {}),
           ...(activeOptions?.isAgentOrBackground !== undefined ? { isAgentOrBackground: activeOptions.isAgentOrBackground } : {}),
+          ...(activeOptions?.isAgentDriven !== undefined ? { isAgentDriven: activeOptions.isAgentDriven } : {}),
           ...(activeOptions?.onPersonDialog !== undefined ? { onPersonDialog: activeOptions.onPersonDialog } : {}),
+          ...(activeOptions?.onBeforeUnload !== undefined ? { onBeforeUnload: activeOptions.onBeforeUnload } : {}),
           ...next,
         };
       },

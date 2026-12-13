@@ -33,3 +33,4 @@ include!("tests/window_yield_tests.rs");
 include!("tests/secret_fill_tests.rs");
 include!("tests/idle_reclaim_tests.rs");
 include!("tests/live_retro_s2m1_tests.rs");
+include!("tests/linux_bound_identity_tests.rs");
