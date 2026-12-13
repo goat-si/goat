@@ -49,6 +49,7 @@ pub mod redact;
 pub mod removal;
 pub mod remove;
 pub mod remove_core;
+pub mod repack;
 pub mod restore_core;
 pub mod setup_script;
 pub mod snapshot;

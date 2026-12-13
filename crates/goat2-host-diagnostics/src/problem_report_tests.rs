@@ -72,6 +72,7 @@ fn scrubs_secrets_paths_emails_urls_private_literals_and_json_keys() {
                 failed: 0,
             }],
             recent_stop_reasons: vec!["completed".into()],
+            crash_classes: Vec::new(),
         }),
         transcript_turns: vec![RawTranscriptTurn {
             role: "user".into(),
@@ -181,6 +182,7 @@ fn diagnostic_zip_holds_only_the_redacted_bundle() {
             assistant_message_count: 0,
             tool_outcomes: Vec::new(),
             recent_stop_reasons: Vec::new(),
+            crash_classes: Vec::new(),
         }),
         transcript_turns: vec![RawTranscriptTurn {
             role: "user".into(),

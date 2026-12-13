@@ -21,6 +21,7 @@ mod line;
 mod log;
 pub mod remote_card_cache;
 mod segment;
+pub mod sqlite_space;
 mod store;
 mod syncgroup;
 mod writers;

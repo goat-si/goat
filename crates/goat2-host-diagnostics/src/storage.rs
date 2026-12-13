@@ -1411,18 +1411,9 @@ fn content_hash(mut reader: impl std::io::Read, len: u64) -> Option<[u8; 32]> {
     if len > MAX_HASHED_LOG_BYTES {
         return None;
     }
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = reader.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        total += n as u64;
-        hasher.update(&buf[..n]);
-    }
-    (total == len).then(|| hasher.finalize().into())
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 == len).then(|| crate::content_hash::hash_bytes(&buf))
 }
 
 impl FileIdentity {
@@ -1491,7 +1482,7 @@ impl FileIdentity {
 
 fn rotated_log_token(rel_path: &str, identity: &FileIdentity) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"storage-item:v2:rotated_logs\0");
+    hasher.update(b"storage-item:v3:rotated_logs\0");
     hasher.update(rel_path.as_bytes());
     hasher.update(b"\0");
     for part in [identity.dev, identity.ino, identity.len] {

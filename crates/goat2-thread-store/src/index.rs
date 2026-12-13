@@ -14,8 +14,6 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// Run passive WAL checkpoint + incremental vacuum every this many write/delete ops.
 const MAINTAIN_EVERY_OPS: u32 = 128;
-/// Reclaim up to this many freelist pages per maintenance pass without blocking hot writes.
-const INCREMENTAL_VACUUM_PAGES: i64 = 64;
 /// Bytes of the index file SQLite reads through a memory map instead of read() into its own
 /// page cache. The index is rebuilt from the thread logs, so a file damaged under the map costs a
 /// rebuild, and clean mapped pages are shared with the OS page cache.
@@ -232,9 +230,7 @@ impl Index {
     /// blocking readers or hot writers (`perf.md` #9).
     pub fn maintain(&self) -> rusqlite::Result<()> {
         self.ops_since_maintain.set(0);
-        let _ = self.conn.execute_batch(&format!(
-            "PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES});"
-        ));
+        let _ = crate::sqlite_space::reclaim_after_commit(&self.conn);
         let _ = self
             .conn
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
@@ -245,6 +241,14 @@ impl Index {
                 ))
             });
         Ok(())
+    }
+
+    /// One idle micro-batch. Does not reset the commit-path counter.
+    pub fn idle_reclaim(&self) -> crate::sqlite_space::IdleStep {
+        match crate::sqlite_space::reclaim_idle_batch(&self.conn) {
+            Ok(step) => step,
+            Err(_) => crate::sqlite_space::IdleStep::Done,
+        }
     }
 
     /// Run [`Self::maintain`] once enough write/delete operations have accumulated.

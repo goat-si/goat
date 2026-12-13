@@ -35,6 +35,7 @@ impl ArtifactStore {
         }
         sqlite::configure_auto_vacuum(&writer)?;
         sqlite::configure(&writer)?;
+        sqlite::backup_if_migrating(&writer, &db_path);
         sqlite::migrate(&mut writer)?;
         sqlite::ensure_list_indexes(&writer)?;
         sqlite::harden_files(&db_path)?;
@@ -81,7 +82,7 @@ impl ArtifactStore {
             }),
         };
         let report = recovery::recover(&store).map_err(ArtifactStoreError::from)?;
-        store.maintain();
+        store.maintain_after_commit();
         Ok((store, report))
     }
 
