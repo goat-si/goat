@@ -5,21 +5,29 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Handler
-import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Base64
 import expo.modules.kotlin.Promise
-import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.util.Locale
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
 
 class GoatLiveAudioModule : Module() {
-  private val main = Handler(Looper.getMainLooper())
+  // The recorder reader must stay separate so a blocked read never queues ahead of stop.
+  private val audioDispatcher = Executors.newSingleThreadExecutor { work ->
+    Thread(work, "GoatLiveAudioControl")
+  }.asCoroutineDispatcher()
+  private val audioScope = CoroutineScope(SupervisorJob() + audioDispatcher)
+  private var background = false
   private var owner: String? = null
   @Volatile private var capture: AudioRecord? = null
   private var synth: TextToSpeech? = null
@@ -29,6 +37,7 @@ class GoatLiveAudioModule : Module() {
     Name("GoatLiveAudio")
     Events("onLiveAudio")
     AsyncFunction("capture") { id: String ->
+      check(!background) { "Inactive" }
       close()
       val context = requireNotNull(appContext.reactContext)
       check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -66,7 +75,7 @@ class GoatLiveAudioModule : Module() {
           // A platform interruption can also terminate a blocking read.
         } finally {
           recorder.release()
-          main.post {
+          audioScope.launch {
             if (capture === recorder) {
               capture = null
               sendEvent("onLiveAudio", mapOf("id" to id, "failed" to true))
@@ -75,35 +84,51 @@ class GoatLiveAudioModule : Module() {
         }
       }
       Unit
-    }.runOnQueue(Queues.MAIN)
+    }.runOnQueue(audioScope)
     AsyncFunction("speak") { id: String, text: String, locale: String, promise: Promise ->
+      check(!background) { "Inactive" }
       close()
       val context = requireNotNull(appContext.reactContext)
       owner = id
       completion = promise
       synth = TextToSpeech(context) { status ->
-        main.post {
+        audioScope.launch {
           val engine = synth
-          if (owner != id || completion !== promise || engine == null) return@post
+          if (owner != id || completion !== promise || engine == null) return@launch
           if (status != TextToSpeech.SUCCESS) {
             finish(id, false)
-            return@post
+            return@launch
           }
           engine.language = Locale.forLanguageTag(locale)
           engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(key: String) = Unit
-            override fun onDone(key: String) { main.post { finish(key, true) } }
+            override fun onDone(key: String) { audioScope.launch { finish(key, true) } }
             @Deprecated("Required by Android")
-            override fun onError(key: String) { main.post { finish(key, false) } }
+            override fun onError(key: String) { audioScope.launch { finish(key, false) } }
           })
           if (engine.speak(text.take(TextToSpeech.getMaxSpeechInputLength()),
               TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) finish(id, false)
         }
       }
-    }.runOnQueue(Queues.MAIN)
-    AsyncFunction("stop") { id: String -> if (owner == id) close() }.runOnQueue(Queues.MAIN)
-    OnActivityEntersBackground { main.post { close() } }
-    OnDestroy { main.post { close() } }
+    }.runOnQueue(audioScope)
+    AsyncFunction("stop") { id: String -> if (owner == id) close() }.runOnQueue(audioScope)
+    OnActivityEntersBackground {
+      audioScope.launch {
+        background = true
+        close()
+      }
+    }
+    OnActivityEntersForeground { audioScope.launch { background = false } }
+    OnDestroy {
+      audioScope.launch {
+        try {
+          close()
+        } finally {
+          audioScope.cancel()
+          audioDispatcher.close()
+        }
+      }
+    }
   }
 
   private fun finish(id: String, ok: Boolean) {
