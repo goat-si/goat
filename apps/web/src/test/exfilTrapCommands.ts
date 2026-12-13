@@ -136,19 +136,35 @@ const stopExfilTrap: BrowserCommand<[]> = async (): Promise<void> => {
   ]);
 };
 
-/** The Playwright frame of the newest document viewer shell, as the playwright provider's command context has it. */
-interface ProbeFrame {
-  url(): string;
-  evaluate(expression: string): Promise<unknown>;
-  click(selector: string): Promise<void>;
+/** Minimal Playwright Locator/FrameLocator surface exposed on Vitest's browser command context. */
+interface ProbeLocator {
+  last(): ProbeLocator;
+  contentFrame(): ProbeFrameLocator;
+  evaluate<R, A>(pageFunction: (element: Element, arg: A) => R, arg: A, options?: { timeout?: number }): Promise<R>;
+  click(options?: { timeout?: number }): Promise<void>;
 }
 
-function docViewerFrame(context: unknown): ProbeFrame | undefined {
-  const page = (context as { readonly page: { frames(): ProbeFrame[] } }).page;
-  return page
-    .frames()
-    .filter((candidate) => candidate.url().includes("/doc-viewer-shell.html"))
-    .at(-1);
+interface ProbeFrameLocator {
+  locator(selector: string): ProbeLocator;
+}
+
+const DOC_VIEWER_PROBE_TIMEOUT_MS = 5000;
+
+/**
+ * Locates the newest document viewer shell iframe through Vitest's test iframe locator instead of polling
+ * `page.frames()` by URL. Sandboxed opaque-origin iframes (`sandbox="allow-scripts"`) run in an OOPIF whose
+ * Playwright `FrameSession._initialize()` (`Page.getFrameTree` / `frameNavigated`) can lag behind Vitest's
+ * WebSocket command channel under CI load, leaving `frame.url()` blank even after the viewer already rendered
+ * and posted its blocked-scripts report. `locator(...).contentFrame()` resolves the OOPIF via `DOM.describeNode`
+ * and waits for `<html data-goat-doc-viewer="1"> body` (which exists only after the head bootstrap script ran).
+ */
+function docViewerFrameLocator(context: unknown): ProbeFrameLocator {
+  const iframe = (context as { readonly iframe: ProbeFrameLocator }).iframe;
+  return iframe.locator('iframe[src*="/doc-viewer-shell.html"]').last().contentFrame();
+}
+
+function isPlaywrightTimeout(error: unknown): boolean {
+  return error instanceof Error && (error.name === "TimeoutError" || error.message.includes("Timeout"));
 }
 
 export interface DocViewerProbe {
@@ -165,26 +181,51 @@ export interface DocViewerProbe {
  * and counted. null when no viewer shell frame exists.
  */
 const probeDocViewer: BrowserCommand<[trapUrl: string]> = async (context, trapUrl): Promise<DocViewerProbe | null> => {
-  const frame = docViewerFrame(context);
-  if (frame === undefined) return null;
-  const expression =
-    "(() => { const w = window; const apis = {};" +
-    ' for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "fetch", "WebSocket", "XMLHttpRequest", "EventSource", "Worker", "open"]) apis[name] = typeof w[name];' +
-    " apis.sendBeacon = typeof navigator.sendBeacon;" +
-    ' const img = document.createElement("img"); img.src = ' +
-    JSON.stringify(trapUrl + "/probe.png") +
-    "; document.body.appendChild(img);" +
-    ' const links = Array.from(document.querySelectorAll("link"), (link) => link.getAttribute("rel"));' +
-    ' return { origin: String(self.origin), text: document.body ? document.body.innerText : "", apis, links }; })()';
-  return (await frame.evaluate(expression)) as DocViewerProbe;
+  try {
+    return await docViewerFrameLocator(context)
+      .locator('html[data-goat-doc-viewer="1"] body')
+      .evaluate(
+        (body, imgSrc) => {
+          const w = window as unknown as Record<string, unknown>;
+          const apis: Record<string, string> = {};
+          for (const name of [
+            "RTCPeerConnection",
+            "webkitRTCPeerConnection",
+            "RTCDataChannel",
+            "fetch",
+            "WebSocket",
+            "XMLHttpRequest",
+            "EventSource",
+            "Worker",
+            "open",
+          ]) {
+            apis[name] = typeof w[name];
+          }
+          apis.sendBeacon = typeof navigator.sendBeacon;
+          const img = document.createElement("img");
+          img.src = imgSrc;
+          body.appendChild(img);
+          const links = Array.from(document.querySelectorAll("link"), (link) => link.getAttribute("rel"));
+          return { origin: String(self.origin), text: (body as HTMLElement).innerText ?? "", apis, links };
+        },
+        trapUrl + "/probe.png",
+        { timeout: DOC_VIEWER_PROBE_TIMEOUT_MS },
+      );
+  } catch (error) {
+    if (isPlaywrightTimeout(error)) return null;
+    throw error;
+  }
 };
 
 /** A real (trusted) click on an element inside the newest viewer frame; false when there is no viewer frame. */
 const clickInDocViewer: BrowserCommand<[selector: string]> = async (context, selector): Promise<boolean> => {
-  const frame = docViewerFrame(context);
-  if (frame === undefined) return false;
-  await frame.click(selector);
-  return true;
+  try {
+    await docViewerFrameLocator(context).locator(selector).click({ timeout: DOC_VIEWER_PROBE_TIMEOUT_MS });
+    return true;
+  } catch (error) {
+    if (isPlaywrightTimeout(error)) return false;
+    throw error;
+  }
 };
 
 export const exfilTrapCommands = {
