@@ -277,6 +277,7 @@ mod search_tests {
         let (_d, cwd) = ws(&[
             ("real.txt", b"needle_secret_token\n".as_slice()),
             (".env", b"API_KEY=needle_secret_token\n"),
+            (".ssh/id_rsa", b"needle_secret_token\n"),
         ]);
         let root = Path::new(&cwd);
         // Even an in-workspace symlink must not be followed by content search (O_NOFOLLOW).
@@ -286,7 +287,22 @@ mod search_tests {
         assert_eq!(
             paths,
             vec!["real.txt"],
-            "symlinks and .env files must never be read by content search: {paths:?}"
+            "symlinks, .env, and .ssh files must never be read by content search: {paths:?}"
+        );
+        // A sensitive directory used directly as `cwd` is refused fail-closed.
+        let ssh_cwd = root.join(".ssh");
+        let ssh_input: ProjectSearchContentsInput = serde_json::from_value(serde_json::json!({
+            "cwd": ssh_cwd.to_str().unwrap(),
+            "query": "needle_secret_token",
+            "limit": 50,
+            "caseSensitive": false,
+            "wholeWord": false,
+            "useRegex": false
+        }))
+        .unwrap();
+        assert_eq!(
+            search::search_contents(&IgnoreCache::default(), &ssh_input).unwrap_err(),
+            SearchFailure::OutsideRoot
         );
     }
 

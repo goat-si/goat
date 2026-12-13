@@ -2,9 +2,11 @@
 //!
 //! Security invariants:
 //! - Never follows symlinks (`O_NOFOLLOW` on Unix via [`super::anchored`];
-//!   `FILE_FLAG_OPEN_REPARSE_POINT` + reparse-attribute check on Windows).
+//!   `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, `FILE_TYPE_DISK`, and
+//!   `GetFinalPathNameByHandleW` handle-bound containment on Windows).
 //! - Verifies regular-file kind (`S_ISREG`), root containment, `.git` exclusion, host data-dir
-//!   exclusion, and [`super::policy::is_sensitive_path`] (`AccessPurpose::WorkspaceConfined`).
+//!   exclusion (fd-based on Unix), and [`super::policy::is_sensitive_path`]
+//!   (`AccessPurpose::WorkspaceConfined` on full absolute paths).
 //! - Streams line-by-line from the already-validated `File` descriptor using a bounded `BufReader`
 //!   (never re-opens by path string and never loads giant files wholesale into memory).
 //! - Pins file identity `(dev, ino)` (Unix) or `(volume_serial, file_index)` (Windows) before
@@ -96,21 +98,31 @@ struct ValidatedFile {
     parent_fd: std::os::fd::OwnedFd,
     #[cfg(unix)]
     leaf: std::ffi::OsString,
+    #[cfg(windows)]
+    expected_path: String,
 }
 
+#[cfg(unix)]
 fn is_symlink_open_err(err: &io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        matches!(
-            err.raw_os_error(),
-            Some(libc::ELOOP | libc::ENOTDIR | libc::EISDIR)
-        )
+    matches!(
+        err.raw_os_error(),
+        Some(libc::ELOOP | libc::ENOTDIR | libc::EISDIR)
+    )
+}
+
+#[cfg(windows)]
+fn strip_windows_verbatim(path: &str) -> &str {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return rest;
     }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
+    path.strip_prefix(r"\\?\").unwrap_or(path)
+}
+
+#[cfg(windows)]
+fn normalize_windows_path(path: &Path) -> String {
+    strip_windows_verbatim(&path.to_string_lossy())
+        .replace('/', "\\")
+        .to_lowercase()
 }
 
 #[cfg(windows)]
@@ -134,18 +146,52 @@ fn windows_file_info(file: &File) -> io::Result<(u32, FileIdentity)> {
     ))
 }
 
+#[cfg(windows)]
+fn windows_final_path(file: &File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_TYPE_DISK, GetFileType, GetFinalPathNameByHandleW,
+    };
+
+    let handle = file.as_raw_handle() as HANDLE;
+    // SAFETY: `file` holds a live OS file handle for the duration of these kernel32 calls.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    // SAFETY: null buffer queries the required UTF-16 length for the live handle.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if needed == 0 || needed > 32_768 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u16; needed as usize];
+    // SAFETY: `buffer` has `needed` writable UTF-16 elements.
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), needed, 0) };
+    if written == 0 || written >= needed {
+        return Err(io::Error::last_os_error());
+    }
+    let raw = std::ffi::OsString::from_wide(&buffer[..written as usize]);
+    Ok(std::path::PathBuf::from(strip_windows_verbatim(
+        &raw.to_string_lossy(),
+    )))
+}
+
 #[cfg(unix)]
 fn open_validated(
-    _root: &Path,
-    held: &std::os::fd::OwnedFd,
+    ctx: &StreamSearchContext<'_>,
     relative: &Path,
     _absolute: &Path,
 ) -> Result<Option<ValidatedFile>, ()> {
-    let (parent_fd, file, leaf) = match super::anchored::open_file_in_with_parent(held, relative) {
-        Ok(opened) => opened,
-        Err(err) if is_symlink_open_err(&err) => return Ok(None),
-        Err(_) => return Err(()),
-    };
+    let avoid = ctx.excluded.and_then(Excluded::id);
+    let opened =
+        match super::anchored::open_file_in_with_parent_excluding(ctx.held, relative, avoid) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return Ok(None),
+            Err(err) if is_symlink_open_err(&err) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+    let (parent_fd, file, leaf) = opened;
     let meta = file.metadata().map_err(|_| ())?;
     if !meta.is_file() {
         return Ok(None);
@@ -162,19 +208,19 @@ fn open_validated(
 
 #[cfg(windows)]
 fn open_validated(
-    root: &Path,
-    _held: &(),
-    _relative: &Path,
+    ctx: &StreamSearchContext<'_>,
+    relative: &Path,
     absolute: &Path,
 ) -> Result<Option<ValidatedFile>, ()> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(absolute)
         .map_err(|_| ())?;
     let (attrs, before_id) = windows_file_info(&file).map_err(|_| ())?;
@@ -185,22 +231,33 @@ fn open_validated(
     if !meta.is_file() {
         return Ok(None);
     }
-    let canonical = std::fs::canonicalize(absolute).map_err(|_| ())?;
-    if !canonical.starts_with(root) {
+    let final_path = windows_final_path(&file).map_err(|_| ())?;
+    let expected_path = normalize_windows_path(&ctx.root.join(relative));
+    // Handle-bound final path must match the expected non-reparse path under `root`, rejecting
+    // any intermediate directory symlink or NTFS junction.
+    if normalize_windows_path(&final_path) != expected_path {
+        return Ok(None);
+    }
+    if policy::is_sensitive_path(&final_path, AccessPurpose::WorkspaceConfined) {
+        return Ok(None);
+    }
+    if let Some(excluded) = ctx.excluded
+        && excluded.holds(ctx.root, &final_path)
+    {
         return Ok(None);
     }
     Ok(Some(ValidatedFile {
         file,
         len: meta.len(),
         before_id,
+        expected_path,
     }))
 }
 
 #[cfg(not(any(unix, windows)))]
 fn open_validated(
-    root: &Path,
-    _held: &(),
-    _relative: &Path,
+    ctx: &StreamSearchContext<'_>,
+    relative: &Path,
     absolute: &Path,
 ) -> Result<Option<ValidatedFile>, ()> {
     let lmeta = std::fs::symlink_metadata(absolute).map_err(|_| ())?;
@@ -208,10 +265,18 @@ fn open_validated(
         return Ok(None);
     }
     let canonical = std::fs::canonicalize(absolute).map_err(|_| ())?;
-    if !canonical.starts_with(root) {
+    if canonical != ctx.root.join(relative) {
         return Ok(None);
     }
-    let file = File::open(absolute).map_err(|_| ())?;
+    if policy::is_sensitive_path(&canonical, AccessPurpose::WorkspaceConfined) {
+        return Ok(None);
+    }
+    if let Some(excluded) = ctx.excluded
+        && excluded.holds(ctx.root, &canonical)
+    {
+        return Ok(None);
+    }
+    let file = File::open(&canonical).map_err(|_| ())?;
     let meta = file.metadata().map_err(|_| ())?;
     if !meta.is_file() {
         return Ok(None);
@@ -242,24 +307,29 @@ fn verify_identity_after_read(opened: &ValidatedFile, absolute: &Path) -> bool {
     }
     #[cfg(windows)]
     {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+
         let Ok((attrs, after_id)) = windows_file_info(&opened.file) else {
             return false;
         };
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+        if (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0
+            || after_id != opened.before_id
+        {
+            return false;
+        }
+        let Ok(final_path) = windows_final_path(&opened.file) else {
+            return false;
         };
-        if (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 {
+        if normalize_windows_path(&final_path) != opened.expected_path {
             return false;
         }
-        if after_id != opened.before_id {
-            return false;
-        }
-        // Re-open the path with FILE_FLAG_OPEN_REPARSE_POINT to verify it still names the same file.
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         let Ok(probe) = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(absolute)
         else {
             return false;
@@ -308,7 +378,7 @@ pub(super) fn stream_search_file(
     {
         return StreamFileOutcome::Skipped;
     }
-    if policy::is_sensitive_path(relative, AccessPurpose::WorkspaceConfined) {
+    if policy::is_sensitive_path(absolute, AccessPurpose::WorkspaceConfined) {
         return StreamFileOutcome::Skipped;
     }
     if let Some(excluded) = ctx.excluded
@@ -317,13 +387,20 @@ pub(super) fn stream_search_file(
         return StreamFileOutcome::Skipped;
     }
 
-    let mut opened = match open_validated(ctx.root, ctx.held, relative, absolute) {
+    let mut opened = match open_validated(ctx, relative, absolute) {
         Ok(Some(f)) => f,
         Ok(None) => return StreamFileOutcome::Skipped,
         Err(()) => return StreamFileOutcome::Error,
     };
 
     let mut reader = BufReader::with_capacity(16 * 1024, opened.file.by_ref().take(ctx.max_bytes));
+    // Upfront binary sniff on the first buffered chunk before emitting any match.
+    match reader.fill_buf() {
+        Ok(buf) if buf.contains(&0) => return StreamFileOutcome::Skipped,
+        Ok(_) => {}
+        Err(_) => return StreamFileOutcome::Error,
+    }
+
     let mut line_buf = Vec::with_capacity(256);
     let mut bytes_read = 0u64;
     let mut line_number = 0u64;
@@ -366,6 +443,23 @@ pub(super) fn stream_search_file(
                 }
             }
             Err(_) => return StreamFileOutcome::Error,
+        }
+    }
+
+    // If we stopped early on per-file cap (not deadline/cancel), scan the remaining capped bytes
+    // for NUL so binary files with a text header never leak matches.
+    if stopped_file && !stopped_global {
+        let mut probe = [0u8; 8192];
+        loop {
+            match reader.read(&mut probe) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if probe[..n].contains(&0) {
+                        return StreamFileOutcome::Skipped;
+                    }
+                }
+                Err(_) => return StreamFileOutcome::Error,
+            }
         }
     }
 

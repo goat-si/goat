@@ -326,6 +326,11 @@ fn identity(_: &Path) -> Option<(u64, u64)> {
 }
 
 impl Excluded {
+    /// Device and inode identity of the excluded directory on Unix.
+    pub(super) fn id(&self) -> Option<(u64, u64)> {
+        self.id
+    }
+
     /// `folder` (resolved) is the data folder or inside it, by path or by identity.
     fn is(&self, folder: &Path) -> bool {
         folder.starts_with(&self.path) || (self.id.is_some() && identity(folder) == self.id)
@@ -730,6 +735,9 @@ pub fn search_contents_cancellable(
     // The walk lists every folder through the same held root the reads use (P5-M review follow-up).
     #[cfg(unix)]
     let held: list::HeldRoot = (root.clone(), held);
+    if super::policy::is_sensitive_path(&root, super::policy::AccessPurpose::WorkspaceConfined) {
+        return Err(SearchFailure::OutsideRoot);
+    }
     let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
         cache,

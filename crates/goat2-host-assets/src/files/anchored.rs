@@ -98,17 +98,41 @@ pub fn open_file_in(root: &OwnedFd, relative: &Path) -> io::Result<File> {
 
 /// Like [`open_file_in`], also returning the held parent directory descriptor and leaf name so
 /// callers can verify `(dev, ino)` at the parent entry before and after streaming reads.
-pub fn open_file_in_with_parent(
+/// When `avoid` is `Some((dev, ino))`, any directory along `relative` matching that identity
+/// causes `Ok(None)` without opening the leaf (fd-based host data-dir exclusion).
+pub fn open_file_in_with_parent_excluding(
     root: &OwnedFd,
     relative: &Path,
-) -> io::Result<(OwnedFd, File, std::ffi::OsString)> {
+    avoid: Option<(u64, u64)>,
+) -> io::Result<Option<(OwnedFd, File, std::ffi::OsString)>> {
     let parent = relative.parent().unwrap_or(Path::new(""));
     let leaf = relative
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parent_fd = open_dir_in(root, parent)?;
-    let file = open_file_at(&parent_fd, leaf)?;
-    Ok((parent_fd, file, leaf.to_os_string()))
+    let mut dir = root.try_clone()?;
+    for component in parent.components() {
+        let Component::Normal(segment) = component else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        dir = open_dir_at(&dir, segment)?;
+        if let Some(avoid_id) = avoid
+            && identity_of(&dir)? == avoid_id
+        {
+            return Ok(None);
+        }
+    }
+    let file = open_file_at(&dir, leaf)?;
+    Ok(Some((dir, file, leaf.to_os_string())))
+}
+
+/// Like [`open_file_in`], also returning the held parent directory descriptor and leaf name so
+/// callers can verify `(dev, ino)` at the parent entry before and after streaming reads.
+pub fn open_file_in_with_parent(
+    root: &OwnedFd,
+    relative: &Path,
+) -> io::Result<(OwnedFd, File, std::ffi::OsString)> {
+    open_file_in_with_parent_excluding(root, relative, None)?
+        .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))
 }
 
 /// `(dev, inode)` of an already-open [`File`] via `fstat` (never re-opens by path).
