@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "LiveVoiceSessionState": {
+      "description": "Lifecycle state of an active realtime live voice session.",
+      "enum": [
+        "idle",
+        "connecting",
+        "listening",
+        "thinking",
+        "speaking",
+        "interrupted",
+        "closed",
+        "error"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Response payload for monotonic turn-ID barge-in cancellation.",
+  "properties": {
+    "accepted": {
+      "type": "boolean"
+    },
+    "activeTurnId": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cancelledTurnId": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/LiveVoiceSessionState"
+    }
+  },
+  "required": [
+    "sessionId",
+    "accepted",
+    "cancelledTurnId",
+    "activeTurnId",
+    "state"
+  ],
+  "title": "LiveVoiceBargeInResponse",
+  "type": "object"
+}

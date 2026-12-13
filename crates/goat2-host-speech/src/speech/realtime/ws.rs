@@ -1,0 +1,361 @@
+//! Authenticated full-duplex WebSocket endpoint for Unified Realtime Live Voice
+//! (`/ws/speech/live/{session_id}`).
+//!
+//! Handles:
+//! - Ticket or Bearer authentication with `HttpGuard` origin validation
+//! - Binary PCM16 frames fed into host `EnergyVad` (for automatic VAD barge-in)
+//!   and into `SpeechBackend` when running in `ComposablePipeline` mode
+//! - JSON control frames (`barge_in`, `assistant_state`, `commit_utterance`, `stop`)
+//! - Strict monotonic turn-ID gating: drops any stale event whose `turn_id < active_turn_id`
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::{
+    LiveVoiceBargeInRequest, LiveVoiceServerEvent, LiveVoiceSessionState, LiveVoiceTransportKind,
+};
+use serde::Deserialize;
+use tokio::sync::broadcast;
+
+use crate::http_guard::constant_time_token_eq;
+use crate::speech::relay::{MAX_WS_FRAME_BYTES, SpeechRouteState, is_valid_session_id, json_error};
+use crate::speech::{EnergyVad, SpeechSessionConfig, VadConfig, VadEventKind};
+
+use super::LiveVoiceSession;
+use super::auth_guard::CONSUMER_OAUTH_PROXYING_ALLOWED;
+
+const LIVE_WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Deserialize)]
+pub(crate) struct LiveWsAuthQuery {
+    token: Option<String>,
+    ticket: Option<String>,
+    #[serde(default, rename = "sampleRateHz")]
+    sample_rate_hz: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum LiveWsClientFrame {
+    #[serde(rename_all = "camelCase")]
+    BargeIn {
+        expected_turn_id: Option<u64>,
+        reason: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    AssistantState {
+        state: LiveVoiceSessionState,
+        turn_id: u64,
+    },
+    CommitUtterance,
+    Stop,
+}
+
+fn is_ws_authorized(
+    state: &SpeechRouteState,
+    headers: &HeaderMap,
+    query: &LiveWsAuthQuery,
+) -> bool {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    if bearer.is_some_and(|t| constant_time_token_eq(t, state.service.ui_token())) {
+        return true;
+    }
+    if let (Some(tickets), Some(ticket)) = (&state.ws_tickets, query.ticket.as_deref()) {
+        let origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        if let Ok(principal) = tickets.consume_for_origin(ticket, origin)
+            && principal.scope == "ws"
+        {
+            return true;
+        }
+    }
+    if query
+        .token
+        .as_deref()
+        .is_some_and(|t| constant_time_token_eq(t, state.service.ui_token()))
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) async fn upgrade_live_ws(
+    State(state): State<SpeechRouteState>,
+    Path(session_id): Path<String>,
+    Query(query): Query<LiveWsAuthQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.contains_key(axum::http::header::ORIGIN)
+        && state.http_guard.allowed_origin_header(&headers).is_none()
+    {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+            "Origin not allowed",
+        );
+    }
+    if !is_ws_authorized(&state, &headers, &query) {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "Valid ticket or bearer token is required.",
+        );
+    }
+    if !is_valid_session_id(&session_id) {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_session_id",
+            "Invalid live voice session_id.",
+        );
+    }
+    let Some(session) = state.service.live_voice().get_session(&session_id) else {
+        return json_error(
+            StatusCode::NOT_FOUND,
+            "session_not_found",
+            "Live voice session not found.",
+        );
+    };
+    let service = Arc::clone(&state.service);
+    let sample_rate_hz = query
+        .sample_rate_hz
+        .unwrap_or(SpeechSessionConfig::DEFAULT_SAMPLE_RATE_HZ)
+        .clamp(8_000, 48_000);
+
+    ws.max_message_size(MAX_WS_FRAME_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| run_live_ws(socket, service, session, sample_rate_hz))
+}
+
+async fn send_event(socket: &mut WebSocket, event: &LiveVoiceServerEvent) -> bool {
+    let Ok(payload) = serde_json::to_string(event) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(
+            LIVE_WS_SEND_TIMEOUT,
+            socket.send(Message::Text(payload.into()))
+        )
+        .await,
+        Ok(Ok(()))
+    )
+}
+
+/// Returns the turn id for assistant-generated outputs that MUST be dropped once
+/// a barge-in advances `active_turn_id`. Finalized user transcripts (`TranscriptDone`)
+/// are not assistant playback and must still be delivered when advancing to the next turn.
+fn assistant_output_turn_id(event: &LiveVoiceServerEvent) -> Option<u64> {
+    match event {
+        LiveVoiceServerEvent::AssistantTextDelta { turn_id, .. }
+        | LiveVoiceServerEvent::AssistantAudioDelta { turn_id, .. }
+        | LiveVoiceServerEvent::StateChanged { turn_id, .. } => Some(*turn_id),
+        _ => None,
+    }
+}
+
+async fn run_live_ws(
+    mut socket: WebSocket,
+    service: Arc<crate::speech::SpeechService>,
+    session: Arc<LiveVoiceSession>,
+    sample_rate_hz: u32,
+) {
+    let ready = LiveVoiceServerEvent::Ready {
+        session_id: session.session_id.clone(),
+        mode: session.mode,
+        transport: session.transport,
+        turn_id: session.gate.active_turn_id(),
+        state: session.gate.state(),
+        consumer_oauth_proxying_allowed: CONSUMER_OAUTH_PROXYING_ALLOWED,
+    };
+    if !send_event(&mut socket, &ready).await {
+        return;
+    }
+
+    let mut events_rx = session.subscribe();
+    let mut shutdown_rx = service.subscribe_shutdown();
+    let mut vad = EnergyVad::new(VadConfig::for_sample_rate(sample_rate_hz));
+    let speech_cfg = SpeechSessionConfig {
+        sample_rate_hz,
+        locale: session.locale.clone(),
+    };
+    let mut composable_bytes: u64 = 0;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            let _ = send_event(
+                &mut socket,
+                &LiveVoiceServerEvent::Closed {
+                    session_id: session.session_id.clone(),
+                    reason: "host_shutdown".into(),
+                },
+            )
+            .await;
+            break;
+        }
+
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    let _ = send_event(
+                        &mut socket,
+                        &LiveVoiceServerEvent::Closed {
+                            session_id: session.session_id.clone(),
+                            reason: "host_shutdown".into(),
+                        },
+                    )
+                    .await;
+                    break;
+                }
+            }
+            ev = events_rx.recv() => {
+                match ev {
+                    Ok(event) => {
+                        // Drop stale assistant outputs whose turn_id has been superseded by barge-in.
+                        if let Some(tid) = assistant_output_turn_id(&event)
+                            && !session.gate.should_accept_output(tid)
+                        {
+                            continue;
+                        }
+                        let is_closed = matches!(event, LiveVoiceServerEvent::Closed { .. });
+                        if !send_event(&mut socket, &event).await || is_closed {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(frame) = serde_json::from_str::<LiveWsClientFrame>(&text) else {
+                            let _ = send_event(
+                                &mut socket,
+                                &LiveVoiceServerEvent::Error {
+                                    session_id: session.session_id.clone(),
+                                    code: "invalid_frame".into(),
+                                    message: "Malformed live voice control frame.".into(),
+                                },
+                            )
+                            .await;
+                            continue;
+                        };
+                        match frame {
+                            LiveWsClientFrame::BargeIn { expected_turn_id, reason } => {
+                                let _ = session.trigger_barge_in(&LiveVoiceBargeInRequest {
+                                    expected_turn_id,
+                                    reason,
+                                });
+                            }
+                            LiveWsClientFrame::AssistantState { state, turn_id } => {
+                                if session.gate.set_state_for_turn(turn_id, state) {
+                                    session.emit_event(LiveVoiceServerEvent::StateChanged {
+                                        session_id: session.session_id.clone(),
+                                        turn_id,
+                                        state,
+                                    });
+                                }
+                            }
+                            LiveWsClientFrame::CommitUtterance => {
+                                if session.transport == LiveVoiceTransportKind::ComposablePipeline
+                                    && let Some(backend) = service.current_backend()
+                                {
+                                    let accel = service.fallback().snapshot().active_backend;
+                                    let turn_id = session.gate.active_turn_id();
+                                    let stt_session = format!("{}-t{turn_id}", session.session_id);
+                                    if let Ok(text) = backend
+                                        .finish_session(&stt_session, &speech_cfg, composable_bytes, &accel)
+                                        .await
+                                        && !text.trim().is_empty()
+                                        && session.gate.should_accept_output(turn_id)
+                                    {
+                                        session.emit_event(LiveVoiceServerEvent::TranscriptDone {
+                                            session_id: session.session_id.clone(),
+                                            turn_id,
+                                            role: "user".into(),
+                                            text,
+                                        });
+                                        let next_turn = session.gate.begin_next_turn(LiveVoiceSessionState::Thinking);
+                                        session.emit_event(LiveVoiceServerEvent::TurnStarted {
+                                            session_id: session.session_id.clone(),
+                                            turn_id: next_turn,
+                                        });
+                                    }
+                                    composable_bytes = 0;
+                                }
+                            }
+                            LiveWsClientFrame::Stop => {
+                                let _ = service.live_voice().stop_session(&session.session_id, "client_stop").await;
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Binary(pcm))) => {
+                        if session.vad_enabled {
+                            let summary = vad.push_pcm16(&pcm);
+                            let rms_dbfs = crate::speech::rms_to_dbfs(summary.peak_rms).round() as i32;
+                            for vad_ev in summary.events {
+                                let label = match vad_ev {
+                                    VadEventKind::SpeechStart => "speech_start",
+                                    VadEventKind::EndOfSpeech => "end_of_speech",
+                                };
+                                if let Some(barge) = session.gate.evaluate_vad_barge_in(vad_ev) {
+                                    session.emit_event(LiveVoiceServerEvent::BargeInAck {
+                                        session_id: session.session_id.clone(),
+                                        cancelled_turn_id: barge.cancelled_turn_id,
+                                        active_turn_id: barge.active_turn_id,
+                                        reason: barge.reason,
+                                    });
+                                    session.emit_event(LiveVoiceServerEvent::StateChanged {
+                                        session_id: session.session_id.clone(),
+                                        turn_id: barge.active_turn_id,
+                                        state: barge.state,
+                                    });
+                                }
+                                session.emit_event(LiveVoiceServerEvent::Vad {
+                                    session_id: session.session_id.clone(),
+                                    turn_id: session.gate.active_turn_id(),
+                                    event: label.into(),
+                                    rms_dbfs,
+                                });
+                            }
+                        }
+                        if session.transport == LiveVoiceTransportKind::ComposablePipeline
+                            && let Some(backend) = service.current_backend()
+                        {
+                            composable_bytes = composable_bytes.saturating_add(pcm.len() as u64);
+                            let accel = service.fallback().snapshot().active_backend;
+                            let turn_id = session.gate.active_turn_id();
+                            let stt_session = format!("{}-t{turn_id}", session.session_id);
+                            if let Ok(Some(partial)) = backend
+                                .transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel)
+                                .await
+                                && session.gate.should_accept_output(turn_id)
+                            {
+                                session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
+                                    session_id: session.session_id.clone(),
+                                    turn_id,
+                                    role: "user".into(),
+                                    delta: partial,
+                                });
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+    let _ = socket.close().await;
+}

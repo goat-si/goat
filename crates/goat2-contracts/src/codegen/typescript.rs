@@ -448,6 +448,21 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProactiveStatusSnapshot>(&cfg)?;
         export::<ProactiveAction>(&cfg)?;
         export::<ProactiveActionResult>(&cfg)?;
+        export::<LiveVoiceMode>(&cfg)?;
+        export::<LiveVoiceTransportKind>(&cfg)?;
+        export::<LiveVoiceByokProvider>(&cfg)?;
+        export::<LiveVoiceAuthPolicy>(&cfg)?;
+        export::<LiveVoiceSessionState>(&cfg)?;
+        export::<LiveVoiceInitialItem>(&cfg)?;
+        export::<LiveVoiceByokHandshake>(&cfg)?;
+        export::<LiveVoiceSessionStartRequest>(&cfg)?;
+        export::<LiveVoiceSessionStartResponse>(&cfg)?;
+        export::<LiveVoiceBargeInRequest>(&cfg)?;
+        export::<LiveVoiceBargeInResponse>(&cfg)?;
+        export::<LiveVoiceTransportCapability>(&cfg)?;
+        export::<LiveVoiceCapabilitiesSnapshot>(&cfg)?;
+        export::<LiveVoiceServerEvent>(&cfg)?;
+        export::<DictationStealthHandoffResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

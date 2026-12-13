@@ -69,6 +69,19 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const win = trusted ? BrowserWindow.fromWebContents(event.sender) : null;
     return handleSecretCapture(secretCaptureGuard, trusted, win, payload, process.platform);
   };
+  let stealthPasteboardDispose: (() => void) | null = null;
+  const voiceStealthClipboardWrite = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    const mod = await import("./voice/stealthPasteboard.ts");
+    const request = mod.parseStealthClipboardWritePayload(payload);
+    if (request === null) throw new Error("Invalid stealth clipboard payload.");
+    stealthPasteboardDispose = mod.disposeStealthPasteboardController;
+    return (await mod.getStealthPasteboardController()).writeForDictationHandoff(request);
+  };
+  const disposeVoiceStealthPasteboard = () => {
+    stealthPasteboardDispose?.();
+    stealthPasteboardDispose = null;
+  };
   const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
     b.refreshApplicationMenu();
@@ -556,6 +569,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   return {
     setSecretCapture,
+    voiceStealthClipboardWrite,
+    disposeVoiceStealthPasteboard,
     installNotificationIpc,
     installThreadPopoutIpc,
     openThreadPopout,

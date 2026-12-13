@@ -756,6 +756,7 @@ ipcMain.handle(IPC_CHANNELS.PICK_FOLDER, (event, options) => mainIpc.pickFolder(
 ipcMain.handle(IPC_CHANNELS.START_FILE_DRAG, (event, payload) => mainIpc.startFileDrag(event, payload));
 ipcMain.handle(IPC_CHANNELS.SET_POWER_SAVE_BLOCK, (event, payload) => mainIpc.setPowerSaveBlock(event, payload));
 ipcMain.handle(IPC_CHANNELS.SET_SECRET_CAPTURE, (event, active) => mainIpc.setSecretCapture(event, active));
+ipcMain.handle(IPC_CHANNELS.VOICE_STEALTH_CLIPBOARD_WRITE, (event, payload) => mainIpc.voiceStealthClipboardWrite(event, payload));
 const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
@@ -963,6 +964,7 @@ mainQuit.registerBeforeQuit();
 app.on("will-quit", (event) => {
   // The quit goes ahead (before-quit let it through): startup work still waiting for the first paint never starts.
   afterFirstPaint.cancel();
+  mainIpc.disposeVoiceStealthPasteboard();
   mainQuit.finishWillQuit(event);
 });
 const settingsDeps = (event: Electron.IpcMainInvokeEvent) => desktopSettingsDeps(event, {

@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "LiveVoiceAuthPolicy": {
+      "description": "Non-negotiable authentication boundary enforced per transport.",
+      "oneOf": [
+        {
+          "const": "official_app_server_only",
+          "description": "Delegated exclusively to official `codex app-server` JSON-RPC; GOAT never reads,\nforwards, or proxies consumer OAuth tokens.",
+          "type": "string"
+        },
+        {
+          "const": "explicit_api_key_only",
+          "description": "Uses only an explicit provider API key (`sk-...` / `AIza...`); consumer OAuth\ntokens and session cookies are rejected fail-closed.",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "Runs locally on the connected host without upstream OAuth tokens.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveVoiceByokHandshake": {
+      "description": "Provider-specific BYOK realtime handshake returned when starting a BYOK session.",
+      "oneOf": [
+        {
+          "description": "OpenAI Realtime direct WebRTC SDP answer returned from the official `/v1/realtime/calls`\nendpoint.",
+          "properties": {
+            "kind": {
+              "const": "webrtc_sdp",
+              "type": "string"
+            },
+            "sdpAnswer": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sdpAnswer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gemini Live `BidiGenerateContent` ephemeral token minted via `v1alpha/auth_tokens`\nusing the `x-goog-api-key` header (never query-string API keys).",
+          "properties": {
+            "ephemeralToken": {
+              "type": "string"
+            },
+            "expiresAtMs": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "websocket_ephemeral",
+              "type": "string"
+            },
+            "websocketUrl": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "websocketUrl",
+            "ephemeralToken"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveVoiceMode": {
+      "description": "Explicit separation between workspace coding threads (`ThreadLive`) and\nconversational bot sessions (`BotLive`).",
+      "oneOf": [
+        {
+          "const": "thread_live",
+          "description": "Bound to a coding thread (`thread_id`); spoken directives route into the\nthread's workspace-scoped composer/turn lifecycle.",
+          "type": "string"
+        },
+        {
+          "const": "bot_live",
+          "description": "Bound to a GOAT Bot (`bot_id`); full-duplex conversational voice with\nimmediate turn-taking and barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveVoiceSessionState": {
+      "description": "Lifecycle state of an active realtime live voice session.",
+      "enum": [
+        "idle",
+        "connecting",
+        "listening",
+        "thinking",
+        "speaking",
+        "interrupted",
+        "closed",
+        "error"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceTransportKind": {
+      "description": "Supported realtime live voice transport pipelines.",
+      "oneOf": [
+        {
+          "const": "codex_webrtc_v3_byos",
+          "description": "Official `codex app-server` WebRTC V3 BYOS signaling (`thread/realtime/start`\nwith `version: \"v3\"` and `transport: { type: \"webrtc\", sdp }`). Never proxies\nconsumer OAuth tokens.",
+          "type": "string"
+        },
+        {
+          "const": "byok_realtime",
+          "description": "Direct BYOK realtime session using an explicit user-supplied API key only\n(OpenAI Realtime WebRTC SDP or Gemini Live ephemeral WebSocket auth token).\nConsumer OAuth tokens are strictly rejected.",
+          "type": "string"
+        },
+        {
+          "const": "composable_pipeline",
+          "description": "Composable local-first voice pipeline: Local STT (`EnergyVad` + `SpeechBackend`)\n-> LLM turn -> TTS output with monotonic turn-ID barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Response payload for `POST /api/speech/live/sessions`.",
+  "properties": {
+    "authPolicy": {
+      "$ref": "#/$defs/LiveVoiceAuthPolicy"
+    },
+    "byokHandshake": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveVoiceByokHandshake"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "consumerOauthProxyingAllowed": {
+      "description": "Structural invariant: always `false`. Consumer OAuth token proxying is forbidden.",
+      "type": "boolean"
+    },
+    "mode": {
+      "$ref": "#/$defs/LiveVoiceMode"
+    },
+    "realtimeSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sdpAnswer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sessionId": {
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/LiveVoiceSessionState"
+    },
+    "transport": {
+      "$ref": "#/$defs/LiveVoiceTransportKind"
+    },
+    "turnId": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "voices": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "sessionId",
+    "mode",
+    "transport",
+    "state",
+    "turnId",
+    "authPolicy",
+    "consumerOauthProxyingAllowed"
+  ],
+  "title": "LiveVoiceSessionStartResponse",
+  "type": "object"
+}

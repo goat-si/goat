@@ -256,4 +256,67 @@ describe("VoiceSettingsMain", () => {
       host.querySelector('[data-voice-toggle="transcribe-after-stop"]')?.getAttribute("aria-checked"),
     ).toBe("false");
   });
+
+  it("renders unified realtime live voice controls when liveVoice capabilities are available", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          backendAttached: true,
+          state: "ready",
+          accelerator: {
+            gpuAvailable: false,
+            activeBackend: { kind: "cpu" },
+            fallbackActive: false,
+            recentCrashCount: 0,
+          },
+          activeSessions: 0,
+          models: [],
+          liveVoice: {
+            consumerOauthProxyingAllowed: false,
+            modes: ["thread_live", "bot_live"],
+            transports: [
+              {
+                transport: "codex_webrtc_v3_byos",
+                available: true,
+                authPolicy: "official_app_server_only",
+                byokProviders: [],
+                voices: ["marin", "cedar"],
+              },
+              {
+                transport: "byok_realtime",
+                available: true,
+                authPolicy: "explicit_api_key_only",
+                byokProviders: ["openai", "gemini"],
+                voices: ["marin", "cedar"],
+              },
+              {
+                transport: "composable_pipeline",
+                available: true,
+                authPolicy: "local_only",
+                byokProviders: [],
+                voices: ["marin"],
+              },
+            ],
+            activeSessionCount: 0,
+            maxConcurrentSessions: 4,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const host = render(createElement(VoiceSettingsMain));
+    await flushMicrotasks();
+
+    expect(host.querySelector("[data-voice-live-card]")).not.toBeNull();
+    expect(host.querySelector("[data-voice-live-oauth-guard]")).not.toBeNull();
+    const transportSelect = host.querySelector<HTMLSelectElement>(
+      "[data-voice-live-transport-select]",
+    );
+    expect(transportSelect?.value).toBe("auto");
+    const stealthToggle = host.querySelector<HTMLButtonElement>(
+      '[data-voice-toggle="stealth-paste-handoff"]',
+    );
+    expect(stealthToggle?.getAttribute("aria-checked")).toBe("true");
+  });
 });

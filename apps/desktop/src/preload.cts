@@ -16,13 +16,10 @@
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
-import type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
-import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
 import type {
   AvailableEditorsSnapshot,
-  OpenInEditorInput,
-} from "./shell/externalLauncher.ts";
-import type {
+  ConfirmUpdateWorkspaceResult,
+  DesktopPasskeyStateSnapshot,
   DesktopPreviewAnnotationCapturedEvent,
   DesktopPreviewAnnotationStartOptions,
   DesktopPreviewAnnotationThemeMode,
@@ -42,23 +39,24 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
-} from "./preview/previewContracts.ts";
-import type { UpdateActionResult } from "./updates/DesktopUpdates.ts";
-import type { DesktopUpdateChannel } from "./updates/updateChannels.ts";
-import type {
-  ConfirmUpdateWorkspaceResult,
-  DesktopUpdateInstallRequest,
-  DesktopUpdateState,
-} from "./updates/updateMachine.ts";
-import type {
+  DesktopRendererDeepLink,
   DesktopSnapShotEvent,
   DesktopSnapShotSettingsPatch,
   DesktopSnapShotState,
+  DesktopUpdateChannel,
+  DesktopUpdateInstallRequest,
+  DesktopUpdateState,
   MacSnapShotIpcResult,
   MacSnapShotOptions,
-} from "./snapShot/index.ts";
-import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
-import type { ThreadPopoutOpenResult, ThreadPopoutRef, ThreadPopoutRequest } from "./window/threadPopoutWindow.ts";
+  OpenInEditorInput,
+  PowerSaveBlockMode,
+  StealthClipboardWriteRequest,
+  StealthClipboardWriteResult,
+  ThreadPopoutOpenResult,
+  ThreadPopoutRef,
+  ThreadPopoutRequest,
+  UpdateActionResult,
+} from "./preloadTypes.ts";
 
 interface Goat2Build {
   readonly commit: string;
@@ -865,6 +863,8 @@ const trustedDesktopApi = Object.freeze({
   setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> =>
     ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),
   setSecretCapture: (active: boolean, token: string): Promise<{ applied: boolean }> => ipcRenderer.invoke("goat2:set-secret-capture", { active, token }),
+  voiceStealthClipboardWrite: (request: StealthClipboardWriteRequest): Promise<StealthClipboardWriteResult> =>
+    ipcRenderer.invoke("goat2:voice-stealth-clipboard-write", request),
   // P15: a thread in its own window (open, or focus the one it has), closed or docked back into the main window.
   threadPopouts: Object.freeze({
     open: (request: ThreadPopoutRequest): Promise<ThreadPopoutOpenResult> => ipcRenderer.invoke("goat2:thread-popout-open", request),

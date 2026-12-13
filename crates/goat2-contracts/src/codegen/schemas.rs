@@ -418,5 +418,12 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProactiveBriefing>(&mut files, "ProactiveBriefing");
     schema_file::<ProactiveDraft>(&mut files, "ProactiveDraft");
     schema_file::<ProactiveAuditEntry>(&mut files, "ProactiveAuditEntry");
+    schema_file::<LiveVoiceSessionStartRequest>(&mut files, "LiveVoiceSessionStartRequest");
+    schema_file::<LiveVoiceSessionStartResponse>(&mut files, "LiveVoiceSessionStartResponse");
+    schema_file::<LiveVoiceBargeInRequest>(&mut files, "LiveVoiceBargeInRequest");
+    schema_file::<LiveVoiceBargeInResponse>(&mut files, "LiveVoiceBargeInResponse");
+    schema_file::<LiveVoiceCapabilitiesSnapshot>(&mut files, "LiveVoiceCapabilitiesSnapshot");
+    schema_file::<LiveVoiceServerEvent>(&mut files, "LiveVoiceServerEvent");
+    schema_file::<DictationStealthHandoffResult>(&mut files, "DictationStealthHandoffResult");
     files
 }

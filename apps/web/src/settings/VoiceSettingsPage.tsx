@@ -1,4 +1,5 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
+import type { LiveVoiceCapabilitiesSnapshot } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
@@ -10,6 +11,20 @@ import {
   writeVoicePreferences,
   type VoicePreferences,
 } from "../voice/voicePreferences.ts";
+import {
+  isLiveVoiceByokProvider,
+  isLiveVoiceTransportPreference,
+  LIVE_VOICE_CHOICES,
+  readLiveVoicePreferences,
+  useLiveVoicePreferences,
+  writeLiveVoicePreferences,
+  type LiveVoicePreferences,
+} from "../voice/liveVoicePreferences.ts";
+import {
+  refreshLiveVoiceCapabilities,
+  resetLiveVoiceCapabilitiesForTest,
+  useLiveVoiceCapabilities,
+} from "../voice/liveVoiceSession.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import {
@@ -53,6 +68,7 @@ export interface SpeechCapabilityStatusPayload {
   readonly activeSessions: number;
   readonly modelsDir?: string;
   readonly models: ReadonlyArray<InstalledSpeechModelInfo>;
+  readonly liveVoice?: LiveVoiceCapabilitiesSnapshot;
 }
 
 export type SpeechStatusStoreState =
@@ -148,6 +164,7 @@ export function resetSpeechStatusForTest(): void {
   inFlightRefresh = null;
   stopEndpointWatch?.();
   stopEndpointWatch = null;
+  resetLiveVoiceCapabilitiesForTest();
   notifyStatusListeners();
 }
 
@@ -272,19 +289,35 @@ export function VoiceSettingsMain() {
   const webT = useWebT();
   const locale = useWebLocale();
   const statusState = useSpeechStatus();
+  const liveCapsState = useLiveVoiceCapabilities();
   // Shared with the composer's voice control; a change in another tab shows up here too.
   const prefs = useVoicePreferences();
-
-  const updatePrefs = (patch: Partial<VoicePreferences>) => {
-    writeVoicePreferences({ ...readVoicePreferences(), ...patch });
-  };
-
+  const livePrefs = useLiveVoicePreferences();
+  const explicitLiveCaps =
+    liveCapsState.phase === "loaded"
+      ? liveCapsState.capabilities
+      : liveCapsState.phase === "loading" || liveCapsState.phase === "error"
+        ? liveCapsState.previous
+        : null;
   const payload =
     statusState.phase === "loaded"
       ? statusState.status
       : statusState.phase === "loading" || statusState.phase === "error"
         ? statusState.previous
         : null;
+  const liveCaps = explicitLiveCaps ?? payload?.liveVoice ?? null;
+  const hasLiveTransportAvailable =
+    liveCaps !== null && liveCaps.transports.some((entry) => entry.available);
+  const availableVoices =
+    liveCaps?.transports.find((entry) => entry.voices.length > 0)?.voices ?? LIVE_VOICE_CHOICES;
+
+  const updatePrefs = (patch: Partial<VoicePreferences>) => {
+    writeVoicePreferences({ ...readVoicePreferences(), ...patch });
+  };
+  const updateLivePrefs = (patch: Partial<LiveVoicePreferences>) => {
+    writeLiveVoicePreferences({ ...readLiveVoicePreferences(), ...patch });
+  };
+
   const isRefreshing = statusState.phase === "loading";
   const isEngineReady =
     payload !== null && payload.state === "ready" && payload.backendAttached;
@@ -551,6 +584,165 @@ export function VoiceSettingsMain() {
             </div>
           </section>
         )}
+
+        {/* Unified Realtime Live Voice (`Thread Live` vs `Bot Live`, BYOS / BYOK / Composable) */}
+        <section
+          aria-label={webT("settings.voice.live.title")}
+          data-voice-live-card=""
+          style={CARD_STYLE}
+        >
+          <CardHeader
+            title={webT("settings.voice.live.title")}
+            description={webT("settings.voice.live.subtitle")}
+            action={
+              <button
+                type="button"
+                data-voice-live-refresh=""
+                disabled={liveCapsState.phase === "loading"}
+                onClick={() => void refreshLiveVoiceCapabilities()}
+                style={{
+                  ...SECONDARY_BUTTON,
+                  ...disabledStyle(liveCapsState.phase === "loading"),
+                }}
+              >
+                {liveCapsState.phase === "loading"
+                  ? webT("settings.voice.refreshing")
+                  : webT("settings.voice.refresh")}
+              </button>
+            }
+          />
+
+          <div data-voice-live-oauth-guard="" style={SUBTLE_BOX_STYLE}>
+            <span style={text(12, INK, 500)}>{webT("settings.voice.live.oauthGuardTitle")}</span>
+            <span style={text(12, MUTED)}>{webT("settings.voice.live.oauthGuardDetail")}</span>
+            {liveCaps ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: 8,
+                  borderTop: `1px solid ${LINE}`,
+                  paddingTop: 8,
+                }}
+              >
+                {liveCaps.transports.map((entry) => (
+                  <StatusPill
+                    key={entry.transport}
+                    label={
+                      entry.transport === "codex_webrtc_v3_byos"
+                        ? webT("settings.voice.live.transportByos")
+                        : entry.transport === "byok_realtime"
+                          ? webT("settings.voice.live.transportByok")
+                          : webT("settings.voice.live.transportComposable")
+                    }
+                    tone={entry.available ? "ready" : "muted"}
+                    dot
+                  />
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {hasLiveTransportAvailable ? (
+            <>
+              <SettingRow
+                first
+                label={webT("settings.voice.live.transportLabel")}
+                description={webT("settings.voice.live.transportDescription")}
+              >
+                <select
+                  aria-label={webT("settings.voice.live.transportLabel")}
+                  data-voice-live-transport-select=""
+                  value={livePrefs.liveTransport}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (isLiveVoiceTransportPreference(value)) {
+                      updateLivePrefs({ liveTransport: value });
+                    }
+                  }}
+                  style={SELECT_STYLE}
+                >
+                  <option value="auto">{webT("settings.voice.live.transportAuto")}</option>
+                  <option value="codex_webrtc_v3_byos">
+                    {webT("settings.voice.live.transportByos")}
+                  </option>
+                  <option value="byok_realtime">{webT("settings.voice.live.transportByok")}</option>
+                  <option value="composable_pipeline">
+                    {webT("settings.voice.live.transportComposable")}
+                  </option>
+                </select>
+              </SettingRow>
+
+              <SettingRow
+                label={webT("settings.voice.live.byokProviderLabel")}
+                description={webT("settings.voice.live.byokProviderDescription")}
+              >
+                <select
+                  aria-label={webT("settings.voice.live.byokProviderLabel")}
+                  data-voice-live-byok-select=""
+                  value={livePrefs.liveByokProvider}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (isLiveVoiceByokProvider(value)) {
+                      updateLivePrefs({ liveByokProvider: value });
+                    }
+                  }}
+                  style={SELECT_STYLE}
+                >
+                  <option value="openai">{webT("settings.voice.live.byokOpenai")}</option>
+                  <option value="gemini">{webT("settings.voice.live.byokGemini")}</option>
+                </select>
+              </SettingRow>
+
+              <SettingRow
+                label={webT("settings.voice.live.voiceLabel")}
+                description={webT("settings.voice.live.voiceDescription")}
+              >
+                <select
+                  aria-label={webT("settings.voice.live.voiceLabel")}
+                  data-voice-live-voice-select=""
+                  value={livePrefs.liveVoice}
+                  onChange={(event) => updateLivePrefs({ liveVoice: event.target.value })}
+                  style={SELECT_STYLE}
+                >
+                  {availableVoices.map((voiceName) => (
+                    <option key={voiceName} value={voiceName}>
+                      {voiceName}
+                    </option>
+                  ))}
+                </select>
+              </SettingRow>
+
+              <SettingRow
+                label={webT("settings.voice.live.bargeInLabel")}
+                description={webT("settings.voice.live.bargeInDescription")}
+              >
+                <ToggleSwitch
+                  checked={livePrefs.liveBargeInEnabled}
+                  label={webT("settings.voice.live.bargeInLabel")}
+                  dataAttr="live-barge-in"
+                  onToggle={() =>
+                    updateLivePrefs({ liveBargeInEnabled: !livePrefs.liveBargeInEnabled })
+                  }
+                />
+              </SettingRow>
+
+              <SettingRow
+                label={webT("settings.voice.live.stealthPasteLabel")}
+                description={webT("settings.voice.live.stealthPasteDescription")}
+              >
+                <ToggleSwitch
+                  checked={livePrefs.stealthPasteHandoff}
+                  label={webT("settings.voice.live.stealthPasteLabel")}
+                  dataAttr="stealth-paste-handoff"
+                  onToggle={() =>
+                    updateLivePrefs({ stealthPasteHandoff: !livePrefs.stealthPasteHandoff })
+                  }
+                />
+              </SettingRow>
+            </>
+          ) : null}
+        </section>
       </div>
     </div>
   );

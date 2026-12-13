@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "LiveVoiceByokProvider": {
+      "description": "Supported BYOK realtime voice providers (explicit API keys only).",
+      "enum": [
+        "openai",
+        "gemini"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceInitialItem": {
+      "description": "Role-bearing initial context item passed into a realtime V3 session.",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
+    "LiveVoiceMode": {
+      "description": "Explicit separation between workspace coding threads (`ThreadLive`) and\nconversational bot sessions (`BotLive`).",
+      "oneOf": [
+        {
+          "const": "thread_live",
+          "description": "Bound to a coding thread (`thread_id`); spoken directives route into the\nthread's workspace-scoped composer/turn lifecycle.",
+          "type": "string"
+        },
+        {
+          "const": "bot_live",
+          "description": "Bound to a GOAT Bot (`bot_id`); full-duplex conversational voice with\nimmediate turn-taking and barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveVoiceTransportKind": {
+      "description": "Supported realtime live voice transport pipelines.",
+      "oneOf": [
+        {
+          "const": "codex_webrtc_v3_byos",
+          "description": "Official `codex app-server` WebRTC V3 BYOS signaling (`thread/realtime/start`\nwith `version: \"v3\"` and `transport: { type: \"webrtc\", sdp }`). Never proxies\nconsumer OAuth tokens.",
+          "type": "string"
+        },
+        {
+          "const": "byok_realtime",
+          "description": "Direct BYOK realtime session using an explicit user-supplied API key only\n(OpenAI Realtime WebRTC SDP or Gemini Live ephemeral WebSocket auth token).\nConsumer OAuth tokens are strictly rejected.",
+          "type": "string"
+        },
+        {
+          "const": "composable_pipeline",
+          "description": "Composable local-first voice pipeline: Local STT (`EnergyVad` + `SpeechBackend`)\n-> LLM turn -> TTS output with monotonic turn-ID barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request payload for `POST /api/speech/live/sessions`.",
+  "properties": {
+    "botId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "byokProvider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveVoiceByokProvider"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "initialItems": {
+      "items": {
+        "$ref": "#/$defs/LiveVoiceInitialItem"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "locale": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "$ref": "#/$defs/LiveVoiceMode"
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remoteAudio": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sdpOffer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "threadId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "transport": {
+      "$ref": "#/$defs/LiveVoiceTransportKind"
+    },
+    "vadEnabled": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "voice": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "transport"
+  ],
+  "title": "LiveVoiceSessionStartRequest",
+  "type": "object"
+}

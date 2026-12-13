@@ -1,0 +1,407 @@
+{
+  "$defs": {
+    "LiveVoiceMode": {
+      "description": "Explicit separation between workspace coding threads (`ThreadLive`) and\nconversational bot sessions (`BotLive`).",
+      "oneOf": [
+        {
+          "const": "thread_live",
+          "description": "Bound to a coding thread (`thread_id`); spoken directives route into the\nthread's workspace-scoped composer/turn lifecycle.",
+          "type": "string"
+        },
+        {
+          "const": "bot_live",
+          "description": "Bound to a GOAT Bot (`bot_id`); full-duplex conversational voice with\nimmediate turn-taking and barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveVoiceSessionState": {
+      "description": "Lifecycle state of an active realtime live voice session.",
+      "enum": [
+        "idle",
+        "connecting",
+        "listening",
+        "thinking",
+        "speaking",
+        "interrupted",
+        "closed",
+        "error"
+      ],
+      "type": "string"
+    },
+    "LiveVoiceTransportKind": {
+      "description": "Supported realtime live voice transport pipelines.",
+      "oneOf": [
+        {
+          "const": "codex_webrtc_v3_byos",
+          "description": "Official `codex app-server` WebRTC V3 BYOS signaling (`thread/realtime/start`\nwith `version: \"v3\"` and `transport: { type: \"webrtc\", sdp }`). Never proxies\nconsumer OAuth tokens.",
+          "type": "string"
+        },
+        {
+          "const": "byok_realtime",
+          "description": "Direct BYOK realtime session using an explicit user-supplied API key only\n(OpenAI Realtime WebRTC SDP or Gemini Live ephemeral WebSocket auth token).\nConsumer OAuth tokens are strictly rejected.",
+          "type": "string"
+        },
+        {
+          "const": "composable_pipeline",
+          "description": "Composable local-first voice pipeline: Local STT (`EnergyVad` + `SpeechBackend`)\n-> LLM turn -> TTS output with monotonic turn-ID barge-in cancellation.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Server event frames emitted over `/ws/speech/live/{session_id}`.",
+  "oneOf": [
+    {
+      "properties": {
+        "consumerOauthProxyingAllowed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/LiveVoiceMode"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LiveVoiceSessionState"
+        },
+        "transport": {
+          "$ref": "#/$defs/LiveVoiceTransportKind"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "ready",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "mode",
+        "transport",
+        "turnId",
+        "state",
+        "consumerOauthProxyingAllowed"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "sdp": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "sdp_answer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "sdp"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "delta": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "transcript_delta",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "role",
+        "delta"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "transcript_done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "role",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "delta": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "assistant_text_delta",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "delta"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "audioBase64": {
+          "type": "string"
+        },
+        "sampleRateHz": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "assistant_audio_delta",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "audioBase64",
+        "sampleRateHz"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "turn_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "activeTurnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cancelledTurnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "barge_in_ack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "cancelledTurnId",
+        "activeTurnId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "rmsDbfs": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "vad",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "event",
+        "rmsDbfs"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/LiveVoiceSessionState"
+        },
+        "turnId": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "state_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "turnId",
+        "state"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "closed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sessionId",
+        "reason"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "LiveVoiceServerEvent"
+}

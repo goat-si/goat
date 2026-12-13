@@ -6,6 +6,7 @@ pub mod fallback;
 pub mod helper;
 pub mod management;
 pub mod models;
+pub mod realtime;
 pub mod relay;
 pub mod settings;
 pub mod vad;
@@ -104,6 +105,9 @@ pub struct SpeechCapabilityStatus {
     pub selected_model_id: String,
     pub helper_available: bool,
     pub download: Option<management::DownloadSnapshot>,
+    /// Unified realtime live voice capability snapshot (`Thread Live` vs `Bot Live`,
+    /// BYOS/BYOK/Composable availability, `consumerOauthProxyingAllowed: false`).
+    pub live_voice: goat2_contracts::LiveVoiceCapabilitiesSnapshot,
 }
 
 /// Structured response returned by `GET /api/speech/models`.
@@ -276,6 +280,8 @@ pub struct SpeechService {
     /// Serializes model removal against session admission, downloads, and standalone backend ops.
     model_removal_active: AtomicBool,
     active_backend_ops: AtomicUsize,
+    /// Unified Realtime Live Voice manager (`Thread Live` vs `Bot Live`).
+    live_voice: Arc<realtime::LiveVoiceManager>,
 }
 
 /// How to start a speech worker process: normally `<goat2-host> --speech-worker`, the engine folder appended.
@@ -500,6 +506,7 @@ impl SpeechService {
             tracing::warn!(%error, "failed to read speech settings; using defaults");
             SpeechSettings::default()
         });
+        let live_voice = Arc::new(realtime::LiveVoiceManager::new(data_dir.clone()));
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         Arc::new(Self {
             data_dir,
@@ -521,6 +528,7 @@ impl SpeechService {
             high_water_bytes: AtomicUsize::new(0),
             model_removal_active: AtomicBool::new(false),
             active_backend_ops: AtomicUsize::new(0),
+            live_voice,
         })
     }
 
@@ -558,6 +566,25 @@ impl SpeechService {
             .ok()
     }
 
+    /// Returns `(ready, reason)` for the local speech transcription backend without recursing into
+    /// `capability_status()`.
+    pub fn local_stt_readiness(&self) -> (bool, Option<String>) {
+        if self.is_shutting_down() {
+            return (false, Some("Speech service is shutting down.".to_owned()));
+        }
+        if !self.is_backend_attached() {
+            return (false, Some("This build has no speech engine.".to_owned()));
+        }
+        let selected_model_id = self.settings().model_id;
+        let installed = self
+            .model(&selected_model_id)
+            .is_some_and(|m| self.model_installed(&m));
+        if !installed {
+            return (false, Some("No voice model is downloaded yet.".to_owned()));
+        }
+        (true, None)
+    }
+
     /// Builds an honest capability and installed-model status snapshot for `GET /api/speech/status`.
     pub fn capability_status(&self) -> SpeechCapabilityStatus {
         let backend_attached = self.is_backend_attached();
@@ -584,6 +611,10 @@ impl SpeechService {
         } else {
             (SpeechCapabilityState::Ready, None)
         };
+        let live_voice = self.live_voice.capabilities_with_composable(
+            backend_attached && state == SpeechCapabilityState::Ready,
+            reason.clone(),
+        );
         SpeechCapabilityStatus {
             backend_attached,
             state,
@@ -596,6 +627,7 @@ impl SpeechService {
             selected_model_id,
             helper_available: backend_attached,
             download: self.download_snapshot(),
+            live_voice,
         }
     }
 
@@ -659,6 +691,10 @@ impl SpeechService {
 
     pub fn fallback(&self) -> &AccelerationStateMachine {
         &self.fallback
+    }
+
+    pub fn live_voice(&self) -> &Arc<realtime::LiveVoiceManager> {
+        &self.live_voice
     }
 
     /// Returns the number of currently active `/ws/speech/{session_id}` sessions.
@@ -799,6 +835,7 @@ impl SpeechService {
     /// bounded drain so no orphaned speech tasks remain when host shutdown completes.
     pub async fn shutdown(&self) {
         self.shutdown_tx.send_replace(true);
+        self.live_voice.shutdown().await;
         let drain = async {
             loop {
                 let notified = self.sessions_empty_notify.notified();
