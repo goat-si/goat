@@ -231,7 +231,7 @@ async fn a_remote_wait_replays_the_terminal_event_after_reconnect() {
 }
 
 /// A mixed-version peer returning a legacy receipt, an empty success, or dropping the reply.
-struct ReceiptPeer(Option<serde_json::Value>);
+struct ReceiptPeer(Option<serde_json::Value>, Option<Host>);
 
 #[async_trait]
 impl PeerDialer for ReceiptPeer {
@@ -242,6 +242,7 @@ impl PeerDialer for ReceiptPeer {
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
         let value = self.0.clone();
+        let origin = self.1.clone();
         let node = host.to_owned();
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
@@ -267,7 +268,18 @@ impl PeerDialer for ReceiptPeer {
                 request.body,
                 PeerRpcBody::SendThread { .. } | PeerRpcBody::DeliverOriginReport { .. }
             ));
-            if let Some(value) = value {
+            if let Some(origin) = origin {
+                let response = origin
+                    .handle_peer_rpc(
+                        &Peer {
+                            node_id: "peer-b".into(),
+                            name: "peer-b".into(),
+                        },
+                        request,
+                    )
+                    .await;
+                assert!(response.ok);
+            } else if let Some(value) = value {
                 let reply = serde_json::json!({"reqId":request.req_id,"ok":true,"value":value});
                 ws.send(Message::Text(reply.to_string().into()))
                     .await
@@ -291,14 +303,16 @@ async fn an_incomplete_or_lost_send_receipt_is_not_a_success_or_a_safe_retry() {
     let legacy = serde_json::json!({"threadId":s.lane_id,"inputId":"old-input"});
     s.peer_a
         .host
-        .set_peer_dialer(Arc::new(ReceiptPeer(Some(legacy))));
+        .set_peer_dialer(Arc::new(ReceiptPeer(Some(legacy), None)));
     let first = unwrap_ok(
         mcp.thread_send(&s.coord_caller, send(&s, "old", InputMode::Steer))
             .await,
     );
     assert_eq!(first["messageId"], "old-input");
     for (key, value) in [("empty", Some(serde_json::json!({}))), ("lost", None)] {
-        s.peer_a.host.set_peer_dialer(Arc::new(ReceiptPeer(value)));
+        s.peer_a
+            .host
+            .set_peer_dialer(Arc::new(ReceiptPeer(value, None)));
         let failure = surface_error(
             mcp.thread_send(&s.coord_caller, send(&s, key, InputMode::Steer))
                 .await,
@@ -321,7 +335,7 @@ async fn an_unconfirmed_report_does_not_complete_the_receipt() {
     let bad = serde_json::json!({"originThreadId":"different","delivered":true});
     s.peer_b
         .host
-        .set_peer_dialer(Arc::new(ReceiptPeer(Some(bad))));
+        .set_peer_dialer(Arc::new(ReceiptPeer(Some(bad), None)));
     let mcp = s.peer_b.host.mcp();
     let error = surface_error(mcp.origin_report(&s.lane_caller, args.clone()).await);
     assert_eq!(error.code, ErrorCode::UnknownOutcome);
@@ -330,5 +344,44 @@ async fn an_unconfirmed_report_does_not_complete_the_receipt() {
     assert_eq!(result["sequence"], 1);
     assert_eq!(result["delivered"], true);
     assert!(result.get("deduplicated").is_none());
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn report_committed_before_disconnect_is_safe_to_retry_only_with_its_key() {
+    let s = Setup::new(true, "lost-report").await;
+    for keyed in [true, false] {
+        let summary = format!("committed before disconnect keyed={keyed}");
+        let args = OriginReportArgs {
+            status: OriginReportStatus::Progress,
+            summary: summary.clone(),
+            client_request_id: keyed.then(|| "lost-progress".to_owned()),
+            attachments: None,
+        };
+        s.peer_b
+            .host
+            .set_peer_dialer(Arc::new(ReceiptPeer(None, Some(s.peer_a.host.clone()))));
+        let mcp = s.peer_b.host.mcp();
+        let failure = surface_error(mcp.origin_report(&s.lane_caller, args.clone()).await);
+        connect(&s.peer_a, &s.peer_b);
+        if keyed {
+            assert!(failure.retryable);
+            let result = unwrap_ok(mcp.origin_report(&s.lane_caller, args).await);
+            assert_eq!(result["sequence"], 1);
+        }
+        let log = s.peer_a.host.store().read_after(&s.coord_id, 0).unwrap();
+        assert_eq!(
+            log.iter()
+                .filter(
+                    |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains(&summary))
+                )
+                .count(),
+            1
+        );
+        if !keyed {
+            assert_eq!(failure.code, ErrorCode::UnknownOutcome);
+            assert!(!failure.retryable);
+        }
+    }
     s.shutdown().await;
 }
