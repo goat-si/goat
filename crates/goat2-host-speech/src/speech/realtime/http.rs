@@ -19,7 +19,7 @@ use crate::speech::relay::{
 use super::LiveVoiceError;
 
 /// Maximum JSON request body accepted on live voice control endpoints (256 KiB).
-const MAX_LIVE_CONTROL_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_LIVE_CONTROL_BODY_BYTES: usize = 256 * 1024;
 
 pub(crate) async fn preflight_live_get(
     State(state): State<SpeechRouteState>,
@@ -35,7 +35,7 @@ pub(crate) async fn preflight_live_post(
     preflight_response(&state.http_guard, &headers, "POST, OPTIONS")
 }
 
-fn map_live_error(err: LiveVoiceError) -> Response {
+pub fn map_live_error(err: LiveVoiceError) -> Response {
     match err {
         LiveVoiceError::InvalidRequest(msg) => {
             json_error(StatusCode::BAD_REQUEST, "invalid_request", msg)

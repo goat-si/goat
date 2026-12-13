@@ -1,4 +1,5 @@
 import type { CSSProperties, KeyboardEvent, MouseEvent } from "react";
+import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { composerStopButtonProps } from "../threads/usePersistentComposerStop.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -9,7 +10,7 @@ export interface ComposerPrimaryActionStopState {
 }
 
 export interface ComposerPrimaryActionButtonProps {
-  readonly mode: "send" | "stop";
+  readonly mode: "send" | "stop" | "live" | "live-active";
   /** For mode="send": whether the draft/context can currently be sent. */
   readonly canSend?: boolean | undefined;
   /** For mode="send": set native HTML disabled attribute instead of aria-disabled. */
@@ -24,6 +25,12 @@ export interface ComposerPrimaryActionButtonProps {
   readonly stop?: ComposerPrimaryActionStopState | undefined;
   /** Optional extra data-* attributes attached only while mode="stop" (e.g. data-bot-stop, data-stop). */
   readonly stopDataAttrs?: Readonly<Record<string, string | number | boolean | undefined>> | undefined;
+  /** For mode="live" | "live-active": Live Voice mode, accessible label, tooltip, hover warm-up and click handler. */
+  readonly liveMode?: LiveVoiceMode | undefined;
+  readonly liveAriaLabel?: string | undefined;
+  readonly liveTitle?: string | undefined;
+  readonly onLivePrepare?: (() => void) | undefined;
+  readonly onLiveAction?: (() => void) | undefined;
 }
 
 const FALLBACK_STOP_STATE: ComposerPrimaryActionStopState = {
@@ -48,11 +55,33 @@ const FIXED_BUTTON_BASE_STYLE: CSSProperties = {
   width: 28,
 };
 
+function LiveWaveformGlyph() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+      style={{ display: "block", flexShrink: 0 }}
+    >
+      <path d="M2.5 6.5v3" />
+      <path d="M5.25 4v8" />
+      <path d="M8 2.5v11" />
+      <path d="M10.75 4.5v7" />
+      <path d="M13.5 6.5v3" />
+    </svg>
+  );
+}
+
 /**
  * Single persistent 28x28 circular primary action button for every GOAT 2 composer
- * (ThreadMode, BotChat, AgentDetail). Keeps an identical footprint across Disabled Send,
- * Enabled Send, Stop, and Stopping so neighboring controls never wobble horizontally, and
- * transitions background/color/opacity calmly in GOAT 2's carbon ink palette.
+ * (ThreadColumn, BotChat, AgentDetail). Morphs smoothly across Live (empty idle),
+ * Live Active (empty while Orb is active -> focus Orb), Send (draft/attachments),
+ * Stop, and Stopping with an identical 28x28 footprint (0.0px horizontal shift).
  */
 export function ComposerPrimaryActionButton({
   mode,
@@ -63,8 +92,15 @@ export function ComposerPrimaryActionButton({
   onSend,
   stop,
   stopDataAttrs,
+  liveMode = "thread_live",
+  liveAriaLabel = "Start Live Voice",
+  liveTitle,
+  onLivePrepare,
+  onLiveAction,
 }: ComposerPrimaryActionButtonProps) {
   const isStop = mode === "stop";
+  const isLive = mode === "live" || mode === "live-active";
+  const isLiveActive = mode === "live-active";
   const stopProps = isStop ? composerStopButtonProps(stop ?? FALLBACK_STOP_STATE) : null;
   const isStopping = isStop && Boolean(stop?.isStopping);
 
@@ -72,12 +108,16 @@ export function ComposerPrimaryActionButton({
     ? isStopping
       ? "stopping"
       : "stop"
-    : canSend
-      ? "send-ready"
-      : "send-disabled";
+    : isLiveActive
+      ? "live-active"
+      : isLive
+        ? "live"
+        : canSend
+          ? "send-ready"
+          : "send-disabled";
 
   const backgroundColor =
-    isStop || canSend
+    isStop || isLive || canSend
       ? "var(--goat2-ink, #0D0D0D)"
       : "var(--goat2-primary-disabled, #0D0D0D33)";
 
@@ -85,7 +125,7 @@ export function ComposerPrimaryActionButton({
     ? isStopping
       ? "not-allowed"
       : "pointer"
-    : canSend
+    : isLive || canSend
       ? "pointer"
       : "default";
 
@@ -94,12 +134,19 @@ export function ComposerPrimaryActionButton({
     backgroundColor,
     cursor,
     opacity: isStopping ? 0.5 : 1,
+    ...(isLiveActive
+      ? { boxShadow: "0 0 0 2px var(--goat2-canvas, #FFFFFF), 0 0 0 3.5px var(--goat2-accent-blue, #0169CC)" }
+      : {}),
     ...(isStopping ? { pointerEvents: "none" } : {}),
   };
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
     if (isStop) {
       stopProps?.onClick();
+      return;
+    }
+    if (isLive) {
+      onLiveAction?.();
       return;
     }
     if (nativeDisabled && !canSend) return;
@@ -117,31 +164,48 @@ export function ComposerPrimaryActionButton({
       return;
     }
     event.preventDefault();
+    if (isLive) {
+      onLiveAction?.();
+      return;
+    }
     if (nativeDisabled && !canSend) return;
     onSend?.({ alternateModifier: event.metaKey || event.ctrlKey });
   };
 
   const extraAttrs = isStop
     ? (stopDataAttrs ?? {})
-    : ({ "data-send": "" } as const);
+    : isLive
+      ? ({
+          "data-composer-live-voice-button": "",
+          "data-live-voice-mode": liveMode,
+        } as const)
+      : ({ "data-send": "" } as const);
+
+  const tooltipLabel = isStop ? undefined : isLive ? liveTitle : sendTitle;
+  const ariaLabel = isStop ? stopProps?.["aria-label"] : isLive ? liveAriaLabel : sendAriaLabel;
 
   return (
-    <HintTooltip label={!isStop && sendTitle ? sendTitle : undefined} describe>
+    <HintTooltip label={tooltipLabel} describe>
       <button
         type="button"
         data-composer-primary-action=""
         data-action-state={actionState}
-        aria-label={isStop ? stopProps?.["aria-label"] : sendAriaLabel}
+        aria-label={ariaLabel}
+        aria-pressed={isLive ? isLiveActive : undefined}
         aria-disabled={
           isStop
             ? stopProps?.["aria-disabled"]
-            : nativeDisabled
+            : isLive
               ? undefined
-              : !canSend
+              : nativeDisabled
+                ? undefined
+                : !canSend
         }
-        disabled={!isStop && nativeDisabled ? !canSend : undefined}
+        disabled={!isStop && !isLive && nativeDisabled ? !canSend : undefined}
         data-disabled={isStop ? stopProps?.["data-disabled"] : undefined}
         tabIndex={isStop ? stopProps?.tabIndex : undefined}
+        onPointerEnter={isLive ? onLivePrepare : undefined}
+        onFocus={isLive ? onLivePrepare : undefined}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         className="outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -158,6 +222,8 @@ export function ComposerPrimaryActionButton({
           >
             <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />
           </svg>
+        ) : isLive ? (
+          <LiveWaveformGlyph />
         ) : (
           <svg
             width="16"

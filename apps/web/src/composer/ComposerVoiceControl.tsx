@@ -14,6 +14,9 @@ import { StreamingPcmEncoder } from "../voice/streamingPcmEncoder.ts";
 import { readVoicePreferences, useVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
 import { readLiveVoicePreferences } from "../voice/liveVoicePreferences.ts";
 import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
+import { isLiveVoiceSessionActive, registerDictationCanceller, useLiveVoiceSnapshot } from "../voice/liveVoiceSession.ts";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 export interface ComposerVoiceConfig {
   readonly scopeKey: string;
@@ -72,6 +75,9 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const [preview, setPreview] = useState("");
   const [durationMs, setDurationMs] = useState(0);
   const [autoTranscribe, setAutoTranscribe] = useState(true);
+  const liveSnap = useLiveVoiceSnapshot();
+  const liveVoiceBusy = isLiveVoiceSessionActive(liveSnap);
+  const effectiveDisabled = disabled === true || liveVoiceBusy;
   const { pushToTalkEnabled } = useVoicePreferences();
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const generation = useRef(0);
@@ -89,7 +95,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const disabledNow = useRef(disabled);
   useRenderPhase(() => {
     transcript.current = onTranscript;
-    disabledNow.current = disabled;
+    disabledNow.current = effectiveDisabled;
     // Invalidate results synchronously on a scope change, before effects run.
     if (scope.current !== scopeKey) {
       scope.current = scopeKey;
@@ -127,20 +133,24 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       release();
     };
   }, [scopeKey]);
-  // ratchet-allow react-effect-hooks -- Subscribe to Escape while recording and release on disable.
+  // ratchet-allow react-effect-hooks -- Subscribe to Escape while recording, register Live Voice mutual-exclusion cancel, and release on disable.
   useEffect(() => {
-    if (disabled && phase !== "idle") cancel();
-    if (phase === "idle") return;
+    const unregisterCancel = registerDictationCanceller(cancel);
+    if (effectiveDisabled && phase !== "idle") cancel();
+    if (phase === "idle") return unregisterCancel;
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) {
+      if (event.key === "Escape" && !isImeComposingEvent(event) && !escapeOwnedAbove(event.target)) {
         event.preventDefault();
         event.stopPropagation();
         cancel();
       }
     };
     document.addEventListener("keydown", handleKey, true);
-    return () => document.removeEventListener("keydown", handleKey, true);
-  }, [disabled, phase]);
+    return () => {
+      unregisterCancel();
+      document.removeEventListener("keydown", handleKey, true);
+    };
+  }, [effectiveDisabled, phase]);
 
   const transcribeRecording = async (chunks: readonly Float32Array[], sampleRate: number, current: number): Promise<string | null> => {
     const wav = encodeMonoPcm16Wav(chunks, sampleRate);
@@ -342,7 +352,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       document.removeEventListener("keyup", handleUp, true);
       window.removeEventListener("blur", handleRelease);
     };
-    if (!pushToTalkEnabled || disabled) return stopRelease;
+    if (!pushToTalkEnabled || effectiveDisabled) return stopRelease;
     const inThisComposer = (target: EventTarget | null) => {
       const composer = rootRef.current?.closest(PUSH_TO_TALK_SCOPE);
       return composer != null && target instanceof Node && composer.contains(target);
@@ -363,7 +373,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       document.removeEventListener("keydown", handleDown, true);
       stopRelease();
     };
-  }, [pushToTalkEnabled, disabled, phase]);
+  }, [pushToTalkEnabled, effectiveDisabled, phase]);
 
   const local = useSyncExternalStore(subscribeHostEndpoint, readTranscribesLocally, readTranscribesLocally);
   const status = phase === "starting"
@@ -373,7 +383,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       : phase === "recorded" ? t("voice.recorded", { duration: formatDuration(durationMs) }) : t("voice.transcribing");
   const showPreview = (phase === "listening" && autoTranscribe) || phase === "transcribing";
   return <span ref={rootRef} data-composer-voice-control="" className="relative inline-flex items-center gap-1">
-    {phase === "idle" ? <ComposerVoiceButton disabled={disabled ?? false} onClick={() => void start()} /> : <>
+    {phase === "idle" ? <ComposerVoiceButton disabled={effectiveDisabled} onClick={() => void start()} /> : <>
       <span role="status" className="shrink-0 rounded-full bg-accent px-2 py-1 text-xs tabular-nums text-muted-foreground">{status}</span>
       <button type="button" aria-label={t("voice.cancel")} onClick={cancel} className="flex size-7 items-center justify-center rounded-full text-base text-muted-foreground hover:bg-accent">×</button>
       {phase === "listening" ? <button type="button" aria-label={autoTranscribe ? t("voice.confirm") : t("voice.stopRecording")} onClick={() => void confirm()} className="flex size-7 items-center justify-center rounded-full text-sm text-muted-foreground hover:bg-accent">✓</button> : null}

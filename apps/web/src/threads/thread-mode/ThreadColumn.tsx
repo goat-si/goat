@@ -19,6 +19,7 @@ import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.
 import { botChatRows } from "../../bot-home/botChatRows.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
+import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../../composer/threadComposerBanners.ts";
@@ -706,17 +707,36 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     reviewComments.length > 0 ||
     browserAnnotations.length > 0 ||
     uploads.attachments.length > 0;
+  const hasAnyDraftOrAttachment =
+    hasRunningDraft ||
+    uploads.items.length > 0 ||
+    uploads.pending ||
+    uploads.hasFailed;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
+  const liveAction = useComposerLiveAction({
+    scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new",
+    mode: "thread_live",
+    threadId: draftThreadId ?? sideChatOf?.id ?? undefined,
+    contextLabel: card?.title ?? undefined,
+    disabled: dock.inputDisabled || editing !== null || fenced || Boolean(openingThread) || dock.active !== null,
+    hasAnyDraftOrAttachment,
+    showStop,
+  });
   const primaryActionButton = (
     <ComposerPrimaryActionButton
-      mode={showStop ? "stop" : "send"}
+      mode={liveAction.mode}
       canSend={canSend}
       sendAriaLabel={sendLabels.ariaLabel}
       sendTitle={sendLabels.title}
       onSend={submitFromComposer}
       stop={effectiveStopButton}
+      liveMode={liveAction.liveMode}
+      liveAriaLabel={liveAction.liveAriaLabel}
+      liveTitle={liveAction.liveTitle}
+      onLivePrepare={liveAction.onLivePrepare}
+      onLiveAction={liveAction.onLiveAction}
     />
   );
   // The timeline's older-history control, cached on what it shows: built inline in the timeline's props it was new on every

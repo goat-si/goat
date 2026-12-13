@@ -23,7 +23,7 @@ use goat2_contracts::{
     LiveVoiceBargeInRequest, LiveVoiceServerEvent, LiveVoiceSessionState, LiveVoiceTransportKind,
 };
 use serde::Deserialize;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::http_guard::constant_time_token_eq;
 use crate::speech::relay::{MAX_WS_FRAME_BYTES, SpeechRouteState, is_valid_session_id, json_error};
@@ -56,6 +56,9 @@ enum LiveWsClientFrame {
         turn_id: u64,
     },
     CommitUtterance,
+    AppendContext {
+        text: String,
+    },
     Stop,
 }
 
@@ -246,6 +249,18 @@ async fn run_live_ws(
     session: Arc<LiveVoiceSession>,
     sample_rate_hz: u32,
 ) {
+    run_live_ws_with_cancel(socket, service, session, sample_rate_hz, None).await;
+}
+
+/// Runs a live voice WebSocket session until close, host shutdown, or external cancellation
+/// (such as paired-phone revocation or `PhoneGate` closure).
+pub async fn run_live_ws_with_cancel(
+    socket: WebSocket,
+    service: Arc<SpeechService>,
+    session: Arc<LiveVoiceSession>,
+    sample_rate_hz: u32,
+    cancel_rx: Option<watch::Receiver<bool>>,
+) {
     session.mark_attached();
     // The attach reaper may have stopped the session between the upgrade and this point.
     if service
@@ -266,7 +281,15 @@ async fn run_live_ws(
         return;
     }
     let mut stt = ComposableStt::default();
-    drive_live_ws(socket, &service, &session, sample_rate_hz, &mut stt).await;
+    drive_live_ws(
+        socket,
+        &service,
+        &session,
+        sample_rate_hz,
+        &mut stt,
+        cancel_rx,
+    )
+    .await;
     stt.cancel_open(&service, &session).await;
     // The socket owns the session: a client stop already removed it (NotFound is fine).
     let _ = service
@@ -275,12 +298,29 @@ async fn run_live_ws(
         .await;
 }
 
+async fn wait_for_cancel(cancel_rx: &mut Option<watch::Receiver<bool>>) {
+    match cancel_rx {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 async fn drive_live_ws(
     mut socket: WebSocket,
     service: &Arc<SpeechService>,
     session: &Arc<LiveVoiceSession>,
     sample_rate_hz: u32,
     stt: &mut ComposableStt,
+    mut cancel_rx: Option<watch::Receiver<bool>>,
 ) {
     let ready = LiveVoiceServerEvent::Ready {
         session_id: session.session_id.clone(),
@@ -306,12 +346,17 @@ async fn drive_live_ws(
     let run_vad = session.vad_enabled || composable;
 
     loop {
-        if *shutdown_rx.borrow() {
+        if *shutdown_rx.borrow() || cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            let reason = if *shutdown_rx.borrow() {
+                "host_shutdown"
+            } else {
+                "client_revoked"
+            };
             let _ = send_event(
                 &mut socket,
                 &LiveVoiceServerEvent::Closed {
                     session_id: session.session_id.clone(),
-                    reason: "host_shutdown".into(),
+                    reason: reason.into(),
                 },
             )
             .await;
@@ -320,6 +365,17 @@ async fn drive_live_ws(
 
         tokio::select! {
             biased;
+            _ = wait_for_cancel(&mut cancel_rx) => {
+                let _ = send_event(
+                    &mut socket,
+                    &LiveVoiceServerEvent::Closed {
+                        session_id: session.session_id.clone(),
+                        reason: "client_revoked".into(),
+                    },
+                )
+                .await;
+                break;
+            }
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() {
                     let _ = send_event(
@@ -384,6 +440,11 @@ async fn drive_live_ws(
                             }
                             LiveWsClientFrame::CommitUtterance => {
                                 commit_composable_turn(service, session, &speech_cfg, stt).await;
+                            }
+                            LiveWsClientFrame::AppendContext { text } => {
+                                // Soft non-blocking context update: never stalls the select loop
+                                // and never emits a fatal session Error when ignored or capped.
+                                let _ = session.enqueue_context_update(&text);
                             }
                             LiveWsClientFrame::Stop => {
                                 let _ = service.live_voice().stop_session(&session.session_id, "client_stop").await;

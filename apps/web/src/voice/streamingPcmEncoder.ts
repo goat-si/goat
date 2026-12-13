@@ -2,24 +2,29 @@
 // lifted v1 contracts): resamples microphone Float32 audio to 16 kHz little-endian PCM16 in one-second frames.
 import { VOICE_STREAM_MAX_AUDIO_BYTES, VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/contracts/src/voice.ts";
 
-const FRAME_BYTES = VOICE_STREAM_SAMPLE_RATE_HZ * 2;
+const DEFAULT_FRAME_MS = 100;
 const MIN_INPUT_SAMPLE_RATE_HZ = 8_000;
 const MAX_INPUT_SAMPLE_RATE_HZ = 384_000;
 
 export class StreamingPcmEncoder {
   private readonly window: Float32Array;
   private readonly ratio: number;
+  private readonly frameBytes: number;
   // Returning false from onFrame stops consuming input after the current complete frame.
   private readonly onFrame: (frame: Uint8Array) => unknown;
-  private frame = new Uint8Array(FRAME_BYTES);
-  private view = new DataView(this.frame.buffer);
+  private frame: Uint8Array;
+  private view: DataView;
   private frameOffset = 0;
   private inputCount = 0;
   private outputCount = 0;
   private ended = false;
   private paused = false;
 
-  constructor(inputRate: number, onFrame: (frame: Uint8Array) => unknown) {
+  constructor(
+    inputRate: number,
+    onFrame: (frame: Uint8Array) => unknown,
+    frameMs = DEFAULT_FRAME_MS,
+  ) {
     this.onFrame = onFrame;
     if (
       !Number.isFinite(inputRate) ||
@@ -27,6 +32,10 @@ export class StreamingPcmEncoder {
       inputRate > MAX_INPUT_SAMPLE_RATE_HZ
     )
       throw new Error("Unsupported microphone sample rate.");
+    const clampedMs = Math.max(20, Math.min(1_000, Math.round(frameMs)));
+    this.frameBytes = Math.max(640, Math.round((VOICE_STREAM_SAMPLE_RATE_HZ * clampedMs) / 1_000) * 2);
+    this.frame = new Uint8Array(this.frameBytes);
+    this.view = new DataView(this.frame.buffer);
     this.ratio = inputRate / VOICE_STREAM_SAMPLE_RATE_HZ;
     this.window = new Float32Array(Math.ceil(inputRate / VOICE_STREAM_SAMPLE_RATE_HZ) + 4);
   }
@@ -78,7 +87,7 @@ export class StreamingPcmEncoder {
       this.outputCount++;
       if (this.frameOffset === this.frame.byteLength) {
         const keepGoing = this.onFrame(this.frame);
-        this.frame = new Uint8Array(FRAME_BYTES);
+        this.frame = new Uint8Array(this.frameBytes);
         this.view = new DataView(this.frame.buffer);
         this.frameOffset = 0;
         if (keepGoing === false) {

@@ -382,8 +382,30 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
             .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
             .send()
     };
+    let live_caps = |who: &'static str| {
+        http.get(format!(
+            "http://{addr}{}",
+            crate::speech::realtime::LIVE_VOICE_CAPABILITIES_PATH
+        ))
+        .header("x-test-phone", who)
+        .send()
+    };
+    let live_start = |who: &'static str| {
+        http.post(format!(
+            "http://{addr}{}",
+            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH
+        ))
+        .header("x-test-phone", who)
+        .json(&serde_json::json!({
+            "mode": "thread_live",
+            "transport": "composable_pipeline",
+            "threadId": "thr-mobile-live",
+            "remoteAudio": false
+        }))
+        .send()
+    };
 
-    // A pairing without orchestration:operate is refused on every speech route.
+    // A pairing without orchestration:operate is refused on every speech route (including Live Voice).
     let denied = prewarm("reader").await.unwrap();
     assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
     assert!(
@@ -402,8 +424,16 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
         speech_ws("reader").await.unwrap().status(),
         reqwest::StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        live_caps("reader").await.unwrap().status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        live_start("reader").await.unwrap().status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
 
-    // Operate pairings, default owner pairings and same-account clients keep speech.
+    // Operate pairings, default owner pairings and same-account clients keep speech + Live Voice.
     for who in ["operator", "owner", "verified"] {
         assert_eq!(
             prewarm(who).await.unwrap().status(),
@@ -421,7 +451,66 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
             reqwest::StatusCode::SWITCHING_PROTOCOLS,
             "{who} speech ws"
         );
+        assert_eq!(
+            live_caps(who).await.unwrap().status(),
+            reqwest::StatusCode::OK,
+            "{who} live capabilities"
+        );
     }
+
+    // Paired phone Live Voice forces remote_audio = true (never contends with local host mic lock),
+    // supports Composable Live WS upgrade, and stops cleanly.
+    let started = live_start("owner").await.unwrap();
+    assert_eq!(started.status(), reqwest::StatusCode::CREATED);
+    let started_body: serde_json::Value = started.json().await.unwrap();
+    let sid = started_body["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    // Starting a second paired-phone session concurrently must succeed (remote_audio forced true).
+    let second = live_start("operator").await.unwrap();
+    assert_eq!(second.status(), reqwest::StatusCode::CREATED);
+    let second_sid = second.json::<serde_json::Value>().await.unwrap()["sessionId"]
+        .as_str()
+        .expect("second sessionId")
+        .to_owned();
+    let live_ws = {
+        use axum::http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+        http.get(format!("http://{addr}/ws/speech/live/{sid}"))
+            .header("x-test-phone", "owner")
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ==")
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(live_ws.status(), reqwest::StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(
+        http.post(format!(
+            "http://{addr}{}/{sid}/stop",
+            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH
+        ))
+        .header("x-test-phone", "owner")
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        reqwest::StatusCode::OK
+    );
+    assert_eq!(
+        http.post(format!(
+            "http://{addr}{}/{second_sid}/stop",
+            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH
+        ))
+        .header("x-test-phone", "operator")
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        reqwest::StatusCode::OK
+    );
     srv.abort();
 }
 

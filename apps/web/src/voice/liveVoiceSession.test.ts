@@ -5,13 +5,20 @@ import { canCopyDictationHiddenFromHistory, copyDictationHiddenFromHistory } fro
 import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
 import {
+  approvePendingLiveVoiceTool,
+  declinePendingLiveVoiceTool,
   getLiveVoiceSnapshot,
   LiveVoiceTurnGuard,
+  pushLiveVoiceContextUpdate,
+  registerLiveVoiceWorkspaceBridge,
   resetLiveVoiceCapabilitiesForTest,
   resolvePreferredLiveTransport,
+  setLiveVoicePresentation,
   startLiveVoiceSession,
   stopLiveVoiceSession,
+  toggleLiveVoiceMute,
 } from "./liveVoiceSession.ts";
+import { redactVoiceContextText } from "./liveVoiceContext.ts";
 
 describe("LiveVoiceTurnGuard", () => {
   it("advances turn IDs monotonically and drops stale turn outputs after barge-in", () => {
@@ -211,7 +218,7 @@ describe("live voice session lifecycle", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await startLiveVoiceSession({ scopeKey: "thr-rtc", mode: "thread_live", threadId: "thr-rtc", onTranscript: vi.fn() });
+    await startLiveVoiceSession({ scopeKey: "thr-rtc", mode: "thread_live", threadId: "thr-rtc" });
     expect(getLiveVoiceSnapshot().sessionId).toBe("live-rtc-1");
     expect(trackStop).not.toHaveBeenCalled();
 
@@ -231,7 +238,7 @@ describe("live voice session lifecycle", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const starting = startLiveVoiceSession({ scopeKey: "thr-c", mode: "thread_live", threadId: "thr-c", onTranscript: vi.fn() });
+    const starting = startLiveVoiceSession({ scopeKey: "thr-c", mode: "thread_live", threadId: "thr-c" });
     await flushPromises();
     expect(getLiveVoiceSnapshot().state).toBe("connecting");
     await stopLiveVoiceSession();
@@ -254,7 +261,7 @@ describe("live voice session lifecycle", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await startLiveVoiceSession({ scopeKey: "thr-e", mode: "thread_live", threadId: "thr-e", onTranscript: vi.fn() });
+    await startLiveVoiceSession({ scopeKey: "thr-e", mode: "thread_live", threadId: "thr-e" });
     const socket = FakeSocket.instances[0];
     expect(socket).toBeDefined();
     socket?.emit({ type: "error", sessionId: "live-err-1", code: "transcription_failed", message: "Speech engine crashed" });
@@ -306,14 +313,171 @@ describe("live voice session lifecycle", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    void startLiveVoiceSession({ scopeKey: "thr-a", mode: "thread_live", threadId: "thr-a", onTranscript: vi.fn() });
+    void startLiveVoiceSession({ scopeKey: "thr-a", mode: "thread_live", threadId: "thr-a" });
     await flushPromises();
     expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-a", state: "connecting", sessionId: null });
     expect(firstTrackStop).not.toHaveBeenCalled();
 
-    await startLiveVoiceSession({ scopeKey: "thr-b", mode: "thread_live", threadId: "thr-b", onTranscript: vi.fn() });
+    await startLiveVoiceSession({ scopeKey: "thr-b", mode: "thread_live", threadId: "thr-b" });
     expect(firstTrackStop).toHaveBeenCalledOnce();
     expect(secondTrackStop).not.toHaveBeenCalled();
     expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-b", sessionId: "live-b" });
+  });
+
+  it("keeps spoken transcripts in Orb captions, collapses on Escape without hanging up docked calls, and pushes append_context", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/sessions")) return json(startedResponse("live-iso-1", "composable_pipeline"), 201);
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-iso" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startLiveVoiceSession({ scopeKey: "thr-iso", mode: "thread_live", threadId: "thr-iso", contextLabel: "Auth refactor" });
+    const socket = FakeSocket.instances[0]!;
+    expect(getLiveVoiceSnapshot().presentation).toBe("expanded");
+
+    // Spoken user and assistant transcripts live in Orb captions only.
+    socket.emit({ type: "transcript_done", sessionId: "live-iso-1", turnId: 1, role: "user", text: "What failed in CI?" });
+    socket.emit({ type: "transcript_done", sessionId: "live-iso-1", turnId: 1, role: "assistant", text: "One lint check failed." });
+    expect(getLiveVoiceSnapshot().captions.map((c) => [c.role, c.text])).toEqual([
+      ["user", "What failed in CI?"],
+      ["assistant", "One lint check failed."],
+    ]);
+
+    // Bare Escape while expanded collapses to docked (never hangs up).
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(getLiveVoiceSnapshot().presentation).toBe("docked");
+    expect(getLiveVoiceSnapshot().sessionId).toBe("live-iso-1");
+
+    // Bare Escape while docked leaves the call running.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(getLiveVoiceSnapshot().sessionId).toBe("live-iso-1");
+
+    // Mute toggles cleanly and context updates stream over WS.
+    toggleLiveVoiceMute();
+    expect(getLiveVoiceSnapshot().muted).toBe(true);
+    setLiveVoicePresentation("expanded");
+    expect(getLiveVoiceSnapshot().presentation).toBe("expanded");
+    expect(pushLiveVoiceContextUpdate("Active thread updated: PR #123")).toBe(true);
+    expect(socket.sent.some((m) => typeof m === "string" && m.includes('"append_context"'))).toBe(true);
+  });
+
+  it("gates BYOK write tool calls behind explicit user confirmation and redacts secrets", async () => {
+    expect(redactVoiceContextText("token sk-1234567890abcdef12345 and Bearer abcdefghijklmnopqrst")).toBe(
+      "token [REDACTED] and [REDACTED]",
+    );
+
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
+    const sentDc: string[] = [];
+    let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
+    const fakeDc = {
+      readyState: "open",
+      close: vi.fn(),
+      send: vi.fn((data: string) => sentDc.push(data)),
+      set onopen(fn: (() => void) | null) {
+        if (fn) fn();
+      },
+      set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+        dcOnMessage = fn;
+      },
+    };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [], getTracks: () => [] })) },
+    });
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return fakeDc;
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    const dispatchSpy = vi.fn(async () => ({ ok: true }));
+    const unregisterBridge = registerLiveVoiceWorkspaceBridge({
+      getContextSource: () => ({
+        mode: "thread_live",
+        activeThreadId: "thr-byok",
+        activeBotId: null,
+        activeBotName: null,
+        client: {
+          getSnapshot: () => ({
+            state: {
+              cards: {
+                "thr-byok": {
+                  id: "thr-byok",
+                  kind: "coding",
+                  title: "Fix Orb Drag",
+                  status: "idle",
+                  lastActivityAt: "2026-12-14T00:00:00Z",
+                  latestAnswerExcerpt: "Ready to test",
+                },
+              },
+              threads: {},
+            },
+          }),
+        } as never,
+      }),
+      dispatchConfirmedMessage: dispatchSpy,
+    });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("byok_realtime"));
+      if (url.endsWith("/api/speech/live/sessions")) {
+        return json(startedResponse("live-byok-1", "byok_realtime", { sdpAnswer: "v=0\r\na=answer\r\n" }), 201);
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-byok" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await startLiveVoiceSession({ scopeKey: "thr-byok", mode: "thread_live", threadId: "thr-byok" });
+      expect(sentDc.some((s) => s.includes('"session.update"') && s.includes('"peek_current_thread"'))).toBe(true);
+
+      const fireDcMessage = (payload: Record<string, unknown>) => {
+        const handler = dcOnMessage as ((ev: MessageEvent) => void) | null;
+        handler?.({ data: JSON.stringify(payload) } as MessageEvent);
+      };
+
+      // Model attempts write tool -> MUST NOT auto-dispatch; creates confirmation card.
+      fireDcMessage({
+        type: "response.function_call_arguments.done",
+        call_id: "call-1",
+        name: "steer_current_thread",
+        arguments: JSON.stringify({ text: "Run pnpm test now" }),
+      });
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(getLiveVoiceSnapshot().pendingToolConfirmation).toMatchObject({
+        callId: "call-1",
+        threadId: "thr-byok",
+        text: "Run pnpm test now",
+      });
+
+      // Declining sends declined output and never dispatches.
+      declinePendingLiveVoiceTool();
+      expect(getLiveVoiceSnapshot().pendingToolConfirmation).toBeNull();
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(sentDc.some((s) => s.includes("declined") && s.includes("call-1"))).toBe(true);
+
+      // Approving dispatches to HostClient cleanly.
+      fireDcMessage({
+        type: "response.function_call_arguments.done",
+        call_id: "call-2",
+        name: "steer_current_thread",
+        arguments: JSON.stringify({ text: "Deploy preview" }),
+      });
+      await approvePendingLiveVoiceTool();
+      expect(dispatchSpy).toHaveBeenCalledWith("thr-byok", "Deploy preview");
+    } finally {
+      unregisterBridge();
+    }
   });
 });

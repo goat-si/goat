@@ -40,7 +40,6 @@ import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../desktop/snapShot.ts";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
 import { ComposerVoiceControl, type ComposerVoiceConfig } from "./ComposerVoiceControl.tsx";
-import { ComposerLiveVoiceControl } from "../voice/ComposerLiveVoiceControl.tsx";
 import {
   ComposerSnapShotButton,
   ComposerSnapShotDeliveryTarget,
@@ -664,24 +663,9 @@ export function V1ThreadComposer(props: {
                             </button>
                           ) : null}
                           {props.footerExtra}
-                          {/* Voice sits right before Send; the toolbar slot hides it by [data-composer-voice-control] (lift-entry.css). */}
+                          {/* Clean 2-control right cluster: subtle Dictate mic beside the unified morphing primary action button (Live <-> Send <-> Stop). */}
                           {props.voice ? (
-                            <>
-                              <ComposerLiveVoiceControl
-                                key={`live:${props.voice.scopeKey}`}
-                                scopeKey={props.voice.scopeKey}
-                                mode={variant === "bot" ? "bot_live" : "thread_live"}
-                                threadId={threadId ?? undefined}
-                                botId={
-                                  variant === "bot" && props.dropTargetKey?.startsWith("bot:")
-                                    ? props.dropTargetKey.slice("bot:".length)
-                                    : undefined
-                                }
-                                disabled={props.voice.disabled}
-                                onTranscript={props.voice.onTranscript}
-                              />
-                              <ComposerVoiceControl key={props.voice.scopeKey} {...props.voice} />
-                            </>
+                            <ComposerVoiceControl key={props.voice.scopeKey} {...props.voice} />
                           ) : null}
                           {props.send}
                         </div>
