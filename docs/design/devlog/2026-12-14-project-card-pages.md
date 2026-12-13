@@ -85,3 +85,28 @@ The focused preview and collapse checks then passed 28/28.
 - Web sidebar tests passed 249 before the extra first-visit case. The lazy
   settings route timed out once at default concurrency. Two workers passed.
   The typecheck and workspace Clippy completed successfully.
+
+## Independent code checks
+
+Astra traced missing history controls in Status and None and cold file, diff
+and terminal popouts, then found that unscoped matches could hide a selected
+project. `c92a8bf549` and `a23906776a` apply project and machine filters
+before ranking and add the missing reads. Two grouped-view tests and three
+browser popout tests failed first. The five grouped suites then passed 24
+tests, and the popout browser suite passed 11.
+
+Grok identified a 20-hit ceiling on title searches and unbounded idle
+unread cards. The failing WS checks observed no continuation and 31 cards
+instead of 11 including a local fixture. Search now returns an independent
+continuation and remaining count. Web and mobile request it only on demand.
+Ordinary unread completions count toward the window, while outstanding
+requests and active work remain visible. Both UI regression fixtures
+reproduced 31 rows before the fix. The short-query and unread checks pass
+in the focused web and mobile tests.
+
+The installed-dependency web flat check reported eight unrelated Tailwind
+gaps. The same coverage check on archived `9c0b9e1923ac` sources gave
+byte-identical diagnostics after replacing a new ungenerated cursor class.
+A combined Rust run was interrupted at the unrelated mesh socket test
+`pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` after
+more than two minutes. No transport changes were made.
