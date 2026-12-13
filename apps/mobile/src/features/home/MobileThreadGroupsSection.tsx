@@ -56,15 +56,18 @@ export function MobileThreadGroupsSection({
   const handleForceStop = async (threadId: string, machineId: string, ownerMachine: string) => {
     if (!onForceStop) return;
     setStoppingId(threadId);
+    const params = {
+      threadId,
+      ...(machineId !== ownerMachine ? { host: machineId } : {}),
+      reason: "Stopped from mobile Orchestration Board",
+    };
     try {
-      await onForceStop({
-        threadId,
-        ...(machineId !== ownerMachine ? { host: machineId } : {}),
-        reason: "Stopped from mobile Orchestration Board",
-      });
-    } finally {
+      await onForceStop(params);
+    } catch (err: unknown) {
       setStoppingId(null);
+      throw err;
     }
+    setStoppingId(null);
   };
 
   return (

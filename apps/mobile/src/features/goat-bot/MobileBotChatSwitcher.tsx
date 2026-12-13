@@ -139,23 +139,10 @@ function ChatChip(props: {
   );
 }
 
-function IconAction(props: { readonly testID: string; readonly label: string; readonly glyph: string; readonly disabled: boolean; readonly onPress: () => void }) {
-  return (
-    <Pressable
-      testID={props.testID}
-      accessibilityRole="button"
-      accessibilityLabel={props.label}
-      disabled={props.disabled}
-      onPress={props.onPress}
-      className="rounded-full"
-      style={{ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.5 : 1 }}
-    >
-      <AppText maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="text-base text-foreground-muted">{props.glyph}</AppText>
-    </Pressable>
-  );
-}
-
-/** The chat row; shown when the host runs chat tabs. A bot with one chat shows only its New chat action. */
+/**
+ * Open chat tabs strip; rendered only when the bot has 2+ open chats so a single-chat screen
+ * keeps a clean one-line top header (`+` New chat and `↺` Reopen live in the top header bar).
+ */
 export function MobileBotChatSwitcher(props: {
   readonly bot: ChatTabsBot;
   readonly tabs: MobileBotChatTabs;
@@ -164,7 +151,7 @@ export function MobileBotChatSwitcher(props: {
 }) {
   const gt = useSafeGT();
   const { bot, tabs } = props;
-  if (!props.hostSupports && !tabs.supported) return null;
+  if ((!props.hostSupports && !tabs.supported) || tabs.chats.length <= 1) return null;
   const confirmClose = (threadId: ThreadId) =>
     Alert.alert(gt("Close this chat?"), gt("You can reopen it later."), [
       { text: gt("Cancel"), style: "cancel" },
@@ -173,24 +160,18 @@ export function MobileBotChatSwitcher(props: {
   return (
     <View testID="goat-bot-chats" accessibilityRole="tablist" accessibilityLabel={gt("Chats")}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 12, gap: 4, alignItems: "center" }}>
-        {tabs.chats.length > 1
-          ? tabs.chats.map((threadId, i) => (
-              <ChatChip
-                key={threadId}
-                environmentId={bot.environmentId as EnvironmentId}
-                threadId={threadId}
-                fallbackTitle={bot.name}
-                selected={threadId === tabs.selected}
-                first={i === 0}
-                onSelect={() => tabs.select(threadId)}
-                onClose={() => confirmClose(threadId)}
-              />
-            ))
-          : null}
-        <IconAction testID="goat-bot-chat-new" label={gt("New chat")} glyph="+" disabled={tabs.busy} onPress={tabs.open} />
-        {tabs.canReopen ? (
-          <IconAction testID="goat-bot-chat-reopen" label={gt("Reopen closed chat")} glyph={"\u21BA"} disabled={tabs.busy} onPress={tabs.reopen} />
-        ) : null}
+        {tabs.chats.map((threadId, i) => (
+          <ChatChip
+            key={threadId}
+            environmentId={bot.environmentId as EnvironmentId}
+            threadId={threadId}
+            fallbackTitle={bot.name}
+            selected={threadId === tabs.selected}
+            first={i === 0}
+            onSelect={() => tabs.select(threadId)}
+            onClose={() => confirmClose(threadId)}
+          />
+        ))}
       </ScrollView>
     </View>
   );

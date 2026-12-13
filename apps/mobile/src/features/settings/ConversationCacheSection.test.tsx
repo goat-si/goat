@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const mocks = vi.hoisted(() => ({
   inBuild: true,
-  thisLaunch: "off" as "off" | "on",
+  thisLaunch: "on" as "off" | "on",
   overrides: {} as Record<string, string>,
   set: vi.fn(),
 }));
@@ -15,6 +15,11 @@ vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (source: string) => sourc
 vi.mock("../../perf/part12Flags", () => ({
   part12Launch: () => ({ flags: { "mobile.conversationCache": mocks.thisLaunch }, source: "defaults", trace: false }),
   part12FlagValues: () => ["off", "on"],
+  // Cut R4: on without an override.
+  part12DefaultFlagValue: () => "on",
+  part12RecordFlags: (record: { overrides: Record<string, string> }) => ({
+    "mobile.conversationCache": record.overrides["mobile.conversationCache"] ?? "on",
+  }),
   readPart12Record: () => ({ overrides: { ...mocks.overrides }, killed: null, pendingLaunches: 0, trace: false }),
   setPart12FlagOverride: (name: string, value: string | null) => {
     mocks.set(name, value);
@@ -68,7 +73,7 @@ const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"]
 
 beforeEach(() => {
   mocks.inBuild = true;
-  mocks.thisLaunch = "off";
+  mocks.thisLaunch = "on";
   mocks.overrides = {};
   mocks.set.mockClear();
   container = document.createElement("div");
@@ -88,28 +93,29 @@ describe("ConversationCacheSection", () => {
     expect(container.innerHTML).toBe("");
   });
 
-  it("turns the flag on and off for the next launch and says what this launch runs", async () => {
+  it("is on by default, turns off and back on for the next launch and says what this launch runs", async () => {
     await render();
     expect(toggle()?.getAttribute("aria-label")).toBe("Native conversation cache");
-    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
-    expect(container.textContent).toContain("Off for this launch.");
-
-    act(() => toggle()?.click());
-    expect(mocks.set).toHaveBeenLastCalledWith("mobile.conversationCache", "on");
-    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
-    // The flag is frozen for this process: it applies at the next launch.
-    expect(container.textContent).toContain("Off for this launch.");
-
-    act(() => toggle()?.click());
-    expect(mocks.set).toHaveBeenLastCalledWith("mobile.conversationCache", null);
-    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("shows a launch that runs the cache", async () => {
-    mocks.thisLaunch = "on";
-    mocks.overrides = { "mobile.conversationCache": "on" };
-    await render();
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("On for this launch.");
+
+    act(() => toggle()?.click());
+    expect(mocks.set).toHaveBeenLastCalledWith("mobile.conversationCache", "off");
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    // The flag is frozen for this process: it applies at the next launch.
+    expect(container.textContent).toContain("On for this launch.");
+
+    // Back on is the default again, stored as no override.
+    act(() => toggle()?.click());
+    expect(mocks.set).toHaveBeenLastCalledWith("mobile.conversationCache", null);
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("shows a launch that runs without the cache after the person turned it off", async () => {
+    mocks.thisLaunch = "off";
+    mocks.overrides = { "mobile.conversationCache": "off" };
+    await render();
+    expect(toggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).toContain("Off for this launch.");
   });
 });

@@ -146,7 +146,7 @@ export function ProjectTaskFolderSecretsCard({
                 padding: "7px 10px",
                 borderRadius: 8,
                 border: `1px solid ${LINE}`,
-                backgroundColor: "var(--surface-well, #FFFFFF)",
+                backgroundColor: "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                 color: INK,
                 fontSize: 13,
               }}

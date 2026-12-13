@@ -24,6 +24,19 @@ const SAFE = {
   "mobile.conversationCache": "off",
 };
 
+/** Part 12 Cut R4: every flag on with no override. */
+const DEFAULTS = {
+  "mobile.clientCore": "rust",
+  "mobile.feedThread": "native",
+  "mobile.feedBot": "native",
+  "mobile.conversationCache": "on",
+};
+
+/** Settings -> Labs with every switch turned off: each flag stored on its safe value. */
+function allOff(kv: ReturnType<typeof createMemoryKvBackend>) {
+  for (const [name, value] of Object.entries(SAFE)) expect(setPart12FlagOverride(name, value, kv)).toBe(true);
+}
+
 /** A launch guard whose healthy moment the test chooses; launches that never call heal() stay pending. */
 function guard(foreground = true) {
   const healers: Array<() => void> = [];
@@ -32,9 +45,11 @@ function guard(foreground = true) {
 }
 
 describe("Part 12 flags", () => {
-  it("run every flag on its safe value with no record, a corrupt record or unknown values", () => {
+  it("run every flag on its Cut R4 default with no record, a corrupt record or unknown values", () => {
     const kv = createMemoryKvBackend();
-    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: SAFE, source: "defaults", trace: false });
+    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: DEFAULTS, source: "defaults", trace: false });
+    // A default launch differs from the safe values, so the crash-loop guard counts it.
+    expect(readPart12Record(kv).pendingLaunches).toBe(1);
     for (const raw of [
       "{",
       "[]",
@@ -53,22 +68,25 @@ describe("Part 12 flags", () => {
       }),
     ]) {
       kv.setStringSync("goat.mobile.part12.v1", raw);
-      expect(loadPart12Launch(kv, null)).toEqual({ flags: SAFE, source: "defaults", trace: false });
+      expect(loadPart12Launch(kv, null)).toEqual({ flags: DEFAULTS, source: "defaults", trace: false });
     }
   });
 
   it("apply overrides at the next launch, never to the running one", () => {
     const kv = createMemoryKvBackend();
     const running = loadPart12Launch(kv, null);
-    expect(setPart12FlagOverride("mobile.feedThread", "native", kv)).toBe(true);
+    expect(setPart12FlagOverride("mobile.feedThread", "rn", kv)).toBe(true);
     expect(setPart12FlagOverride("mobile.feedThread", "fast", kv)).toBe(false);
     expect(setPart12FlagOverride("mobile.unknown", "on", kv)).toBe(false);
-    expect(running.flags["mobile.feedThread"]).toBe("rn");
+    expect(running.flags["mobile.feedThread"]).toBe("native");
     const next = loadPart12Launch(kv, null);
     expect(next.source).toBe("overrides");
-    expect(next.flags).toEqual({ ...SAFE, "mobile.feedThread": "native" });
+    expect(next.flags).toEqual({ ...DEFAULTS, "mobile.feedThread": "rn" });
     setPart12FlagOverride("mobile.feedThread", null, kv);
-    expect(loadPart12Launch(kv, null).flags).toEqual(SAFE);
+    expect(loadPart12Launch(kv, null)).toMatchObject({ flags: DEFAULTS, source: "defaults" });
+    // An override equal to the default runs like no override at all.
+    setPart12FlagOverride("mobile.clientCore", "rust", kv);
+    expect(loadPart12Launch(kv, null)).toMatchObject({ flags: DEFAULTS, source: "defaults" });
   });
 
   it("kill switch forces safe values until restored, keeping the overrides", () => {
@@ -82,6 +100,7 @@ describe("Part 12 flags", () => {
 
   it("reverts to safe values after two launches in a row never proved healthy, clearing the streak", () => {
     const kv = createMemoryKvBackend();
+    allOff(kv);
     setPart12FlagOverride("mobile.conversationCache", "on", kv);
     expect(loadPart12Launch(kv, guard().value).flags["mobile.conversationCache"]).toBe("on");
     expect(loadPart12Launch(kv, guard().value).flags["mobile.conversationCache"]).toBe("on");
@@ -94,8 +113,19 @@ describe("Part 12 flags", () => {
     expect(loadPart12Launch(kv, guard().value).source).toBe("overrides");
   });
 
+  it("a fresh install on the Cut R4 defaults still falls back to safe values after two unhealthy launches", () => {
+    const kv = createMemoryKvBackend();
+    expect(loadPart12Launch(kv, guard().value).flags).toEqual(DEFAULTS);
+    expect(loadPart12Launch(kv, guard().value).flags).toEqual(DEFAULTS);
+    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: SAFE, source: "crash-loop", trace: false });
+    expect(readPart12Record(kv)).toEqual({ overrides: {}, killed: "crash-loop", pendingLaunches: 0, trace: false });
+    clearPart12Overrides(kv);
+    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: DEFAULTS, source: "defaults", trace: false });
+  });
+
   it("a healthy launch clears the streak and keeps flag changes made meanwhile", () => {
     const kv = createMemoryKvBackend();
+    allOff(kv);
     setPart12FlagOverride("mobile.feedBot", "native", kv);
     loadPart12Launch(kv, guard().value);
     const second = guard();
@@ -104,13 +134,14 @@ describe("Part 12 flags", () => {
     second.heal();
     expect(readPart12Record(kv)).toMatchObject({
       pendingLaunches: 0,
-      overrides: { "mobile.feedBot": "native", "mobile.clientCore": "rust" },
+      overrides: { ...SAFE, "mobile.feedBot": "native", "mobile.clientCore": "rust" },
     });
     expect(loadPart12Launch(kv, guard().value).source).toBe("overrides");
   });
 
   it("never counts background launches, safe launches or launches without a guard", () => {
     const kv = createMemoryKvBackend();
+    allOff(kv);
     loadPart12Launch(kv, guard().value);
     expect(readPart12Record(kv).pendingLaunches).toBe(0);
     setPart12FlagOverride("mobile.clientCore", "rust", kv);
@@ -124,10 +155,9 @@ describe("Part 12 flags", () => {
 
   it("a foreground launch on safe values ends a pending streak", () => {
     const kv = createMemoryKvBackend();
-    setPart12FlagOverride("mobile.feedThread", "native", kv);
     loadPart12Launch(kv, guard().value);
     expect(readPart12Record(kv).pendingLaunches).toBe(1);
-    setPart12FlagOverride("mobile.feedThread", null, kv);
+    allOff(kv);
     loadPart12Launch(kv, guard(false).value);
     expect(readPart12Record(kv).pendingLaunches).toBe(1);
     loadPart12Launch(kv, guard().value);
@@ -185,10 +215,10 @@ describe("Part 12 flags", () => {
     }
   });
 
-  it("reset (Settings -> Labs) clears every override, a crash-loop kill and the pending streak, and keeps tracing", () => {
+  it("reset (Settings -> Labs) restores the defaults, clearing every override, a crash-loop kill and the streak, keeping tracing", () => {
     const kv = createMemoryKvBackend();
-    setPart12FlagOverride("mobile.feedThread", "native", kv);
-    setPart12FlagOverride("mobile.feedBot", "native", kv);
+    setPart12FlagOverride("mobile.feedThread", "rn", kv);
+    setPart12FlagOverride("mobile.conversationCache", "off", kv);
     setPart12TraceAtLaunch(true, kv);
     // Two launches that never proved healthy: the third writes the crash-loop kill.
     loadPart12Launch(kv, guard().value);
@@ -198,7 +228,7 @@ describe("Part 12 flags", () => {
 
     clearPart12Overrides(kv);
     expect(readPart12Record(kv)).toEqual({ overrides: {}, killed: null, pendingLaunches: 0, trace: true });
-    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: SAFE, source: "defaults", trace: true });
+    expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: DEFAULTS, source: "defaults", trace: true });
 
     // A manual kill is lifted too, and an empty record stays empty.
     killPart12Flags(kv);

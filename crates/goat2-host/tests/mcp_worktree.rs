@@ -131,7 +131,10 @@ async fn worktree_list_reads_only_own_thread_and_own_children() {
         )
         .unwrap();
     let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), mine.display().to_string()),
+        HostOptions::new(data.clone(), 1, "token".into(), mine.display().to_string())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            )),
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(&data).unwrap(),
@@ -323,7 +326,10 @@ async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
         )
         .unwrap();
     let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), a.display().to_string()),
+        HostOptions::new(data.clone(), 1, "token".into(), a.display().to_string())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            )),
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(&data).unwrap(),
@@ -643,7 +649,10 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
         ..Default::default()
     });
     let host = Host::open(
-        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string()),
+        HostOptions::new(data.clone(), 1, "token".into(), root.display().to_string())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            )),
         Arc::new(store),
         Arc::new(fake.clone()),
         StallRecorder::open(&data).unwrap(),

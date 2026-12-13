@@ -27,13 +27,18 @@ import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import {
   GoatBotAnsweringChip,
   type GoatBotAnswerTarget,
+  GoatBotTargetChip,
   useGoatBotAnswering,
 } from "./GoatBotAnsweringChip";
 import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
-import { composeTaggedBotMessage, type GoatBotTagTarget } from "./goatBotAtTag";
+import {
+  type GoatBotComposerTarget,
+  pickComposerTarget,
+  readTypedBotAddress,
+} from "./goatBotComposerTarget";
 import type { GoatBotTriggerBot } from "./goatBotComposerTriggers";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
@@ -84,12 +89,18 @@ export interface GoatBotComposerPaneProps {
   readonly modelMenu: GoatBotModelPillMenu | null;
   readonly taskChips: Parameters<typeof useGoatBotAnswering>[0];
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
-  /** Active bots suggested first under `@` in the composer tray. */
+  /** Active bots on this chat's machine, suggested first under `@`; a pick addresses the message to that bot. */
   readonly triggerBots: ReadonlyArray<GoatBotTriggerBot>;
-  /** Currently pinned top `@` bot tag, prepended on normal sends when absent from draft. */
-  readonly taggedBot: Pick<GoatBotTagTarget, "botId" | "name"> | null;
-  readonly onTagBotById?: ((botId: string) => void) | undefined;
-  readonly onSend: (text: string, attachments: ReadonlyArray<DraftComposerAttachment>) => boolean;
+  /** The chat's own bot: the default recipient, never a target. */
+  readonly currentBotId: string;
+  /** Sends the message; `target` set when it is addressed to another bot. */
+  readonly onSend: (
+    text: string,
+    attachments: ReadonlyArray<DraftComposerAttachment>,
+    target?: GoatBotComposerTarget,
+  ) => boolean;
+  /** After a message addressed to another bot was queued: that bot's chat shows it and its reply. */
+  readonly onRouted?: ((target: GoatBotComposerTarget) => void) | undefined;
   readonly onAnswer: (
     text: string,
     taskId?: ChannelTaskId,
@@ -137,9 +148,9 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     taskChips,
     paddingStyle,
     triggerBots,
-    taggedBot,
-    onTagBotById,
+    currentBotId,
     onSend,
+    onRouted,
     onAnswer,
     turnStop,
     onSent,
@@ -209,6 +220,32 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   );
   const stopAnswering = answering.stop;
   const startAnsweringTarget = answering.start;
+  // The bot the message goes to when it is not this chat's own (a `@` pick), held for this draft only.
+  const [heldTarget, setHeldTarget] = useState<{
+    readonly target: GoatBotComposerTarget;
+    readonly owner: number;
+  } | null>(null);
+  const recipient =
+    heldTarget !== null &&
+    heldTarget.owner === draftOwner &&
+    taskId === undefined &&
+    triggerBots.some((bot) => bot.botId === heldTarget.target.botId)
+      ? heldTarget.target
+      : null;
+  const pickBot = useCallback(
+    (botId: string) => {
+      const next = pickComposerTarget(botId, triggerBots, currentBotId);
+      setHeldTarget(next === null ? null : { target: next, owner: draftOwner });
+    },
+    [triggerBots, currentBotId, draftOwner],
+  );
+  const clearTarget = useCallback(() => setHeldTarget(null), []);
+  // A typed leading `@handle` no active bot answers to, for the text it was read from; editing clears it.
+  const [unknownAddress, setUnknownAddress] = useState<{
+    readonly handle: string;
+    readonly text: string;
+  } | null>(null);
+  const unknownHandle = unknownAddress !== null && unknownAddress.text === text ? unknownAddress.handle : null;
 
   const draft = useCallback(
     (request: string) => {
@@ -261,10 +298,14 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
 
   const gt = useSafeGT();
   const answerBlockedByFiles = answering.target !== null && (attachments.length > 0 || intake > 0);
-  const outgoingForLimit =
-    answering.target !== null
-      ? text.trim()
-      : composeTaggedBotMessage(text, taggedBot, attachments.length > 0).trim();
+  const triggerSources = useGoatBotTriggerSources({
+    environmentId: sendEnvironmentId ?? historyEnvironmentId,
+    chatThreadId: threadId,
+    providerInstanceId,
+    text,
+    bots: triggerBots,
+  });
+  const outgoingForLimit = text.trim();
   const outgoingBytes =
     outgoingForLimit.length > 0 ? utf8ByteLength(outgoingForLimit) : 0;
   const messageTooLarge = outgoingBytes > GOAT_BOT_MAX_MESSAGE_BYTES;
@@ -284,6 +325,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     }
     if (intake > 0) return;
     if (
+      recipient === null &&
       taskId === undefined &&
       onClearSession !== undefined &&
       attachments.length === 0 &&
@@ -294,13 +336,26 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       onClearSession();
       return;
     }
-    const outgoing = composeTaggedBotMessage(text, taggedBot, attachments.length > 0);
-    if (onSend(outgoing, attachments)) {
+    // A hand-typed leading `@handle` addresses the message too; one no active bot answers to sends nothing.
+    const typed =
+      recipient === null && taskId === undefined
+        ? readTypedBotAddress(text, triggerBots, currentBotId, triggerSources?.machines ?? [])
+        : ({ kind: "none" } as const);
+    if (typed.kind === "unknown") {
+      setUnknownAddress({ handle: typed.handle, text });
+      return;
+    }
+    const to = recipient ?? (typed.kind === "bot" ? typed.target : null);
+    const body = typed.kind === "bot" ? typed.text : text;
+    if (to !== null && body.trim().length === 0 && attachments.length === 0) return;
+    if (onSend(body, attachments, to ?? undefined)) {
       onClearUnread();
       files.sent();
       clearSent();
+      setHeldTarget(null);
       triggerGoatBotSelectionHaptic();
       onSent();
+      if (to !== null) onRouted?.(to);
     }
   };
 
@@ -323,14 +378,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     onUpdateRuntimeMode,
   });
 
-  const triggerSources = useGoatBotTriggerSources({
-    environmentId: sendEnvironmentId ?? historyEnvironmentId,
-    chatThreadId: threadId,
-    providerInstanceId,
-    text,
-    bots: triggerBots,
-  });
-
   return (
     <GoatBotComposer
       title={title}
@@ -346,7 +393,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       modelMenu={modelMenu}
       onOpenModelSettings={openModelSettings}
       onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
-      onSelectBotSuggestion={onTagBotById}
+      onPickBot={taskId === undefined && answering.target === null ? pickBot : undefined}
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
@@ -385,6 +432,9 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       }
     >
       {children}
+      {answering.target === null ? (
+        <GoatBotTargetChip target={recipient} onClear={clearTarget} unknownHandle={unknownHandle} />
+      ) : null}
       {messageTooLarge ? (
         <View
           accessibilityRole="alert"

@@ -330,6 +330,9 @@ async fn host_full(device: &str, preview: Option<&FakePreview>, artifacts: bool)
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        ))
         .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
         .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts.memory_sample = Duration::from_secs(3600);
@@ -3012,6 +3015,9 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         "ui-token".into(),
         "/tmp".into(),
     )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ))
     .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts_a.memory_sample = Duration::from_secs(3600);
@@ -3021,6 +3027,9 @@ async fn remote_browser_live_view_takeover_and_input_releases_on_unsubscribe() {
         "ui-token".into(),
         "/tmp".into(),
     )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ))
     .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts_b.memory_sample = Duration::from_secs(3600);
@@ -3729,6 +3738,9 @@ async fn remote_cards_survive_hub_restart_and_resume_without_reset() {
         "ui-token".into(),
         "/tmp".into(),
     )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ))
     .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts.memory_sample = Duration::from_secs(3600);

@@ -4,6 +4,9 @@ import { defaultHotShellKvStore } from "../persistence/hot-shell-store";
 
 /**
  * PRD Part 12 mobile flags. The first value of each flag is its safe value: the path the app shipped before Part 12.
+ * The kill switch, the crash-loop guard and a storage error run every flag on its safe value. Without an override a
+ * flag runs its default (PART12_DEFAULT_FLAGS); Part 12 Cut R4 turned all four on by default, and a build without
+ * the native module still runs the safe path (each call site checks that the module is linked).
  * Flags are read once per launch and frozen for the process, so a rendering path never flips mid-session; changes
  * apply at the next launch.
  */
@@ -17,6 +20,14 @@ const PART12_FLAG_VALUES = {
 export type Part12FlagName = keyof typeof PART12_FLAG_VALUES;
 export type Part12FlagValue<Name extends Part12FlagName> = (typeof PART12_FLAG_VALUES)[Name][number];
 export type Part12Flags = { readonly [Name in Part12FlagName]: Part12FlagValue<Name> };
+
+/** Part 12 Cut R4: what a launch with no override runs. */
+const PART12_DEFAULT_FLAGS: Part12Flags = {
+  "mobile.clientCore": "rust",
+  "mobile.feedThread": "native",
+  "mobile.feedBot": "native",
+  "mobile.conversationCache": "on",
+};
 
 /** One record in the synchronous hot-shell KV store (SQLite on device), read once at launch. */
 const RECORD_KEY = "goat.mobile.part12.v1";
@@ -53,7 +64,7 @@ export interface Part12LaunchGuard {
 export interface Part12Launch {
   readonly flags: Part12Flags;
   /**
-   * defaults: no overrides; overrides: at least one flag off its safe value; manual / crash-loop: killed;
+   * defaults: every flag on its default; overrides: at least one flag off its default; manual / crash-loop: killed;
    * storage-error: the record could not be read, or this launch could not be counted, so every flag runs safe.
    */
   readonly source: "defaults" | "overrides" | Part12Kill | "storage-error";
@@ -76,6 +87,27 @@ function isFlagValue(name: Part12FlagName, value: unknown): boolean {
 
 function safeFlags(): Part12Flags {
   return Object.fromEntries(flagNames().map((name) => [name, PART12_FLAG_VALUES[name][0]])) as Part12Flags;
+}
+
+/** A flag's value when no override is stored (Part 12 Cut R4 defaults). */
+export function part12DefaultFlagValue<Name extends Part12FlagName>(name: Name): Part12FlagValue<Name> {
+  return PART12_DEFAULT_FLAGS[name];
+}
+
+/** The flags a record asks for, kills aside: each override on top of the defaults. */
+export function part12RecordFlags(record: Part12Record): Part12Flags {
+  const flags: Record<string, string> = { ...PART12_DEFAULT_FLAGS };
+  for (const name of flagNames()) {
+    const value = record.overrides[name];
+    if (value !== undefined) flags[name] = value;
+  }
+  return flags as Part12Flags;
+}
+
+/** Whether any flag differs from its safe value: such a launch counts toward the crash-loop guard. */
+export function part12FlagsExperimental(flags: Part12Flags): boolean {
+  const safe = safeFlags();
+  return flagNames().some((name) => flags[name] !== safe[name]);
 }
 
 /** A flag's values, safe value first (Settings -> Labs offers the safe value and the experimental one). */
@@ -136,14 +168,9 @@ export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null):
     tryWriteRecord(kv, { ...record, killed: "crash-loop", pendingLaunches: 0 });
     return { flags: safeFlags(), source: "crash-loop", trace: record.trace };
   }
-  const flags: Record<string, string> = { ...safeFlags() };
-  for (const name of flagNames()) {
-    const value = record.overrides[name];
-    if (value !== undefined) flags[name] = value;
-  }
-  const resolved = flags as Part12Flags;
-  const safe = safeFlags();
-  const experimental = flagNames().some((name) => resolved[name] !== safe[name]);
+  const resolved = part12RecordFlags(record);
+  const experimental = part12FlagsExperimental(resolved);
+  const onDefaults = flagNames().every((name) => resolved[name] === PART12_DEFAULT_FLAGS[name]);
   if (guard !== null && guard.foreground && !experimental && record.pendingLaunches > 0) {
     // A foreground launch on safe values ends any streak: an old crash must not pair with a later one.
     tryWriteRecord(kv, { ...record, pendingLaunches: 0 });
@@ -164,7 +191,7 @@ export function loadPart12Launch(kv: Part12Kv, guard: Part12LaunchGuard | null):
       }
     });
   }
-  return { flags: resolved, source: experimental ? "overrides" : "defaults", trace: record.trace };
+  return { flags: resolved, source: onDefaults ? "defaults" : "overrides", trace: record.trace };
 }
 
 function tryWriteRecord(kv: Part12Kv, record: Part12Record): boolean {
@@ -245,8 +272,8 @@ export function restorePart12Flags(kv: Part12Kv = defaultHotShellKvStore): void 
 }
 
 /**
- * Settings -> Labs "Reset all": every flag back on its safe value from the next launch. Clears the overrides, any kill
- * (nothing is left for it to hold off) and the pending streak; keeps the trace switch, which is not a Labs feature.
+ * Settings -> Labs "Reset all": every flag back on its default from the next launch. Clears the overrides, any kill
+ * and the pending streak; keeps the trace switch, which is not a Labs feature.
  */
 export function clearPart12Overrides(kv: Part12Kv = defaultHotShellKvStore): void {
   writeRecord(kv, { ...readPart12Record(kv), overrides: {}, killed: null, pendingLaunches: 0 });

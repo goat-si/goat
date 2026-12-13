@@ -51,6 +51,10 @@ export interface GoatBotTriggerBot {
   readonly botId: string;
   readonly name: string;
   readonly role?: "main" | "member" | undefined;
+  readonly avatar?: string | null | undefined;
+  readonly color?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarCrop?: string | null | undefined;
   readonly purpose?: string | null | undefined;
 }
 
@@ -72,6 +76,7 @@ export type GoatBotSuggestion = {
   readonly label: string;
   readonly description: string;
   readonly botId?: string | undefined;
+  readonly bot?: GoatBotTriggerBot | undefined;
 } & (
   | { readonly insert: string; readonly action?: undefined }
   /** Runs on the phone and leaves no text behind. */
@@ -150,6 +155,7 @@ function botSuggestion(bot: GoatBotTriggerBot): GoatBotSuggestion {
     id: `bot:${bot.botId}`,
     kind: "bot",
     botId: bot.botId,
+    bot,
     label: `@${handle}`,
     description: purpose && purpose.length > 0 ? purpose : bot.name.trim() || "Bot",
     insert: `@${handle}`,
@@ -173,6 +179,20 @@ function threadUpdatedAtMs(thread: GoatBotTriggerThread): number {
 function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
   const query = rawQuery.trim();
   const bots = sources.bots ?? [];
+  // Once a bot mention token like `@셔플 ` or `@셔플 요약` already has a confirmed `@handle`
+  // followed by whitespace, stop re-offering `@` suggestions for that completed mention.
+  const firstSpace = rawQuery.indexOf(" ");
+  if (firstSpace > 0 && bots.length > 0) {
+    const leading = rawQuery.slice(0, firstSpace).normalize("NFC").toLowerCase();
+    if (
+      bots.some((bot) => {
+        const handle = formatGoatBotAtHandle(bot.name, bot.botId).normalize("NFC").toLowerCase();
+        return handle === leading || bot.name.normalize("NFC").trim().toLowerCase() === leading;
+      })
+    ) {
+      return [];
+    }
+  }
   const byRecency = sources.threadsSortedByRecency
     ? sources.threads
     : sources.threads
@@ -180,9 +200,9 @@ function mentionSuggestions(sources: GoatBotTriggerSources, rawQuery: string) {
         .sort((left, right) => right.updatedAtMs - left.updatedAtMs || left.index - right.index)
         .map(({ thread }) => thread);
   if (query.length === 0) {
-    // A bare `@`: up to 2 bots first, then up to 2 machines, then the most recent threads.
+    // A bare `@`: up to 3 bots first (other bots precede current), then up to 2 machines, then recent threads.
     return [
-      ...bots.slice(0, 2).map(botSuggestion),
+      ...bots.slice(0, 3).map(botSuggestion),
       ...sources.machines.slice(0, 2).map(machineSuggestion),
       ...byRecency.map(threadSuggestion),
     ];

@@ -299,6 +299,9 @@ async fn harness_with_store(
         idle_stop: Duration::from_secs(30),
         max_children,
         ..HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
     };
     let stall = StallRecorder::open(dir.path()).unwrap();
     let fail_type = Arc::new(std::sync::Mutex::new(None));
@@ -720,7 +723,10 @@ async fn parent_is_in_durable_fork_request_hash() {
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
     let host = Host::open(
-        HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into()),
+        HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            )),
         Arc::new(store),
         Arc::new(fake.clone()),
         StallRecorder::open(path).unwrap(),
@@ -860,7 +866,10 @@ async fn parented_worktree_fork_reuses_saved_launch_before_card() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -997,7 +1006,10 @@ async fn worktree_fork_retains_snapshot_across_restart() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1077,7 +1089,10 @@ async fn worktree_fork_replays_when_recording_stopped_after_card_creation() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1176,7 +1191,10 @@ async fn worktree_fork_reuses_launch_saved_before_card() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1273,7 +1291,10 @@ async fn startup_cleans_expired_orphan_fork_without_touching_live_launch() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1362,7 +1383,10 @@ async fn startup_cleans_unreferenced_old_snapshot_but_keeps_live_snapshot() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1540,7 +1564,10 @@ async fn startup_finds_orphan_snapshot_after_source_and_launch_are_removed() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -1631,7 +1658,10 @@ async fn worktree_fork_missing_launch_refuses_to_run() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let host = Host::open(
         opts,
         t.host.store().clone(),
@@ -2005,7 +2035,10 @@ async fn portable_fork_first_input_after_host_restart_receives_context_once() {
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let stall = StallRecorder::open(t._dir.path()).unwrap();
     let host = Host::open(
         opts,
@@ -2096,7 +2129,10 @@ async fn fork_completed_target_starts_after_actor_restart_without_reading_large_
         2,
         "token".into(),
         "/tmp".into(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     let stall = StallRecorder::open(t._dir.path()).unwrap();
     let host = Host::open(
         opts,
@@ -2317,7 +2353,10 @@ async fn fork_committed_replay_survives_restart_and_source_deletion() {
         .iter()
         .map(|s| ThreadId::new(s.thread_id.clone()))
         .collect();
-    let options = HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into());
+    let options = HostOptions::new(path.to_path_buf(), 2, "token".into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        ));
     let host = Host::open(
         options,
         Arc::new(store),

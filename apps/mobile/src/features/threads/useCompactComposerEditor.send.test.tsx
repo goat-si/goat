@@ -11,6 +11,8 @@ vi.mock("react-native", () => ({
 
 // Each timed change a shared value receives, in order, so a test can see restarts.
 const timings: { readonly shared: number; readonly target: number }[] = [];
+// Each untimed change, which shows on the next frame.
+const jumps: { readonly shared: number; readonly target: number }[] = [];
 const finishers: ((finished: boolean) => void)[] = [];
 vi.mock("react-native-reanimated", async () => {
   const { useRef } = await import("react");
@@ -34,6 +36,7 @@ vi.mock("react-native-reanimated", async () => {
               timings.push({ shared: shared.id, target: target as number });
               shared.value = target;
             } else {
+              jumps.push({ shared: shared.id, target: next as number });
               shared.value = next as T;
             }
           },
@@ -62,6 +65,7 @@ let frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 1;
 beforeEach(() => {
   timings.length = 0;
+  jumps.length = 0;
   finishers.length = 0;
   frames = new Map();
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -116,6 +120,7 @@ async function mountRisenThreeLineDraft() {
   expect(hook.current.isExpanded).toBe(true);
   expect(hook.current.isWide).toBe(true);
   timings.length = 0;
+  jumps.length = 0;
   return hook;
 }
 
@@ -142,16 +147,31 @@ it("collapses once on Send, straight to one line, when the editor reports its si
   expect(timingsPerSharedValue()).toEqual([1, 1, 1]);
 });
 
-it("retimes only the heights when a new line keeps the composer expanded", async () => {
+it("shows a wrapped line at once while typing in the expanded composer", async () => {
   const hook = await mountRisenThreeLineDraft();
 
+  // A Hangul syllable lands on the fourth line. The iOS editor does not scroll yet, so the box
+  // must already be four lines tall on this frame or the new line and caret are clipped.
   await hook.reportContentSize(BODY.lineHeight * 4);
-  await advanceFrames(2);
 
-  // The editor and the pill grow; the rise keeps its destination and is not started again.
-  expect(timings.map((timing) => timing.target)).toEqual([
+  expect(jumps.map((jump) => jump.target)).toEqual([
     BODY.lineHeight * 4 + 2 * INSET,
     BODY.lineHeight * 4 + 2 * INSET + 52,
+  ]);
+  await advanceFrames(2);
+  // Nothing eases after the jump, and the rise is not started again.
+  expect(timings).toEqual([]);
+});
+
+it("still eases the composer down when a line is deleted", async () => {
+  const hook = await mountRisenThreeLineDraft();
+
+  await hook.reportContentSize(BODY.lineHeight * 2);
+  await advanceFrames(2);
+
+  expect(timings.map((timing) => timing.target)).toEqual([
+    BODY.lineHeight * 2 + 2 * INSET,
+    BODY.lineHeight * 2 + 2 * INSET + 52,
   ]);
 });
 

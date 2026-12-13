@@ -120,10 +120,10 @@ function statusLine(status: LabsRowStatus, gt: SafeGTFn): string | null {
 }
 
 /**
- * Settings -> Labs: the Part 12 features a person can turn on (perf/part12Flags.ts). A choice applies at the next
- * launch, so each row says whether the feature runs now and what the next launch does. Features this build cannot run
- * show no switch; features already on for everyone are listed without one. The crash-loop guard's kill shows a notice
- * with Turn back on, and Reset all puts every flag back on its safe value.
+ * Settings -> Labs: the Part 12 features a person can switch (perf/part12Flags.ts), on by default since Cut R4. A choice
+ * applies at the next launch, so each row says whether the feature runs now and what the next launch does. Features this
+ * build cannot run show no switch; features already on for everyone are listed without one. The crash-loop guard's kill
+ * shows a notice with Turn back on, and Reset all puts every flag back on its default.
  */
 export function SettingsLabsRouteScreen() {
   const gt = useSafeGT();
@@ -138,7 +138,7 @@ export function SettingsLabsRouteScreen() {
   const confirmReset = () => {
     Dialog.confirm({
       title: gt("Reset all Labs features?"),
-      message: gt("Every Labs feature turns off the next time GOAT starts."),
+      message: gt("Every Labs feature goes back to its default the next time GOAT starts."),
       cancelText: gt("Cancel"),
       confirmText: gt("Reset"),
       destructive: true,

@@ -669,6 +669,8 @@ export function goatBotIngestInput(input: {
   readonly taskId?: ChannelTaskId;
   /** With taskId: the card's question this answers, sent as an answer the server checks. */
   readonly questionId?: ChannelQuestionId;
+  /** The bot this message is addressed to when it is not the chat's own bot (composer `@` target). */
+  readonly targetBotId?: BotId;
 }): ChannelIngestInput {
   return {
     kind: "goat",
@@ -690,6 +692,7 @@ export function goatBotIngestInput(input: {
       : input.questionId === undefined
         ? { intent: "message" as const, taskId: input.taskId }
         : { intent: "answer" as const, taskId: input.taskId, questionId: input.questionId }),
+    ...(input.targetBotId === undefined ? {} : { targetBotId: input.targetBotId }),
   };
 }
 
