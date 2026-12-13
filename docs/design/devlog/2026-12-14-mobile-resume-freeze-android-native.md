@@ -180,7 +180,7 @@ was read at this SHA.
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/ab7c82ab` | ResumeFreeze-L1-Android | Android native feed + warm-resume parity | `2a3a8a6916` baseline (2026-12-14) |
+| `goat/ab7c82ab` | ResumeFreeze-L1-Android | Android native feed + warm-resume parity | `c4b845a82d` + C-Gate P3 polish (2026-12-14) |
 
 ## Verification Proofs (RED -> GREEN, Observed on `lidge`)
 
@@ -209,8 +209,18 @@ was read at this SHA.
     - `movedReloadAndSwappedReloadsOrderCorrectlyWithFreshStableIds` & `resetWindowReplacesKindChangedHolderAndPreservesSameKindStableId`: PASS.
   - `goat-native-controls` (`GoatFoldPostureTest` 4, `GoatKeyboardCommandsDispatcherTest` 2, `SecureWindowFlagTest` 5): **11/11 tests passed**.
 - `goat-pen` Kotlin JUnit suite (`BackgroundQuiesceTest`, `InboundBatcherTest`, `LanDiscoveryCoreTest`, `NativeFrameIngressTest`, `NativeSuspensionTest`): **31/31 tests passed** (0.029 s).
-- Mobile module contract & freezeGuard tests (`vp test run modules/goat-thread-feed/contract.test.ts modules/goat-pen/android-lifecycle.test.ts modules/goat-pen/native-queue.test.ts modules/goat-native-controls/suspension-lifecycle.test.ts src/freezeGuard.test.ts`): **5 files, 42/42 tests passed** (294 ms).
-- `pnpm check:ratchets`: pending final commit check (`android-expoview-missing-layout: 0/0`).
-- `node scripts/check-discipline.ts origin/goat2 HEAD`: pending commit.
+- Mobile module contract & freezeGuard tests (`pnpm --filter @goat/mobile test modules/ src/freezeGuard.test.ts`): **16 files, 105 passed** (1 skipped in unrelated `goat-pen-rs/linking.test.ts`, 0 failures).
+- `pnpm --filter @goat/mobile typecheck`: **PASS** (exit 0).
+- `pnpm check:ratchets`: **PASS** (exit 0; `android-expoview-missing-layout: 0/0`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **PASS** (`discipline: 0 finding(s)`).
 - `NOT RUN`: on-device Android emulator/hardware warm-resume trace (lidge headless Linux; verified via Robolectric SDK 35 + JVM Kotlin/JUnit).
 - `NOT RUN`: `goat-pen-rs` Android Kotlin compile (left unlinked with `GOAT_MOBILE_LINK_PEN_RS=0`; no `goat-pen-rs` files were modified).
+
+## Dual C-Gate Summary (2026-12-14, 2x `antigravity / gemini-4-neon` on `c4b845a82d`)
+- **Reviewer 1 (`thr_1066ec6288930410cd8f8987e5ebf159`, FeedModel & RecyclerView):** `APPROVE` (0 P0, 0 P1, 0 P2).
+  Independently verified `FeedCoreTest` (1551/1551) and `contract.test.ts` (22/22). P3s taken: assert `a1` fresh
+  `stableId` on step 2 crossed swap in `GoatThreadFeedViewTest.kt` and update devlog check status/SHA.
+- **Reviewer 2 (`thr_106aec628896ece7cd998987e5f445de`, Concurrency, Scope & Contracts):** `APPROVE` (0 P0, 0 P1, 0 P2).
+  Independently verified `check-discipline.ts` (`0 findings`), `modules/` + `freezeGuard.test.ts` (16/16 files),
+  and `android-expoview-missing-layout` ratchet (`0 findings`). P3s taken: move `fgThread.join`/`destroyThread.join`
+  into `finally` in `BackgroundQuiesceTest.kt` and update devlog check status/SHA.

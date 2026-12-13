@@ -264,13 +264,15 @@ class GoatThreadFeedViewTest {
     assertEquals(st1Id, adapter.getItemId(2))
 
     // 2. Crossed swapped reloads: [a1, u1, st1] -> [st1, u1, a1]
+    val a1BeforeSwap = adapter.getItemId(0)
     val u1BeforeSwap = adapter.getItemId(1)
     val swapRes = apply(feed, """{"fromRevision":2,"revision":3,"hasMore":false,"ops":[{"op":"remove","ids":["a1","st1"]},{"op":"insert","afterId":null,"rows":[${statusRow("st1", "s2")}]},{"op":"insert","afterId":"u1","rows":[${row("a1", "assistant", "a2")}]}]}""")
     assertEquals(true, swapRes["accepted"])
     relayout(feed)
     assertEquals(listOf("st1", "u1", "a1"), boundRowIds(list, 3))
-    assertEquals(u1BeforeSwap, adapter.getItemId(1))
     assertNotEquals(st1Id, adapter.getItemId(0))
+    assertEquals(u1BeforeSwap, adapter.getItemId(1))
+    assertNotEquals(a1BeforeSwap, adapter.getItemId(2))
 
     // 3. Adjacent swap: [a, b] -> [b, a]
     val (adjFeed, adjList) = mountFeed()

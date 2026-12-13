@@ -54,22 +54,22 @@ class BackgroundQuiesceTest {
     timer.background()
     val emitThread = Thread { scheduled[0]() }
     emitThread.start()
+    var fgThread: Thread? = null
     try {
       assertTrue("scheduled mark should enter emit", emitEntered.await(5, TimeUnit.SECONDS))
       val foregroundDone = CountDownLatch(1)
-      val fgThread = Thread {
+      fgThread = Thread {
         timer.foreground()
         foregroundDone.countDown()
-      }
-      fgThread.start()
+      }.also { it.start() }
       assertTrue(
         "foreground() on the main thread must not block while emit() is in flight",
         foregroundDone.await(1, TimeUnit.SECONDS),
       )
-      fgThread.join(1000)
     } finally {
       releaseEmit.countDown()
       emitThread.join(5000)
+      fgThread?.join(5000)
     }
   }
 
@@ -91,22 +91,22 @@ class BackgroundQuiesceTest {
     timer.background()
     val emitThread = Thread { scheduled[0]() }
     emitThread.start()
+    var destroyThread: Thread? = null
     try {
       assertTrue("scheduled mark should enter emit", emitEntered.await(5, TimeUnit.SECONDS))
       val destroyDone = CountDownLatch(1)
-      val destroyThread = Thread {
+      destroyThread = Thread {
         timer.destroy()
         destroyDone.countDown()
-      }
-      destroyThread.start()
+      }.also { it.start() }
       assertTrue(
         "destroy() must not block while emit() is in flight",
         destroyDone.await(1, TimeUnit.SECONDS),
       )
-      destroyThread.join(1000)
     } finally {
       releaseEmit.countDown()
       emitThread.join(5000)
+      destroyThread?.join(5000)
     }
   }
 }
