@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import {
   clearPart12Overrides,
+  part12DefaultFlagValue,
   part12FlagValues,
   readPart12Record,
   restorePart12Flags,
@@ -61,9 +62,14 @@ function write(change: () => boolean, onWritten?: () => void): boolean {
   return written;
 }
 
-/** Turns a Labs feature on (its experimental value) or off (no override) for the next launch. */
+/**
+ * Turns a Labs feature on (its experimental value) or off (its safe value) for the next launch. A choice equal to the
+ * flag's default is stored as no override, so Reset all and a later default change see no stale choice.
+ */
 export function chooseLabsFeature(flag: Part12FlagName, on: boolean): boolean {
-  return write(() => setPart12FlagOverride(flag, on ? part12FlagValues(flag)[1] : null));
+  const [safe, experimental] = part12FlagValues(flag);
+  const value = on ? experimental : safe;
+  return write(() => setPart12FlagOverride(flag, value === part12DefaultFlagValue(flag) ? null : value));
 }
 
 /** Lifts a crash-loop or manual kill; the chosen features run again from the next launch. */
@@ -79,7 +85,7 @@ export function resumeLabsFeatures(): boolean {
   );
 }
 
-/** Every Labs feature off from the next launch, the kill and the pending streak cleared. */
+/** Every Labs feature back on its default from the next launch, the kill and the pending streak cleared. */
 export function resetLabsFeatures(): boolean {
   return write(
     () => {

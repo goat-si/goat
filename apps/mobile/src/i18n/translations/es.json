@@ -3766,7 +3766,7 @@
   "e942f1fd76cf0543": "Se desactiva en el próximo inicio.",
   "51a89703ef90e184": "No está incluido en esta compilación.",
   "f40d56c80cc7d043": "¿Restablecer todas las funciones de Labs?",
-  "ad9a40ae40cd7940": "Todas las funciones de Labs se desactivan la próxima vez que se inicie GOAT.",
+  "bb4c7362173c8d7d": "Todas las funciones de Labs vuelven a su valor predeterminado la próxima vez que se inicie GOAT.",
   "abaacba7b0f79fe8": "Restablecer",
   "d7d5144764fff878": "Prueba funciones que todavía están en pruebas. Los cambios se aplican la próxima vez que se inicie GOAT.",
   "de92146194481870": "No se pudo guardar la configuración de Labs. Inténtalo de nuevo.",

@@ -3766,7 +3766,7 @@
   "e942f1fd76cf0543": "Turns off on next launch.",
   "51a89703ef90e184": "Not included in this build.",
   "f40d56c80cc7d043": "Reset all Labs features?",
-  "ad9a40ae40cd7940": "Every Labs feature turns off the next time GOAT starts.",
+  "bb4c7362173c8d7d": "Every Labs feature goes back to its default the next time GOAT starts.",
   "abaacba7b0f79fe8": "Reset",
   "d7d5144764fff878": "Try features that are still being tested. A change applies the next time GOAT starts.",
   "de92146194481870": "Labs settings could not be saved. Try again.",
