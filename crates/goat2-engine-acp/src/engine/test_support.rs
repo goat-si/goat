@@ -160,6 +160,18 @@ pub(super) async fn test_responder(
     ValueResponder,
     futures::channel::mpsc::UnboundedReceiver<String>,
 ) {
+    let (responder, lines, _task) = test_responder_connection(method, params).await;
+    (responder, lines)
+}
+
+pub(super) async fn test_responder_connection(
+    method: &str,
+    params: Value,
+) -> (
+    ValueResponder,
+    futures::channel::mpsc::UnboundedReceiver<String>,
+    tokio::task::JoinHandle<()>,
+) {
     use futures::SinkExt;
     let (incoming_tx, incoming_rx) = futures::channel::mpsc::unbounded::<std::io::Result<String>>();
     let (outgoing_tx, outgoing_rx) = futures::channel::mpsc::unbounded::<String>();
@@ -177,7 +189,7 @@ pub(super) async fn test_responder(
             },
             agent_client_protocol::on_receive_request!(),
         );
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let _ = builder
             .connect_with(transport, async move |_cx: Conn| {
                 std::future::pending::<()>().await;
@@ -194,5 +206,5 @@ pub(super) async fn test_responder(
         .await
         .expect("the request reaches its handler")
         .expect("responder");
-    (responder, outgoing_rx)
+    (responder, outgoing_rx, task)
 }

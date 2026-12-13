@@ -163,20 +163,10 @@ impl Shared {
                 self.ensure_subagent_idle_watch();
             }
             "elicitation/complete" | "session/elicitation/complete" => {
-                if let Some(id) = text_field(&params, "elicitationId") {
-                    let key = format!("elicitation:{id}");
-                    if self
-                        .state
-                        .lock()
-                        .expect("state")
-                        .pending
-                        .remove(&key)
-                        .is_some()
-                    {
-                        emit(self, EngineEvent::RequestClosed { key });
-                        self.rearm_idle_settlement();
-                        self.rearm_transcript_settlement();
-                    }
+                if let Some(id) = str_field(&params, "elicitationId")
+                    && self.matches_elicitation_session(&params)
+                {
+                    self.release_url_wait(id, false);
                 }
             }
             _ => {

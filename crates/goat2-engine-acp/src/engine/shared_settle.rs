@@ -372,6 +372,10 @@ impl Shared {
     /// notice (Tier 2: long silence timeout), and the wedged agent process is recycled so queued
     /// follow-ups run on a fresh resumed session.
     pub(super) fn rearm_idle_settlement(self: &Arc<Self>) {
+        self.rearm_idle_settlement_for(None);
+    }
+
+    pub(super) fn rearm_idle_settlement_for(self: &Arc<Self>, expected: Option<&str>) {
         if self.idle_turn_settlement.is_none() {
             return;
         }
@@ -381,6 +385,11 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return;
             };
+            if expected.is_some_and(|id| {
+                id != turn.turn_id || turn.interrupted || turn.prompt_settled.is_some()
+            }) {
+                return;
+            }
             let plan = idle_settlement_plan(self.idle_turn_settlement, state, turn);
             let turn = state.turn.as_mut().expect("turn");
             if let Some(prev) = turn.idle_timer.take() {
@@ -528,6 +537,10 @@ impl Shared {
     /// subagent, deferred work, tracked background command task, open reasoning, or unfinished
     /// markdown is active.
     pub(super) fn rearm_transcript_settlement(self: &Arc<Self>) {
+        self.rearm_transcript_settlement_for(None);
+    }
+
+    pub(super) fn rearm_transcript_settlement_for(self: &Arc<Self>, expected: Option<&str>) {
         if self.transcript_settlement.is_none() {
             return;
         }
@@ -537,6 +550,11 @@ impl Shared {
             let Some(turn) = state.turn.as_ref() else {
                 return;
             };
+            if expected.is_some_and(|id| {
+                id != turn.turn_id || turn.interrupted || turn.prompt_settled.is_some()
+            }) {
+                return;
+            }
             let policy = can_fast_settle_from_transcript(self.transcript_settlement, state, turn);
             let turn = state.turn.as_mut().expect("turn");
             if let Some(prev) = turn.transcript_timer.take() {
