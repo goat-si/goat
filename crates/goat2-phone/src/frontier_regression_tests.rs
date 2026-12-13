@@ -2,17 +2,24 @@
 //! named-pipe peer identity checks, `probeForeground` / cached-foreground multi-surface &
 //! `secureOverlayDetected` fail-closed guards, and `scroll_until_visible` validation parity.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
 
 use crate::guards::detail_has_attested_surface_metadata;
 use crate::sidecar::winpipe::verify_windows_peer_identity;
+#[cfg(unix)]
 use crate::{
-    ActionEffect, CommandTarget, CommandVerdict, DenylistPolicyGuard, Goat2PhoneAdapter,
-    PhoneCommand, PhoneError, ScrollDirection, ScrollUntilVisibleOptions,
-    detect_sensitive_surface_leak,
+    ActionEffect, CommandTarget, CommandVerdict, Goat2PhoneAdapter, PhoneCommand, ScrollDirection,
+};
+use crate::{
+    DenylistPolicyGuard, PhoneError, ScrollUntilVisibleOptions, detect_sensitive_surface_leak,
 };
 
 #[test]

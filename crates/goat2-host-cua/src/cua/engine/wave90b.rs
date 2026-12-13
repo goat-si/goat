@@ -15,6 +15,7 @@ use crate::cua::desktop::window_stack::{
     check_target_baseline_safe, driver_supports_window_stack_safety,
     resolve_screen_points_for_input,
 };
+#[cfg(target_os = "macos")]
 use crate::cua::pid_ownership::inspect_live_pid;
 
 impl CuaAppEngine {

@@ -4,11 +4,8 @@
 
 use std::sync::Arc;
 
-use base64::Engine as _;
 use goat2_contracts::{RunId, ThreadId};
 use goat2_phone::{Goat2PhoneAdapter, MockPhoneDriver};
-use image::ImageEncoder as _;
-use image::codecs::png::PngEncoder;
 use serde_json::{Value, json};
 
 use super::observe_image::fit_observe_elements;
@@ -94,6 +91,9 @@ fn fit_observe_elements_preserves_4_tier_bottom_bar_and_restores_original_order(
 #[cfg(unix)]
 #[tokio::test]
 async fn coord_space_screenshot_scaling_candidate_hints_and_secret_free_last_actions() {
+    use base64::Engine as _;
+    use image::ImageEncoder as _;
+    use image::codecs::png::PngEncoder;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 

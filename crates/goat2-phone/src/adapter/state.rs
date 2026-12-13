@@ -59,7 +59,7 @@ impl Goat2PhoneAdapter {
             .insert(device_id.to_owned(), guard);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn last_surface_screened_for_test(&self, device_id: &str) -> bool {
         self.last_observed
             .lock()

@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use super::*;
 
 /// SIM-14: `emergency_stop_all()` -> `resume_all()` clears host privacy curtain, reports stopped

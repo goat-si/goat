@@ -3,15 +3,23 @@
 //! shutdown, 32 KiB stderr ring buffer, and Windows Named Pipe naming/classification.
 
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
 
+#[cfg(unix)]
 use crate::{
-    ActionEffect, CommandTarget, CommandVerdict, DenylistPolicyGuard, Goat2PhoneAdapter,
-    PhoneCommand, PhoneError, SIDECAR_STDERR_RING_BYTES, ScrollDirection, ScrollMovement,
-    ScrollUntilVisibleOptions, SidecarConfig, SidecarTransport, StderrRingBuffer,
+    ActionEffect, CommandTarget, CommandVerdict, Goat2PhoneAdapter, ScrollDirection,
+    ScrollMovement, ScrollUntilVisibleOptions, SidecarConfig, SidecarTransport,
+};
+use crate::{
+    DenylistPolicyGuard, PhoneCommand, PhoneError, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer,
     WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_FILE_NOT_FOUND, WIN32_ERROR_PIPE_BUSY,
     classify_windows_pipe_error, command_payload_fingerprint, derive_windows_pipe_name,
     detect_sensitive_surface_leak, idempotency_key, is_transient_busy_code, recovery_next_step,
