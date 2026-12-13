@@ -134,7 +134,7 @@
       "description": "Fields of struct Inner declared pub (not pub(crate)): the facade reads Host methods (PART_HOT_W4.md A0)"
     },
     "host-core-internal-deps": {
-      "max": 35,
+      "max": 34,
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
     },
     "host-core-src-lines": {

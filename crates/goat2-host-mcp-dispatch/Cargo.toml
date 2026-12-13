@@ -102,7 +102,6 @@ axum.workspace = true
 uuid.workspace = true
 tracing-subscriber.workspace = true
 goat2-control.workspace = true
-goat2-engine-acp.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-memory.workspace = true
 goat2-host-peer.workspace = true
