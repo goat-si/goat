@@ -42,8 +42,7 @@ const LINUX_DRIVER_HANDLERS: &str = r#"
             handled = True
 "#;
 
-/// The process that owns the listed window, alive for the whole test: the fake driver itself is started again
-/// whenever the manifest changes, so its own pid cannot own the window.
+/// Keep the window owner alive independently of any driver restart during admission.
 #[cfg(target_os = "linux")]
 struct WindowOwner(std::process::Child);
 
@@ -99,7 +98,7 @@ impl LinuxDriver {
         .await
     }
 
-    /// observe on the bound window; the driver starts again with the new manifest.
+    /// Bind already waited for initialization. Only a restart produces another ready marker.
     async fn observe(&self, pid: i64) -> Result<AppReply, AppError> {
         let target = json!({"id": "t1", "kind": "app", "environmentId": "e", "runId": "run-1", "turnId": "turn-1", "generation": 1});
         let mut at = startup_ctx_from(ctx(
@@ -110,11 +109,22 @@ impl LinuxDriver {
             Some(target),
         ));
         at.call_id = 2;
-        wait_fake_driver_startup(
-            &self.log,
-            self.engine.call(at, AppMethod::GetWindowState, json!({})),
-        )
-        .await
+        let (hot_reload, generation) = {
+            let inner = self.engine.inner.lock().await;
+            let driver = inner.driver.as_ref().expect("running driver after bind");
+            (driver.supports_manifest_hot_reload(), inner.generation)
+        };
+        let observe = self.engine.call(at, AppMethod::GetWindowState, json!({}));
+        if !hot_reload {
+            return wait_fake_driver_startup(&self.log, observe).await;
+        }
+        let result = observe.await;
+        assert_eq!(
+            self.engine.inner.lock().await.generation,
+            generation,
+            "manifest hot reload must keep the bound driver running"
+        );
+        result
     }
 
     async fn admitted(&self) -> HashSet<String> {
