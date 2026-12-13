@@ -18,16 +18,12 @@ import {
 } from "./labsFeatures";
 
 const SAFE: Part12Flags = {
-  "mobile.fastWorkspaceNavigation": "off",
-  "mobile.conversationPreparation": "off",
-  "mobile.botStructuralTimeline": "legacy",
-  "mobile.incrementalChildIndex": "legacy",
   "mobile.clientCore": "rn",
   "mobile.feedThread": "rn",
   "mobile.feedBot": "rn",
   "mobile.conversationCache": "off",
 };
-const LINKED: LabsAvailability = { threadFeed: true, botFeed: true, conversationCache: true, clientCoreReader: false };
+const LINKED: LabsAvailability = { threadFeed: true, botFeed: true, conversationCache: true, clientCore: true };
 const THREAD: LabsSwitchFeature = { flag: "mobile.feedThread", requires: "threadFeed" };
 
 function record(fields: Partial<Part12Record> = {}): Part12Record {
@@ -45,10 +41,10 @@ function row(
 }
 
 describe("Labs catalog", () => {
-  it("lists every Part 12 flag exactly once", () => {
+  it("lists every Part 12 flag exactly once and lists the 4 graduated improvements", () => {
     const listed = [...LABS_NATIVE_FEEDS, ...LABS_RUST_CLIENT].map((feature) => feature.flag as string);
-    listed.push(...LABS_INCLUDED);
     expect([...listed].sort()).toEqual(Object.keys(SAFE).sort());
+    expect(LABS_INCLUDED).toHaveLength(4);
   });
 });
 
@@ -91,12 +87,23 @@ describe("Labs switch rows", () => {
     expect(row({}, record(), asking, cache)).toMatchObject({ status: "checking", switchable: false });
   });
 
-  it("never offers the Rust client core: nothing reads mobile.clientCore yet", () => {
+  it("offers the Rust client core switch only when GoatPenRs is linked", () => {
     const core = LABS_RUST_CLIENT.find((feature) => feature.flag === "mobile.clientCore")!;
     const stored = record({ overrides: { "mobile.clientCore": "rust" } });
     expect(row({ "mobile.clientCore": "rust" }, stored, LINKED, core)).toMatchObject({
+      status: "active",
+      chosen: true,
+      editable: true,
+      switchable: true,
+    });
+    expect(row({ "mobile.clientCore": "rust" }, stored, { ...LINKED, clientCore: false }, core)).toMatchObject({
       status: "unavailable",
       chosen: true,
+      editable: false,
+      switchable: false,
+    });
+    expect(row({}, record(), { ...LINKED, clientCore: null }, core)).toMatchObject({
+      status: "checking",
       switchable: false,
     });
   });

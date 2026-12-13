@@ -8,10 +8,6 @@ import { defaultHotShellKvStore } from "../persistence/hot-shell-store";
  * apply at the next launch.
  */
 const PART12_FLAG_VALUES = {
-  "mobile.fastWorkspaceNavigation": ["off", "on"],
-  "mobile.conversationPreparation": ["off", "on"],
-  "mobile.botStructuralTimeline": ["legacy", "structural"],
-  "mobile.incrementalChildIndex": ["legacy", "incremental"],
   "mobile.clientCore": ["rn", "rust"],
   "mobile.feedThread": ["rn", "native"],
   "mobile.feedBot": ["rn", "native"],

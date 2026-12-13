@@ -2794,8 +2794,12 @@ dependencies = [
 name = "goat2-pen-rs"
 version = "0.0.0"
 dependencies = [
+ "goat2-contracts",
  "goat2-mobile-transport",
+ "serde",
+ "serde_json",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]

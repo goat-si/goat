@@ -12,7 +12,7 @@ import {
  */
 
 /** What a build needs before a Labs switch can change anything. */
-export type LabsRequirement = "threadFeed" | "botFeed" | "conversationCache" | "clientCoreReader";
+export type LabsRequirement = "threadFeed" | "botFeed" | "conversationCache" | "clientCore";
 
 /** true: linked; false: not in this build; null: still being checked. */
 export type LabsAvailability = Readonly<Record<LabsRequirement, boolean | null>>;
@@ -30,23 +30,24 @@ export const LABS_NATIVE_FEEDS = [
 ] as const satisfies ReadonlyArray<LabsSwitchFeature>;
 
 export const LABS_RUST_CLIENT = [
-  // Nothing reads mobile.clientCore yet (the slice that routes subscriptions through the Rust core adds the reader,
-  // modules/goat-pen-rs README), so no build can offer a switch that would change anything.
-  { flag: "mobile.clientCore", requires: "clientCoreReader" },
+  // connection/client-core.ts + PenSocket subscription routing; GoatPenRs comes with goat-pen-rs.
+  { flag: "mobile.clientCore", requires: "clientCore" },
   // connection/runtime.ts thread persistence; GoatConversationCache comes with goat-pen-rs.
   { flag: "mobile.conversationCache", requires: "conversationCache" },
 ] as const satisfies ReadonlyArray<LabsSwitchFeature>;
 
 /**
- * Part 12 flags with no reader: their improvements (P12-1 tab switching, P12-2 conversation preparation, P12-3 the
- * GOAT Bot timeline hold, P12-4 the child indexes) ship to everyone, so Labs lists them without a switch.
+ * Graduated Part 12 improvements that ship unconditionally to everyone (their legacy flags were
+ * retired from part12Flags.ts), listed in Labs without a switch.
  */
 export const LABS_INCLUDED = [
-  "mobile.fastWorkspaceNavigation",
-  "mobile.conversationPreparation",
-  "mobile.botStructuralTimeline",
-  "mobile.incrementalChildIndex",
-] as const satisfies ReadonlyArray<Part12FlagName>;
+  "fastWorkspaceNavigation",
+  "conversationPreparation",
+  "botStructuralTimeline",
+  "incrementalChildIndex",
+] as const;
+
+export type LabsIncludedFeature = (typeof LABS_INCLUDED)[number];
 
 /**
  * active: on now and at the next launch. next-on: off now, on from the next launch. next-off: on now, off from the next

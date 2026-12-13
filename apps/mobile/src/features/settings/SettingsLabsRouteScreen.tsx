@@ -20,6 +20,7 @@ import {
   labsNotice,
   labsResettable,
   labsSwitchRow,
+  type LabsIncludedFeature,
   type LabsNotice,
   type LabsRowStatus,
   type LabsSwitchFeature,
@@ -70,25 +71,30 @@ function featureCopy(flag: Part12FlagName, gt: SafeGTFn): FeatureCopy {
         label: gt("Native conversation cache"),
         description: gt("Opens conversations from a cache on this phone that closes whenever GOAT leaves the screen."),
       };
-    case "mobile.fastWorkspaceNavigation":
+  }
+}
+
+function includedFeatureCopy(feature: LabsIncludedFeature, gt: SafeGTFn): FeatureCopy {
+  switch (feature) {
+    case "fastWorkspaceNavigation":
       return {
         icon: "checkmark.circle",
         label: gt("Fast workspace navigation"),
         description: gt("Switching tabs keeps the screens that are already open."),
       };
-    case "mobile.conversationPreparation":
+    case "conversationPreparation":
       return {
         icon: "checkmark.circle",
         label: gt("Conversation preparation"),
         description: gt("Starts loading a thread or GOAT Bot chat as soon as you pick it."),
       };
-    case "mobile.botStructuralTimeline":
+    case "botStructuralTimeline":
       return {
         icon: "checkmark.circle",
         label: gt("Steady GOAT Bot timeline"),
         description: gt("A streaming reply redraws only its own message."),
       };
-    case "mobile.incrementalChildIndex":
+    case "incrementalChildIndex":
       return {
         icon: "checkmark.circle",
         label: gt("Incremental subagent lists"),
@@ -170,9 +176,9 @@ export function SettingsLabsRouteScreen() {
           title={gt("Included for everyone")}
           footer={gt("These improvements are on for everyone in this version, so they have no switch.")}
         >
-          {LABS_INCLUDED.map((flag) => {
-            const copy = featureCopy(flag, gt);
-            return <ListRowLayout key={flag} icon={copy.icon} label={copy.label} description={copy.description} />;
+          {LABS_INCLUDED.map((feature) => {
+            const copy = includedFeatureCopy(feature, gt);
+            return <ListRowLayout key={feature} icon={copy.icon} label={copy.label} description={copy.description} />;
           })}
         </SettingsSection>
         <SettingsSection

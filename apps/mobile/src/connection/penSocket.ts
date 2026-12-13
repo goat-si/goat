@@ -13,7 +13,17 @@ import {
 import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
-import { localOffer, readGrant, schemaBinaryNative, type SchemaBinaryNative } from "./transportNegotiation";
+import type { SocketClientCoreSession } from "./client-core";
+import {
+  CLIENT_WS_ZSTD_CAP,
+  CLIENT_WS_ZSTD_DICT_CAP,
+  NEGOTIATE_TYPE,
+  localOffer,
+  readGrant,
+  schemaBinaryNative,
+  type ClientWsZstdMode,
+  type SchemaBinaryNative,
+} from "./transportNegotiation";
 
 /** "activity": frames native code kept from "message" (the Rust client core's heartbeat for this socket). */
 type EventType = "open" | "message" | "close" | "error" | "activity";
@@ -48,6 +58,18 @@ export interface PenSocketOptions {
    * refusal, never a plain 4401. Machine sockets only; a pairing socket's refusal is the machine store's.
    */
   onNotListed?: () => void;
+  /** The machine's environment id, used when routing subscriptions to the Rust client core. */
+  environmentId?: string;
+  /**
+   * Optional hook that attaches the Rust client core (`GoatPenRs`) to the opened socket when
+   * `part12Flags()["mobile.clientCore"] === "rust"`. Omitted or returning `null` keeps the JS path.
+   */
+  attachClientCore?: (socketId: string, environmentId: string) => Promise<SocketClientCoreSession | null>;
+  /**
+   * Advertise `client_ws.zstd/1` (`dict:09b78446ef28d6cc`) during transport negotiation when true.
+   * Falls back cleanly to uncompressed JSON when the host or build does not grant it.
+   */
+  clientWsZstd?: boolean;
 }
 
 let nextRequest = 0;
@@ -218,10 +240,14 @@ export class PenSocket implements Socket.WebSocketLike {
   private pathRecorded = false;
   /** The open session's path as native reports it; null while unknown. */
   private pathRead: Promise<"direct" | "relay" | null> | undefined;
-  /** The SchemaBinary offer waiting for the host's answer (Part 9 P9-1). */
+  /** The transport offer waiting for the host's answer (Part 9 P9-1 + Part 14/16 client_ws.zstd/1). */
   private negotiation: { readonly offer: readonly string[]; readonly reqId: string } | undefined;
   /** Set once the host granted the codec with the credit window; until then binary frames are refused. */
   private binary: SchemaBinaryNative | undefined;
+  /** Negotiated `client_ws.zstd/1` mode (`"off"` until granted by the host). */
+  private zstdMode: ClientWsZstdMode = "off";
+  /** Attached Rust client core session (active only when `mobile.clientCore === "rust"` and linked). */
+  private clientCoreSession: SocketClientCoreSession | null = null;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -341,6 +367,7 @@ export class PenSocket implements Socket.WebSocketLike {
       return;
     }
     const text = typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data);
+    this.clientCoreSession?.beforeSend(text);
     this.touchGovernorLease();
     void this.native.sendText(this.socketId, text).catch((error: unknown) => {
       // Suppress send rejections caused by a concurrent app-initiated close().
@@ -351,6 +378,16 @@ export class PenSocket implements Socket.WebSocketLike {
   /** Whether the host granted SchemaBinary on this socket. */
   schemaBinaryGranted(): boolean {
     return this.binary !== undefined;
+  }
+
+  /** Negotiated `client_ws.zstd/1` mode on this socket (`"off"`, `"raw"`, or `"dict"`). */
+  clientWsZstdMode(): ClientWsZstdMode {
+    return this.zstdMode;
+  }
+
+  /** Whether the Rust client core is currently attached to this socket. */
+  clientCoreAttached(): boolean {
+    return this.clientCoreSession?.isActive() === true;
   }
 
   /**
@@ -367,23 +404,43 @@ export class PenSocket implements Socket.WebSocketLike {
       this.close(decoded.ok ? 1002 : decoded.closeCode, decoded.ok ? "acknowledgements are sent natively" : decoded.reason);
       return;
     }
+    this.clientCoreSession?.beforeSend(decoded.frame.text);
     this.touchGovernorLease();
     void this.binary.sendSchemaBinary(socketId, decoded.frame.text).catch((error: unknown) => {
       if (this.readyState < 2) this.fail(error);
     });
   }
 
-  /** Offers SchemaBinary when the native bridge can carry it; a bridge without the calls sends no offer. */
+  /** Offers SchemaBinary and/or `client_ws.zstd/1` when the bridge supports them; otherwise sends no offer. */
   private startNegotiation(Pen: typeof PenModule, socketId: string): void {
     const native = schemaBinaryNative(Pen);
-    const offer = localOffer(Pen);
-    if (native === undefined || offer.length === 0) return;
+    const offer = localOffer(Pen, { clientWsZstd: this.options.clientWsZstd === true });
+    if (offer.length === 0) return;
     const reqId = `transport-${this.requestId}`;
     this.negotiation = { offer, reqId };
-    void native.offerSchemaBinary(socketId, reqId).catch(() => {
-      // The offer never left: the socket stays on text.
-      this.negotiation = undefined;
-    });
+    if (native !== undefined && this.options.clientWsZstd !== true) {
+      void native.offerSchemaBinary(socketId, reqId).catch(() => {
+        // The offer never left: the socket stays on text.
+        this.negotiation = undefined;
+      });
+      return;
+    }
+    if (native === undefined && this.options.clientWsZstd === true) {
+      const zstdOffer = JSON.stringify({
+        type: NEGOTIATE_TYPE,
+        reqId,
+        offer: [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP],
+      });
+      void Pen.sendText(socketId, zstdOffer).catch(() => {
+        this.negotiation = undefined;
+      });
+      return;
+    }
+    if (native !== undefined) {
+      void native.offerSchemaBinary(socketId, reqId).catch(() => {
+        this.negotiation = undefined;
+      });
+    }
   }
 
   /** True when the message was the answer to this socket's offer (it is not passed on). */
@@ -393,7 +450,10 @@ export class PenSocket implements Socket.WebSocketLike {
     const grant = readGrant(text, negotiation.offer, negotiation.reqId);
     if (grant.kind === "not-a-grant") return false;
     this.negotiation = undefined;
-    if (grant.kind === "granted" && grant.binary) this.binary = schemaBinaryNative(this.native);
+    if (grant.kind === "granted") {
+      if (grant.binary) this.binary = schemaBinaryNative(this.native);
+      this.zstdMode = grant.zstd;
+    }
     return true;
   }
 
@@ -457,6 +517,17 @@ export class PenSocket implements Socket.WebSocketLike {
         return;
       }
       this.socketId = socketId;
+      if (this.options.purpose !== "pairing" && this.options.attachClientCore !== undefined) {
+        const session = await this.options
+          .attachClientCore(socketId, this.options.environmentId ?? this.options.nodeId)
+          .catch(() => null);
+        if (this.readyState !== 0) {
+          session?.detach();
+          await Pen.closeSocket(socketId, 1000, "");
+          return;
+        }
+        this.clientCoreSession = session;
+      }
       this.readyState = 1;
       this.recordOpenedPath(Pen, socketId);
       this.backoff.onConnected(this.options.now?.());
@@ -571,6 +642,9 @@ export class PenSocket implements Socket.WebSocketLike {
       this.recordOverCap();
     }
     this.readyState = 3;
+    this.clientCoreSession?.detach();
+    this.clientCoreSession = null;
+    this.zstdMode = "off";
     this.recordClosedPath(code);
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
