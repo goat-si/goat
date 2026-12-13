@@ -451,7 +451,7 @@ impl CuaAppEngine {
         };
         // A batch audit, approval or pause can outlive the display checked at admission.
         #[cfg(target_os = "linux")]
-        if let Some(error) = self.linux_display_refusal() {
+        if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
         let mut reply = driver
@@ -518,7 +518,7 @@ impl CuaAppEngine {
                             &forwarded,
                         );
                         #[cfg(target_os = "linux")]
-                        if let Some(error) = self.linux_display_refusal() {
+                        if let Some(error) = self.linux_input_refusal() {
                             return Err(error);
                         }
                         reply = live_driver

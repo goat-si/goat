@@ -220,37 +220,48 @@ pub async fn read_waiting(
     let host_app_path = std::env::current_exe()
         .ok()
         .and_then(|exe| super::driver::enclosing_bundle(&exe));
+    #[cfg(target_os = "linux")]
+    let desktop = match super::driver::LinuxDesktop::current() {
+        Some(d) => Some(d),
+        None if launch.is_some() => {
+            tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate)
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        None => None,
+    };
     let probe = match launch {
         None => Probe::NoDriver,
         Some(launch) => {
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
+            // ProbeSlot spawns its owner in a new task. Bind the launch and any
+            // joining caller to their own snapshot for comparison on delivery.
             #[cfg(target_os = "linux")]
-            let desktop = super::driver::LinuxDesktop::current();
-            driver_check(&slot, wait, through_helper, move || async move {
+            let owner = desktop.clone();
+            let check = driver_check(&slot, wait, through_helper, move || async move {
                 #[cfg(target_os = "linux")]
                 {
-                    // The slot runs its owner in a new task. Carry the requesting desktop
-                    // explicitly, and tag the answer for callers joining this same probe.
-                    let desktop = match desktop {
-                        Some(desktop) => Some(desktop),
-                        None => tokio::task::spawn_blocking(
-                            super::permissions::probe_linux_session_gate,
-                        )
-                        .await
-                        .ok()
-                        .and_then(Result::ok),
-                    };
-                    let answer = match &desktop {
+                    let answer = match &owner {
                         Some(d) => d.clone().scope(Box::pin(probe(&launch))).await,
                         None => probe(&launch).await,
                     };
-                    LaunchProbe { answer, desktop }
+                    LaunchProbe {
+                        answer,
+                        desktop: owner,
+                    }
                 }
                 #[cfg(not(target_os = "linux"))]
                 probe(&launch).await
-            })
-            .await
+            });
+            #[cfg(target_os = "linux")]
+            match &desktop {
+                Some(d) => d.clone().scope(Box::pin(check)).await,
+                None => check.await,
+            }
+            #[cfg(not(target_os = "linux"))]
+            check.await
         }
     };
     let driver_missing = matches!(probe, Probe::NoDriver)
@@ -262,10 +273,24 @@ pub async fn read_waiting(
         _ => None,
     };
     let platform_preflight = tokio::task::spawn_blocking(move || {
-        let diag = super::permissions::probe_platform_preflight_with_status(
-            driver_exe.as_deref(),
-            answered_status.as_ref(),
-        );
+        let preflight = || {
+            super::permissions::probe_platform_preflight_with_status(
+                driver_exe.as_deref(),
+                answered_status.as_ref(),
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let diag = preflight();
+        #[cfg(target_os = "linux")]
+        let diag = match desktop {
+            Some(d) => super::permissions::linux_preflight_for_session(
+                &d.env,
+                driver_exe.as_deref(),
+                answered_status.as_ref().and_then(|s| s.source.as_ref()),
+                answered_status.as_ref().and_then(|s| s.linux.as_deref()),
+            ),
+            None => preflight(),
+        };
         (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
     })
     .await

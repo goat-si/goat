@@ -794,14 +794,22 @@ pub fn probe_linux_preflight_with_status(
     };
     #[cfg(target_os = "linux")]
     crate::cua::driver::hydrate_linux_display_env_sync(&mut env);
+    linux_preflight_for_session(&env, driver_exe, driver_source, linux_status)
+}
 
+pub(crate) fn linux_preflight_for_session(
+    env: &[(String, String)],
+    driver_exe: Option<&std::path::Path>,
+    driver_source: Option<&Value>,
+    linux_status: Option<&LinuxPermissionStatus>,
+) -> PlatformPreflightDiagnostics {
     #[cfg(target_os = "linux")]
     let (gnome_shell_major, uinput_writable, is_xvfb, gdbus_available) = {
         let display_val = env
             .iter()
             .find(|(k, _)| k == "DISPLAY")
             .map(|(_, v)| v.as_str());
-        let gnome_major = probe_gnome_shell_major_for_env(&env);
+        let gnome_major = probe_gnome_shell_major_for_env(env);
         let uinput = Some(is_dev_uinput_writable());
         let xvfb = detect_xvfb_display(display_val);
         let gdbus = Some(command_exists_in_path("gdbus"));
@@ -812,7 +820,7 @@ pub fn probe_linux_preflight_with_status(
 
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut diag = probe_linux_preflight_from_env(
-        &env,
+        env,
         driver_exe,
         driver_source,
         linux_status,
@@ -822,7 +830,7 @@ pub fn probe_linux_preflight_with_status(
         gdbus_available,
     );
     #[cfg(target_os = "linux")]
-    if !diag.has_blocking() && super::linux_display::local_display(&env).is_err() {
+    if !diag.has_blocking() && super::linux_display::local_display(env).is_err() {
         refuse_display(&mut diag);
     }
     diag

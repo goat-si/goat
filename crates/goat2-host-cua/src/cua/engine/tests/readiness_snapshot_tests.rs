@@ -142,6 +142,9 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         if name == "list_apps":
             log_event({"selected_test_display": os.environ.get("WAYLAND_DISPLAY") == "wayland-test"})
         if name == "check_permissions":
+            if os.environ.get("DISPLAY") == "localhost:10":
+                with open(os.path.join(os.environ["HOME"], "selection"), "w") as selection:
+                    selection.write("WAYLAND_DISPLAY=other\nCUA_DRIVER_RS_ENABLE_WAYLAND=1\n")
             send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"wayland": True, "wayland_enabled": True, "x11": False, "atspi": True})})
             handled = True
 "#,
@@ -153,11 +156,14 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         helper: None,
     };
     #[derive(Default)]
-    struct DropOnAudit(std::sync::Mutex<Option<UnixListener>>);
+    struct OnAudit(std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>);
     #[async_trait]
-    impl ApprovalDesk for DropOnAudit {
+    impl ApprovalDesk for OnAudit {
         fn audit(&self, _: &crate::cua::audit_log::Record) -> std::io::Result<()> {
-            self.0.lock().unwrap().take();
+            let action = self.0.lock().unwrap().take();
+            if let Some(run) = action {
+                run();
+            }
             Ok(())
         }
         async fn ask(&self, _: &ThreadId, _: &RunId, _: &str) -> Result<(), ()> {
@@ -167,13 +173,37 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
             Some(AppAnswer::AlwaysAllow)
         }
     }
-    let desk = Arc::new(DropOnAudit::default());
-    let engine = CuaAppEngine::new(Some(launch("active")), Some(launch("probe")), desk.clone());
+    let desk = Arc::new(OnAudit::default());
+    let engine = Arc::new(CuaAppEngine::new(
+        Some(launch("active")),
+        Some(launch("probe")),
+        desk.clone(),
+    ));
     let thread = ThreadId::new("display");
     let call = || engine.call(startup_ctx(), AppMethod::ListApps, json!({}));
+    // The mixed-session driver denies X, then the service manager selects a native
+    // compositor. Its new selection must not reinterpret the first driver's denial.
+    let _other = UnixListener::bind(dir.join("other")).unwrap();
+    std::fs::write(
+        &selection,
+        "DISPLAY=localhost:10\nWAYLAND_DISPLAY=wayland-test\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        engine.readiness(&thread).await,
+        AppReadiness::NotReady {
+            code: "display_unavailable",
+            ..
+        }
+    ));
+    assert!(
+        std::fs::read_to_string(&selection)
+            .unwrap()
+            .contains("other")
+    );
+    std::fs::write(&selection, "WAYLAND_DISPLAY=wayland-test\n").unwrap();
     assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
     // systemd now points at another live session. The admitted driver must stay on the first.
-    let _other = UnixListener::bind(dir.join("other")).unwrap();
     std::fs::write(&selection, "WAYLAND_DISPLAY=other\n").unwrap();
     wait_fake_driver_startup(&log, call()).await.unwrap();
     assert!(std::fs::read_to_string(&log).unwrap().lines().any(|line| {
@@ -238,8 +268,21 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         )
         .await
         .unwrap();
-    // Drop after the post-lock batch check, inside the first audit write.
-    *desk.0.lock().unwrap() = Some(restored);
+    // A concurrent readiness check admits B during A's first batch audit write.
+    // The driver lock still belongs to A, so the batch must not send through it.
+    let weak = Arc::downgrade(&engine);
+    *desk.0.lock().unwrap() = Some(Box::new(move || {
+        drop(restored);
+        std::fs::write(&selection, "WAYLAND_DISPLAY=other\n").unwrap();
+        let engine = weak.upgrade().unwrap();
+        let ready = tokio::runtime::Handle::current().block_on(engine.readiness(&thread));
+        assert_eq!(ready, AppReadiness::Ready);
+        assert!(
+            engine
+                .restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst)
+        );
+    }));
     let mut second = bound_ctx();
     second.call_id = 2;
     let responses = engine

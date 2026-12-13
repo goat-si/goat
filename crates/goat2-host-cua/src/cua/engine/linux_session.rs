@@ -61,6 +61,11 @@ impl CuaAppEngine {
                         next_step: linux_preflight_next_step("display_unavailable"),
                     };
                 }
+                if let LinuxSession::Admitted(previous) = &*session
+                    && previous != &display
+                {
+                    self.block_linux_display(&mut session);
+                }
                 *session = LinuxSession::Admitted(display);
                 *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((std::time::Instant::now(), ready.clone()));
@@ -96,6 +101,22 @@ impl CuaAppEngine {
             Some(desktop) => desktop.scope(start).await,
             None => start.await,
         }
+    }
+
+    // With the driver lock held, only a subsequent call can consume a pending restart.
+    // Fresh readiness for B cannot authorize dispatch through A's still-running driver.
+    pub(super) fn linux_input_refusal(&self) -> Option<AppError> {
+        self.linux_display_refusal().or_else(|| {
+            self.restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst)
+                .then(|| {
+                    not_sent(
+                        "display_unavailable",
+                        "The driver must restart before sending input.",
+                        linux_preflight_next_step("display_unavailable"),
+                    )
+                })
+        })
     }
 
     pub(super) fn linux_display_refusal(&self) -> Option<AppError> {
