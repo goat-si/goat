@@ -639,7 +639,13 @@ impl SshConnector {
                 );
             }
         }
-        let join_code = if pen_alias {
+        let existing_member = if pen_alias {
+            None
+        } else {
+            self.existing_fleet_member(join, &route.options, alias)
+                .await
+        };
+        let join_code = if pen_alias || existing_member.is_some() {
             None
         } else {
             match join.invite().await {
@@ -682,6 +688,9 @@ impl SshConnector {
                     remote_pen_node(self.runner.as_ref(), &route.options, alias, windows).await;
             }
             if let Some(node) = &remote_node
+                && existing_member
+                    .as_deref()
+                    .is_none_or(|expected| expected == node)
                 && let Some((_, machine)) = join.members().into_iter().find(|(pen, _)| pen == node)
             {
                 return SshConnectResult {
@@ -714,6 +723,30 @@ impl SshConnector {
             tokio::time::sleep(JOIN_POLL).await;
         }
     }
+
+    /// Reads the remote host's supervised Pen node id on the verified/pinned route and returns it
+    /// only when it matches an authenticated member of this fleet. Checks POSIX first and still
+    /// tries the Windows PowerShell read whenever POSIX does not match a local member (e.g. a
+    /// Windows host whose DefaultShell is cmd.exe, PowerShell or Git Bash).
+    async fn existing_fleet_member(
+        &self,
+        join: &dyn FleetJoin,
+        options: &[String],
+        alias: &str,
+    ) -> Option<String> {
+        let members = join.members();
+        if members.is_empty() {
+            return None;
+        }
+        for windows in [false, true] {
+            if let Some(node) = remote_pen_node(self.runner.as_ref(), options, alias, windows).await
+                && members.iter().any(|(pen, _)| pen == &node)
+            {
+                return Some(node);
+            }
+        }
+        None
+    }
 }
 
 /// Both resolve to the same host, port, user and route (GOAT's alias only adds the key pin).
@@ -744,7 +777,8 @@ async fn remote_pen_node(
         super::host_prepare::windows_pen_identity_command(super::host_prepare::DEFAULT_DATA_DIR).ok()?
     } else {
         // The node goat2-host supervises (<data dir>/pen, default data dir), never an inherited GOAT2_PEN_HOME.
-        r#"PATH="$HOME/.local/bin:$PATH" GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#.into()
+        // Guard on identity.json so reading an unjoined host never mints a stray identity file.
+        r#"[ -f "$HOME/.goat2/pen/identity.json" ] && PATH="$HOME/.local/bin:$PATH" GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#.into()
     });
     let out = runner
         .ssh(args, super::host_key::PROBE_TIMEOUT)
