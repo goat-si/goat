@@ -181,6 +181,7 @@ export declare const V1ThreadComposerBannerStack: ComponentType<{
   readonly onChangeModel?: () => void;
   readonly attachedAbove?: ReactNode;
   readonly hideBackgroundWorkBanner?: boolean | undefined;
+  readonly hideCodexHooksBanner?: boolean | undefined;
 }>;
 
 /** Attached GOAT 1 QueuedRunsControl surface docked above the composer seam via ComposerBanner.Attachment/Root. */

@@ -141,7 +141,10 @@ export function createWatchCompanionBridge(
       const replyId = extractReplyId(payload);
       void approvalHook.handleReply(payload).then((outcome) => {
         if (replyId !== null && typeof nativeBridge.acknowledgeApprovalReply === "function") {
-          const accepted = outcome.status === "applied" || outcome.status === "duplicate";
+          const accepted =
+            outcome.status === "applied" ||
+            outcome.status === "duplicate" ||
+            outcome.status === "closed";
           void nativeBridge
             .acknowledgeApprovalReply(replyId, accepted, outcome.status)
             .catch(() => undefined);

@@ -296,7 +296,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ScreenTabEvent { .. }
         | Command::ScreenTabFavicon { .. }
         | Command::SubscribeThreadGroups { .. }
-        | Command::OrchestrationChange { .. } => 10,
+        | Command::OrchestrationChange { .. }
+        | Command::CodexHooks { .. } => 10,
         Command::MemoryListFiles { .. }
         | Command::MemoryReadFile { .. }
         | Command::MemoryWriteFile { .. }

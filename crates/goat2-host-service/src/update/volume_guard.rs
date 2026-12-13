@@ -169,7 +169,7 @@ fn mount_is_readonly(path: &Path) -> io::Result<bool> {
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok((stat.f_flag as u64) & (libc::ST_RDONLY as u64) != 0)
+        Ok(stat.f_flag & libc::ST_RDONLY != 0)
     }
 }
 

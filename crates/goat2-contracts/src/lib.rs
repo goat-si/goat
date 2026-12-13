@@ -28,6 +28,7 @@ pub mod checkpoint_restore;
 pub mod client_ws_dict;
 pub mod code_join;
 pub mod codegen;
+pub mod codex_hooks;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod context;
@@ -157,6 +158,7 @@ pub use client_ws_dict::{
     parse_dict_hash_token,
 };
 pub use code_join::*;
+pub use codex_hooks::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,
     ComputerUseDisplayServerKnown, ComputerUseDriverInstall, ComputerUseDriverSource,

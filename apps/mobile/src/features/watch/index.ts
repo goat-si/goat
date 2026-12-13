@@ -9,6 +9,7 @@ export {
   type WatchSnapshotInput,
 } from "./watchPayload";
 export {
+  WatchApprovalClosedError,
   createWatchApprovalReplyHook,
   decodeWatchApprovalReply,
   type WatchApprovalDecision,

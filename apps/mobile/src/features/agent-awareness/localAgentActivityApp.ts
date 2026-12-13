@@ -1,5 +1,6 @@
 import { isGoatConnectPushAvailable } from "@goat2/client/goat-connect";
 import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
+import { isApprovalRequestNoLongerOpen } from "@goat2/client-runtime/state/thread-requests";
 import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@goat2/contracts";
 import { randomUUID } from "expo-crypto";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
@@ -11,6 +12,7 @@ import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import { steadyNavigationThreadShellsAtom, threadEnvironment } from "../../state/threads";
 import { createWatchCompanionBridge } from "../watch/watchCompanionBridge";
+import { WatchApprovalClosedError } from "../watch";
 import { isLowPowerModeEnabled } from "../../connection/background-ergonomics";
 import { supportsAppleWatchCompanion, supportsLocalLiveActivity } from "./capabilities";
 import { getSharedPenLiveActivityBridge } from "./penLiveActivityBridge";
@@ -74,7 +76,10 @@ export function startAppLocalAgentActivity(registry: AtomRegistry.AtomRegistry):
         },
         { label: "Watch approval" },
       );
-      if (result._tag !== "Success") throw new Error("The machine did not take the Watch's answer.");
+      if (result._tag === "Success") return;
+      // First reply wins: a request settled elsewhere is final for the Watch too, never sent again.
+      if (isApprovalRequestNoLongerOpen(result)) throw new WatchApprovalClosedError();
+      throw new Error("The machine did not take the Watch's answer.");
     },
     appState: {
       subscribe: (listener) => {
