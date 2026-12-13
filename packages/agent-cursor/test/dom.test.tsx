@@ -344,3 +344,23 @@ it("flips the action badge left and above when the cursor approaches right or bo
   expect(badge?.style.transform).toBe("translateX(-100%)");
   expect(badge?.style.top).toBe("-24px");
 });
+
+it("ripples only on acting phase, never on thinking/moving snapshots even when action is clicking", () => {
+  render({ snapshot: snap("thinking", 1, { action: "clicking", point: { fx: 0.2, fy: 0.2 } }), size });
+  const rippleCountAfterThinking = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterThinking).toBe(0);
+
+  render({ snapshot: snap("moving", 2, { action: "clicking", point: { fx: 0.4, fy: 0.4 } }), size });
+  const rippleCountAfterMoving = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterMoving).toBe(0);
+
+  render({ snapshot: snap("acting", 3, { action: "clicking", point: { fx: 0.4, fy: 0.4 } }), size });
+  const rippleCountAfterActing = animations.filter((a) =>
+    a.target.hasAttribute("data-agent-cursor-ripple"),
+  ).length;
+  expect(rippleCountAfterActing).toBe(1);
+});

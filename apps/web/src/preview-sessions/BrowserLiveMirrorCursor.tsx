@@ -8,18 +8,6 @@ import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useState } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-
-const clientKeys = new WeakMap<HostClient, number>();
-let nextClientKey = 1;
-function clientInstanceKey(client: HostClient | null): number {
-  if (!client) return 0;
-  let id = clientKeys.get(client);
-  if (id === undefined) {
-    id = nextClientKey++;
-    clientKeys.set(client, id);
-  }
-  return id;
-}
 import { useWebT } from "../i18n/index.ts";
 import { observeResize } from "../lib/observeResize.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
@@ -32,6 +20,18 @@ import {
   agentCursorActionKey,
   useAgentCursorModelLabel,
 } from "../browser/agentCursorActionLabel.ts";
+
+const clientKeys = new WeakMap<HostClient, number>();
+let nextClientKey = 1;
+function clientInstanceKey(client: HostClient | null): number {
+  if (!client) return 0;
+  let id = clientKeys.get(client);
+  if (id === undefined) {
+    id = nextClientKey++;
+    clientKeys.set(client, id);
+  }
+  return id;
+}
 
 export interface ContainedBox {
   readonly x: number;
@@ -106,7 +106,7 @@ export function BrowserLiveMirrorCursor({
   const { snapshot, activeAgentCount } = useBrowserCardAgentCursor(threadId, tabId, runtimeTabId);
   const modelLabel = useAgentCursorModelLabel(client, threadId, snapshot?.identity.runId);
   const [measured, setMeasured] = useState<TargetSize>({ width: 0, height: 0 });
-  const depsRef = useLatestRef({ client, show: settings.showAgentCursor });
+  const depsRef = useLatestRef({ client });
 
   // Stable React 19 ref cleanup callback (0 useEffect hooks, 0 subscription churn on re-renders).
   const [containerRef] = useState(() => (node: HTMLDivElement | null) => {

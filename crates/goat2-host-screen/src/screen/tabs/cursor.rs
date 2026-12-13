@@ -25,9 +25,7 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
         | TabMethod::Back
         | TabMethod::Forward
         | TabMethod::Reload => Some(AgentCursorAction::Navigating),
-        TabMethod::Click | TabMethod::RightClick | TabMethod::Hover | TabMethod::Dialog => {
-            Some(AgentCursorAction::Clicking)
-        }
+        TabMethod::Click | TabMethod::RightClick => Some(AgentCursorAction::Clicking),
         TabMethod::TypeText
         | TabMethod::PressKey
         | TabMethod::SetValue
@@ -657,5 +655,11 @@ mod cursor_meta_tests {
             Some(&id),
         );
         assert_eq!(events.lock().unwrap().len(), count_after_drag);
+        assert_eq!(
+            tab_call_action(TabMethod::Click),
+            Some(AgentCursorAction::Clicking)
+        );
+        assert_eq!(tab_call_action(TabMethod::Hover), None);
+        assert_eq!(tab_call_action(TabMethod::Dialog), None);
     }
 }

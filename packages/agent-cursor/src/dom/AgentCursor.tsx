@@ -67,9 +67,9 @@ export function AgentCursor(props: AgentCursorProps) {
   const rippleRing = useRef<HTMLSpanElement>(null);
   const drawable = point !== null;
   const actionKind = snapshot?.action ?? null;
-  const shouldRipple = phase === "acting" || actionKind === "clicking" || actionKind === "swiping";
+  const shouldRipple = phase === "acting";
 
-  // One ring per click/tap/swipe report, off under reduced motion.
+  // One ring per acting (click/tap) report, off under reduced motion.
   useEffect(() => {
     const node = rippleRing.current;
     if (node === null || !shouldRipple || reducedMotion || typeof node.animate !== "function") return;

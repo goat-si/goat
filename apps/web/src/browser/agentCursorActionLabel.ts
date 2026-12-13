@@ -9,6 +9,7 @@ import type { WebTranslationKey } from "../i18n/index.ts";
 
 const noopSubscribe = () => () => undefined;
 const MAX_MODEL_LABEL_CHARS = 24;
+const confirmedRunModelCache = new WeakMap<HostClient, Map<string, string>>();
 
 const ACTION_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   looking: "browser.cursorAction.looking",
@@ -54,6 +55,11 @@ export function resolveActiveCursorModel(
   const lines: ReadonlyArray<LogLine> = state.threads?.[threadId]?.lines ?? [];
 
   if (runId) {
+    let clientCache = confirmedRunModelCache.get(client);
+    const cacheKey = `${threadId}\0${runId}`;
+    const cached = clientCache?.get(cacheKey);
+    if (cached !== undefined) return cached;
+
     // 1. Authoritative `run.accepted` actualExecution for this exact runId.
     for (let i = lines.length - 1; i >= 0; i -= 1) {
       const line = lines[i];
@@ -66,7 +72,17 @@ export function resolveActiveCursorModel(
             : null;
         const chosen = confirmedModel ?? exec.requested?.model ?? null;
         const formatted = formatCursorModelLabel(chosen);
-        if (formatted) return formatted;
+        if (formatted) {
+          if (confirmedModel) {
+            if (!clientCache) {
+              clientCache = new Map();
+              confirmedRunModelCache.set(client, clientCache);
+            }
+            if (clientCache.size > 512) clientCache.clear();
+            clientCache.set(cacheKey, formatted);
+          }
+          return formatted;
+        }
       }
     }
 
