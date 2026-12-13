@@ -99,3 +99,23 @@ func TestCanceledWinnerLeavesFourPhoneSessionsAlive(t *testing.T) {
 		echo(c)
 	}
 }
+
+func TestDialAttemptCloseOnlyCancelsSetup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	phone, node := pairedPhone(t, ctx)
+	stopped := NewDialAttempt()
+	stopped.Close()
+	if s, err := stopped.Dial(phone, node, "goat2", 10000); s != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled attempt returned stream=%t, err=%v", s != nil, err)
+	}
+	a := NewDialAttempt()
+	defer a.Close()
+	s, err := a.Dial(phone, node, "goat2", 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a.Close()
+	roundTrip(t, s, "still connected")
+}

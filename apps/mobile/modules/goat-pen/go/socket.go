@@ -279,14 +279,30 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 		timeoutMs = 15000
 	}
 	v, err := o.run(timeoutMs, func() openResult {
+		attempt := mobile.NewDialAttempt()
+		defer attempt.Close()
+		o.mu.Lock()
+		if o.reason != nil {
+			o.mu.Unlock()
+			return openResult{err: errors.New("cancelled")}
+		}
+		o.cancelDial = func() { _ = attempt.Close() }
+		o.mu.Unlock()
 		tunnelPool.closeIdleForNode(id, node)
-		stream, err := dial(id, node, service, timeoutMs)
+		var conn *streamIO
+		stream, err := observedDial(id, node, func() (*mobile.Stream, error) {
+			s, err := attempt.Dial(id, node, service, timeoutMs)
+			if err != nil {
+				return nil, err
+			}
+			conn = &streamIO{stream: s}
+			if !o.attach(conn) {
+				return nil, errors.New("cancelled")
+			}
+			return s, nil
+		})
 		if err != nil {
 			return openResult{err: classifyOpen(err)}
-		}
-		conn := &streamIO{stream: stream}
-		if !o.attach(conn) {
-			return openResult{err: errors.New("cancelled")}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()

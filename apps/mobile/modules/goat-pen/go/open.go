@@ -7,13 +7,14 @@ import (
 	"time"
 )
 
-// Op owns an in-flight open. Cancellation does not wait for Pen's non-context dial.
+// Op owns an in-flight open. Cancellation never waits for network I/O.
 type Op struct {
-	mu       sync.Mutex
-	stopped  chan struct{}
-	reason   error
-	finished bool
-	active   io.Closer
+	mu         sync.Mutex
+	cancelDial func()
+	stopped    chan struct{}
+	reason     error
+	finished   bool
+	active     io.Closer
 }
 
 func NewOp() *Op { return &Op{stopped: make(chan struct{})} }
@@ -24,6 +25,9 @@ func (o *Op) stop(err error) {
 		return
 	}
 	o.reason = err
+	if o.cancelDial != nil {
+		o.cancelDial() // context cancellation only, before publishing stopped
+	}
 	close(o.stopped)
 	active := o.active
 	o.mu.Unlock()

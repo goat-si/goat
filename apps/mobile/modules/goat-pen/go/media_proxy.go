@@ -89,6 +89,9 @@ func NewMediaProxy() (*MediaProxy, error) {
 }
 
 func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Node, service string, dialTimeout time.Duration) (io.ReadWriteCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	timeoutMs := int(dialTimeout / time.Millisecond)
 	if timeoutMs <= 0 {
 		timeoutMs = int(defaultProxyDialTimeout / time.Millisecond)
@@ -97,24 +100,40 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 		stream *mobile.Stream
 		err    error
 	}
-	ch := make(chan dialResult, 1)
+	attempt := mobile.NewDialAttempt()
+	defer attempt.Close()
+	ch := make(chan dialResult)
 	go func() {
 		tunnelPool.closeIdleForNode(id, node)
-		s, err := dial(id, node, service, timeoutMs)
-		ch <- dialResult{stream: s, err: err}
+		s, err := observedDial(id, node, func() (*mobile.Stream, error) {
+			s, err := attempt.Dial(id, node, service, timeoutMs)
+			if err == nil && ctx.Err() != nil {
+				_ = s.Close()
+				return nil, ctx.Err()
+			}
+			return s, err
+		})
+		select {
+		case ch <- dialResult{stream: s, err: err}:
+		case <-ctx.Done():
+			if s != nil {
+				_ = s.Close()
+			}
+		}
 	}()
 	select {
 	case r := <-ch:
+		if err := ctx.Err(); err != nil {
+			if r.stream != nil {
+				go r.stream.Close()
+			}
+			return nil, err
+		}
 		if r.err != nil {
 			return nil, classifyOpen(r.err)
 		}
 		return &streamIO{stream: r.stream}, nil
 	case <-ctx.Done():
-		go func() {
-			if r := <-ch; r.stream != nil {
-				_ = r.stream.Close()
-			}
-		}()
 		return nil, ctx.Err()
 	}
 }

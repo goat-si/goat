@@ -459,6 +459,13 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 		if r.pending != nil {
 			go drain(len(relays) - i - 1)
 			emit("winner", r.url)
+			// A queued response can win even after cancellation. Do not confirm a
+			// discarded session: a roaming phone could evict its working socket.
+			// Check the caller, not dctx (drain cancels that on every win).
+			if err := ctx.Err(); err != nil {
+				r.pending.Abort(wire.CodeNormal)
+				return nil, "", "", err
+			}
 			sec, err := r.pending.Confirm()
 			if err != nil {
 				r.pending.Abort(wire.CodeNormal)
@@ -469,6 +476,12 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				return nil, "", "", err
 			}
 			emit("confirmed", r.url)
+			if err := ctx.Err(); err != nil {
+				// Confirmation was already on the wire. Release the session
+				// without recording a path from the previous network.
+				sec.Close(wire.CodeNormal)
+				return nil, "", "", err
+			}
 			if len(direct) > 0 {
 				noteWinner(nodeID, !isDirect[r.url])
 			}

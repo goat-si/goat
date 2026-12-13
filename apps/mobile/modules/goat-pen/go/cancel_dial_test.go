@@ -102,3 +102,28 @@ func TestCancelReleasesPendingPenHandshake(t *testing.T) {
 		})
 	}
 }
+
+func TestPreCanceledOpensKeepIdleHTTP(t *testing.T) {
+	h := newFakeTunnelHost(t, echoPathHandler)
+	useRetainingTestPool(t, h, time.Minute, time.Minute)
+	id, node := testPeers(t)
+	if _, _, err := fetchText(t, id, node, "/a"); err != nil {
+		t.Fatal(err)
+	}
+	op := NewOp()
+	op.Cancel()
+	if _, err := op.OpenSocket(id, node, "goat2", "/ws", 15000); err == nil || err.Error() != "cancelled" {
+		t.Fatalf("socket: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := defaultProxyDial(ctx, id, node, "goat2", time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("media: %v", err)
+	}
+	if _, _, err := fetchText(t, id, node, "/b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.dials.Load(); got != 1 {
+		t.Fatalf("HTTP dials = %d, want one reused connection", got)
+	}
+}
