@@ -878,7 +878,11 @@ async fn call_impl(
         }
     } else if auth_wall::may_navigate(method)
         && let Some(id) = minted_id.as_deref()
-        && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+        && let Some(stored) = tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tabs
+            .get_mut(id)
     {
         // The desktop's navigate, history and click replies carry no URL: keep where a navigate was headed, and ask
         // the browser before the next call that could act on the page.

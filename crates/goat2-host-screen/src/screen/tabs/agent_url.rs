@@ -236,9 +236,14 @@ pub(super) fn normalized(raw: &str) -> String {
     let loopback = host == "localhost"
         || host.ends_with(".localhost")
         || host.starts_with("127.")
-        || host == "0.0.0.0"
-        || host == "[::1]"
-        || host == "[::]";
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_unspecified())
+        || host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.parse::<std::net::Ipv6Addr>().ok())
+            .is_some_and(|ip| ip.is_loopback() || ip.is_unspecified());
     format!("{}://{raw}", if loopback { "http" } else { "https" })
 }
 

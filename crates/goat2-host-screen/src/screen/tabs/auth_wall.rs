@@ -263,7 +263,7 @@ pub(super) async fn current_page_url(
     let stale = id
         .and_then(|id| {
             tabs.lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .tabs
                 .get(id)
                 .map(|stored| stored.url_stale)
@@ -280,7 +280,11 @@ pub(super) async fn current_page_url(
         return Ok(None);
     };
     if let Some(id) = id
-        && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+        && let Some(stored) = tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tabs
+            .get_mut(id)
     {
         stored.last_url = Some(url.clone());
         stored.url_stale = false;
