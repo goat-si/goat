@@ -5,4 +5,4 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * `thread_group.list`: every group on this machine, or those in a project or holding a thread.
  */
-export type ThreadGroupListInput = { projectId?: ProjectId, threadId?: ThreadId, };
+export type ThreadGroupListInput = { projectId?: ProjectId, threadId?: ThreadId, cursor?: string, limit?: number, };

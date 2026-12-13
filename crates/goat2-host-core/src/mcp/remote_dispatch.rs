@@ -63,9 +63,6 @@ use goat2_contracts::BotWorkKindKnown;
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
 pub use goat2_host_ports::mcp::remote_dispatch::*;
 
-/// Maximum characters kept in a quoted remote report summary before truncating (v1 `reportFrame.ts`).
-const RELAYED_TEXT_MAX_CHARS: usize = 4_000;
-
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 

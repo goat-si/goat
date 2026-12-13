@@ -36206,13 +36206,31 @@
       "type": "object"
     },
     {
-      "description": "Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each\nchange to a group (never on member progress; a member's status is on its card).",
+      "description": "Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each\nchange to a group (never on member progress; a member's status is on its card).\nLarge snapshots are paginated in bounded chunks: `cursor` is absent on page 0 (replace client state)\nand present on continuation pages (append/dedup) until `has_more` is false.",
       "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "groups": {
           "items": {
             "$ref": "#/$defs/ThreadGroup"
           },
           "type": "array"
+        },
+        "hasMore": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "subId": {
           "type": "string"

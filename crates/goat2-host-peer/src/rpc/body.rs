@@ -352,6 +352,26 @@ pub enum PeerRpcBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller_runtime_mode: Option<RuntimeMode>,
     },
+    /// Hard-kill force stop of a thread on this peer (`P15-6` `thread.force_stop` with `host`):
+    /// stops the named run, holds queued input, and tears down the wedged engine process.
+    ForceStopThread {
+        caller_thread_id: ThreadId,
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<goat2_contracts::RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_runtime_mode: Option<RuntimeMode>,
+    },
+    /// Cross-machine worktree pack handoff over Pen 2 (`P15-PR6`): `PackOffer::chunk` ->
+    /// `HandoffStaging` -> `restore_pack`.
+    PackHandoff {
+        action: String,
+        handoff_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<serde_json::Value>,
+    },
     /// The launcher's cancel of a thread it launched on this peer (`MESH_CAP_REMOTE_CANCEL`): a
     /// running run ends interrupted with `reason` and `stoppedBy`, a start under way does not
     /// happen, queued input stays held, and so for the threads it started on this peer. The

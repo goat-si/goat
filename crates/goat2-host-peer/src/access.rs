@@ -444,6 +444,8 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::StatusThread { .. }
         | PeerRpcBody::WaitThread { .. }
         | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::ForceStopThread { .. }
+        | PeerRpcBody::PackHandoff { .. }
         | PeerRpcBody::CancelThread { .. }
         | PeerRpcBody::InterruptThread { .. }
         | PeerRpcBody::OrganizeThread { .. }

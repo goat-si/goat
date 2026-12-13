@@ -684,16 +684,51 @@ pub async fn handle_peer_rpc_body(
             thread_id,
             caller_runtime_mode,
         } => {
-            let access = access.map(Arc::as_ref);
             handle_remote_stop(
                 host,
                 peer,
                 caller_thread_id,
                 thread_id,
                 caller_runtime_mode,
-                access,
+                access.map(Arc::as_ref),
+                None,
             )
             .await
+        }
+        PeerRpcBody::ForceStopThread {
+            caller_thread_id,
+            thread_id,
+            run_id,
+            reason,
+            caller_runtime_mode,
+        } => {
+            handle_remote_stop(
+                host,
+                peer,
+                caller_thread_id,
+                thread_id,
+                caller_runtime_mode,
+                access.map(Arc::as_ref),
+                Some((run_id, reason)),
+            )
+            .await
+        }
+        PeerRpcBody::PackHandoff {
+            action,
+            handoff_id,
+            payload,
+        } => {
+            match goat2_host_worktree::handle_pack_handoff_rpc(
+                &host.inner.opts.data_dir,
+                &action,
+                &handoff_id,
+                payload,
+            )
+            .await
+            {
+                Ok(val) => SurfaceResult::ok(val),
+                Err((code, msg)) => SurfaceResult::err(ErrorCode::InvalidRequest, code, msg, false),
+            }
         }
         PeerRpcBody::QueueRead {
             caller_thread_id,

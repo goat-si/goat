@@ -218,6 +218,31 @@ impl ThreadGroupStore {
         groups
     }
 
+    /// Paginated slice of groups in sidebar order (default page size 64, capped at 256).
+    pub fn list_page(
+        &self,
+        filter: &ThreadGroupListInput,
+    ) -> goat2_contracts::ThreadGroupListResult {
+        let all = self.list(filter);
+        let offset = filter
+            .cursor
+            .as_deref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(all.len());
+        let limit = filter
+            .limit
+            .map(|l| (l as usize).clamp(1, 256))
+            .unwrap_or(64);
+        let end = offset.saturating_add(limit).min(all.len());
+        let has_more = end < all.len();
+        goat2_contracts::ThreadGroupListResult {
+            groups: all[offset..end].to_vec(),
+            next_cursor: has_more.then(|| end.to_string()),
+            has_more: has_more.then_some(true),
+        }
+    }
+
     pub fn get(&self, id: &ThreadGroupId) -> Option<ThreadGroup> {
         self.lock().groups.get(id).cloned()
     }

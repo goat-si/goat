@@ -934,7 +934,13 @@ impl AcpFlavor for Antigravity {
     /// alive long enough for the raised `AuthRequired` notice to stay open instead of being
     /// immediately closed by `drop_session`.
     fn restart_after_prompt_error(&self, error: &crate::flavor::PromptError) -> bool {
+        if let Some(plan) = super::antigravity_recovery::classify_prompt_error(error) {
+            return plan.restart_process;
+        }
         error.code == -32603 && !antigravity_auth::is_sign_in_required(error.code, &error.message)
+    }
+    fn format_prompt_error_override(&self, error: &crate::flavor::PromptError) -> Option<String> {
+        super::antigravity_recovery::classify_prompt_error(error).and_then(|plan| plan.user_message)
     }
     fn is_prompt_auth_error(&self, error: &crate::flavor::PromptError) -> Option<String> {
         antigravity_auth::is_sign_in_required(error.code, &error.message)
@@ -1090,7 +1096,10 @@ impl AcpFlavor for Antigravity {
         antigravity_protocol::is_background_task_wake_notification(params)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
-        antigravity_auth::stderr_line(line)
+        match antigravity_auth::stderr_line(line) {
+            StderrLine::Ignore => super::antigravity_recovery::classify_stderr_line(line),
+            other => other,
+        }
     }
     fn permission_disposition(&self, policy: &RuntimePolicy, request: &Value) -> Disposition {
         antigravity_protocol::permission_disposition(policy, request)

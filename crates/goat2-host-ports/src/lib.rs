@@ -43,6 +43,7 @@ pub(crate) use goat2_host_kit::{auth, util};
 pub(crate) use goat2_host_memory as memory;
 pub(crate) use goat2_host_mesh::{pen_links, phones};
 pub(crate) use goat2_host_projects as projects;
+pub use goat2_host_projects::check_secrets as check_project_secrets;
 pub(crate) use goat2_host_screen::screen;
 pub(crate) use goat2_host_search as search;
 pub(crate) use goat2_host_secrets as secrets;

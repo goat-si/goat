@@ -145,6 +145,7 @@ pub(super) fn handle_remote_status(
 /// calling peer) stops it as before; with `callerRuntimeMode` (a [goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY]
 /// sender) a full peer stops any thread here not above that mode, checked in the thread's actor.
 /// The stop is the local `thread.stop` (queue not held, no input sent).
+#[allow(clippy::too_many_arguments)] // reason: optional force-stop payload shares stop authorization
 pub async fn handle_remote_stop(
     host: &Host,
     peer: &Peer,
@@ -152,6 +153,7 @@ pub async fn handle_remote_stop(
     thread_id: ThreadId,
     caller_runtime_mode: Option<RuntimeMode>,
     access: Option<&PeerAccess>,
+    force: Option<(Option<goat2_contracts::RunId>, Option<String>)>,
 ) -> SurfaceResult {
     let (card, ceiling) = match peer_control_target(
         host,
@@ -166,6 +168,27 @@ pub async fn handle_remote_stop(
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
+    }
+    if let Some((run_id, reason)) = force {
+        let why = reason.unwrap_or_else(|| "remote force stopped".to_owned());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if !host.send(
+            &card.id,
+            crate::core::actor::Msg::ForceStop(why, run_id, tx),
+        ) {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("thread {} not found", card.id),
+                false,
+            );
+        }
+        let status = match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+            Ok(Ok(true)) => "stopped",
+            Ok(Ok(false)) => "already_stopped",
+            _ => "pending",
+        };
+        return SurfaceResult::ok(json!({ "threadId": card.id, "status": status }));
     }
     // Never queued behind a start in flight (Host::stop_thread), except under a caller's ceiling,
     // which only the thread's actor can check.

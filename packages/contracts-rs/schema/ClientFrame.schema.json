@@ -7198,11 +7198,17 @@
     },
     "ThreadForceStopInput": {
       "additionalProperties": false,
-      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`\nonly that run is stopped: a thread already on another run answers `already_stopped`, untouched.",
+      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine or on a remote Pen-linked machine (`host`). With `runId` only that run is stopped: a thread\nalready on another run answers `already_stopped`, untouched.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
           "type": [
             "string",
             "null"
