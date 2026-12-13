@@ -2,6 +2,9 @@
 //! GOAT 2 (Dev) must bundle this binary next to goat2-host.
 //! v1: packages/provider-acp/src/server/AcpSessionRuntime.ts:1475-1494 and mcpContext.ts.
 
+/// Bounded NDJSON event spool writer for out-of-process `lazy-stdio` bridges; Unix only.
+#[cfg(unix)]
+pub mod event_spool;
 /// Lazy start and idle reclaim for user-configured stdio MCP servers (PERF-P0-09); Unix only.
 #[cfg(unix)]
 pub mod lazy_stdio;

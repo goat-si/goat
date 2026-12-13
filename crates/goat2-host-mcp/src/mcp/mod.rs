@@ -33,6 +33,7 @@ pub(crate) mod code_run;
 pub mod control_extended;
 mod describe;
 pub mod device_dispatch;
+pub mod events;
 // The argument types of these host-backed files live in goat2-host-ports; their handlers (and
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};
@@ -133,6 +134,10 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
     "thread.diff",
     // Symbol names, signatures and file names originate in the repository.
     "repo.map",
+    // External MCP server notifications and event payloads originate from external servers.
+    "mcp.events",
+    // Dynamic workflow script stdout/stderr originate from executed workspace scripts.
+    "workflow.run",
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {
@@ -241,6 +246,8 @@ pub struct Service {
     pub(super) history_reads: Arc<tokio::sync::Semaphore>,
     /// Bounded concurrency tracker guarding active `subscriptions/listen` streams.
     pub(super) listen_sessions: Arc<ListenSessionTracker>,
+    /// Injectable MCP event bus for `goat://mcp/events*` Push subscriptions and resource reads.
+    pub(super) event_bus: Arc<events::McpEventBus>,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -340,11 +347,18 @@ impl Service {
             operations: operations::OperationRegistry::new(host.data_dir()),
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             listen_sessions: Arc::new(ListenSessionTracker::default()),
+            event_bus: Arc::clone(events::global_mcp_event_bus()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             producer_entry: None,
         }
+    }
+
+    /// Replace the MCP event bus on this service (for isolated multi-host tests).
+    pub fn with_event_bus(mut self, bus: Arc<events::McpEventBus>) -> Self {
+        self.event_bus = bus;
+        self
     }
 
     // discipline-allow: suppression-reason moved unchanged within mcp/mod.rs (R3-SPLIT-HOST-CORE-MCP-MOD)

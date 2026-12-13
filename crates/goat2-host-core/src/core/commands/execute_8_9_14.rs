@@ -222,6 +222,7 @@ pub(super) async fn execute_9(
             remote_live_access,
             notifications,
             proactive_bot,
+            allowed_model_providers,
             ..
         } => {
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
@@ -453,6 +454,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(next_proactive) = proactive_bot {
                         s.proactive_bot = (*next_proactive).normalized();
+                    }
+                    if let Some(next_allowed) = allowed_model_providers {
+                        s.allowed_model_providers = *next_allowed;
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,

@@ -1409,6 +1409,8 @@ impl McpHost for Fake {
             "bot.update" => "bot.update",
             "mcp_server.list" => "mcp_server.list",
             "mcp_server.status" => "mcp_server.status",
+            "mcp.events" => "mcp.events",
+            "workflow.run" => "workflow.run",
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
@@ -2469,6 +2471,12 @@ fn registry_examples_decode() {
                 "mcp_server.status" => {
                     serde_json::from_value::<control_extended::McpServerStatusArgs>(a).map(|_| ())
                 }
+                "mcp.events" => {
+                    serde_json::from_value::<control_extended::McpEventsArgs>(a).map(|_| ())
+                }
+                "workflow.run" => {
+                    serde_json::from_value::<control_extended::WorkflowRunArgs>(a).map(|_| ())
+                }
                 "skill.list" => {
                     serde_json::from_value::<control_extended::SkillListArgs>(a).map(|_| ())
                 }
@@ -3273,6 +3281,8 @@ fn registry_schema_fields_match_structs() {
             "bot.update" => fields::<control_extended::BotUpdateArgs>(e),
             "mcp_server.list" => fields::<control_extended::McpServerListArgs>(e),
             "mcp_server.status" => fields::<control_extended::McpServerStatusArgs>(e),
+            "mcp.events" => fields::<control_extended::McpEventsArgs>(e),
+            "workflow.run" => fields::<control_extended::WorkflowRunArgs>(e),
             "skill.list" => fields::<control_extended::SkillListArgs>(e),
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
@@ -3661,6 +3671,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "bot.update"
                 | "mcp_server.list"
                 | "mcp_server.status"
+                | "mcp.events"
+                | "workflow.run"
                 | "skill.list"
                 | "skill.set_enabled"
                 | "secret.list"

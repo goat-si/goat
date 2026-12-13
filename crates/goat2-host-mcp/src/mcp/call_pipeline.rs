@@ -70,6 +70,11 @@ impl Service {
         };
         if code_run::current_active_code_cell().is_some()
             && (path.ends_with(".wait")
+                || (path == "mcp.events"
+                    && args
+                        .get("waitMs")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|ms| ms > 0))
                 || (matches!(path, "task.create" | "thread.start")
                     && args
                         .get("mode")

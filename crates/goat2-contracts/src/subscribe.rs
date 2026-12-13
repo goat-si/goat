@@ -84,6 +84,7 @@ macro_rules! client_frame_enum {
         /// non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
         /// envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
         /// authoritative.
+        #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason Keep the established UpdateSettings Rust API without breaking struct-variant callers.
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
         #[serde(
             tag = "type",

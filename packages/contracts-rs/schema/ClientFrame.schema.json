@@ -9428,6 +9428,14 @@
           "$ref": "#/$defs/AgentToolListing",
           "description": "Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid."
         },
+        "allowedModelProviders": {
+          "description": "Replaces [crate::HostSettings::allowed_model_providers] (whole list; empty clears).\nAbsent leaves it unchanged; null or invalid entries are refused.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
         "autoResumeLimitedThreads": {
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
           "type": "boolean"

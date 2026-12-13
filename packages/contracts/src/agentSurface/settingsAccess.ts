@@ -78,6 +78,9 @@ export const SETTINGS_ACCESS = {
   penHubNodes: person("It decides which machines this server reaches; a person decides."),
   enableAgentBrowserAccess: person(GRANTS_AGENTS),
   blockedBrowserHosts: person("It controls which browser hosts agents may use; a person decides."),
+  allowedModelProviders: person(
+    "It restricts which model providers agents and threads may run on; a person sets the allowlist.",
+  ),
   projectAgentBrowserAccessOverrides: person(GRANTS_AGENTS),
   defaultAutoPull: agent,
   defaultProjectScripts: person(

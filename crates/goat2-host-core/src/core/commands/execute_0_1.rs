@@ -473,6 +473,13 @@ pub(super) async fn execute_1(
                     .into());
                 }
             };
+            if let Err(v) = host
+                .inner
+                .providers
+                .check_model_provider_allowed(engine.provider_instance_id.as_str())
+            {
+                return Err(command_error(Reason::NotAllowed, v.message).into());
+            }
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);

@@ -13,6 +13,7 @@ pub(crate) use open_enum::open_enum;
 
 pub mod account;
 pub mod account_join;
+pub mod allowed_model_providers;
 pub mod appearance;
 pub mod artifact;
 pub mod attachment_upload;

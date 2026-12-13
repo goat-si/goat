@@ -12,6 +12,8 @@ pub use projects::*;
 // The host-side OS sandbox hook the project scripts run under (Wave B, out of goat2-host-core,
 // which re-exports it at `goat2_host_core::sandbox`).
 pub mod sandbox;
+// H-28: Dynamic workflow OS sandbox confinement + SHA-256 TOCTOU verification + 1 MiB cap.
+pub mod workflow_sandbox;
 
 // The old in-crate paths `crate::worktree::...` and `crate::files::...` keep resolving.
 #[cfg(unix)]

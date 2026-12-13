@@ -300,4 +300,9 @@ notifications?: HostNotificationSettings,
 /**
  * Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings.
  */
-proactiveBot?: ProactiveBotSettings, };
+proactiveBot?: ProactiveBotSettings,
+/**
+ * Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
+ * host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
+ */
+allowedModelProviders?: Array<string>, };

@@ -20,6 +20,9 @@ use goat2_sandbox::{
     EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy, is_dangerous_env_key,
 };
 
+/// Re-export H-28 dynamic workflow sandbox engine under `sandbox::workflow_sandbox`.
+pub use crate::workflow_sandbox;
+
 /// Environment variable controlling host command sandboxing mode.
 pub const SANDBOX_MODE_ENV: &str = "GOAT2_SANDBOX_MODE";
 
@@ -185,10 +188,36 @@ pub struct SandboxTempDir {
     path: PathBuf,
 }
 
+/// Pick a temp base directory whose child directories are valid sandbox `write_paths`.
+///
+/// When a parent harness points `TMPDIR` inside a protected GOAT data directory (e.g.,
+/// `~/.goat2/...`), `goat2-sandbox` rightly forbids `write_paths` there. Falling back to `/tmp` on
+/// Unix keeps sandboxed scratch/staging directories outside protected home roots.
+pub(crate) fn sandbox_temp_base() -> PathBuf {
+    let default = std::env::temp_dir();
+    #[cfg(unix)]
+    {
+        let canonical = std::fs::canonicalize(&default).unwrap_or_else(|_| default.clone());
+        let probe_child = canonical.join("goat2-sandbox-probe");
+        let probe = goat2_sandbox::SandboxPolicy {
+            write_paths: vec![probe_child],
+            ..goat2_sandbox::SandboxPolicy::default()
+        };
+        if goat2_sandbox::validate_os_sandbox_plan(&probe).is_ok() {
+            return canonical;
+        }
+        let fallback = PathBuf::from("/tmp");
+        if fallback.is_dir() {
+            return std::fs::canonicalize(&fallback).unwrap_or(fallback);
+        }
+    }
+    default
+}
+
 impl SandboxTempDir {
-    /// Create a new private (`0700` on Unix) per-run directory under the system temp root.
+    /// Create a new private (`0700` on Unix) per-run directory under a sandbox-safe temp root.
     pub fn create() -> Result<Self, HostSandboxError> {
-        let base = std::env::temp_dir();
+        let base = sandbox_temp_base();
         let candidate = base.join(format!(
             "goat2-sandbox-tmp-{}",
             uuid::Uuid::new_v4().simple()
@@ -767,6 +796,75 @@ where
             command: tokio::process::Command::from(std_prepared.command),
             policy: std_prepared.policy,
         })
+    }
+}
+
+/// Prepare a sandboxed [`tokio::process::Command`] executing `program` with `args` under `policy`
+/// while preserving piped `stdout` and `stderr` for bounded streaming capture (H-28 dynamic
+/// workflows).
+///
+/// Security invariants:
+/// - Eagerly validates the platform sandbox plan and resolves `goat2-sandbox-exec` fail-closed.
+/// - Never uses `CommandExt::pre_exec` (zero macOS fork hazard, passes `production-pre-exec`).
+/// - Clears inherited host secrets before `/bin/sh` while preserving `HOME` (needed by
+///   `goat2-sandbox-exec` step-3 `$HOME` validation before it clears env again) and safe baseline
+///   keys plus non-dangerous `env_overrides`.
+/// - Delivers the serialized policy over a sealed unlinked fd moved to `--policy-fd 3`, sets
+///   child stdin to `/dev/null`, and leaves `stdout` and `stderr` piped for bounded capture.
+pub fn prepare_sandboxed_captured_tokio_command<S, I>(
+    program: &Path,
+    args: I,
+    cwd: &Path,
+    env_overrides: &[(String, String)],
+    policy: &SandboxPolicy,
+    launcher_bin: Option<&Path>,
+) -> Result<tokio::process::Command, HostSandboxError>
+where
+    S: AsRef<OsStr>,
+    I: IntoIterator<Item = S>,
+{
+    validate_platform_plan(policy)?;
+
+    #[cfg(unix)]
+    {
+        let launcher = resolve_launcher_binary(launcher_bin)?;
+        let payload = serde_json::to_vec(policy)
+            .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
+        let policy_file = create_unlinked_policy_file(&payload)?;
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", r#"exec "$0" "$@" 3<&0 0</dev/null"#])
+            .arg(launcher)
+            .args(["--policy-fd", "3", "--"])
+            .arg(program)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::from(policy_file))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env_clear();
+        // Preserve only non-dangerous safe baseline keys (including HOME so goat2-sandbox-exec
+        // step-3 $HOME write-root protection validates before clearing env again).
+        for key in DEFAULT_SANDBOX_ENV_ALLOW_KEYS {
+            if !is_dangerous_env_key(key)
+                && let Some(val) = std::env::var_os(key)
+            {
+                cmd.env(key, val);
+            }
+        }
+        for (k, v) in env_overrides {
+            if !is_dangerous_env_key(k) {
+                cmd.env(k, v);
+            }
+        }
+        Ok(tokio::process::Command::from(cmd))
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = (program, args, cwd, env_overrides, launcher_bin);
+        Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+            "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
+        )))
     }
 }
 

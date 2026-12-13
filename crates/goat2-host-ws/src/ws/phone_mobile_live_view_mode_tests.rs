@@ -214,6 +214,19 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
             "notifications": {"turnCompleteMode": "off"},
             "providerOrder": ["codex"]
         }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-amp",
+            "clientRequestId": "c-amp",
+            "notifications": {"turnCompleteMode": "off"},
+            "allowedModelProviders": ["codex"]
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-amp-only",
+            "clientRequestId": "c-amp-only",
+            "allowedModelProviders": ["codex"]
+        }),
     ] {
         assert_eq!(
             phone_frame_policy(&frame(blocked.clone())),

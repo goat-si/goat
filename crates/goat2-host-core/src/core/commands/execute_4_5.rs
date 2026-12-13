@@ -382,6 +382,14 @@ pub(super) async fn execute_5(
             follow_up_mode,
             ..
         } => {
+            if let Some(sel) = &model_selection
+                && let Err(v) = host
+                    .inner
+                    .providers
+                    .check_model_provider_allowed(sel.instance_id.as_str())
+            {
+                return Err(command_error(Reason::NotAllowed, v.message).into());
+            }
             let plan_requested = matches!(
                 interaction_mode,
                 Some(goat2_contracts::ProviderInteractionMode::Plan)
