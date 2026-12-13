@@ -49,3 +49,13 @@ Grok reviewed `16c76a8c62` and identified the same-text reply race and the fixed
 `ecb296ca96` declares peer media explicitly in the isolated document and selects paired PCM if the platform lacks the RTC API before negotiation. The combined speech and conversation tests passed all 19 cases. A permission refusal or dropped media session fails closed. A backpressured stream prompts a retry. We do not retain an entire recording or replay ambiguous speech to an agent.
 
 The stationary evidence run at `6e4d635667` passed all 2,497 tests and produced a clean receipt. See the PR for the final head rerun including the two new regressions.
+
+## Follow-up after #5987, 2026-12-14
+
+The full mobile suite reported an omitted queue review. On a clean branch from `edb28267089f2fb732326a683648a1a3f006222a`, `pnpm --filter @goat/mobile test freezeGuard.test.ts` reproduced 1 failure and 3 passes at `apps/mobile/src/freezeGuard.test.ts:282`. All six entries actually ran on main. Both native callback tests added at `2663110108` also failed before the fix.
+
+- `9c6b6586fb` moves capture, speech and stop to dedicated serial queues. Android keeps blocking PCM reads on a separate reader so stop can unblock it. Engine callbacks, interruptions and teardown return to the owning queue. The only iOS main hop reads UIApplication state asynchronously. Before adding the six registry entries, the unchanged guard detected all six as async-own-queue. No existing guard assertion or exclusion changed.
+- `36d74e7ef5` closes the pending-start cancellation window during the UIKit hop. Intentional stop settles successfully. An interrupted or replaced start rejects. The extra source regression failed before this correction. An isolated Swift harness using the queue and pending-start code, with simulated UIKit state and promise delivery, also verified queue identity and one settlement per request.
+- At `36d74e7ef5`, the same freeze guard passed 4/4. `pnpm --filter @goat/mobile test live-audio-queue.test.ts voice-input --maxWorkers=3` passed 65/65. Mobile typecheck, oxlint and discipline passed. Swift parsing and a separate warnings-as-errors iOS SDK typecheck of the audio helpers passed with Expo boundary declarations supplied by the check.
+
+NOT RUN: Full mobile suite, native Android build, full iOS application build, audio device testing and Release Hermes simulator proof in this lane. Native execution changed. The simulator evidence gate still applies.
