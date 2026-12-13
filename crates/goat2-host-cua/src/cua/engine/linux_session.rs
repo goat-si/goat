@@ -1,0 +1,93 @@
+//! A screen cell checks readiness once. Recheck its admitted local listener under the
+//! driver lock too, so a later call cannot silently cross a desktop restart.
+
+use super::*;
+use crate::cua::permissions::{LinuxDisplay, linux_preflight_next_step, probe_linux_session_gate};
+use std::sync::PoisonError;
+
+#[derive(Default)]
+pub(super) enum LinuxSession {
+    #[default]
+    Unchecked,
+    Blocked,
+    Admitted(Option<LinuxDisplay>),
+}
+
+impl CuaAppEngine {
+    pub(super) async fn linux_display_probe(&self) -> Result<Option<LinuxDisplay>, AppReadiness> {
+        let result = tokio::task::spawn_blocking(probe_linux_session_gate)
+            .await
+            .unwrap_or(Err("computer_use_unavailable"));
+        let mut session = self
+            .linux_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let LinuxSession::Admitted(previous) = &*session
+            && result.as_ref().ok() != Some(previous)
+        {
+            self.block_linux_display(&mut session);
+        }
+        result.map_err(|code| AppReadiness::NotReady {
+            code,
+            next_step: linux_preflight_next_step(code),
+        })
+    }
+
+    fn block_linux_display(&self, session: &mut LinuxSession) {
+        *session = LinuxSession::Blocked;
+        self.invalidate_readiness();
+        // call_inner consumes this through shutdown_driver_cancel_safe before reuse.
+        self.restart_driver
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn record_linux_display(
+        &self,
+        display: Option<LinuxDisplay>,
+        ready: AppReadiness,
+    ) -> AppReadiness {
+        let mut session = self
+            .linux_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match ready {
+            AppReadiness::Ready => {
+                // The server may have changed while check_permissions was in flight.
+                if display.as_ref().is_some_and(|d| !d.still_current()) {
+                    self.block_linux_display(&mut session);
+                    return AppReadiness::NotReady {
+                        code: "display_unavailable",
+                        next_step: linux_preflight_next_step("display_unavailable"),
+                    };
+                }
+                *session = LinuxSession::Admitted(display);
+                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((std::time::Instant::now(), ready.clone()));
+            }
+            AppReadiness::NotReady {
+                code: "display_unavailable",
+                ..
+            } => self.block_linux_display(&mut session),
+            _ => self.invalidate_readiness(),
+        }
+        ready
+    }
+
+    pub(super) fn linux_display_refusal(&self) -> Option<AppError> {
+        let mut session = self
+            .linux_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*session {
+            LinuxSession::Unchecked | LinuxSession::Admitted(None) => return None,
+            LinuxSession::Admitted(Some(display)) if display.still_current() => return None,
+            LinuxSession::Admitted(_) => self.block_linux_display(&mut session),
+            LinuxSession::Blocked => {}
+        }
+        Some(not_sent(
+            "display_unavailable",
+            "The Linux display session ended or changed.",
+            linux_preflight_next_step("display_unavailable"),
+        ))
+    }
+}

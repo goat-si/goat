@@ -122,12 +122,14 @@ pub fn parse_a11y_is_enabled_output(output: &str) -> Option<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_linux_a11y_enabled() -> Option<bool> {
+fn probe_linux_a11y_enabled(bus: &str) -> Option<bool> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    fn run_short(mut cmd: Command) -> Option<String> {
-        cmd.stdin(Stdio::null())
+    fn run_short(mut cmd: Command, bus: &str) -> Option<String> {
+        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", bus)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
@@ -166,7 +168,7 @@ fn probe_linux_a11y_enabled() -> Option<bool> {
         "org.a11y.Status",
         "IsEnabled",
     ]);
-    if let Some(out) = run_short(busctl)
+    if let Some(out) = run_short(busctl, bus)
         && let Some(val) = parse_a11y_is_enabled_output(&out)
     {
         return Some(val);
@@ -185,7 +187,7 @@ fn probe_linux_a11y_enabled() -> Option<bool> {
         "org.a11y.Status",
         "IsEnabled",
     ]);
-    run_short(gdbus).and_then(|out| parse_a11y_is_enabled_output(&out))
+    run_short(gdbus, bus).and_then(|out| parse_a11y_is_enabled_output(&out))
 }
 
 /// Parses `GNOME Shell <major>.<minor>` from `gnome-shell --version` output (`WL-206`).
@@ -224,6 +226,7 @@ pub(crate) fn probe_gnome_shell_major_for_env(env: &[(String, String)]) -> Optio
         return None;
     }
     let mut cmd = Command::new("gnome-shell");
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -526,7 +529,8 @@ fn linux_session_checks(
             .as_deref()
             .is_some_and(|d| d.to_ascii_lowercase().contains("gnome"))
         && snapshot.gnome_shell_major.is_some_and(|v| v >= 50);
-    let capture = if gnome_50_plus {
+    let missing_display = diag.blocking_code == Some("display_unavailable");
+    let capture = if missing_display || gnome_50_plus {
         St::Unavailable
     } else if display_server == Ds::Wayland && snapshot.wayland_enabled == Some(false) {
         St::ActionNeeded
@@ -540,7 +544,11 @@ fn linux_session_checks(
         // Wayland and XWayland sessions capture through the desktop portal, which asks once.
         St::Waiting
     };
-    let input = if snapshot.uinput_writable == Some(true) {
+    let input = if missing_display || gnome_50_plus {
+        St::Unavailable
+    } else if display_server == Ds::Wayland && snapshot.wayland_enabled == Some(false) {
+        St::ActionNeeded
+    } else if snapshot.uinput_writable == Some(true) {
         St::Ready
     } else if display_server == Ds::Wayland {
         // libei through the desktop portal, which asks once; /dev/uinput is not used.
@@ -592,18 +600,29 @@ pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
 /// [linux_session_gate] on this process's environment, hydrated from `systemctl --user
 /// show-environment` (bounded 500 ms) exactly as a driver launch would be.
 #[cfg(target_os = "linux")]
-pub(crate) fn probe_linux_session_gate() -> Option<&'static str> {
-    // vars_os: a non-UTF-8 variable must not panic the gate.
-    let mut env: Vec<(String, String)> = std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
+pub(crate) fn probe_linux_session_gate() -> Result<Option<super::LinuxDisplay>, &'static str> {
+    let mut env = crate::cua::driver::linux_environment()?;
     crate::cua::driver::hydrate_linux_display_env_sync(&mut env);
-    linux_session_gate(&env)
+    if let Some(code) = linux_session_gate(&env) {
+        return Err(code);
+    }
+    super::linux_display::local_display(&env)
+}
+
+#[cfg(target_os = "linux")]
+fn refuse_display(diag: &mut PlatformPreflightDiagnostics) {
+    use goat2_contracts::ComputerUseProbeStatus as St;
+    if !diag.has_blocking() {
+        diag.blocking_code = Some("display_unavailable");
+        diag.blocking_issues
+            .push("The configured Linux display is unreachable or rejected the connection.".into());
+        diag.next_step = Some(linux_preflight_next_step("display_unavailable").into());
+    }
+    if let Some(session) = diag.linux_session.as_mut() {
+        session.session = St::ActionNeeded;
+        session.capture = St::Unavailable;
+        session.input = St::Unavailable;
+    }
 }
 
 /// The next step readiness gives for a typed Linux preflight code (see
@@ -614,7 +633,7 @@ pub fn linux_preflight_next_step(code: &str) -> &'static str {
             "No graphical desktop session is available (WAYLAND_DISPLAY and DISPLAY are unset, as in SSH or a headless service), so computer use cannot see or control apps; nothing was sent. Start GOAT 2 inside a logged-in Wayland or X11 desktop session, then make a new request."
         }
         "display_unavailable" => {
-            "XDG_SESSION_TYPE names a Wayland or X11 session but its display variable (WAYLAND_DISPLAY or DISPLAY) is unset; nothing was sent. Launch GOAT 2 from the desktop session, then make a new request."
+            "The Linux display is unavailable or changed, so nothing was sent. If DISPLAY or WAYLAND_DISPLAY is unset, launch GOAT 2 from the desktop session. For a stale socket, restart the display session. If X11 rejected access, check XAUTHORITY. Then make a new request."
         }
         "dbus_session_unavailable" => {
             "No D-Bus session bus (DBUS_SESSION_BUS_ADDRESS) is set, so accessibility and desktop portals cannot answer; nothing was sent. Start GOAT 2 from the desktop login session, then make a new request."
@@ -689,7 +708,9 @@ pub(crate) fn probe_linux_preflight_from_env(
         if linux_status.and_then(|l| l.atspi) == Some(true) {
             Some(true)
         } else {
-            probe_linux_a11y_enabled()
+            env_nonempty("DBUS_SESSION_BUS_ADDRESS")
+                .as_deref()
+                .and_then(probe_linux_a11y_enabled)
         }
     });
     #[cfg(not(target_os = "linux"))]
@@ -699,7 +720,8 @@ pub(crate) fn probe_linux_preflight_from_env(
     let wayland_display = env_nonempty("WAYLAND_DISPLAY");
     let has_x11 = display.is_some();
 
-    evaluate_linux_preflight(&LinuxPreflightSnapshot {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut diag = evaluate_linux_preflight(&LinuxPreflightSnapshot {
         xdg_session_type: env_nonempty("XDG_SESSION_TYPE"),
         wayland_display,
         display,
@@ -719,7 +741,24 @@ pub(crate) fn probe_linux_preflight_from_env(
         atspi_ok: linux_status.and_then(|l| l.atspi),
         wayland_enabled: linux_status.and_then(|l| l.wayland_enabled),
         gdbus_available,
-    })
+    });
+    #[cfg(target_os = "linux")]
+    if let Some(status) = linux_status
+        && !diag.has_blocking()
+    {
+        let native = super::linux_display::native_wayland(env);
+        if (!native && status.x11 == Some(false) && (has_x11 || status.wayland == Some(false)))
+            || (native && status.wayland == Some(false))
+        {
+            refuse_display(&mut diag);
+        } else if native && status.portal_capture == Some(false) {
+            diag.advisory_notes.push("Wayland screen capture is unavailable. Check the ScreenCast portal and allow screen sharing when prompted.".into());
+            if let Some(session) = diag.linux_session.as_mut() {
+                session.capture = goat2_contracts::ComputerUseProbeStatus::ActionNeeded;
+            }
+        }
+    }
+    diag
 }
 
 /// Inspects live Linux display session env (including `systemctl --user` hydration for SSH/service
@@ -740,8 +779,14 @@ pub fn probe_linux_preflight_with_status(
     driver_source: Option<&Value>,
     linux_status: Option<&LinuxPermissionStatus>,
 ) -> PlatformPreflightDiagnostics {
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut env: Vec<(String, String)> = std::env::vars().collect();
+    #[cfg(not(target_os = "linux"))]
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    #[cfg(target_os = "linux")]
+    let Ok(mut env) = crate::cua::driver::linux_environment() else {
+        let mut diag = PlatformPreflightDiagnostics::default();
+        refuse_display(&mut diag);
+        return diag;
+    };
     #[cfg(target_os = "linux")]
     crate::cua::driver::hydrate_linux_display_env_sync(&mut env);
 
@@ -760,7 +805,8 @@ pub fn probe_linux_preflight_with_status(
     #[cfg(not(target_os = "linux"))]
     let (gnome_shell_major, uinput_writable, is_xvfb, gdbus_available) = (None, None, None, None);
 
-    probe_linux_preflight_from_env(
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut diag = probe_linux_preflight_from_env(
         &env,
         driver_exe,
         driver_source,
@@ -769,7 +815,12 @@ pub fn probe_linux_preflight_with_status(
         uinput_writable,
         is_xvfb,
         gdbus_available,
-    )
+    );
+    #[cfg(target_os = "linux")]
+    if !diag.has_blocking() && super::linux_display::local_display(&env).is_err() {
+        refuse_display(&mut diag);
+    }
+    diag
 }
 
 #[cfg(test)]

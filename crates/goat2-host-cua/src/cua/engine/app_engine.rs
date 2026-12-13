@@ -304,6 +304,15 @@ impl AppEngine for CuaAppEngine {
 }
 
 impl CuaAppEngine {
+    fn cached_readiness(&self) -> Option<AppReadiness> {
+        self.ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < READY_FOR)
+            .map(|(_, ready)| ready.clone())
+    }
+
     /// [AppEngine::readiness], waiting on the permission check as `wait` says. With
     /// [ProbeWait::Peek](crate::cua::status::ProbeWait::Peek) a check that has not answered reads
     /// as [PERMISSION_PENDING_CODE] and changes no engine state. Only a
@@ -331,15 +340,8 @@ impl CuaAppEngine {
             };
         }
         if !crate::cua::status::serves() {
-            let cached_ready = self
-                .ready
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
-            if let Some((at, ready)) = cached_ready.as_ref()
-                && at.elapsed() < READY_FOR
-            {
-                return ready.clone();
+            if let Some(ready) = self.cached_readiness() {
+                return ready;
             }
             let (probe, _diagnostic) = self.resolve_probe().await;
             let configured = probe.or_else(|| self.boot_launch());
@@ -388,15 +390,16 @@ impl CuaAppEngine {
                 Some((std::time::Instant::now(), ready.clone()));
             return ready;
         }
-        let cached_ready = self
-            .ready
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some((at, ready)) = cached_ready.as_ref()
-            && at.elapsed() < READY_FOR
-        {
-            return ready.clone();
+        if let Some(ready) = self.cached_readiness() {
+            #[cfg(target_os = "linux")]
+            {
+                // Cells may reuse Ready, but only while the admitted display stays live.
+                if self.linux_display_refusal().is_none() {
+                    return ready;
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            return ready;
         }
         // Always re-probe TCC grants once `READY_FOR` expires (never bypass indefinitely while a
         // driver is running) so mid-session TCC revocation is caught promptly.
@@ -429,18 +432,10 @@ impl CuaAppEngine {
         // service, no session bus, no usable XDG_RUNTIME_DIR) is refused here, before a probe
         // driver starts and waits on a display or a portal prompt nobody can answer.
         #[cfg(target_os = "linux")]
-        {
-            // A gate that could not run refuses too: fail closed.
-            let gate =
-                tokio::task::spawn_blocking(crate::cua::permissions::probe_linux_session_gate)
-                    .await
-                    .unwrap_or(Some("computer_use_unavailable"));
-            if let Some(ready) = linux_session_not_ready(gate) {
-                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((std::time::Instant::now(), ready.clone()));
-                return ready;
-            }
-        }
+        let display = match self.linux_display_probe().await {
+            Ok(display) => display,
+            Err(refusal) => return refusal,
+        };
         let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
         let probed_a_launch = probe.is_some();
         let probed =
@@ -529,8 +524,13 @@ impl CuaAppEngine {
         // Only an answer read for this call is reused by app calls: a peek may have taken a
         // result recorded after its caller left, older than the reuse window (PR-074 review).
         if wait == crate::cua::status::ProbeWait::Full {
-            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((std::time::Instant::now(), ready.clone()));
+            #[cfg(target_os = "linux")]
+            return self.record_linux_display(display, ready);
+            #[cfg(not(target_os = "linux"))]
+            {
+                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((std::time::Instant::now(), ready.clone()));
+            }
         }
         ready
     }

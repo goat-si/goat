@@ -1,0 +1,23 @@
+# Linux computer use after a desktop restart
+
+## Baseline and plan
+
+On Ubuntu 24.04.4 at `3d207004354c`, the host's real status probe returned Ready with an unused local X display, an Xvfb session with no usable X authority, and a nonexistent Wayland socket. An unrelated non-Unicode environment value caused a panic. The environment gate at `crates/goat2-host-cua/src/cua/permissions/linux_preflight.rs:595–606` checked names, and `engine/app_engine.rs:391–399` reused the previous answer for ten seconds before running it.
+
+Keep the existing typed refusal codes. Check the selected local endpoint before cache reuse, let the driver's X11 result decide access, and use the existing fenced restart when the server disappears or changes. An independent Astra plan review identified a fast rebind without a failed check in between. The revised plan covers this case with a running driver.
+
+## Linux observations
+
+`scripts/fetch-cua-driver.sh` verified `0.73.1-goat.13` (source pin `d81cd27af48156c33b9e59cfe9f1ba86ffe60cda`). On a private Xvfb display and session bus, two X11 runs around stale, denied, headless, missing Wayland and mixed probes gave seven clean driver EOF exits. The driver returned `x11=false` for the denied and stale X displays. It returned `wayland=true` even when the named socket did not exist.
+
+Both `xdotool getdisplaygeometry` and `xrandr --current` agreed with the driver's 1280×800 display at 1×. A local Electron 45.5 fixture exposed a button through AT-SPI and a 640×400 window at (110, 80). Decoded captures measured 640×400 for the scaled desktop and 320×200 for the window. The isolated fixture used `--no-sandbox` because its unpacked Chromium sandbox helper lacked the required ownership. No real app profile was used.
+
+Separately, four calls to `get_desktop_state` with `max_image_dimension=640` on an empty grayscale Xvfb root failed with `unsupported color type for resize: L8`. All four corresponding 1280 requests succeeded. Reported to the driver lane via origin. The pin stays unchanged.
+
+## Implementation and checks
+
+The branch fast-forwarded to `9c0b9e1923ac` before the first commit. The Linux host checks the selected local socket before using a cached Ready and before single and batched driver calls. It compares the listener process and filesystem identity. Loss or replacement invalidates readiness and schedules the existing fenced restart. Remote X relies on the driver's connection result. An abstract-only server rebound by the same process has no filesystem identity to distinguish it.
+
+Grok's plan review identified the screen child's per-cell Ready reuse and the old unset-only recovery text. Both plan reviewers passed the amendments. The regression run `cargo test -p goat2-host-cua linux_display_ --quiet` first failed three cases on the original code, covering mismatched capture, driver denial and continued use of the old driver. The new checks also cover abstract X sockets, Wayland selection, malformed unrelated environment bytes and batch refusal. The full suite caught a missing “nothing was sent” assurance in the revised next step. Restored that wording.
+
+A scratch client calling the public engine readiness method against the pinned driver returned Ready after Xvfb stopped on the baseline. The changed host returned `display_unavailable`, then Ready after starting a new server at the same address. All ten isolated cases returned the expected code, including an unauthorized X connection, absent session bus, headless, mixed and disabled native backend.

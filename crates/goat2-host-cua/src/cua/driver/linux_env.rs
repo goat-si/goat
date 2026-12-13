@@ -119,6 +119,7 @@ pub(crate) fn hydrate_linux_display_env_sync(env: &mut Vec<(String, String)>) {
         return;
     }
     let mut cmd = std::process::Command::new("systemctl");
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -164,6 +165,7 @@ pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, S
         return;
     }
     let mut cmd = tokio::process::Command::new("systemctl");
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -182,4 +184,52 @@ pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, S
     }
     let text = String::from_utf8_lossy(&output.stdout);
     merge_linux_systemd_display_env(env, &text);
+}
+
+/// Do not decode arbitrary inherited values. In particular an unrelated non-UTF-8
+/// variable must not panic the probe or either transport. Never hydrate over a
+/// malformed explicit display selection and silently connect to a different desktop.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_environment() -> Result<Vec<(String, String)>, &'static str> {
+    let mut env = Vec::new();
+    for &key in PASSED_ENV {
+        let Some(value) = std::env::var_os(key) else {
+            continue;
+        };
+        match value.into_string() {
+            Ok(value) => env.push((key.to_owned(), value)),
+            Err(_)
+                if matches!(
+                    key,
+                    "DISPLAY"
+                        | "WAYLAND_DISPLAY"
+                        | "XAUTHORITY"
+                        | "XDG_RUNTIME_DIR"
+                        | "XDG_SESSION_TYPE"
+                        | "CUA_DRIVER_RS_ENABLE_WAYLAND"
+                        | "DBUS_SESSION_BUS_ADDRESS"
+                ) =>
+            {
+                return Err("display_unavailable");
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(env)
+}
+
+#[cfg(target_os = "linux")]
+impl DriverLaunch {
+    pub(super) async fn linux_environment_with_extra(
+        &self,
+        extra_env: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, CuaError> {
+        let host = linux_environment()
+            .map_err(|_| CuaError::Start("Invalid Linux display environment".into()))?;
+        let mut env = self.environment_with_extra(host, extra_env);
+        hydrate_linux_display_env_if_needed(&mut env).await;
+        let major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
+        apply_linux_wayland_env(&mut env, major);
+        Ok(env)
+    }
 }

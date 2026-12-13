@@ -126,6 +126,8 @@ mod input_reply;
 mod launch;
 #[cfg(target_os = "linux")]
 mod linux_identity;
+#[cfg(target_os = "linux")]
+mod linux_session;
 mod live_providers;
 mod live_targets;
 mod menu_select_wait;
@@ -649,6 +651,8 @@ pub struct CuaAppEngine {
     desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
+    #[cfg(target_os = "linux")]
+    linux_session: std::sync::Mutex<linux_session::LinuxSession>,
     /// Lock-free / non-blocking kill handle for the currently running driver so emergency stop
     /// cancels in-flight calls and terminates the child immediately before waiting on `inner`.
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,

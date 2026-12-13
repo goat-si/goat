@@ -21,6 +21,15 @@ impl CuaAppEngine {
             return None;
         };
         let inner = &mut *inner_guard;
+        #[cfg(target_os = "linux")]
+        if let Some(error) = self.linux_display_refusal() {
+            return Some(
+                calls
+                    .iter()
+                    .map(|(ctx, _, _)| (ctx.call_id, error.clone()))
+                    .collect(),
+            );
+        }
 
         let strict_guards = self.strict_input_guards();
         // First ensure each bound window exists and sync its `strict_input_guards` policy, then
@@ -241,6 +250,14 @@ impl CuaAppEngine {
             ));
         }
 
+        #[cfg(target_os = "linux")]
+        if self
+            .restart_driver
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            // Sequential dispatch will fence the old driver before the first call.
+            return None;
+        }
         // Seed and persist the cell's `CellWindowTracker` baseline when a driver is active.
         if let Some((first_ctx, _, _)) = calls.first()
             && inner

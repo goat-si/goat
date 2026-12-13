@@ -91,3 +91,117 @@ async fn a_snapshot_answer_is_never_cached_for_app_calls() {
         "a snapshot answer was cached as app readiness: {diag:?}"
     );
 }
+
+// A separate process keeps the session variables private to this test, even under parallel cargo test.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixListener};
+    const CHILD: &str = "LINUX_DISPLAY_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        command.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", dir.path())
+            .env("GOAT2_DATA_DIR", dir.path().join("data"))
+            .env("GOAT2_HOST_PORT", "0")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unused")
+            .env("WAYLAND_DISPLAY", "wayland-test")
+            .env("UNRELATED_TEST_BYTES", std::ffi::OsStr::from_bytes(b"\xff"))
+            .env(CHILD, "1")
+            .args(["--exact", "cua::engine::tests::linux_display_replacement_fences_the_live_driver_even_within_one_cell"]);
+        let result = goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn())
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(result.success());
+        assert!(dir.path().join("checked").exists());
+        return;
+    }
+
+    let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let socket = dir.join("wayland-test");
+    let mut server = UnixListener::bind(&socket).unwrap();
+    let log = dir.join("calls.jsonl");
+    let script = fake_mcp_driver_script(
+        super::super::pin::DRIVER_VERSION,
+        None,
+        &log,
+        r#"
+        if name == "check_permissions":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"wayland": True, "wayland_enabled": True, "x11": False, "atspi": True})})
+            handled = True
+"#,
+    );
+    let exe = write_fake_mcp_executable(&dir, "display-driver", &script);
+    let launch = |name: &str| DriverLaunch {
+        executable: exe.clone(),
+        state_dir: dir.join(name),
+        helper: None,
+    };
+    let engine = CuaAppEngine::new(
+        Some(launch("active")),
+        Some(launch("probe")),
+        Arc::new(Desk::default()),
+    );
+    let thread = ThreadId::new("display");
+    let call = || engine.call(startup_ctx(), AppMethod::ListApps, json!({}));
+    assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+    wait_fake_driver_startup(&log, call()).await.unwrap();
+    let mut pid = respawn_cap_live_pid(&*engine.inner.lock().await);
+    for same_cell in [false, true] {
+        // Rebind without an intervening failed readiness check. Keep the old inode alive.
+        std::fs::remove_file(&socket).unwrap();
+        let next = UnixListener::bind(&socket).unwrap();
+        drop(server);
+        server = next;
+        if same_cell {
+            let before = std::fs::read(&log).unwrap();
+            let error = call().await.unwrap_err();
+            assert_eq!(error.code(), "display_unavailable");
+            assert_eq!(error.effect(), Effect::NotSent);
+            assert_eq!(call().await.unwrap_err().code(), "display_unavailable");
+            let keys = [
+                (bound_ctx(), json!({"key":"a"})),
+                (bound_ctx(), json!({"key":"b"})),
+            ];
+            let batch = keys
+                .clone()
+                .map(|(ctx, args)| (ctx, AppMethod::PressKey, args));
+            let refused = engine.preflight_batch(&batch).await.unwrap();
+            assert_eq!(refused.len(), 2);
+            assert!(
+                refused
+                    .iter()
+                    .all(|(_, e)| e.code() == "display_unavailable")
+            );
+            assert!(engine.call_press_key_batch(&keys).await.is_none());
+            assert_eq!(std::fs::read(&log).unwrap(), before);
+        }
+        assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+        wait_fake_driver_startup(&log, call()).await.unwrap();
+        let fresh = respawn_cap_live_pid(&*engine.inner.lock().await);
+        assert_ne!(pid, fresh, "the old driver must be fenced before reuse");
+        pid = fresh;
+    }
+    drop(server);
+    assert!(matches!(
+        engine.readiness(&thread).await,
+        AppReadiness::NotReady {
+            code: "display_unavailable",
+            ..
+        }
+    ));
+    assert!(engine.ready.lock().unwrap().is_none());
+    std::fs::remove_file(&socket).unwrap();
+    let _restored = UnixListener::bind(&socket).unwrap();
+    assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+    wait_fake_driver_startup(&log, call()).await.unwrap();
+    assert_ne!(pid, respawn_cap_live_pid(&*engine.inner.lock().await));
+    engine.shutdown().await;
+    std::fs::write(dir.join("checked"), b"ok").unwrap();
+}
