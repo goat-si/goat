@@ -166,6 +166,33 @@ async fn replace_index_with_selection(
     repo_root: &Path,
     paths: &[String],
 ) -> Result<(), GitActionError> {
+    let index_path = git
+        .stdout(
+            "git_actions.selected_index_path",
+            repo_root,
+            &["rev-parse", "--git-path", "index"],
+        )
+        .await
+        .map_err(map_git_error)?;
+    let index = repo_root.join(index_path.trim());
+    let prepare_error =
+        || GitActionError::GitFailed("Could not prepare the selected Git files.".into());
+    let mut lock_name = index.file_name().ok_or_else(prepare_error)?.to_os_string();
+    lock_name.push(".lock");
+    // Hold Git's normal index lock across the snapshot and publish. Another Git client
+    // can neither stage a competing index nor check out a different worktree under us.
+    let lock = tempfile::Builder::new()
+        .prefix(&lock_name)
+        .rand_bytes(0)
+        .tempfile_in(index.parent().ok_or_else(prepare_error)?)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                GitActionError::Precondition("Git index is locked.".into())
+            } else {
+                prepare_error()
+            }
+        })?
+        .into_temp_path();
     let has_head = git
         .run(
             "git_actions.has_head",
@@ -182,64 +209,56 @@ async fn replace_index_with_selection(
         .map_err(map_git_error)?
         .success();
 
-    // Seed a private index as in v1's prepareCommitContext. A failed git add (for example,
-    // an exclusive Windows file handle) must leave unrelated staged entries in the real index.
-    let tmp = tempfile::tempdir().map_err(|_| {
-        GitActionError::GitFailed("Could not prepare the selected Git files.".into())
-    })?;
+    // Start from a copy so Git's original reset can preserve sparse and stat flags.
+    // A failed reset or add leaves the real index unchanged.
+    let tmp = tempfile::tempdir().map_err(|_| prepare_error())?;
+    let private_index = tmp.path().join("index");
     let mut env = non_interactive_env();
     env.push((
         "GIT_INDEX_FILE".to_owned(),
-        tmp.path().join("index").to_string_lossy().into_owned(),
+        private_index.to_string_lossy().into_owned(),
     ));
     let options = || GitOptions {
         env: env.clone(),
         timeout: Some(QUICK_TIMEOUT),
         ..Default::default()
     };
+    match text_context::copy_index(&index, &private_index) {
+        Ok(()) => {
+            git.run(
+                "git_actions.detach_selected_split_index",
+                repo_root,
+                &[
+                    "-c",
+                    "core.splitIndex=false",
+                    "-c",
+                    "splitIndex.sharedIndexExpire=never",
+                    "update-index",
+                    "--no-split-index",
+                ],
+                options(),
+            )
+            .await
+            .map_err(map_git_error)?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(prepare_error()),
+    }
     git.run(
-        "git_actions.prepare_selected_index",
+        "git_actions.reset_index_for_selected",
         repo_root,
-        &[
-            "-c",
-            "core.splitIndex=false",
-            "read-tree",
-            if has_head { "HEAD" } else { "--empty" },
-        ],
+        if has_head {
+            &["-c", "core.splitIndex=false", "reset", "--quiet"]
+        } else {
+            &["-c", "core.splitIndex=false", "read-tree", "--empty"]
+        },
         options(),
     )
     .await
     .map_err(map_git_error)?;
-    stage_paths(
-        git,
-        repo_root,
-        paths,
-        &["-c", "core.splitIndex=false"],
-        env.clone(),
-    )
-    .await?;
-    let tree = git
-        .run(
-            "git_actions.write_selected_tree",
-            repo_root,
-            &["-c", "core.splitIndex=false", "write-tree"],
-            options(),
-        )
-        .await
-        .map_err(map_git_error)?
-        .stdout;
-    git.run(
-        "git_actions.install_selected_index",
-        repo_root,
-        &["read-tree", "--reset", tree.trim()],
-        GitOptions {
-            env: non_interactive_env(),
-            timeout: Some(QUICK_TIMEOUT),
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(map_git_error)?;
+    stage_paths(git, repo_root, paths, &["-c", "core.splitIndex=false"], env).await?;
+    text_context::copy_index(&private_index, &lock).map_err(|_| prepare_error())?;
+    lock.persist(&index).map_err(|_| prepare_error())?;
     Ok(())
 }
 
@@ -250,7 +269,6 @@ async fn stage_paths(
     config: &[&str],
     env: Vec<(String, String)>,
 ) -> Result<(), GitActionError> {
-    // Literal repo-top pathspecs over NUL-delimited stdin.
     let mut args = config.to_vec();
     args.extend([
         "--literal-pathspecs",

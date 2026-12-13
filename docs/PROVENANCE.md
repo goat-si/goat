@@ -4170,7 +4170,7 @@ Pinned external device runtime tools (installed lazily on demand by `goat2-host`
 
 `crates/goat2-host-forge/src/forge/git_actions/text_context.rs`: ported to Rust from GOAT 1 @ `064e2b2814d`, `apps/server/src/vcs/GitVcsDriverCore.ts:1937-2013,2517-2557`, `commitContextObjects.ts:26-62` and `gitGeneratedContextArgs.ts:1-35`. Generation uses a temporary index and object directory with the repository objects as alternates.
 
-`crates/goat2-host-forge/src/forge/git_actions/stacked/commit.rs` adapts GOAT 1 @ `bd37d35b333b`, `apps/server/src/vcs/GitVcsDriverCore.ts:1818-1838` (seed a temporary index with `read-tree HEAD` or `read-tree --empty`). The selected commit installs the prepared tree in the real index only after staging succeeds.
+`crates/goat2-host-forge/src/forge/git_actions/stacked/commit.rs` adapts private-index preparation from GOAT 1 @ `bd37d35b333b`, `apps/server/src/vcs/GitVcsDriverCore.ts:1818-1838`. The selected commit copies the worktree's index under its Git lock so the reset and add preserve sparse checkout behavior. It installs the prepared index only after staging succeeds.
 
 `crates/goat2-host-forge/src/forge/git_actions.rs`, `git_actions/text_generation.rs`, `git_actions/text_context.rs`: adapted GOAT 1 @ `064e2b2814d`, `apps/server/src/git/GitManager.ts:441-524,1770-1823,2022-2048,2746-2781`, `packages/provider-core/src/server/textGenerationOperations.ts:263-305`, `apps/server/src/textGeneration/TextGenerationPresets.ts:16-22`, and `packages/source-control-github/src/server/gitHubChangeRequestTemplate.ts:8-208`. GOAT 2's existing input has no thread-context, source-control writing-style or selected-provider fields; the port uses v1's default repository-conventions style and template setting until those reach this boundary.
 

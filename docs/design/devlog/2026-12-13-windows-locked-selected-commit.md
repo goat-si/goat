@@ -7,10 +7,12 @@
 
 ## Build
 
-- Use a private index for preparation, adapting the `read-tree` staging used for GOAT 1 commit context. Publish the resulting tree through Git's index lock only after staging succeeds. Leave the existing unselected-conflict path in place.
+- Prepare a private copy of the existing index while holding Git's worktree index lock. Run the original reset and add against the copy, then atomically install it only on success. Keeping the index format and flags avoids a separate `write-tree` and round-trip through `read-tree`. The unselected-conflict path continues to stage and commit only the selected files.
 - The Windows regression in `crates/goat2-host-forge/src/forge/git_actions/partial_commit_tests.rs` retains a staged blob that differs from the working copy, holds a real exclusive handle to the selected file, and verifies both refusal and retry.
 
 ## Check
 
-- Git for Windows 2.47.1 passed the revised command sequence while holding exclusive NTFS handles in ordinary, split-index, and unborn-HEAD repositories. Retry committed only the selected file in each setup.
+- Git for Windows 2.47.1 passed the revised command sequence with exclusive NTFS handles in ordinary, split-index, unborn-HEAD, and `core.ignoreStat` fixtures. Retry committed only the selected file. A competing Git add and branch checkout were refused while the index lock was held.
+- An offline sparse partial clone with a missing excluded blob committed the selected file and retained the excluded entry's skip-worktree flag.
+- The first Fast Windows Rust run failed on duplicate trait methods in `crates/goat2-host/tests/remote_thread_promotion.rs`. That file matches the base at `e9184d3042079844d7d9bf5a0bea47f781761fb3`.
 - NOT RUN: focused Cargo tests and a patched desktop build. The local environment preflight reports missing build prerequisites.
