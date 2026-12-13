@@ -15,7 +15,6 @@ import type { Goat2RailDestinationId } from "../surfaces.types.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { SETTINGS_FLEET_PATH, SETTINGS_MEMORY_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
-import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
 export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -30,20 +29,19 @@ export function railTrigger(original: P.El, trigger: P.El, extra?: P.El): P.El {
 export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 /** Each rail destination's label, icon, badge and rail item; Workspace builds the rail and the More popover from it. */
-export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui, onPrewarmDestination }: {
+export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui, prewarmPropsFor }: {
   artifactsAvailable: boolean;
   inbox: ReturnType<typeof useV1InboxSummary>;
   locale: ReturnType<typeof useWebLocale>;
   setUi: ReturnType<typeof useUi>[1];
   ui: ReturnType<typeof useUi>[0];
-  onPrewarmDestination?: ((id: Goat2RailDestinationId) => void) | undefined;
+  prewarmPropsFor?: ((id: Goat2RailDestinationId, active: boolean) => P.El | undefined) | undefined;
 }) {
   // Read once: the rail items depend on these two fields, so a change elsewhere in ui keeps the record.
   const uiMode = ui.mode;
   const uiSettingsPath = ui.settingsPath;
-  const prewarm = usePerceivedPerfPrewarmList("rail-destination", onPrewarmDestination);
   const prewarmFor = (id: Goat2RailDestinationId, active: boolean): P.El | undefined =>
-    onPrewarmDestination ? (prewarm.propsFor(id, !active) as unknown as P.El) : undefined;
+    prewarmPropsFor?.(id, active);
   const meta: Record<Goat2RailDestinationId, {
     label: string;
     /** The rail tooltip when it says more than the label (a shortcut, a waiting count). */

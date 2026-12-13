@@ -152,7 +152,9 @@ export function createPreloadMessagePortRpc<M extends { readonly data: unknown }
     incoming.onclose = () => {
       if (port === incoming) {
         port = null;
+        requestingPort = false;
         rejectSentCalls("rpc_port_closed");
+        if (subscribers.size > 0) requestPort();
       }
     };
     incoming.start();
@@ -176,6 +178,7 @@ export function createPreloadMessagePortRpc<M extends { readonly data: unknown }
       return new Promise<T>((resolve, reject) => {
         const timer = scheduleTimeout(() => {
           if (!pending.delete(id)) return;
+          if (!port) requestingPort = false;
           reject(new Error(`rpc_timeout: ${method} timed out after ${timeoutMs} ms`));
         }, timeoutMs);
         const entry: PendingCall = {

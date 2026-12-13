@@ -877,12 +877,12 @@ pub trait Sampler: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The two v1 pressure states (every signal but the disk, and the disk alone) and the time of
-/// the last reading.
 use crate::low_memory_watchdog::{
     WatchdogConfig, WatchdogHook, WatchdogState, WatchdogStatus, WatchdogTrigger,
 };
 
+/// The two v1 pressure states (every signal but the disk, and the disk alone) and the time of
+/// the last reading.
 #[derive(Debug)]
 pub struct Monitor {
     settings: Settings,

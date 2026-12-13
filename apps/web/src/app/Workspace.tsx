@@ -76,7 +76,7 @@ import { BotChatRoute, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute }
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
-import { usePerceivedPerfPrewarm } from "../hooks/usePerceivedPerfPrewarm.ts";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 import { prewarmSidebarThread } from "../host/threadPrewarm.ts";
 import {
   ArtifactsModeLazy,
@@ -89,6 +89,7 @@ import {
   UsageModeLazy,
   prewarmComposerPalette,
   prewarmRailDestination,
+  type WorkspaceRailPrewarmId,
 } from "./workspacePrewarm.ts";
 
 const SettingsRouteContent = SettingsRouteContentLazy.Component;
@@ -361,9 +362,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
-  const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui, onPrewarmDestination: prewarmRailDestination });
-  const threadsRailPrewarm = usePerceivedPerfPrewarm({ hook: "rail-destination", key: "threads", prewarm: () => prewarmRailDestination("threads"), enabled: ui.mode !== "threads" });
-  const botsRailPrewarm = usePerceivedPerfPrewarm({ hook: "rail-destination", key: "bots", prewarm: () => prewarmRailDestination("bots"), enabled: ui.mode !== "bots" });
+  const railPrewarm = usePerceivedPerfPrewarmList<WorkspaceRailPrewarmId>("rail-destination", prewarmRailDestination);
+  const railDestinationMeta = useRailDestinationMeta({
+    artifactsAvailable, inbox, locale, setUi, ui,
+    prewarmPropsFor: (id, active) => railPrewarm.propsFor(id, !active) as unknown as P.El,
+  });
   const explicitlyHiddenScheduled = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
@@ -397,9 +400,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const rail = (
     <P.Rail
       main={main ? <RailDestinationTooltip label={main.name} slot={railSlot(0, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger, botsRailPrewarm as unknown as P.El)} />}</RailDestinationTooltip> : null}
+        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger, railPrewarm.propsFor("bots", ui.mode !== "bots") as unknown as P.El)} />}</RailDestinationTooltip> : null}
       extra={railExtra}
-      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={mergeProps<"button">(trigger, threadsRailPrewarm as unknown as P.El, { "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }) as P.El} />}</RailDestinationTooltip>}
+      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={mergeProps<"button">(trigger, railPrewarm.propsFor("threads", ui.mode !== "threads") as unknown as P.El, { "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }) as P.El} />}</RailDestinationTooltip>}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
         {railSearch && (
@@ -426,6 +429,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>}
       nav={
         <div
+          {...railPrewarm.containerProps}
           data-rail-nav-scroll=""
           style={{
             alignItems: "center",

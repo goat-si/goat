@@ -126,7 +126,7 @@ impl std::fmt::Debug for WatchdogHook {
 
 /// Classify a resource sample on OS-accurate low-memory signals.
 pub fn classify_memory(sample: &Sample, cfg: &WatchdogConfig) -> (WatchdogSeverity, &'static str) {
-    if sample.macos {
+    if sample.macos || sample.kernel_memory_pressure.is_some() {
         // macOS: healthy Macs keep RAM full with purgeable file cache; never judge memory_free_ratio.
         if matches!(
             sample.kernel_memory_pressure,
@@ -328,6 +328,28 @@ mod tests {
         assert_eq!(
             classify_memory(&crit_mac, &cfg),
             (WatchdogSeverity::Critical, "macos_kernel_pressure_critical")
+        );
+
+        // Matches pressure.rs:2081 — kernel_memory_pressure present with macos: false must still
+        // take the macOS path (e.g. host_statistics64 unavailable or Sample::reading() round-trip).
+        let kernel_only_normal = Sample {
+            macos: false,
+            memory_free_ratio: Some(0.03),
+            kernel_memory_pressure: Some(KernelPressure::Normal),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&kernel_only_normal, &cfg),
+            (WatchdogSeverity::Normal, "ok")
+        );
+        let kernel_only_warn = Sample {
+            macos: false,
+            kernel_memory_pressure: Some(KernelPressure::Warn),
+            ..Sample::default()
+        };
+        assert_eq!(
+            classify_memory(&kernel_only_warn, &cfg),
+            (WatchdogSeverity::Warning, "macos_kernel_pressure_warn")
         );
     }
 

@@ -67,7 +67,7 @@ pub(crate) async fn execute_with_client_and_writer<W: Write>(
     };
 
     if let Err(err) = client.send_frame(&subscribe).await {
-        return finish_outcome(args, json_mode, err, writer);
+        return finish_outcome(args, json_mode, err, client.secrets(), writer);
     }
 
     let deadline = args
@@ -87,7 +87,9 @@ pub(crate) async fn execute_with_client_and_writer<W: Write>(
     .await;
 
     match wait_result {
-        LoopResult::Outcome(outcome) => finish_outcome(args, json_mode, outcome, writer),
+        LoopResult::Outcome(outcome) => {
+            finish_outcome(args, json_mode, outcome, client.secrets(), writer)
+        }
         LoopResult::Interrupted(exit_code) => {
             if args.stream {
                 let mut ev = json!({
@@ -105,19 +107,14 @@ pub(crate) async fn execute_with_client_and_writer<W: Write>(
                 }
             } else {
                 let mut payload = json!({
+                    "status": "interrupted",
                     "threadId": args.thread_id,
                     "lastSeq": state.last_seq,
-                    "interrupted": true,
                 });
                 scrub_json_value(&mut payload, client.secrets());
                 CliOutput {
                     stdout: if json_mode {
-                        json!({
-                            "status": "interrupted",
-                            "threadId": args.thread_id,
-                            "lastSeq": state.last_seq,
-                        })
-                        .to_string()
+                        payload.to_string()
                     } else {
                         String::new()
                     },
@@ -146,7 +143,14 @@ async fn wait_loop<W: Write>(
     state: &mut WaitAccumulator,
     writer: &mut W,
 ) -> LoopResult {
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+
     loop {
+        #[cfg(unix)]
+        let frame_res = next_frame_or_signal(client, deadline, sigterm.as_mut()).await;
+        #[cfg(not(unix))]
         let frame_res = next_frame_or_signal(client, deadline).await;
         let frame = match frame_res {
             FrameOrSignal::Frame(frame) => *frame,
@@ -229,7 +233,7 @@ async fn wait_loop<W: Write>(
                 ..
             } if sid == sub_id => {
                 return LoopResult::Outcome(CliOutcome::error(
-                    code,
+                    client::scrub_text(&code, client.secrets()),
                     client::scrub_text(&message, client.secrets()),
                 ));
             }
@@ -253,41 +257,42 @@ impl FrameOrSignal {
     }
 }
 
-async fn next_frame_or_signal(client: &mut HostClient, deadline: Option<Instant>) -> FrameOrSignal {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate()).ok();
-        tokio::select! {
-            biased;
-            res = tokio::signal::ctrl_c() => {
-                if res.is_ok() {
-                    return FrameOrSignal::Signal(EXIT_SIGINT);
-                }
-                FrameOrSignal::from_result(client.next_host_frame_opt(deadline).await)
+#[cfg(unix)]
+async fn next_frame_or_signal(
+    client: &mut HostClient,
+    deadline: Option<Instant>,
+    sigterm: Option<&mut tokio::signal::unix::Signal>,
+) -> FrameOrSignal {
+    tokio::select! {
+        biased;
+        res = tokio::signal::ctrl_c() => {
+            if res.is_ok() {
+                return FrameOrSignal::Signal(EXIT_SIGINT);
             }
-            _ = async {
-                if let Some(ref mut s) = sigterm {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => FrameOrSignal::Signal(EXIT_SIGTERM),
-            frame = client.next_host_frame_opt(deadline) => FrameOrSignal::from_result(frame),
+            FrameOrSignal::from_result(client.next_host_frame_opt(deadline).await)
         }
+        _ = async {
+            if let Some(s) = sigterm {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => FrameOrSignal::Signal(EXIT_SIGTERM),
+        frame = client.next_host_frame_opt(deadline) => FrameOrSignal::from_result(frame),
     }
-    #[cfg(not(unix))]
-    {
-        tokio::select! {
-            biased;
-            res = tokio::signal::ctrl_c() => {
-                if res.is_ok() {
-                    return FrameOrSignal::Signal(EXIT_SIGINT);
-                }
-                FrameOrSignal::from_result(client.next_host_frame_opt(deadline).await)
+}
+
+#[cfg(not(unix))]
+async fn next_frame_or_signal(client: &mut HostClient, deadline: Option<Instant>) -> FrameOrSignal {
+    tokio::select! {
+        biased;
+        res = tokio::signal::ctrl_c() => {
+            if res.is_ok() {
+                return FrameOrSignal::Signal(EXIT_SIGINT);
             }
-            frame = client.next_host_frame_opt(deadline) => FrameOrSignal::from_result(frame),
+            FrameOrSignal::from_result(client.next_host_frame_opt(deadline).await)
         }
+        frame = client.next_host_frame_opt(deadline) => FrameOrSignal::from_result(frame),
     }
 }
 
@@ -295,6 +300,7 @@ fn finish_outcome<W: Write>(
     args: &ThreadWaitArgs,
     json_mode: bool,
     outcome: CliOutcome,
+    secrets: &[String],
     writer: &mut W,
 ) -> CliOutput {
     let formatted = output::format_outcome(
@@ -302,63 +308,52 @@ fn finish_outcome<W: Write>(
         Some(&CliCommand::ThreadWait(args.clone())),
         json_mode,
     );
+    let scrubbed_stdout = client::scrub_text(&formatted.stdout, secrets);
+    let scrubbed_stderr = client::scrub_text(&formatted.stderr, secrets);
+
     if args.stream {
-        if !formatted.stdout.is_empty() {
-            let line = if json_mode {
-                formatted.stdout.clone()
-            } else {
-                let mut summary = match &outcome {
-                    CliOutcome::Applied(v) => {
-                        let mut v = v.clone();
-                        scrub_json_value(&mut v, &[]);
-                        json!({ "type": "wait_settled", "result": v })
-                    }
-                    CliOutcome::NeedsApproval {
-                        handoff_id,
-                        message,
-                        details,
-                    } => {
-                        let mut v = json!({
-                            "type": "wait_needs_approval",
-                            "handoffId": handoff_id,
-                            "message": message,
-                            "details": details,
-                        });
-                        scrub_json_value(&mut v, &[]);
-                        v
-                    }
-                    CliOutcome::Error { code, message } => {
-                        let mut v = json!({
-                            "type": "wait_error",
-                            "code": code,
-                            "message": message,
-                        });
-                        scrub_json_value(&mut v, &[]);
-                        v
-                    }
-                    CliOutcome::Exited { exit_code, payload } => {
-                        let mut v = json!({
-                            "type": "wait_exited",
-                            "exitCode": exit_code,
-                            "payload": payload,
-                        });
-                        scrub_json_value(&mut v, &[]);
-                        v
-                    }
-                };
-                scrub_json_value(&mut summary, &[]);
-                summary.to_string()
+        let line = if json_mode && !scrubbed_stdout.is_empty() {
+            scrubbed_stdout
+        } else {
+            let mut summary = match &outcome {
+                CliOutcome::Applied(v) => json!({ "type": "wait_settled", "result": v }),
+                CliOutcome::NeedsApproval {
+                    handoff_id,
+                    message,
+                    details,
+                } => json!({
+                    "type": "wait_needs_approval",
+                    "handoffId": handoff_id,
+                    "message": message,
+                    "details": details,
+                }),
+                CliOutcome::Error { code, message } => json!({
+                    "type": "wait_error",
+                    "code": code,
+                    "message": message,
+                }),
+                CliOutcome::Exited { exit_code, payload } => json!({
+                    "type": "wait_exited",
+                    "exitCode": exit_code,
+                    "payload": payload,
+                }),
             };
-            let _ = writeln!(writer, "{line}");
-            let _ = writer.flush();
-        }
+            scrub_json_value(&mut summary, secrets);
+            summary.to_string()
+        };
+        let _ = writeln!(writer, "{line}");
+        let _ = writer.flush();
         return CliOutput {
             stdout: String::new(),
-            stderr: formatted.stderr,
+            stderr: scrubbed_stderr,
             exit_code: formatted.exit_code,
         };
     }
-    formatted
+    CliOutput {
+        stdout: scrubbed_stdout,
+        stderr: scrubbed_stderr,
+        exit_code: formatted.exit_code,
+    }
 }
 
 fn should_stream_line(line: &LogLine, after_seq: Option<u64>) -> bool {
@@ -436,6 +431,7 @@ impl WaitAccumulator {
                 self.active_run_id = Some(rs.run_id.0.clone());
                 self.last_run_id = Some(rs.run_id.0.clone());
                 self.last_run_reason = None;
+                self.latest_answer = None;
             }
             LogEvent::ItemCompleted(ic) => {
                 if let TurnItemBody::AssistantMessage { text, .. } = &ic.item.body
@@ -505,7 +501,7 @@ impl WaitAccumulator {
             .iter()
             .find(|r| is_blocking_human_request(r))
         {
-            let handoff_id = Some(req.request_id.0.clone());
+            let handoff_id = Some(client::scrub_text(&req.request_id.0, secrets));
             let message = client::scrub_text(&req.summary, secrets);
             let mut details = json!({
                 "threadId": thread_id,
@@ -737,12 +733,19 @@ mod tests {
                 ws.send(Message::text(encoded)).await.expect("send frame");
             }
 
-            // Read unsubscribe frame if client sends one before closing.
-            if let Ok(Some(Ok(Message::Text(unsub)))) =
+            // Drain remaining client frames (Pong, Unsubscribe) until client closes or timeout.
+            while let Ok(Some(Ok(msg))) =
                 tokio::time::timeout(Duration::from_millis(300), ws.next()).await
-                && let Ok(frame) = serde_json::from_str::<ClientFrame>(&unsub)
             {
-                received.push(frame);
+                match msg {
+                    Message::Text(text) => {
+                        if let Ok(frame) = serde_json::from_str::<ClientFrame>(&text) {
+                            received.push(frame);
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
             }
             received
         });
@@ -842,6 +845,53 @@ mod tests {
             received
                 .iter()
                 .any(|f| matches!(f, ClientFrame::Pong { .. }))
+        );
+        assert!(
+            received
+                .iter()
+                .any(|f| matches!(f, ClientFrame::Unsubscribe { .. })),
+            "expected clean Unsubscribe frame, got: {received:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_mode_emits_terminal_wait_error_and_scrubs_host_token() {
+        let secret = "goat_cli_err_token_77777";
+        let (ws_url, _server) = spawn_mock_ws(move |sub_id| {
+            vec![HostFrame::Error {
+                req_id: None,
+                sub_id: Some(sub_id),
+                code: format!("err_{secret}"),
+                message: format!("failed using {secret}"),
+            }]
+        })
+        .await;
+
+        let mut client = HostClient::connect_ws_url(&ws_url, secret)
+            .await
+            .expect("connect");
+        let wait_args = ThreadWaitArgs {
+            thread_id: "thr-err".to_owned(),
+            timeout_secs: Some(5),
+            after_seq: None,
+            stream: true,
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        let out = execute_with_client_and_writer(&mut client, &wait_args, false, &mut buf).await;
+        assert_eq!(out.exit_code, crate::cli::EXIT_ERROR);
+        let streamed = String::from_utf8(buf).expect("utf8");
+        assert!(
+            streamed.contains("\"type\":\"wait_error\""),
+            "missing wait_error: {streamed}"
+        );
+        assert!(
+            !streamed.contains(secret),
+            "secret leaked in stream: {streamed}"
+        );
+        assert!(
+            !out.stderr.contains(secret),
+            "secret leaked in stderr: {}",
+            out.stderr
         );
     }
 

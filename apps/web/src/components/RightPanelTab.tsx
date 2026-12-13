@@ -494,7 +494,11 @@ export function RightPanelTab(
       data-right-panel-tab=""
       ref={(node) => {
         setNodeRef(node);
-        return prewarm.ref(node);
+        const cleanup = prewarm.ref(node);
+        return () => {
+          setNodeRef(null);
+          cleanup();
+        };
       }}
       style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
       // Pointer handling stays on the whole visual tab (its padding included), as before the split; the buttons stop

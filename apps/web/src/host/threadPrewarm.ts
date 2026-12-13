@@ -47,13 +47,13 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
     if (latest.connection !== "open" || latest.state.threads[threadKey]?.caughtUp === true) return;
     if (activeWatch?.key === threadKey) return;
     cancelActiveSpeculativeWatch();
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       let unsubClient: (() => void) | null = null;
       let stopWatch: (() => void) | null = null;
 
-      const finish = (): void => {
+      const finish = (completed: boolean): void => {
         if (settled) return;
         settled = true;
         if (timer !== null) {
@@ -65,21 +65,22 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
         stopWatch?.();
         stopWatch = null;
         if (activeWatch?.key === threadKey) activeWatch = null;
-        resolve();
+        if (completed) resolve();
+        else reject(new Error("thread_prewarm_cancelled"));
       };
 
-      activeWatch = { key: threadKey, cancel: finish };
+      activeWatch = { key: threadKey, cancel: () => finish(false) };
       stopWatch = client.watchThread(threadKey);
       unsubClient = client.subscribe(() => {
         if (client.getSnapshot().state.threads[threadKey]?.caughtUp === true) {
-          finish();
+          finish(true);
         }
       });
       if (client.getSnapshot().state.threads[threadKey]?.caughtUp === true) {
-        finish();
+        finish(true);
         return;
       }
-      timer = setTimeout(finish, THREAD_PREWARM_TIMEOUT_MS);
+      timer = setTimeout(() => finish(false), THREAD_PREWARM_TIMEOUT_MS);
     });
   }).catch(() => undefined);
 }

@@ -952,9 +952,22 @@ const trustedDesktopApi = Object.freeze({
     },
   }),
   ...(() => {
-    const rpcMod = require("./rpc/preloadMessagePortRpc.ts") as { createPreloadMessagePortRpc?: typeof import("./rpc/preloadMessagePortRpc.ts").createPreloadMessagePortRpc } | undefined;
-    if (info.build === null || typeof rpcMod?.createPreloadMessagePortRpc !== "function") return {};
-    return { rpc: rpcMod.createPreloadMessagePortRpc({ ipcRenderer, channel: "goat2:rpc-port" }) };
+    if (info.build === null) return {};
+    let client: ReturnType<typeof import("./rpc/preloadMessagePortRpc.ts").createPreloadMessagePortRpc> | null = null;
+    const ensure = () => {
+      if (client !== null) return client;
+      const rpcMod = require("./rpc/preloadMessagePortRpc.ts") as { createPreloadMessagePortRpc?: typeof import("./rpc/preloadMessagePortRpc.ts").createPreloadMessagePortRpc } | undefined;
+      return typeof rpcMod?.createPreloadMessagePortRpc === "function"
+        ? (client = rpcMod.createPreloadMessagePortRpc({ ipcRenderer, channel: "goat2:rpc-port" }))
+        : null;
+    };
+    return {
+      rpc: Object.freeze({
+        call: <T = unknown,>(method: string, params?: unknown): Promise<T> => ensure()?.call<T>(method, params) ?? Promise.reject(new Error("rpc_unavailable")),
+        subscribe: (topic: string, listener: (payload: unknown) => void): (() => void) => ensure()?.subscribe(topic, listener) ?? (() => undefined),
+        isConnected: (): boolean => client?.isConnected() ?? false,
+      }),
+    };
   })(),
 });
 
