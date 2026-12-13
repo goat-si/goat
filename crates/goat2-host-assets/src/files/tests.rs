@@ -273,6 +273,102 @@ mod search_tests {
     /// globs work; whole words know Unicode marks; an unreadable file marks the answer incomplete.
     #[cfg(unix)]
     #[test]
+    fn content_search_refuses_symlinks_and_sensitive_env_files() {
+        let (_d, cwd) = ws(&[
+            ("real.txt", b"needle_secret_token\n".as_slice()),
+            (".env", b"API_KEY=needle_secret_token\n"),
+        ]);
+        let root = Path::new(&cwd);
+        // Even an in-workspace symlink must not be followed by content search (O_NOFOLLOW).
+        std::os::unix::fs::symlink(root.join("real.txt"), root.join("link.txt")).unwrap();
+        let hits = grep(&cwd, serde_json::json!({"query": "needle_secret_token"}));
+        let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["real.txt"],
+            "symlinks and .env files must never be read by content search: {paths:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn content_search_discards_matches_on_toctou_inode_swap() {
+        let (_d, cwd) = ws(&[("target.txt", b"needle_before_swap\n".as_slice())]);
+        let root = Path::new(&cwd).to_path_buf();
+        let _guard = crate::files::search_stream::toctou_hook::install(move |rel| {
+            if rel == Path::new("target.txt") {
+                // Swap the path to a brand-new inode while streaming completes.
+                let replacement = root.join("replacement.tmp");
+                std::fs::write(&replacement, b"swapped_content\n").unwrap();
+                std::fs::rename(&replacement, root.join("target.txt")).unwrap();
+            }
+        });
+        let hits = grep(&cwd, serde_json::json!({"query": "needle_before_swap"}));
+        assert!(
+            hits.matches.is_empty(),
+            "matches from a TOCTOU-swapped file must be discarded: {:?}",
+            hits.matches
+        );
+        assert!(
+            hits.truncated,
+            "a TOCTOU identity mismatch must mark the answer incomplete"
+        );
+    }
+
+    #[test]
+    fn content_search_streams_bounded_discards_late_binary_and_respects_cancellation() {
+        let mut late_binary = b"needle_early\n".repeat(10);
+        late_binary.extend_from_slice(b"binary_payload\0after_nul\n");
+        let (_d, cwd) = ws(&[
+            ("late_bin.txt", late_binary.as_slice()),
+            ("ok.txt", b"needle_early\n"),
+        ]);
+
+        // Late NUL byte discards all staged matches from late_bin.txt while keeping ok.txt.
+        let hits = grep(&cwd, serde_json::json!({"query": "needle_early"}));
+        let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(paths, vec!["ok.txt"]);
+
+        // Cooperative cancellation stops cleanly with truncated = true.
+        let input: ProjectSearchContentsInput = serde_json::from_value(serde_json::json!({
+            "cwd": cwd,
+            "query": "needle_early",
+            "limit": 50,
+            "caseSensitive": false,
+            "wholeWord": false,
+            "useRegex": false
+        }))
+        .unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let cancelled = search::search_contents_cancellable(
+            &IgnoreCache::default(),
+            &input,
+            None,
+            Some(&cancel),
+        )
+        .unwrap();
+        assert!(cancelled.matches.is_empty());
+        assert!(cancelled.truncated);
+
+        // Smartcase & UTF-8 safe context snippet invariants.
+        assert!(!search::smartcase_sensitive("드리밍"));
+        assert!(search::smartcase_sensitive("Dreaming"));
+        let line = format!("{}드리밍😀{}", "가".repeat(60), "나".repeat(150));
+        let snippet = search::context_snippet(
+            &line,
+            "가".repeat(60).len() + 1,
+            search::CONTEXT_SNIPPET_BEFORE_CHARS,
+            search::CONTEXT_SNIPPET_AFTER_CHARS,
+        );
+        assert!(snippet.contains("드리밍😀"));
+        assert_eq!(
+            snippet.chars().count(),
+            search::CONTEXT_SNIPPET_BEFORE_CHARS + search::CONTEXT_SNIPPET_AFTER_CHARS
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn search_follows_the_listing_policy_and_reports_what_it_could_not_read() {
         let (_o, outside) = ws(&[("secret.txt", b"needle outside")]);
         let (_d, cwd) = ws(&[

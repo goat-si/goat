@@ -92,11 +92,31 @@ pub fn open_dir_under(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
 
 /// The file at `relative` under the held `root` opened for reading, with no link on the way.
 pub fn open_file_in(root: &OwnedFd, relative: &Path) -> io::Result<File> {
+    let (_, file, _) = open_file_in_with_parent(root, relative)?;
+    Ok(file)
+}
+
+/// Like [`open_file_in`], also returning the held parent directory descriptor and leaf name so
+/// callers can verify `(dev, ino)` at the parent entry before and after streaming reads.
+pub fn open_file_in_with_parent(
+    root: &OwnedFd,
+    relative: &Path,
+) -> io::Result<(OwnedFd, File, std::ffi::OsString)> {
     let parent = relative.parent().unwrap_or(Path::new(""));
-    let file = relative
+    let leaf = relative
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    open_file_at(&open_dir_in(root, parent)?, file)
+    let parent_fd = open_dir_in(root, parent)?;
+    let file = open_file_at(&parent_fd, leaf)?;
+    Ok((parent_fd, file, leaf.to_os_string()))
+}
+
+/// `(dev, inode)` of an already-open [`File`] via `fstat` (never re-opens by path).
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    // SAFETY: zeroed `stat` is a valid out-parameter; the descriptor is valid.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    check(unsafe { libc::fstat(file.as_raw_fd(), &mut stat) })?;
+    Ok((stat.st_dev as u64, stat.st_ino as u64))
 }
 
 /// The file `segment` inside `dir` opened for reading, never through a link (non-blocking open: a
