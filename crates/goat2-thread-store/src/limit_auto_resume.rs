@@ -5,6 +5,11 @@
 //! `(next_attempt_at_unix_ms, resets_at_unix_ms, seq, thread_id)` order, support crash-safe
 //! lease-fenced claiming (`claim_due` / `ack_resumed` / `nack_retry` / `release_all_leases`),
 //! and cancel immediately when a user stops or clears the thread.
+//!
+//! A hold's `payload_json` is the caller's resume request and is stored byte for byte, like the
+//! thread's own history: rewriting it would change the turn that resumes. Provider error text
+//! belongs in `reason`, which is redacted before it is written. Never put credentials in the
+//! payload.
 
 use std::fmt;
 use std::path::Path;
@@ -13,7 +18,6 @@ use std::time::Duration;
 use goat2_contracts::{RequestId, RunId, ThreadId};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::fsutil::{new_uuid, validate_thread_id};
 
@@ -185,8 +189,8 @@ impl LimitAutoResumeQueue {
     /// Durably enqueues (or atomically replaces) the held turn for `hold.thread_id`.
     ///
     /// Replaces any existing hold for the same thread (bumping `seq` for fair tie-breaking,
-    /// clearing any stale lease, and resetting `attempt_count` to 0). Secrets in `reason` and
-    /// `payload_json` are redacted before writing to disk.
+    /// clearing any stale lease, and resetting `attempt_count` to 0). `reason` is redacted before
+    /// it is written; `payload_json` must be valid JSON and is kept byte for byte.
     pub fn enqueue(&mut self, hold: NewLimitAutoResumeHold) -> Result<LimitAutoResumeHold> {
         let validated = validate_and_redact_hold(hold)?;
         let tx = self
@@ -536,18 +540,10 @@ fn validate_and_redact_hold(hold: NewLimitAutoResumeHold) -> Result<NewLimitAuto
         });
     }
 
-    let mut payload_val: Value = serde_json::from_str(&hold.payload_json).map_err(|e| {
+    // Validate only: the payload is the turn to resume and must come back unchanged.
+    serde_json::from_str::<serde::de::IgnoredAny>(&hold.payload_json).map_err(|e| {
         LimitAutoResumeError::InvalidPayload(format!("line {} col {}", e.line(), e.column()))
     })?;
-    goat2_secret_redaction::redact_json_credentials(&mut payload_val);
-    let redacted_payload = serde_json::to_string(&payload_val).map_err(|_| {
-        LimitAutoResumeError::InvalidPayload("failed to serialize payload".to_owned())
-    })?;
-    if redacted_payload.len() > MAX_HOLD_PAYLOAD_BYTES {
-        return Err(LimitAutoResumeError::PayloadTooLarge {
-            limit: MAX_HOLD_PAYLOAD_BYTES,
-        });
-    }
 
     let mut redacted_reason = goat2_secret_redaction::redact_diagnostic(&hold.reason);
     if redacted_reason.len() > MAX_HOLD_REASON_BYTES {
@@ -566,7 +562,7 @@ fn validate_and_redact_hold(hold: NewLimitAutoResumeHold) -> Result<NewLimitAuto
         resets_at_unix_ms: hold.resets_at_unix_ms,
         enqueued_at_unix_ms: hold.enqueued_at_unix_ms,
         reason: redacted_reason,
-        payload_json: redacted_payload,
+        payload_json: hold.payload_json,
     })
 }
 

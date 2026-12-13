@@ -178,24 +178,22 @@ fn lease_expiry_next_due_and_restart_reclaim_avoid_spin_and_stall() {
 }
 
 #[test]
-fn redacts_secrets_in_reason_and_payload_and_enforces_bounds_and_integer_safety() {
+fn redacts_reason_and_enforces_bounds_and_integer_safety() {
     let dir = TempDir::new().expect("tempdir");
     let mut queue = LimitAutoResumeQueue::open_in_data_dir(dir.path()).expect("open");
 
-    // Secrets in reason & payload_json must be redacted before persisting to SQLite.
+    // Provider error text in reason is redacted before it is persisted to SQLite.
     let mut hold = sample_hold("thr-secret", 2_000, 100);
     hold.reason = "429 Bearer sk-secret-token-1234567890abcdef".to_owned();
-    hold.payload_json = json!({
-        "api_key": "sk-secret-api-key-9876543210",
-        "note": "Authorization: Bearer super-secret-jwt-value-12345",
-        "safe": "hello"
-    })
-    .to_string();
     let stored = queue.enqueue(hold).expect("enqueue with redaction");
     assert!(!stored.reason.contains("sk-secret-token-1234567890abcdef"));
-    assert!(!stored.payload_json.contains("sk-secret-api-key-9876543210"));
-    assert!(!stored.payload_json.contains("super-secret-jwt-value-12345"));
-    assert!(stored.payload_json.contains("hello"));
+    let reopened = LimitAutoResumeQueue::open_in_data_dir(dir.path()).expect("reopen");
+    let on_disk = reopened
+        .get(&ThreadId::from("thr-secret"))
+        .expect("get")
+        .expect("hold present");
+    assert!(!on_disk.reason.contains("sk-secret-token-1234567890abcdef"));
+    drop(reopened);
 
     // Invalid timestamps / TTL / overflow rejected cleanly.
     let mut bad_time = sample_hold("thr-neg", -1, 100);
@@ -296,4 +294,23 @@ fn upsert_bumps_tie_order_nack_respects_resets_at_cancel_run_and_schema_version_
     }
     let err = LimitAutoResumeQueue::open(&db_path).expect_err("future schema must fail");
     assert!(matches!(err, LimitAutoResumeError::SchemaVersion(99)));
+}
+
+#[test]
+fn hold_payload_round_trips_byte_for_byte() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut queue = LimitAutoResumeQueue::open_in_data_dir(dir.path()).expect("open");
+    let payload = r#"{"max_tokens":4096,"session_id":"s-1","providerSessionId":"p-9","prompt":"keep my session_token note"}"#;
+    let mut hold = sample_hold("thr-payload", 2_000, 100);
+    hold.payload_json = payload.to_owned();
+    let stored = queue.enqueue(hold).expect("enqueue");
+    assert_eq!(stored.payload_json, payload);
+    drop(queue);
+
+    let reopened = LimitAutoResumeQueue::open_in_data_dir(dir.path()).expect("reopen");
+    let loaded = reopened
+        .get(&ThreadId::from("thr-payload"))
+        .expect("get")
+        .expect("hold present");
+    assert_eq!(loaded.payload_json, payload);
 }

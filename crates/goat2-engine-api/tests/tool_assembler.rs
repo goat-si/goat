@@ -276,6 +276,18 @@ fn two_way_interruption_triage_is_exact_and_fail_closed() {
         .begin_call("call-g", "bash", ToolInputSchema::any_object())
         .expect("begin g");
 
+    // call-h: admitted, journal is Unavailable -> fail closed
+    assembler
+        .begin_call("call-h", "bash", ToolInputSchema::any_object())
+        .expect("begin h");
+    assembler.finish_input("call-h").expect("admit h");
+
+    // call-i: admitted, journal records a dispatch the assembler never saw -> fail closed
+    assembler
+        .begin_call("call-i", "bash", ToolInputSchema::any_object())
+        .expect("begin i");
+    assembler.finish_input("call-i").expect("admit i");
+
     let mut journal = StubDispatchJournal::with_default(JournalDispatchStatus::NotFound);
     journal.set("call-a", JournalDispatchStatus::NotFound);
     journal.set("call-b", JournalDispatchStatus::ProvenNotDispatched);
@@ -284,17 +296,13 @@ fn two_way_interruption_triage_is_exact_and_fail_closed() {
     journal.set("call-e", JournalDispatchStatus::Dispatched);
     journal.set("call-f", JournalDispatchStatus::Completed);
     journal.set("call-g", JournalDispatchStatus::Unavailable);
+    journal.set("call-h", JournalDispatchStatus::Unavailable);
+    journal.set("call-i", JournalDispatchStatus::Dispatched);
 
     let triaged = assembler.interrupt(InterruptReason::ProcessCrash, &journal);
     let pairs: Vec<(&str, ToolInterruptState, bool)> = triaged
         .iter()
-        .map(|item| {
-            (
-                item.call_id.as_str(),
-                item.state,
-                item.state.can_auto_retry(),
-            )
-        })
+        .map(|item| (item.call_id.as_str(), item.state, item.can_auto_retry()))
         .collect();
 
     assert_eq!(
@@ -307,6 +315,8 @@ fn two_way_interruption_triage_is_exact_and_fail_closed() {
             ("call-e", ToolInterruptState::UnknownExecutionState, false),
             ("call-f", ToolInterruptState::UnknownExecutionState, false),
             ("call-g", ToolInterruptState::UnknownExecutionState, false),
+            ("call-h", ToolInterruptState::UnknownExecutionState, false),
+            ("call-i", ToolInterruptState::UnknownExecutionState, false),
         ]
     );
     assert!(triaged[2].state.requires_confirmation_or_reobservation());
@@ -333,7 +343,7 @@ fn enforces_buffer_cap_in_flight_cap_schema_fail_closed_and_redacts_debug() {
         max_buffered_bytes_per_call: 16,
         max_total_buffered_bytes: 24,
         max_in_flight_calls: 2,
-        max_seen_calls: 4,
+        max_remembered_calls: 4,
         allow_empty_as_empty_object: true,
     });
 
@@ -356,6 +366,17 @@ fn enforces_buffer_cap_in_flight_cap_schema_fail_closed_and_redacts_debug() {
         ToolInputSchema::from_json_schema(&json!({"type": "object", "required": [123]})),
         Err(ToolSchemaError::InvalidSchema(_))
     ));
+    // Tool arguments must be an object even when the schema root allows anything else.
+    assert!(
+        ToolInputSchema::from_json_schema(&json!(true))
+            .expect("true schema")
+            .require_object
+    );
+    assert!(
+        ToolInputSchema::from_json_schema(&json!({"type": ["object", "null"]}))
+            .expect("nullable root")
+            .require_object
+    );
 
     // Buffer overflow tombstones the call and prevents admission.
     assembler
@@ -393,7 +414,7 @@ fn enforces_aggregate_buffer_cap_invalid_utf8_trailing_garbage_and_reset() {
         max_buffered_bytes_per_call: 20,
         max_total_buffered_bytes: 24,
         max_in_flight_calls: 2,
-        max_seen_calls: 4,
+        max_remembered_calls: 4,
         allow_empty_as_empty_object: true,
     });
 
@@ -464,10 +485,27 @@ fn enforces_aggregate_buffer_cap_invalid_utf8_trailing_garbage_and_reset() {
         Err(ToolAssemblyError::InvalidJson { .. })
     ));
 
-    // Seen-calls limit (4) reached -> fail closed until reset().
+    // A long turn never wedges: settled ids roll through the replay window (4) and new calls
+    // keep being accepted. After c5 and c6 settle, c2 (the oldest) is forgotten, c3 is not.
+    for id in ["c5", "c6"] {
+        assembler
+            .begin_call(id, "tool", ToolInputSchema::any_object())
+            .expect("begin past the window");
+        assembler.finish_input(id).expect("admit");
+        assembler.mark_dispatched(id).expect("dispatch");
+        assembler.mark_completed(id).expect("complete");
+    }
     assert_eq!(
-        assembler.begin_call("c5", "tool", ToolInputSchema::any_object()),
-        Err(ToolAssemblyError::SeenCallsLimitExceeded { limit: 4 })
+        assembler.begin_call("c3", "tool", ToolInputSchema::any_object()),
+        Err(ToolAssemblyError::DuplicateCallId {
+            call_id: "c3".into(),
+        })
+    );
+    assert_eq!(
+        assembler.finish_input("c2"),
+        Err(ToolAssemblyError::UnknownCall {
+            call_id: "c2".into(),
+        })
     );
 
     // Interrupt drains c1 (still present after duplicate finish_input!) and latches interrupted.
@@ -478,13 +516,15 @@ fn enforces_aggregate_buffer_cap_invalid_utf8_trailing_garbage_and_reset() {
     assert_eq!(triaged.len(), 1);
     assert_eq!(triaged[0].call_id, "c1");
     assert_eq!(triaged[0].state, ToolInterruptState::NotExecuted);
+    // Proven not executed, but the user stopped it: never retried automatically.
+    assert!(!triaged[0].can_auto_retry());
     assert_eq!(
         assembler.interrupted_reason(),
         Some(InterruptReason::UserCancel)
     );
 
-    // Explicit reset clears latch and allows a new turn.
-    assembler.reset();
+    // Explicit reset clears the latch so the stream can continue.
+    assembler.reset().expect("reset after triage");
     assert_eq!(assembler.interrupted_reason(), None);
     assembler
         .begin_call("c-next", "tool", ToolInputSchema::any_object())
@@ -496,4 +536,45 @@ fn enforces_aggregate_buffer_cap_invalid_utf8_trailing_garbage_and_reset() {
         assembler.finish_input("c-next"),
         Err(ToolAssemblyError::InvalidJson { .. })
     ));
+}
+
+#[test]
+fn dispatched_call_replayed_after_interrupt_and_reset_is_refused() {
+    let mut assembler = StreamingToolCallAssembler::default();
+    assembler
+        .begin_call("call-x", "bash", ToolInputSchema::any_object())
+        .expect("begin x");
+    assembler
+        .push_input_delta("call-x", r#"{"cmd":"deploy"}"#)
+        .expect("delta x");
+    assembler.finish_input("call-x").expect("admit x");
+    assembler.mark_dispatched("call-x").expect("dispatch x");
+
+    // A reset cannot silently drop an unsettled (dispatched) call.
+    assert_eq!(
+        assembler.reset(),
+        Err(ToolAssemblyError::UnsettledCalls { count: 1 })
+    );
+
+    let triaged = assembler.interrupt(
+        InterruptReason::TransportDrop,
+        &StubDispatchJournal::with_default(JournalDispatchStatus::NotFound),
+    );
+    assert_eq!(triaged.len(), 1);
+    assert_eq!(triaged[0].state, ToolInterruptState::UnknownExecutionState);
+
+    // The host resets to keep the stream going after reconnect.
+    assembler.reset().expect("reset after triage");
+
+    // The provider replays call-x: it must never be admitted (and run) a second time.
+    assert_eq!(
+        assembler.begin_call("call-x", "bash", ToolInputSchema::any_object()),
+        Err(ToolAssemblyError::DuplicateCallId {
+            call_id: "call-x".into(),
+        })
+    );
+    // New calls on the resumed stream are still accepted.
+    assembler
+        .begin_call("call-y", "bash", ToolInputSchema::any_object())
+        .expect("fresh call after reset");
 }

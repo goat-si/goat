@@ -127,14 +127,15 @@ pub enum CommandSettlement {
 }
 
 impl CommandSettlement {
+    /// Whether the host may resend this command on its own: proven not executed, and not
+    /// stopped by the user.
     pub const fn can_auto_retry(&self) -> bool {
-        matches!(
-            self,
-            Self::Interrupted {
-                state: ToolInterruptState::NotExecuted,
-                ..
+        match self {
+            Self::Interrupted { state, reason, .. } => {
+                state.can_auto_retry() && !matches!(reason, InterruptReason::UserCancel)
             }
-        )
+            _ => false,
+        }
     }
 }
 
@@ -355,6 +356,9 @@ impl PendingCommandRegistry {
     }
 
     /// Transitions a registered command to `dispatched = true` on its active connection epoch.
+    ///
+    /// Call this, and write the journal's dispatch intent, before the command is sent; if it
+    /// fails, do not send. `NotExecuted` is only sound when nothing is sent unmarked.
     pub fn mark_dispatched(
         &mut self,
         command_id: &str,
@@ -515,6 +519,10 @@ impl PendingCommandRegistry {
     }
 
     /// Produces a deterministic serializable snapshot for restart persistence.
+    ///
+    /// The snapshot holds pending commands and the dropped-epoch fence, not the replay window.
+    /// Persist it after every reconcile and before acting on the report, so a command settled
+    /// as `NotExecuted` and retried is not reconciled again after a crash.
     pub fn snapshot(&self) -> PendingCommandSnapshot {
         let mut entries: Vec<PendingCommandRecord> = self
             .pending
@@ -554,6 +562,21 @@ impl PendingCommandRegistry {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
+        // The restored fence must not cut off commands already live in this registry.
+        if let Some(dropped) = merged_dropped
+            && let Some(live) = self
+                .pending
+                .values()
+                .map(|slot| slot.record.connection_epoch)
+                .filter(|epoch| *epoch <= dropped)
+                .min()
+        {
+            return Err(PendingCommandError::StaleConnectionEpoch {
+                actual: live,
+                dropped: merged_dropped,
+                expected: None,
+            });
+        }
 
         let mut incoming_ids = HashSet::with_capacity(snapshot.entries.len());
         for record in &snapshot.entries {

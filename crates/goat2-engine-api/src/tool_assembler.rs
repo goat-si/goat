@@ -13,7 +13,7 @@
 //!   or dispatch status cannot be proven -> **forbids automatic retry**, requiring explicit
 //!   confirmation or re-observation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -25,8 +25,8 @@ pub const DEFAULT_MAX_BUFFERED_BYTES_PER_CALL: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_TOTAL_BUFFERED_BYTES: usize = 16 * 1024 * 1024;
 /// Default maximum concurrent unfinished calls tracked by one assembler.
 pub const DEFAULT_MAX_IN_FLIGHT_CALLS: usize = 256;
-/// Default maximum total calls (active + terminal tombstones) remembered per turn.
-pub const DEFAULT_MAX_SEEN_CALLS: usize = 4096;
+/// Default number of most recently settled call ids remembered to refuse replays.
+pub const DEFAULT_MAX_REMEMBERED_CALLS: usize = 4096;
 
 /// Exact 2-way interruption triage classification for an unfinished tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +42,9 @@ pub enum ToolInterruptState {
 }
 
 impl ToolInterruptState {
-    /// Returns `true` only when the call is proven not to have executed and may be auto-retried.
+    /// Returns `true` only when the call is proven not to have executed. Use
+    /// [ToolInterruptTriage::can_auto_retry] to decide on a retry: it also refuses after a user
+    /// cancel.
     pub const fn can_auto_retry(self) -> bool {
         matches!(self, Self::NotExecuted)
     }
@@ -211,22 +213,17 @@ impl ToolInputSchema {
         }
     }
 
-    /// Compiles a subset of JSON Schema (`type`, `required`, `properties`) fail-closed.
+    /// Compiles a subset of JSON Schema (`type`, `required`, `properties`) fail-closed. Tool
+    /// arguments must always be a JSON object; other keywords are left to the tool host.
     pub fn from_json_schema(schema: &Value) -> Result<Self, ToolSchemaError> {
         match schema {
             Value::Bool(false) => Err(ToolSchemaError::RejectedSchema),
-            Value::Bool(true) => Ok(Self {
-                require_object: false,
-                required_fields: Vec::new(),
-                field_types: BTreeMap::new(),
-            }),
+            // Tool arguments are always a JSON object, whatever the schema root allows.
+            Value::Bool(true) => Ok(Self::any_object()),
             Value::Object(map) => {
-                let mut require_object = false;
                 if let Some(ty) = map.get("type") {
                     let parsed = parse_schema_types(ty)?;
-                    if parsed == JsonFieldTypes::single(JsonFieldKind::Object) {
-                        require_object = true;
-                    } else if !parsed.matches(&Value::Object(serde_json::Map::new())) {
+                    if !parsed.matches(&Value::Object(serde_json::Map::new())) {
                         return Err(ToolSchemaError::InvalidSchema(
                             "root schema type does not accept object tool arguments".to_owned(),
                         ));
@@ -255,9 +252,6 @@ impl ToolInputSchema {
                             required_fields.push(name.to_owned());
                         }
                     }
-                    if !required_fields.is_empty() {
-                        require_object = true;
-                    }
                 }
 
                 let mut field_types = BTreeMap::new();
@@ -267,7 +261,6 @@ impl ToolInputSchema {
                             "`properties` must be a JSON object".to_owned(),
                         ));
                     };
-                    require_object = true;
                     for (name, prop_schema) in props_map {
                         match prop_schema {
                             Value::Bool(true) => {}
@@ -289,7 +282,7 @@ impl ToolInputSchema {
                 }
 
                 Ok(Self {
-                    require_object,
+                    require_object: true,
                     required_fields,
                     field_types,
                 })
@@ -370,7 +363,10 @@ pub struct AssemblerConfig {
     pub max_buffered_bytes_per_call: usize,
     pub max_total_buffered_bytes: usize,
     pub max_in_flight_calls: usize,
-    pub max_seen_calls: usize,
+    /// Replay window: the most recently settled (rejected, completed or interrupted) call ids
+    /// refused if they arrive again. It survives [StreamingToolCallAssembler::reset]; the oldest id
+    /// is forgotten first, so a long turn never stops accepting calls.
+    pub max_remembered_calls: usize,
     pub allow_empty_as_empty_object: bool,
 }
 
@@ -380,7 +376,7 @@ impl Default for AssemblerConfig {
             max_buffered_bytes_per_call: DEFAULT_MAX_BUFFERED_BYTES_PER_CALL,
             max_total_buffered_bytes: DEFAULT_MAX_TOTAL_BUFFERED_BYTES,
             max_in_flight_calls: DEFAULT_MAX_IN_FLIGHT_CALLS,
-            max_seen_calls: DEFAULT_MAX_SEEN_CALLS,
+            max_remembered_calls: DEFAULT_MAX_REMEMBERED_CALLS,
             allow_empty_as_empty_object: true,
         }
     }
@@ -418,6 +414,14 @@ pub struct ToolInterruptTriage {
     pub admission_seq: Option<u64>,
 }
 
+impl ToolInterruptTriage {
+    /// Whether the host may retry this call on its own: proven not executed, and not stopped by
+    /// the user.
+    pub fn can_auto_retry(&self) -> bool {
+        self.state.can_auto_retry() && self.reason != InterruptReason::UserCancel
+    }
+}
+
 /// Value-free category of a JSON parse failure (never includes raw input text).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -452,8 +456,8 @@ pub enum ToolAssemblyError {
     UnknownCall { call_id: String },
     #[error("in-flight tool call limit ({limit}) exceeded")]
     InFlightLimitExceeded { limit: usize },
-    #[error("total seen tool calls limit ({limit}) exceeded")]
-    SeenCallsLimitExceeded { limit: usize },
+    #[error("{count} tool call(s) are not settled; complete or interrupt them before reset")]
+    UnsettledCalls { count: usize },
     #[error("tool call `{call_id}` buffered input exceeded limit ({limit} bytes)")]
     BufferLimitExceeded { call_id: String, limit: usize },
     #[error("aggregate buffered tool input exceeded limit ({limit} bytes)")]
@@ -525,6 +529,7 @@ pub struct StreamingToolCallAssembler {
     config: AssemblerConfig,
     active: HashMap<String, CallEntry>,
     tombstones: HashMap<String, TerminalState>,
+    tombstone_order: VecDeque<String>,
     total_buffered_bytes: usize,
     next_registration_seq: u64,
     next_admission_seq: u64,
@@ -554,6 +559,7 @@ impl StreamingToolCallAssembler {
             config,
             active: HashMap::new(),
             tombstones: HashMap::new(),
+            tombstone_order: VecDeque::new(),
             total_buffered_bytes: 0,
             next_registration_seq: 0,
             next_admission_seq: 0,
@@ -576,12 +582,21 @@ impl StreamingToolCallAssembler {
         self.interrupted
     }
 
-    /// Clears all state and releases the interruption latch for a new turn.
-    pub fn reset(&mut self) {
-        self.active.clear();
-        self.tombstones.clear();
+    /// Releases the interruption latch so the same stream can continue after a reconnect.
+    ///
+    /// Refuses while any call is unsettled (buffering, admitted or dispatched): those must be
+    /// completed or triaged by [Self::interrupt] first, so none is dropped silently. The replay
+    /// window is kept, so a call settled before the reset is refused if the provider replays it.
+    /// Use a new assembler for a new turn whose call ids may start over.
+    pub fn reset(&mut self) -> Result<(), ToolAssemblyError> {
+        if !self.active.is_empty() {
+            return Err(ToolAssemblyError::UnsettledCalls {
+                count: self.active.len(),
+            });
+        }
         self.total_buffered_bytes = 0;
         self.interrupted = None;
+        Ok(())
     }
 
     /// Registers a new streaming tool call in `Buffering` phase.
@@ -603,12 +618,6 @@ impl StreamingToolCallAssembler {
         if self.active.len() >= self.config.max_in_flight_calls {
             return Err(ToolAssemblyError::InFlightLimitExceeded {
                 limit: self.config.max_in_flight_calls,
-            });
-        }
-        let seen = self.active.len().saturating_add(self.tombstones.len());
-        if seen >= self.config.max_seen_calls {
-            return Err(ToolAssemblyError::SeenCallsLimitExceeded {
-                limit: self.config.max_seen_calls,
             });
         }
 
@@ -765,8 +774,7 @@ impl StreamingToolCallAssembler {
             match serde_json::from_slice::<Value>(&buffer) {
                 Ok(value) => value,
                 Err(err) => {
-                    self.tombstones
-                        .insert(call_id.to_owned(), TerminalState::Rejected);
+                    self.remember_terminal(call_id, TerminalState::Rejected);
                     return Err(ToolAssemblyError::InvalidJson {
                         call_id: call_id.to_owned(),
                         line: err.line(),
@@ -778,8 +786,7 @@ impl StreamingToolCallAssembler {
         };
 
         if let Err(err) = schema.validate(call_id, &parsed) {
-            self.tombstones
-                .insert(call_id.to_owned(), TerminalState::Rejected);
+            self.remember_terminal(call_id, TerminalState::Rejected);
             return Err(err);
         }
 
@@ -839,8 +846,7 @@ impl StreamingToolCallAssembler {
             }
             Some(CallPhase::Dispatched { .. }) => {
                 self.active.remove(call_id);
-                self.tombstones
-                    .insert(call_id.to_owned(), TerminalState::Completed);
+                self.remember_terminal(call_id, TerminalState::Completed);
                 Ok(())
             }
         }
@@ -900,8 +906,7 @@ impl StreamingToolCallAssembler {
                 }
             };
 
-            self.tombstones
-                .insert(call_id.clone(), TerminalState::Interrupted);
+            self.remember_terminal(&call_id, TerminalState::Interrupted);
             results.push(ToolInterruptTriage {
                 call_id,
                 tool_name: entry.tool_name,
@@ -945,8 +950,22 @@ impl StreamingToolCallAssembler {
     fn reject_buffering(&mut self, call_id: &str, freed_bytes: usize) {
         self.active.remove(call_id);
         self.total_buffered_bytes = self.total_buffered_bytes.saturating_sub(freed_bytes);
-        self.tombstones
-            .insert(call_id.to_owned(), TerminalState::Rejected);
+        self.remember_terminal(call_id, TerminalState::Rejected);
+    }
+
+    /// Records a settled id in the bounded replay window, forgetting the oldest beyond the cap.
+    fn remember_terminal(&mut self, call_id: &str, state: TerminalState) {
+        if self.config.max_remembered_calls == 0 {
+            return;
+        }
+        if self.tombstones.insert(call_id.to_owned(), state).is_none() {
+            self.tombstone_order.push_back(call_id.to_owned());
+        }
+        while self.tombstone_order.len() > self.config.max_remembered_calls {
+            if let Some(oldest) = self.tombstone_order.pop_front() {
+                self.tombstones.remove(&oldest);
+            }
+        }
     }
 }
 

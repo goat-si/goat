@@ -241,6 +241,21 @@ fn restart_snapshot_restore_reconciles_across_process_restart_and_rejects_corrup
         Err(PendingCommandError::DuplicateCommandId { .. })
     ));
     assert_eq!(bounded.len(), 1);
+
+    // A restored fence that would cut off a live command is refused without mutation.
+    let fencing_snap = PendingCommandSnapshot {
+        highest_dropped_epoch: Some(10),
+        entries: vec![record("later", 11, 700, "thr-x")],
+    };
+    assert!(matches!(
+        bounded.restore_snapshot(fencing_snap),
+        Err(PendingCommandError::StaleConnectionEpoch { actual: 10, .. })
+    ));
+    assert_eq!(bounded.len(), 1);
+    assert_eq!(bounded.highest_dropped_epoch(), None);
+    bounded
+        .mark_dispatched("existing", 10, 710)
+        .expect("live command still usable");
 }
 
 #[test]
@@ -281,6 +296,25 @@ fn cancel_for_thread_and_stale_reconciliation_never_silently_drop_dispatched_com
         InterruptReason::Timeout
     );
     assert!(registry.is_empty());
+
+    // Proven not executed, but the user stopped the thread: never resent automatically.
+    let mut rx3 = registry
+        .register(record("t3-undispatched", 1, 700, "thr-3"))
+        .expect("reg");
+    let mut proven = InMemoryExecutionJournal::default();
+    proven.insert("t3-undispatched", JournalOutcome::ProvenNotDispatched);
+    let report = registry.cancel_for_thread(&ThreadId::from("thr-3"), &proven, 800);
+    assert_eq!(report.not_executed.len(), 1);
+    let settlement = rx3.try_recv().expect("t3 settlement");
+    assert!(matches!(
+        settlement,
+        CommandSettlement::Interrupted {
+            state: ToolInterruptState::NotExecuted,
+            reason: InterruptReason::UserCancel,
+            ..
+        }
+    ));
+    assert!(!settlement.can_auto_retry());
 }
 
 #[test]
