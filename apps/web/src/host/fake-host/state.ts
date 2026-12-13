@@ -550,11 +550,13 @@ export abstract class FakeHostState {
   protected touch(t: FakeThread, patch: Partial<ThreadCard>) {
     const held = this.isQueueHeld(t.card.id);
     const rev = this.currentQueueRevision(t);
-    const { queueHeld: _qh, ...baseCard } = t.card;
+    // As serve_card (goat2-host-core card_overlay.rs): queueHeld only while held, queueRevision only once above 0, so a
+    // routine frame keeps the card's shape and the sidebar's quiet rule (threads/quietCards.ts) holds.
+    const { queueHeld: _qh, queueRevision: _qr, ...baseCard } = t.card;
     t.card = {
       ...baseCard,
       ...(held ? { queueHeld: true } : {}),
-      queueRevision: rev,
+      ...(rev > 0 ? { queueRevision: rev } : {}),
       ...patch,
       updatedAt: this.opts.now(),
       appliedSeq: t.lines.at(-1)?.seq ?? 0,

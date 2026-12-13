@@ -7,7 +7,7 @@ import { useLocalNodeId } from "../fleet/fleetSnapshot.ts";
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
@@ -55,13 +55,7 @@ import { pushSidebarUndo } from "../surfaces.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../surfaces.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
 import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
-
-const LazyAgentsPanel = lazy(() =>
-  import("./thread-mode/agentsPanel.tsx").then((m) => ({ default: m.AgentsPanel })),
-);
-const LazyNativeAgentView = lazy(() =>
-  import("./thread-mode/agentsPanel.tsx").then((m) => ({ default: m.NativeAgentView })),
-);
+import { LazyAgentsPanel, LazyNativeAgentView } from "./thread-mode/agentsPanelLazy.tsx";
 import { projectNamesOf, ThreadSidebarCards } from "./thread-mode/sidebarCards.tsx";
 import { ThreadColumn } from "./thread-mode/ThreadColumn.tsx";
 import { useThreadMux } from "./thread-mode/useThreadMux.tsx";
@@ -731,7 +725,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <Suspense fallback={null}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></Suspense> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
         <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
