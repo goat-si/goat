@@ -344,4 +344,69 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(tokio_status(&mut missing).await.is_err());
     }
+
+    /// Native Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) proof: a child spawned
+    /// through `ProcessTree::spawn` starts a grandchild process; closing the `ProcessTree`
+    /// immediately reaps BOTH the child and the grandchild with zero orphans.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_process_tree_job_object_reaps_grandchild_on_close() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','60','127.0.0.1' -WindowStyle Hidden -PassThru; [Console]::Out.WriteLine($p.Id); [Console]::Out.Flush(); Start-Sleep -Seconds 60",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+
+        let (mut child, tree) = super::ProcessTree::spawn(&mut cmd, |c| spawn_locked(|| c.spawn()))
+            .expect("spawn powershell in ProcessTree");
+        let child_pid = child.id().expect("child pid");
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            reader.read_line(&mut line),
+        )
+        .await
+        .expect("timed out waiting for grandchild pid")
+        .expect("read grandchild pid");
+        let grandchild_pid: u32 = line.trim().parse().expect("numeric grandchild pid");
+
+        assert!(
+            crate::windows_process::is_alive(child_pid),
+            "child {child_pid} should be alive before tree close"
+        );
+        assert!(
+            crate::windows_process::is_alive(grandchild_pid),
+            "grandchild {grandchild_pid} should be alive before tree close"
+        );
+        assert_eq!(tree.alive(), Some(true));
+
+        // Closing the Job Object handle must terminate both child and grandchild.
+        tree.close();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while (crate::windows_process::is_alive(child_pid)
+            || crate::windows_process::is_alive(grandchild_pid))
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let _ = child.wait().await;
+        assert!(
+            !crate::windows_process::is_alive(child_pid),
+            "child {child_pid} must be reaped when Job Object closes"
+        );
+        assert!(
+            !crate::windows_process::is_alive(grandchild_pid),
+            "grandchild {grandchild_pid} must be reaped when Job Object closes"
+        );
+    }
 }

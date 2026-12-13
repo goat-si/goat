@@ -104,7 +104,7 @@ pub(super) fn extract_exact_case_urls(nfc_text: &str) -> BTreeSet<String> {
 pub(super) fn extract_exact_case_paths(nfc_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in nfc_text.split_whitespace() {
-        let tok = raw.trim_matches(|c: char| {
+        let tok = raw.trim_end_matches('.').trim_matches(|c: char| {
             matches!(
                 c,
                 '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '!' | '?'
@@ -331,7 +331,7 @@ pub(super) fn extract_url_tokens(lower: &str) -> BTreeSet<String> {
 pub(super) fn extract_path_or_file_tokens(lower: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in lower.split_whitespace() {
-        let tok = raw.trim_matches(|c: char| {
+        let tok = raw.trim_end_matches('.').trim_matches(|c: char| {
             matches!(
                 c,
                 '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '!' | '?'

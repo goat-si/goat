@@ -26,6 +26,7 @@ import {
   type SecretsMutationResult,
   type SecretEntry,
 } from "./types.ts";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 const FORM_GRID: CSSProperties = {
   display: "grid",
@@ -51,6 +52,7 @@ export interface SecretCreatePanelProps {
 }
 
 export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePanelProps) {
+  const imeForm = useImeSafeFormProps();
   const forgetOnFailure = useContext(ForgetSecretValueOnFailure);
   const webT = useWebT();
   const protectedSecret = useProtectedSecret({ active: true });
@@ -171,7 +173,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
   return (
     <section ref={panelRef} role="dialog" aria-label={copy.createTitle} style={CARD_STYLE}>
       <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
-      <form onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} noValidate style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <div style={FORM_GRID}>
           <div style={FIELD_STYLE}>
             <label htmlFor={nameId} style={text(12, INK, 500)}>

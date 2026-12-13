@@ -530,7 +530,10 @@ async fn probe_control_initialize_and_usage(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
+    goat2_engine_api::process::scrub_inherited_env_for_provider(
+        command.as_std_mut(),
+        &crate::process::orphans::CLAUDE_CREDENTIAL_ENV,
+    );
     let (removed, set) = cli_env(options);
     for name in removed {
         command.env_remove(name);
@@ -544,16 +547,19 @@ async fn probe_control_initialize_and_usage(
     command.env("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), true);
 
-    let child = match goat2_engine_api::spawn_guard::spawn_locked(|| command.spawn()) {
-        Ok(child) => child,
-        Err(_) => {
-            return ControlProbeResult {
-                init: None,
-                usage: include_usage.then_some(Err(UsageProbeError::Failed)),
-            };
-        }
-    };
-    let mut guard = ProbeChildGuard::new(child);
+    let (child, tree) =
+        match goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut command, |cmd| {
+            goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
+        }) {
+            Ok(spawned) => spawned,
+            Err(_) => {
+                return ControlProbeResult {
+                    init: None,
+                    usage: include_usage.then_some(Err(UsageProbeError::Failed)),
+                };
+            }
+        };
+    let mut guard = ProbeChildGuard::new(child, tree);
     let Some(mut stdin) = guard.child.stdin.take() else {
         guard.cleanup().await;
         return ControlProbeResult {

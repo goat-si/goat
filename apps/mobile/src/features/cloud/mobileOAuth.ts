@@ -75,25 +75,30 @@ export type FetchLike = typeof fetch;
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  let out = "";
+  const out: string[] = [];
   let i = 0;
   for (; i + 2 < bytes.length; i += 3) {
-    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
-    out +=
-      alphabet[(n >> 18) & 63]! +
-      alphabet[(n >> 12) & 63]! +
-      alphabet[(n >> 6) & 63]! +
-      alphabet[n & 63]!;
+    const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    out.push(
+      alphabet.charAt((n >> 18) & 63),
+      alphabet.charAt((n >> 12) & 63),
+      alphabet.charAt((n >> 6) & 63),
+      alphabet.charAt(n & 63),
+    );
   }
   const rem = bytes.length - i;
   if (rem === 1) {
-    const n = bytes[i]! << 16;
-    out += alphabet[(n >> 18) & 63]! + alphabet[(n >> 12) & 63]!;
+    const n = (bytes[i] ?? 0) << 16;
+    out.push(alphabet.charAt((n >> 18) & 63), alphabet.charAt((n >> 12) & 63));
   } else if (rem === 2) {
-    const n = (bytes[i]! << 16) | (bytes[i + 1]! << 8);
-    out += alphabet[(n >> 18) & 63]! + alphabet[(n >> 12) & 63]! + alphabet[(n >> 6) & 63]!;
+    const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8);
+    out.push(
+      alphabet.charAt((n >> 18) & 63),
+      alphabet.charAt((n >> 12) & 63),
+      alphabet.charAt((n >> 6) & 63),
+    );
   }
-  return out;
+  return out.join("");
 }
 
 function hexToBytes(hex: string): Uint8Array {

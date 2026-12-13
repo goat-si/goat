@@ -41,13 +41,14 @@ function downloadFileName(name: string): string {
   const extension = extensionMatch && extensionMatch.index > 0 ? extensionMatch[0] : "";
   const stem = extension ? sanitized.slice(0, -extension.length) : sanitized;
   let remainingBytes = 255 - encoder.encode(extension).byteLength;
-  let shortStem = "";
+  const shortStemParts: string[] = [];
   for (const character of stem) {
     const bytes = encoder.encode(character).byteLength;
     if (bytes > remainingBytes) break;
-    shortStem += character;
+    shortStemParts.push(character);
     remainingBytes -= bytes;
   }
+  const shortStem = shortStemParts.join("");
   return `${shortStem || "attachment"}${extension}`;
 }
 

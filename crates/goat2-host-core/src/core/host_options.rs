@@ -45,6 +45,12 @@ pub struct HostOptions {
     /// the facade. Without it a peer's thread reads and task starts here and the Remote MCP tunnel are
     /// refused.
     pub peer_tools: Option<Arc<dyn super::peer_tools::PeerToolSurface>>,
+    /// Peer WebSocket frame executors (`goat2-host-ws`, P16-1 C1.3), installed by the facade.
+    pub ws_remote: Option<Arc<dyn crate::ws::WsRemoteSurface>>,
+    /// Scheduled-task background runner (`goat2-host-scheduler`, P16-1 C1.4), installed by the facade.
+    pub scheduler_runner: Option<Arc<dyn crate::scheduled_tasks::SchedulerPort>>,
+    /// Slack channel runtime (`goat2-host-slack`, P16-1 C1.5), installed by the facade.
+    pub slack_runtime: Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimePort>>,
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
@@ -376,6 +382,9 @@ impl HostOptions {
     ) -> Self {
         Self {
             peer_tools: None,
+            ws_remote: None,
+            scheduler_runner: None,
+            slack_runtime: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,

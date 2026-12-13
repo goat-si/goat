@@ -40,6 +40,7 @@ impl MemoryDreamEngine {
                 agent_turns: None,
                 duration_ms: None,
                 usage_summary: None,
+                agentic_telemetry: None,
             });
         }
 
@@ -73,6 +74,7 @@ impl MemoryDreamEngine {
                 agent_turns: None,
                 duration_ms: None,
                 usage_summary: None,
+                agentic_telemetry: None,
             });
         }
 
@@ -98,6 +100,7 @@ impl MemoryDreamEngine {
                 agent_turns: None,
                 duration_ms: None,
                 usage_summary: None,
+                agentic_telemetry: None,
             });
         }
         self.cancel_flag.store(false, Ordering::SeqCst);
@@ -111,6 +114,7 @@ impl MemoryDreamEngine {
         self.stage_tx.send_replace(Some(DreamStage::Collect));
         if !opts.dry_run {
             let _ = self.recover_incomplete_dreams(service).await;
+            let _ = self.expire_stale_pending_l1_approvals(service).await;
         }
 
         let cursor_store = self.cursor_store();
@@ -121,6 +125,30 @@ impl MemoryDreamEngine {
                 .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??
         };
         let sessions_at_load = cursor.completed_sessions_since_dream;
+
+        // One-time bounded recovery for stores upgraded from builds where 0-edit agentic runs
+        // silently marked recent episodic entries consumed without committing any edits.
+        let needs_zero_edit_recovery = !opts.dry_run
+            && !opts.pressure_only
+            && cursor.zero_edit_recovery_version < DREAM_ZERO_EDIT_RECOVERY_VERSION
+            && !cursor.consumed_entry_ids.is_empty();
+        if needs_zero_edit_recovery {
+            let root_for_rec = self.memory_root.clone();
+            let mut cursor_for_rec = cursor.clone();
+            let recovered_cursor = tokio::task::spawn_blocking(move || {
+                let _ = requeue_recent_zero_edit_entries(
+                    &root_for_rec,
+                    &mut cursor_for_rec,
+                    now,
+                    DREAM_ZERO_EDIT_RECOVERY_WINDOW_DAYS,
+                    DREAM_ZERO_EDIT_RECOVERY_MAX_ENTRIES,
+                )?;
+                Ok::<_, MemoryError>(cursor_for_rec)
+            })
+            .await
+            .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
+            cursor = recovered_cursor;
+        }
 
         let needs_cleanup_migration = !opts.pressure_only
             && cursor.cleanup_migration_version < DREAM_CLEANUP_MIGRATION_VERSION
@@ -163,6 +191,7 @@ impl MemoryDreamEngine {
                 agent_turns: None,
                 duration_ms: None,
                 usage_summary: None,
+                agentic_telemetry: None,
             });
         }
 
@@ -222,11 +251,14 @@ impl MemoryDreamEngine {
             resolved_label: Option<String>,
             turns: Option<u32>,
             usage: Option<String>,
+            telemetry: AgenticRunTelemetry,
         }
 
         // Attempt multi-turn sandboxed Agentic Dreaming first when configured and not a zero-LLM
         // pressure run. Any model/provider failure or unavailable pool falls back cleanly to Tier 0.
         let mut agentic_fallback_reason: Option<String> = None;
+        let mut agentic_failed_at_runtime = false;
+        let mut agentic_failed_telemetry: Option<AgenticRunTelemetry> = None;
         let mut agentic_stage2: Option<AgenticStage2Outcome> = None;
         let mut agentic_attempted_for_migration = false;
 
@@ -367,6 +399,15 @@ impl MemoryDreamEngine {
                             }
                             let resolved_label = resolved_model_for_tier(&resolution.tier);
                             let usage = Some(out.usage_summary());
+                            let mut telemetry = sandbox.snapshot_telemetry();
+                            if telemetry.agent_summary.is_none()
+                                && let Some(ref s) = out.summary
+                            {
+                                let clean = sanitize_summary_fragment(s, 240);
+                                if !clean.is_empty() {
+                                    telemetry.agent_summary = Some(clean);
+                                }
+                            }
                             agentic_stage2 = Some(AgenticStage2Outcome {
                                 plans: agent_plans,
                                 pending_l1: agent_pending_l1,
@@ -376,18 +417,31 @@ impl MemoryDreamEngine {
                                 resolved_label,
                                 turns: Some(out.turns.max(1)),
                                 usage,
+                                telemetry,
                             });
                         }
                         Err(_) => {
+                            agentic_failed_at_runtime = true;
+                            let mut tel = sandbox.snapshot_telemetry();
+                            tel.error_reason = Some("agentic_timeout".to_owned());
+                            agentic_failed_telemetry = Some(tel);
                             agentic_fallback_reason = Some("agentic_timeout".to_owned());
                         }
                         Ok(Err(DreamSemanticError::Cancelled)) => {
                             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
                         }
                         Ok(Err(DreamSemanticError::ModelFailure { reason })) => {
+                            agentic_failed_at_runtime = true;
+                            let mut tel = sandbox.snapshot_telemetry();
+                            tel.error_reason = Some(format!("model_failure:{reason}"));
+                            agentic_failed_telemetry = Some(tel);
                             agentic_fallback_reason = Some(format!("model_failure:{reason}"));
                         }
                         Ok(Err(DreamSemanticError::PolicyViolation { reason })) => {
+                            agentic_failed_at_runtime = true;
+                            let mut tel = sandbox.snapshot_telemetry();
+                            tel.error_reason = Some(format!("policy_violation:{reason}"));
+                            agentic_failed_telemetry = Some(tel);
                             agentic_fallback_reason = Some(format!("policy_violation:{reason}"));
                         }
                     }
@@ -415,6 +469,7 @@ impl MemoryDreamEngine {
             fallback_reason,
             agent_turns,
             usage_summary,
+            agentic_telemetry,
         ) = if let Some(AgenticStage2Outcome {
             plans: agent_plans,
             pending_l1: agent_pending_l1,
@@ -424,6 +479,7 @@ impl MemoryDreamEngine {
             resolved_label,
             turns,
             usage,
+            telemetry,
         }) = agentic_stage2
         {
             let prior_pending_run_id = if opts.require_l1_approval {
@@ -451,6 +507,7 @@ impl MemoryDreamEngine {
                 None,
                 turns,
                 usage,
+                Some(telemetry),
             )
         } else {
             let mut topic_proposals: BTreeMap<String, Vec<CollectedEpisodicEntry>> =
@@ -708,6 +765,7 @@ impl MemoryDreamEngine {
                 semantic_outcome.fallback_reason,
                 None,
                 None,
+                agentic_failed_telemetry,
             )
         };
 
@@ -782,12 +840,13 @@ impl MemoryDreamEngine {
                     cross_file_preserved_claims: None,
                 },
             );
+            let allow_cross_file_relocation = needs_cleanup_migration || executed_mode == "agentic";
             let defer_for_relocation = match &phase_a_gate {
                 Ok(()) => false,
                 Err(
                     ClaimGateFailure::SilentCurrentDrop { .. }
                     | ClaimGateFailure::TopicContentDeleted { .. },
-                ) if needs_cleanup_migration && !plan.is_l1 && plan.family.is_none() => true,
+                ) if allow_cross_file_relocation && !plan.is_l1 && plan.family.is_none() => true,
                 Err(gate_err) => {
                     facts_rejected = facts_rejected.saturating_add(1);
                     skipped_paths.insert(plan.path.clone());
@@ -854,15 +913,14 @@ impl MemoryDreamEngine {
         // For dry_run preview only, evaluate Phase B relocations against Phase A gated plans
         // (never against unapproved pending_l1_list). Real commits defer Phase B until Phase A
         // has actually committed to disk!
-        if opts.dry_run && needs_cleanup_migration && !deferred_relocation_plans.is_empty() {
+        let allow_cross_file_relocation = needs_cleanup_migration || executed_mode == "agentic";
+        if opts.dry_run && allow_cross_file_relocation && !deferred_relocation_plans.is_empty() {
             let mut phase_a_claims = BTreeSet::new();
             for p in &gated_plans {
                 if !p.is_l1 {
                     for line in p.new_content.lines() {
                         if is_bullet_line(line) {
-                            let norm = normalize_for_dedup(strip_leading_date_tag(
-                                strip_bullet_prefix(line.trim()),
-                            ));
+                            let norm = normalize_for_dedup(strip_bullet_metadata(line));
                             if !norm.is_empty() {
                                 phase_a_claims.insert(norm);
                             }
@@ -878,7 +936,7 @@ impl MemoryDreamEngine {
                     &tombstones,
                     &plan.archived_demoted_keys,
                     CleanupGateOptions {
-                        allow_broken_fragments: true,
+                        allow_broken_fragments: needs_cleanup_migration,
                         cross_file_preserved_claims: Some(&phase_a_claims),
                     },
                 ) {
@@ -1034,6 +1092,7 @@ impl MemoryDreamEngine {
                 agent_turns,
                 duration_ms,
                 usage_summary,
+                agentic_telemetry,
             });
         }
 
@@ -1071,6 +1130,7 @@ impl MemoryDreamEngine {
                 agent_turns,
                 duration_ms: None,
                 usage_summary,
+                agentic_telemetry,
             });
         }
 
@@ -1259,10 +1319,10 @@ impl MemoryDreamEngine {
             }
         }
 
-        // Phase B (cleanup migration cross-file relocations): ONLY after Phase A destination files
-        // have ACTUALLY committed to disk, verify each relocation source against already-on-disk
-        // non-L1 files (NEVER against unapproved pending L1 proposals).
-        if needs_cleanup_migration && !deferred_relocation_plans.is_empty() {
+        // Phase B (cross-file relocations): ONLY after Phase A destination files have ACTUALLY
+        // committed to disk, verify each relocation source against already-on-disk non-L1 files
+        // (NEVER against unapproved pending L1 proposals).
+        if allow_cross_file_relocation && !deferred_relocation_plans.is_empty() {
             let deferred_paths: BTreeSet<String> = deferred_relocation_plans
                 .iter()
                 .map(|p| p.path.clone())
@@ -1280,9 +1340,7 @@ impl MemoryDreamEngine {
                         let mut set = BTreeSet::new();
                         for line in doc.content.lines() {
                             if is_bullet_line(line) {
-                                let norm = normalize_for_dedup(strip_leading_date_tag(
-                                    strip_bullet_prefix(line.trim()),
-                                ));
+                                let norm = normalize_for_dedup(strip_bullet_metadata(line));
                                 if !norm.is_empty() {
                                     set.insert(norm);
                                 }
@@ -1306,7 +1364,7 @@ impl MemoryDreamEngine {
                     &tombstones,
                     &plan.archived_demoted_keys,
                     CleanupGateOptions {
-                        allow_broken_fragments: true,
+                        allow_broken_fragments: needs_cleanup_migration,
                         cross_file_preserved_claims: Some(&preserved),
                     },
                 ) {
@@ -1498,23 +1556,46 @@ impl MemoryDreamEngine {
             cursor.dream_epoch = run_epoch;
             cursor.last_dream_at = Some(ts_str.clone());
             // Advance cleanup_migration_version ONLY when the migration pass actually completed
-            // without transient agentic failure or skipped cleanup paths.
+            // without transient agentic failure, in-loop rejections, or skipped cleanup paths.
+            let had_agentic_rejections = agentic_telemetry
+                .as_ref()
+                .is_some_and(AgenticRunTelemetry::has_rejections_or_errors);
             let agentic_migration_ok =
                 !agentic_attempted_for_migration || executed_mode == "agentic";
-            if needs_cleanup_migration && skipped_paths.is_empty() && agentic_migration_ok {
+            if needs_cleanup_migration
+                && skipped_paths.is_empty()
+                && agentic_migration_ok
+                && !had_agentic_rejections
+            {
                 cursor.cleanup_migration_version = DREAM_CLEANUP_MIGRATION_VERSION;
             }
+            if needs_zero_edit_recovery {
+                cursor.zero_edit_recovery_version = DREAM_ZERO_EDIT_RECOVERY_VERSION;
+            }
+            // Protect `.dream/cursor.json` from silent data loss:
+            // When 0 edits were committed/staged AND there were tool rejections, permission
+            // denials, gate denials, conflicts, or a runtime agentic failure falling back to 0-edit
+            // Tier 0, do NOT mark newly scanned episodic entries as consumed.
+            let no_edits_produced = file_changes.is_empty() && pending_l1_list.is_empty();
+            let block_cursor_consumption = no_edits_produced
+                && ((executed_mode == "agentic"
+                    && (had_agentic_rejections
+                        || !conflicts.is_empty()
+                        || !skipped_paths.is_empty()))
+                    || agentic_failed_at_runtime);
             let mut consumed_count = 0usize;
             let mut unique_consumed_count = 0usize;
-            for entry in &entries {
-                let any_skipped = entry_target_paths
-                    .get(&entry.entry_id)
-                    .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
-                if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
-                    if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
-                        unique_consumed_count += 1;
+            if !block_cursor_consumption {
+                for entry in &entries {
+                    let any_skipped = entry_target_paths
+                        .get(&entry.entry_id)
+                        .is_some_and(|targets| targets.iter().any(|p| skipped_paths.contains(p)));
+                    if !any_skipped && !deferred_entry_ids.contains(&entry.entry_id) {
+                        if cursor.consumed_entry_ids.insert(entry.entry_id.clone()) {
+                            unique_consumed_count += 1;
+                        }
+                        consumed_count += 1;
                     }
-                    consumed_count += 1;
                 }
             }
             let has_more_unconsumed = bounded || consumed_count < entries.len();
@@ -1624,7 +1705,26 @@ impl MemoryDreamEngine {
             agent_turns,
             duration_ms,
             usage_summary,
+            agentic_telemetry,
         })
+    }
+
+    /// Explicitly requeues up to `max_entries` recently consumed episodic entries (within
+    /// `window_days` of `now`) from dates without a committed file-editing Dreaming run.
+    pub fn reprocess_recent_episodic(
+        &self,
+        window_days: u32,
+        max_entries: usize,
+        now: DateTime<Utc>,
+    ) -> Result<usize, MemoryError> {
+        let mut requeued = 0usize;
+        let root = self.memory_root.clone();
+        self.cursor_store().try_update(|cursor| {
+            requeued =
+                requeue_recent_zero_edit_entries(&root, cursor, now, window_days, max_entries)?;
+            Ok(requeued > 0)
+        })?;
+        Ok(requeued)
     }
 }
 

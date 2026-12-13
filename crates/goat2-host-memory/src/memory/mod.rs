@@ -57,9 +57,11 @@ pub use dream::{
     verify_candidate_against_turns,
 };
 pub use extract::{
-    EPISODIC_ENTRY_MAX_CHARS, EXTRACTOR_QUEUE_CAPACITY, EpisodicExtractor, EpisodicProvenance,
-    ExtractedEpisodicEntry, ExtractionOutcome, TurnDigest, extract_digest_now,
-    scan_for_secrets_and_pii,
+    BridgedEpisodicLlmExtractor, EPISODIC_ENTRY_MAX_CHARS, EXTRACTOR_QUEUE_CAPACITY,
+    EpisodicExtractor, EpisodicLlmExtractor, EpisodicProvenance, ExtractedEpisodicEntry,
+    ExtractionOutcome, STAGE1_WARM_CACHE_MAX_TOKENS, Stage1ExtractContext, Stage1LlmOutput,
+    Stage1Route, TurnDigest, extract_digest_now, extract_digest_with_llm_async,
+    resolve_stage1_extraction_routes, scan_for_secrets_and_pii, stage1_extraction_output_schema,
 };
 pub use labels::{MemoryLabelResolver, apply_host_labels};
 pub use model_manager::{
@@ -74,3 +76,15 @@ pub use watcher::{
     MemoryFsReconciler, MemoryWatcherConfig, MemoryWatcherHandle, should_ignore_memory_rel_path,
     spawn_memory_watcher,
 };
+
+/// Installs the host provider/factory lookup bridge into both the Dreaming engine (Tier 1/2/3)
+/// and Stage 1 structured LLM episodic extraction.
+pub fn install_memory_llm_bridge<L: dream::DreamFactoryLookup + 'static>(
+    service: &MemoryService,
+    lookup: std::sync::Arc<L>,
+) {
+    dream::install_dream_bridge(service.dream_engine(), std::sync::Arc::clone(&lookup));
+    service.set_episodic_llm_extractor(Some(std::sync::Arc::new(
+        extract::BridgedEpisodicLlmExtractor::new(lookup),
+    )));
+}

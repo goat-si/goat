@@ -31,6 +31,8 @@ fn sample_digest() -> TurnDigest {
         explicit_decisions: Vec::new(),
         touched_paths: Vec::new(),
         observed_at: Utc.with_ymd_and_hms(2026, 12, 2, 14, 22, 0).unwrap(),
+        session_model: None,
+        session_context_tokens: None,
     }
 }
 

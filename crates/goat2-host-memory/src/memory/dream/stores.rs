@@ -186,6 +186,10 @@ pub struct DreamCursor {
     /// `1` once the idempotent cleanup audit has completed).
     #[serde(default)]
     pub cleanup_migration_version: u32,
+    /// One-time bounded recovery version for recently 0-edit-consumed episodic entries (`0` on
+    /// upgraded legacy cursors, `1` on new cursors and once recovery has completed).
+    #[serde(default)]
+    pub zero_edit_recovery_version: u32,
 }
 
 impl Default for DreamCursor {
@@ -204,6 +208,7 @@ impl Default for DreamCursor {
             last_attempted_sort_key: None,
             last_pressure_dream_at: None,
             cleanup_migration_version: DREAM_CLEANUP_MIGRATION_VERSION,
+            zero_edit_recovery_version: DREAM_ZERO_EDIT_RECOVERY_VERSION,
         }
     }
 }
@@ -404,8 +409,12 @@ pub(super) fn commit_cursor_snapshot(
         let cleanup_ver = fresh
             .cleanup_migration_version
             .max(run_cursor.cleanup_migration_version);
+        let zero_edit_ver = fresh
+            .zero_edit_recovery_version
+            .max(run_cursor.zero_edit_recovery_version);
         *fresh = run_cursor.clone();
         fresh.cleanup_migration_version = cleanup_ver;
+        fresh.zero_edit_recovery_version = zero_edit_ver;
         fresh.completed_sessions_since_dream = run_cursor
             .completed_sessions_since_dream
             .saturating_add(settled_during_run);

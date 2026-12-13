@@ -25,7 +25,9 @@ pub fn program(launch: Option<&LaunchSpec>) -> PathBuf {
 /// A launch of the instance's program with its launch arguments and environment, in `cwd` when set.
 /// Callers append their own arguments with [Launch::arg].
 pub fn base_launch(launch: Option<&LaunchSpec>, cwd: Option<&Path>) -> Launch {
-    let mut base = Launch::new(program(launch)).without_host_identity();
+    let mut base = Launch::new(program(launch))
+        .without_host_identity()
+        .without_unrelated_provider_credentials(&["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"]);
     if let Some(launch) = launch {
         base.args.extend(launch.args.iter().map(OsString::from));
         base.env_set.extend(

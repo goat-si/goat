@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "アイドル",
   "settings.memory.peer.needsFullRefresh": "フル更新が必要",
   "settings.memory.peer.noPending": "保留中の変更はありません",
+  "settings.memory.peer.remoteDisabled": "リモートマシンでメモリ同期が無効になっています",
   "settings.memory.peer.syncDisabled": "同期は無効です",
   "settings.memory.peer.syncing": "同期中",
   "settings.memory.peer.syncingChanges": "変更を同期中",

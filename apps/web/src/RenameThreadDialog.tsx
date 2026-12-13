@@ -16,6 +16,7 @@ import {
 } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { Label } from "./components/ui/label";
+import { useImeSafeFormProps } from "./ui-state/imeForm.ts";
 
 interface RenameRequest {
   readonly initialTitle: string;
@@ -47,6 +48,7 @@ export function RenameThreadDialogHost() {
 }
 
 function RenameThreadDialog({ initialTitle }: { readonly initialTitle: string }) {
+  const imeForm = useImeSafeFormProps();
   const tr = useWebT();
   const inputId = useId();
   const [title, setTitle] = useState(initialTitle);
@@ -60,7 +62,7 @@ function RenameThreadDialog({ initialTitle }: { readonly initialTitle: string })
       }}
     >
       <DialogPopup data-rename-thread-dialog="" className="sm:max-w-sm">
-        <form
+        <form {...imeForm}
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();

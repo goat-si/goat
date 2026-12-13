@@ -441,8 +441,8 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_enabled: bool,
-    /// Whether multi-device memory sync over Pen is enabled on this host (default false).
-    #[serde(default)]
+    /// Whether multi-device memory sync over Pen is enabled on this host (default true).
+    #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub memory_sync_enabled: bool,
     /// Retention policy for daily episodic memory shards (default `90d`).
@@ -670,7 +670,7 @@ impl Default for HostSettings {
             cursor_name_label: CursorNameLabel::Minimal,
             cursor_window_border: true,
             memory_enabled: true,
-            memory_sync_enabled: false,
+            memory_sync_enabled: true,
             memory_episodic_retention: MemoryEpisodicRetention::Days90,
             memory_dream_enabled: true,
             memory_dream_require_l1_approval: true,
@@ -787,7 +787,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cursor_window_border: bool,
         #[serde(default = "default_true")]
         memory_enabled: bool,
-        #[serde(default)]
+        #[serde(default = "default_true")]
         memory_sync_enabled: bool,
         #[serde(default)]
         memory_episodic_retention: MemoryEpisodicRetention,

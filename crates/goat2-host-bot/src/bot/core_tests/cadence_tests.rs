@@ -51,7 +51,7 @@ async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
                 dir.path().display().to_string(),
             );
             opts.bot_runtime = Some(crate::BotService::FACTORY);
-            opts
+            opts.with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
         },
         Arc::new(store),
         Arc::new(fake.clone()),
@@ -191,7 +191,7 @@ async fn a_person_message_to_a_bot_gets_an_honest_line_never_a_bare_marker() {
             Some(thread.as_str()),
         ))
         .unwrap();
-    svc.run_now(&host, &created.scheduled_task_id, None)
+    host.run_scheduled_task_now(&created.scheduled_task_id, None)
         .await
         .unwrap();
     wait_turn(&fake, &thread).await;

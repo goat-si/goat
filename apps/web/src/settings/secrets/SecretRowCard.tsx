@@ -4,6 +4,7 @@ import { useProtectedSecret } from "../../lib/useProtectedSecret.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape, ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay, MODAL_SELECTOR } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import {
   CARD_STYLE,
   disabledStyle,
@@ -64,6 +65,16 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
 
   const [rotatingOpen, setRotatingOpen] = useState(false);
   const protectedRotate = useProtectedSecret({ active: rotatingOpen });
+  const imeRotateForm = useImeSafeFormProps({
+    onBlur(event) {
+      if (
+        protectedRotate.revealed &&
+        !event.currentTarget.contains(event.relatedTarget as Node | null)
+      ) {
+        protectedRotate.mask();
+      }
+    },
+  });
   const rotateInputRef = useRef<HTMLInputElement | null>(null);
   const rotatePanelRef = useRef<HTMLFormElement | null>(null);
   const revokePanelRef = useRef<HTMLDivElement | null>(null);
@@ -298,15 +309,8 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
           ref={rotatePanelRef}
           role="dialog"
           aria-label={copy.rotateInputLabel}
+          {...imeRotateForm}
           onSubmit={(event) => void handleSubmitRotate(event)}
-          onBlur={(event) => {
-            if (
-              protectedRotate.revealed &&
-              !event.currentTarget.contains(event.relatedTarget as Node | null)
-            ) {
-              protectedRotate.mask();
-            }
-          }}
           noValidate
           style={{ ...SUBTLE_BOX_STYLE, marginTop: 2 }}
         >

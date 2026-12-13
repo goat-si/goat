@@ -300,6 +300,57 @@ impl CardSource for PenCardSource {
     }
 }
 
+/// Why an outbound `/mesh/memory` WebSocket dial failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum MemorySyncDialError {
+    /// Remote peer explicitly advertised that Memory Sync is disabled (HTTP 403 + reason header).
+    RemoteDisabled,
+    /// Remote peer rejected `/mesh/memory` with HTTP 403 without the `disabled` reason header.
+    Forbidden,
+    /// Transport-level or non-403 handshake failure.
+    Transport(LinkError),
+}
+
+pub(super) async fn dial_memory_path(
+    transport: &Arc<dyn PeerTransport>,
+    target: &ServiceTarget,
+    path: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<PeerIo>, MemorySyncDialError> {
+    let stream = transport
+        .open(target.clone())
+        .await
+        .map_err(MemorySyncDialError::Transport)?;
+    match tokio_tungstenite::client_async_with_config(
+        format!("ws://goat2{path}"),
+        stream,
+        Some(crate::remote_links::ws_config()),
+    )
+    .await
+    {
+        Ok((s, _)) => Ok(s),
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp))
+            if resp.status() == tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN =>
+        {
+            let header_disabled = resp
+                .headers()
+                .get("x-goat2-memory-sync-reason")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("disabled"));
+            let body_disabled = resp
+                .body()
+                .as_deref()
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .is_some_and(|b| b.trim() == "memory_sync_disabled");
+            if header_disabled || body_disabled {
+                Err(MemorySyncDialError::RemoteDisabled)
+            } else {
+                Err(MemorySyncDialError::Forbidden)
+            }
+        }
+        Err(_) => Err(MemorySyncDialError::Transport(LinkError::Refused)),
+    }
+}
+
 pub(super) async fn dial_path(
     transport: &Arc<dyn PeerTransport>,
     target: &ServiceTarget,

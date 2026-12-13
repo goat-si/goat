@@ -11,6 +11,7 @@ import { THREAD_DETAILS_PANEL_CHEVRON_CLASS, THREAD_DETAILS_PANEL_ICON_CLASS, TH
 import { ChevronDownIcon, GitBranchPlusIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 type HandoffCommand = (body: { type: "handoff_worktree"; threadId: string; branch: string }) => Promise<{ ok: boolean; error?: { message?: string }; value?: { worktreeHandoff?: WorktreeMcpHandoffResult } }>;
 
@@ -73,13 +74,14 @@ export function WorktreeHandoff({ threadId, command, onComplete }: { threadId: s
     setOpen(false);
     row?.focus();
   }
+  const imeForm = useImeSafeFormProps({ onKeyDown: onFormKeyDown });
   return <div data-worktree-handoff="">
     <ThreadDetailsControl part="row" multiline className="whitespace-normal" data-worktree-handoff-row="" aria-expanded={open} aria-controls={open ? formId : undefined} onClick={() => setOpen(!open)}>
       <GitBranchPlusIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
       <span className={cn("min-w-0 flex-1", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{t("handoff.createForThread")}</span>
       <ChevronDownIcon className={cn(THREAD_DETAILS_PANEL_CHEVRON_CLASS, "transition-transform duration-[90ms]", open && "rotate-180")} aria-hidden />
     </ThreadDetailsControl>
-    {open && <form id={formId} onSubmit={submit} onKeyDown={onFormKeyDown} className="flex flex-col gap-2 px-2.5 pt-1 pb-2">
+    {open && <form id={formId} {...imeForm} onSubmit={submit} className="flex flex-col gap-2 px-2.5 pt-1 pb-2">
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         <span>{t("handoff.newBranch")}</span>
         <Input size="sm" nativeInput autoFocus value={branch} onChange={(event) => setBranch(event.target.value)} required disabled={pending || done} />

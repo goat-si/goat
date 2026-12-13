@@ -487,17 +487,17 @@ export function foldMobileSearchText(value: string): string {
 export function extractHangulChoseong(text: string): string {
   if (!text) return "";
   const nfc = text.normalize("NFC");
-  let out = "";
+  const out: string[] = [];
   for (let i = 0; i < nfc.length; i += 1) {
     const code = nfc.charCodeAt(i);
     if (code >= HANGUL_SYLLABLE_START && code <= HANGUL_SYLLABLE_END) {
       const idx = Math.floor((code - HANGUL_SYLLABLE_START) / HANGUL_CHOSEONG_STRIDE);
-      out += HANGUL_CHOSEONG[idx] ?? "";
+      out.push(HANGUL_CHOSEONG[idx] ?? "");
     } else {
-      out += nfc[i] ?? "";
+      out.push(nfc[i] ?? "");
     }
   }
-  return out;
+  return out.join("");
 }
 
 export function isHangulChoseongQuery(query: string): boolean {
@@ -520,7 +520,7 @@ function normalizeTriggerSearchQuery(query: string, trimLeadingPattern?: RegExp)
 
 function extractAcronym(text: string): string {
   const nfc = text.normalize("NFC");
-  let out = "";
+  const out: string[] = [];
   for (let i = 0; i < nfc.length; i += 1) {
     const ch = nfc[i] ?? "";
     if (/[\s\-_./\\:()[\]]/.test(ch)) continue;
@@ -529,9 +529,9 @@ function extractAcronym(text: string): string {
       i === 0 ||
       /[\s\-_./\\:()[\]]/.test(prev) ||
       (ch >= "A" && ch <= "Z" && prev >= "a" && prev <= "z");
-    if (isStart) out += foldMobileSearchText(ch)[0] ?? "";
+    if (isStart) out.push(foldMobileSearchText(ch)[0] ?? "");
   }
-  return out;
+  return out.join("");
 }
 
 const DEFAULT_BOUNDARIES = [" ", "-", "_", "/", ".", ":", "\\"] as const;

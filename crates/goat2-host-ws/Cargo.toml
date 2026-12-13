@@ -12,7 +12,7 @@ workspace = true
 
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
-layer = 5
+layer = 6
 
 [features]
 # Test helpers for goat2-host tests: the production-bind test listener and the heartbeat answerer
@@ -28,9 +28,12 @@ goat2-mesh.workspace = true
 goat2-mobile-transport.workspace = true
 goat2-thread-store.workspace = true
 goat2-host-assets.workspace = true
+goat2-host-checkpoint.workspace = true
+goat2-host-core.workspace = true
 goat2-host-cua.workspace = true
 goat2-host-diagnostics.workspace = true
 goat2-host-engines.workspace = true
+goat2-host-forge.workspace = true
 goat2-host-kit.workspace = true
 goat2-host-media-gen.workspace = true
 goat2-host-memory.workspace = true
@@ -40,8 +43,10 @@ goat2-host-ports.workspace = true
 goat2-host-projects.workspace = true
 goat2-host-screen.workspace = true
 goat2-host-search.workspace = true
+goat2-host-secrets.workspace = true
 goat2-host-speech.workspace = true
 goat2-host-store.workspace = true
+goat2-host-terminal.workspace = true
 goat2-host-worktree.workspace = true
 async-trait.workspace = true
 axum.workspace = true
@@ -61,11 +66,13 @@ zstd = "0.13"
 
 [dev-dependencies]
 # Phones test hooks (`*_for_test`), `LaneAStore::open_unsynced` and the fake herdr-core for the moved tests.
+goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-mesh = { workspace = true, features = ["test-support"] }
 # The terminal stream's 300 ms restart wait (`terminal::ws::RESTART_WAIT`) the ws terminal tests ran with in goat2-host.
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 goat2-host-terminal = { workspace = true, features = ["test-support"] }
+goat2-host-worktree = { workspace = true, features = ["test-support"] }
 # `goat2_host_testkit::git()` (hermetic git) for the router tests that make repositories.
 goat2-host-testkit.workspace = true
 ring.workspace = true

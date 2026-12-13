@@ -24,6 +24,7 @@ import {
   type HostedLiteApproval,
   type HostedLiteThread,
 } from "./hostedRuntime.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export type MobileLiteTab = "chat" | "approvals" | "fleet";
 
@@ -79,6 +80,7 @@ export function MobileLiteWorkspace({
   readonly onSelectNode?: (nodeId: string) => void;
   readonly onOpenNativeApp?: (href: string) => void;
 }) {
+  const imeForm = useImeSafeFormProps();
   const tr = useWebT();
   const [tab, setTab] = useState<MobileLiteTab>(initialTab);
   const [selectedThreadId, setSelectedThreadId] = useState<string>(threads[0]?.threadId ?? "");
@@ -291,7 +293,7 @@ export function MobileLiteWorkspace({
               </div>
             )}
 
-            <form
+            <form {...imeForm}
               onSubmit={handleQuickReply}
               data-hosted-mobile-reply-form=""
               style={{

@@ -66,10 +66,15 @@ export interface LedgerSessionRow extends TopThreadUsageRow {
 export interface LedgerTokenBreakdown extends ThreadTokenBreakdown {
   readonly source: "ledger";
   readonly sessionCount: number;
+  /** True when the host wire session list hit MAX_WIRE_SESSIONS (50), so total sessions may exceed sessionCount. */
+  readonly sessionCountTruncated?: boolean;
   readonly eventCount: number;
   readonly totalCacheWriteTokens: number;
   readonly topThreads: ReadonlyArray<LedgerSessionRow>;
 }
+
+// Mirrors MAX_WIRE_SESSIONS in crates/goat2-host-engines/src/providers/usage_ledger/service.rs.
+const MAX_WIRE_SESSIONS = 50;
 
 const LEDGER_PROVIDER_TO_KIND: ReadonlyMap<string, UsageProviderKind> = new Map<
   string,
@@ -868,6 +873,7 @@ export function aggregateLedgerBucket(input: AggregateLedgerBucketInput): Ledger
     unpricedShare: overallUnpricedShare,
     threadCount: topThreads.length,
     sessionCount: topThreads.length,
+    sessionCountTruncated: bucket.bySession.length >= MAX_WIRE_SESSIONS,
     eventCount: totalEventCount,
     totalCardCount: Object.keys(cards).length,
     providers,

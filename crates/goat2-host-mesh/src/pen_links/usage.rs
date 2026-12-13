@@ -422,9 +422,41 @@ impl PenLinks {
             if !self.is_valid_rpc_incarnation(pen_node_id, device_id, member_gen) {
                 return refused();
             }
-            let socket = match dial_path(&self.transport, &target, PEER_MEMORY_PATH).await {
+            let socket = match super::card_source::dial_memory_path(
+                &self.transport,
+                &target,
+                PEER_MEMORY_PATH,
+            )
+            .await
+            {
                 Ok(s) => s,
-                Err(err) => {
+                Err(super::card_source::MemorySyncDialError::RemoteDisabled) => {
+                    let msg = "Remote machine has Memory Sync disabled".to_owned();
+                    let _ = memory
+                        .set_peer_state(
+                            device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            goat2_contracts::MemorySyncPeerState::Disabled,
+                            Some(msg.clone()),
+                        )
+                        .await;
+                    return crate::memory::links::PeerSyncOutcome::Failed(msg);
+                }
+                Err(super::card_source::MemorySyncDialError::Forbidden) => {
+                    let msg = "Remote machine refused Memory Sync (HTTP 403 — check Memory Sync setting or device authorization)".to_owned();
+                    let _ = memory
+                        .set_peer_state(
+                            device_id.to_owned(),
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            goat2_contracts::MemorySyncPeerState::Error,
+                            Some(msg.clone()),
+                        )
+                        .await;
+                    return crate::memory::links::PeerSyncOutcome::Failed(msg);
+                }
+                Err(super::card_source::MemorySyncDialError::Transport(err)) => {
                     let msg = format!("memory sync dial failed: {err}");
                     let _ = memory
                         .set_peer_state(

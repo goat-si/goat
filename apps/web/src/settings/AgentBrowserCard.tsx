@@ -17,6 +17,7 @@ import {
   disabledStyle,
 } from "./projects/styles.tsx";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export interface AgentBrowserCardProps {
   readonly hostSettings: HostSettings | null;
@@ -44,6 +45,7 @@ export function AgentBrowserCard({
   savePatch,
   onSaved,
 }: AgentBrowserCardProps) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [pending, setPending] = useState<BrowserPatch | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +141,7 @@ export function AgentBrowserCard({
             ))}
           </ul>
         )}
-        <form
+        <form {...imeForm}
           style={{ display: "flex", alignItems: "center", gap: 8 }}
           onSubmit={(event) => {
             event.preventDefault();

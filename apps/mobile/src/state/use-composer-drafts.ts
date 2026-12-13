@@ -521,7 +521,7 @@ export function restoreMissingComposerFileReferences(
       (reference) => `${reference.kind}:${reference.contextId}`,
     ),
   );
-  let text = draft.text;
+  const textParts: string[] = draft.text.length > 0 ? [draft.text] : [];
   let changed = false;
   for (const attachment of attachments) {
     if (
@@ -547,11 +547,13 @@ export function restoreMissingComposerFileReferences(
     }
     const key = `${record.kind}:${record.contextId}`;
     if (referenced.has(key)) continue;
-    text += `${text.length > 0 && !/\s$/.test(text) ? " " : ""}${formatComposerContextReference(record)} `;
+    const prev = textParts[textParts.length - 1] ?? "";
+    const needsSpace = textParts.length > 0 && !/\s$/.test(prev);
+    textParts.push(`${needsSpace ? " " : ""}${formatComposerContextReference(record)} `);
     referenced.add(key);
     changed = true;
   }
-  return changed ? { ...draft, text, context: { version: 1, records } } : draft;
+  return changed ? { ...draft, text: textParts.join(""), context: { version: 1, records } } : draft;
 }
 
 function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft {

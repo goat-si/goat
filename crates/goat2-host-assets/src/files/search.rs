@@ -32,7 +32,12 @@ use goat2_contracts::project_search::{
 use goat2_contracts::{AgentSurfaceErrorCode, CommandError, WorkspaceEntryKind, limits};
 
 use super::ignore_rules::IgnoreCache;
+use super::search_stream::{self, LineControl, StreamFileOutcome};
 use super::{list, paths};
+
+pub use super::search_stream::{
+    CONTEXT_SNIPPET_AFTER_CHARS, CONTEXT_SNIPPET_BEFORE_CHARS, context_snippet, smartcase_sensitive,
+};
 
 /// v1 `WORKSPACE_INDEX_MAX_ENTRIES` (:50): the most entries one search looks at.
 pub const INDEX_MAX_ENTRIES: usize = 25_000;
@@ -321,6 +326,11 @@ fn identity(_: &Path) -> Option<(u64, u64)> {
 }
 
 impl Excluded {
+    /// Device and inode identity of the excluded directory on Unix.
+    pub(super) fn id(&self) -> Option<(u64, u64)> {
+        self.id
+    }
+
     /// `folder` (resolved) is the data folder or inside it, by path or by identity.
     fn is(&self, folder: &Path) -> bool {
         folder.starts_with(&self.path) || (self.id.is_some() && identity(folder) == self.id)
@@ -328,7 +338,7 @@ impl Excluded {
 
     /// `real` (resolved, under `root`) lies inside the data folder: by path, or a folder between the root
     /// and it is the data folder.
-    fn holds(&self, root: &Path, real: &Path) -> bool {
+    pub(super) fn holds(&self, root: &Path, real: &Path) -> bool {
         real.starts_with(&self.path)
             || (self.id.is_some()
                 && real
@@ -482,7 +492,7 @@ fn rank_entries(
 
 /// Serialized bytes of one answer's entries or matches, at most
 /// [limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Budget(usize);
 
 impl Budget {
@@ -693,6 +703,16 @@ pub fn search_contents_excluding(
     input: &ProjectSearchContentsInput,
     internal: Option<&Path>,
 ) -> Result<ProjectSearchContentsResult, SearchFailure> {
+    search_contents_cancellable(cache, input, internal, None)
+}
+
+/// Like [`search_contents_excluding`], with cooperative cancellation via `cancel`.
+pub fn search_contents_cancellable(
+    cache: &IgnoreCache,
+    input: &ProjectSearchContentsInput,
+    internal: Option<&Path>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ProjectSearchContentsResult, SearchFailure> {
     let started = Instant::now();
     // The root held once for the whole search, before anything else touches it (reviews on
     // 0b8e879b3, 4bce109aa, a33658bed and c3bc2a110): the named path is opened first, it and the
@@ -715,6 +735,9 @@ pub fn search_contents_excluding(
     // The walk lists every folder through the same held root the reads use (P5-M review follow-up).
     #[cfg(unix)]
     let held: list::HeldRoot = (root.clone(), held);
+    if super::policy::is_sensitive_path(&root, super::policy::AccessPurpose::WorkspaceConfined) {
+        return Err(SearchFailure::OutsideRoot);
+    }
     let excluded = excluded_dir(internal, &root)?;
     let (walked, walk_truncated) = walk(
         cache,
@@ -739,73 +762,89 @@ pub fn search_contents_excluding(
     let mut matches = Vec::new();
     let mut budget = Budget::default();
     let mut stopped_early = walk_truncated;
-    'files: for file in walked.iter().filter(|w| !w.dir) {
-        if Instant::now() > deadline {
+    let stream_ctx = search_stream::StreamSearchContext {
+        root: &root,
+        held: &held,
+        excluded: excluded.as_ref(),
+        max_bytes: CONTENT_FILE_MAX_BYTES,
+        deadline,
+        cancel,
+    };
+    for file in walked.iter().filter(|w| !w.dir) {
+        if Instant::now() > deadline
+            || cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
             stopped_early = true;
             break;
         }
-        let text = match read_text(&root, &held, excluded.as_ref(), &file.absolute) {
-            Ok(Some((text, cut))) => {
-                // Bytes past the read cap were not searched (review on 2a5a534cc).
-                stopped_early |= cut;
-                text
-            }
-            Ok(None) => continue,
-            // A file that could not be read or vanished since the walk: the answer says it may be
-            // incomplete.
-            Err(()) => {
-                stopped_early = true;
-                continue;
-            }
+        let Ok(file_path) = goat2_contracts::ProjectText::parse(&file.path) else {
+            continue;
         };
-        let mut in_file = 0;
-        for (index, line) in text.lines().enumerate() {
-            // The budget holds inside a file too (review on 486e0179c).
-            if Instant::now() > deadline {
+        let mut staged = Vec::new();
+        let mut staged_budget = budget.clone();
+        let mut in_file = 0usize;
+        let mut budget_hit = false;
+        let outcome = search_stream::stream_search_file(
+            &stream_ctx,
+            &file.path,
+            &file.absolute,
+            |line_number, line| {
+                let shown_end = line
+                    .char_indices()
+                    .nth(LINE_CONTENT_MAX_CHARS)
+                    .map_or(line.len(), |(i, _)| i);
+                let shown = &line[..shown_end];
+                let ranges: Vec<ProjectContentMatchRange> = pattern
+                    .find_iter(line)
+                    .filter(|m| m.end() <= shown_end && m.end() > m.start())
+                    .filter(|m| !input.whole_word || is_whole_word(line, m.start(), m.end()))
+                    .map(|m| ProjectContentMatchRange {
+                        start: utf16_len(&line[..m.start()]),
+                        end: utf16_len(&line[..m.end()]),
+                    })
+                    .collect();
+                // Past the shown part a hit has no range; whole words cannot be checked there (v1 :772).
+                let hit = !ranges.is_empty() || (!input.whole_word && pattern.is_match(line));
+                if !hit {
+                    return LineControl::Continue;
+                }
+                // A hit past the per-file cap is left out, and the answer says so (review on 2a5a534cc).
+                if in_file == CONTENT_MAX_MATCHES_PER_FILE {
+                    return LineControl::StopFile;
+                }
+                let found = ProjectContentMatch {
+                    path: file_path.clone(),
+                    line_number,
+                    line_content: shown.to_owned(),
+                    match_ranges: ranges,
+                };
+                if !staged_budget.take(&found) {
+                    budget_hit = true;
+                    return LineControl::StopAll;
+                }
+                staged.push(found);
+                in_file += 1;
+                if matches.len() + staged.len() > limit {
+                    return LineControl::StopAll;
+                }
+                LineControl::Continue
+            },
+        );
+        match outcome {
+            StreamFileOutcome::Scanned {
+                truncated,
+                stopped_global,
+            } => {
+                budget = staged_budget;
+                matches.extend(staged);
+                stopped_early |= truncated || budget_hit;
+                if stopped_global || budget_hit || matches.len() > limit {
+                    break;
+                }
+            }
+            StreamFileOutcome::Skipped => {}
+            StreamFileOutcome::Error => {
                 stopped_early = true;
-                break 'files;
-            }
-            let shown_end = line
-                .char_indices()
-                .nth(LINE_CONTENT_MAX_CHARS)
-                .map_or(line.len(), |(i, _)| i);
-            let shown = &line[..shown_end];
-            let ranges: Vec<ProjectContentMatchRange> = pattern
-                .find_iter(line)
-                .filter(|m| m.end() <= shown_end && m.end() > m.start())
-                .filter(|m| !input.whole_word || is_whole_word(line, m.start(), m.end()))
-                .map(|m| ProjectContentMatchRange {
-                    start: utf16_len(&line[..m.start()]),
-                    end: utf16_len(&line[..m.end()]),
-                })
-                .collect();
-            // Past the shown part a hit has no range; whole words cannot be checked there (v1 :772).
-            let hit = !ranges.is_empty() || (!input.whole_word && pattern.is_match(line));
-            if !hit {
-                continue;
-            }
-            // A hit past the per-file cap is left out, and the answer says so (review on 2a5a534cc).
-            if in_file == CONTENT_MAX_MATCHES_PER_FILE {
-                stopped_early = true;
-                break;
-            }
-            let Ok(path) = goat2_contracts::ProjectText::parse(&file.path) else {
-                continue;
-            };
-            let found = ProjectContentMatch {
-                path,
-                line_number: index as u64 + 1,
-                line_content: shown.to_owned(),
-                match_ranges: ranges,
-            };
-            if !budget.take(&found) {
-                stopped_early = true;
-                break 'files;
-            }
-            matches.push(found);
-            in_file += 1;
-            if matches.len() > limit {
-                break 'files;
             }
         }
     }
@@ -816,69 +855,6 @@ pub fn search_contents_excluding(
         truncated,
         regex_fallback_error,
     })
-}
-
-/// A file's text for searching: the first [CONTENT_FILE_MAX_BYTES], skipped when binary (a NUL),
-/// decoded lossily like a read of an unsupported encoding.
-/// The listing already dropped links that leave the workspace; the file is resolved again here, at
-/// read time, and read only when it is inside the workspace and outside `.git` (a link swapped in
-/// since the listing cannot point the read elsewhere). On Unix the resolved path is then opened from
-/// the root's descriptor one name at a time without following links ([super::anchored]), so an
-/// ancestor swapped for a link after the check fails the open instead of reading outside (review on
-/// 2a5a534cc). Other platforms open the resolved path and check it is still the opened file.
-/// `Ok(None)`: not a regular file, or binary. `Err`: it could not be read, or vanished since the
-/// walk (the answer then says it may be incomplete). The flag is set when the file is longer than
-/// what was read, so a match past the cap may be missing.
-fn read_text(
-    root: &Path,
-    #[cfg(unix)] held: &std::os::fd::OwnedFd,
-    #[cfg(not(unix))] _held: &(),
-    excluded: Option<&Excluded>,
-    path: &Path,
-) -> Result<Option<(String, bool)>, ()> {
-    use std::io::Read;
-    let real = std::fs::canonicalize(path).map_err(|_| ())?;
-    // A link into the host's data folder is never read through. A file reached without a link sits
-    // in folders the walk already checked; one reached through a link has its folders checked here.
-    if let Some(excluded) = excluded
-        && real != path
-        && excluded.holds(root, &real)
-    {
-        return Ok(None);
-    }
-    let Some(relative) = real.strip_prefix(root).ok().map(Path::to_path_buf) else {
-        return Ok(None);
-    };
-    if relative.as_os_str().is_empty() || relative.components().any(|c| c.as_os_str() == ".git") {
-        return Ok(None);
-    }
-    #[cfg(unix)]
-    let file = super::anchored::open_file_in(held, &relative).map_err(|_| ())?;
-    #[cfg(not(unix))]
-    let file = std::fs::File::open(&real).map_err(|_| ())?;
-    let opened = file.metadata().map_err(|_| ())?;
-    if !opened.is_file() {
-        return Ok(None);
-    }
-    #[cfg(not(unix))]
-    if !same_file(&opened, &real) {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(CONTENT_FILE_MAX_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|_| ())?;
-    if bytes.contains(&0) {
-        return Ok(None);
-    }
-    let cut = opened.len() > bytes.len() as u64;
-    Ok(Some((String::from_utf8_lossy(&bytes).into_owned(), cut)))
-}
-
-/// The opened file is still the one at its canonical path (nothing swapped in between).
-#[cfg(not(unix))]
-fn same_file(_: &std::fs::Metadata, real: &Path) -> bool {
-    std::fs::symlink_metadata(real).is_ok_and(|now| now.is_file())
 }
 
 #[cfg(test)]

@@ -173,16 +173,29 @@ fn memory_limits_match_spec_and_export_to_typescript() {
 fn host_settings_memory_defaults_and_update_settings_validation() {
     let defaults = HostSettings::default();
     assert!(defaults.memory_enabled);
-    assert!(!defaults.memory_sync_enabled);
+    assert!(defaults.memory_sync_enabled);
 
-    // Older settings.json without memory keys decodes cleanly with defaults.
+    // Older settings.json without memory keys decodes cleanly with defaults (sync ON).
     let legacy: HostSettingsFile = serde_json::from_value(json!({
         "version": 1,
         "settings": {}
     }))
     .expect("decode legacy settings");
     assert!(legacy.settings.memory_enabled);
-    assert!(!legacy.settings.memory_sync_enabled);
+    assert!(legacy.settings.memory_sync_enabled);
+
+    // Explicit false override survives round-trip.
+    let explicit_off: HostSettingsFile = serde_json::from_value(json!({
+        "version": 1,
+        "settings": {
+            "memoryEnabled": true,
+            "memorySyncEnabled": false
+        }
+    }))
+    .expect("decode explicit off settings");
+    assert!(explicit_off.settings.memory_enabled);
+    assert!(!explicit_off.settings.memory_sync_enabled);
+    assert_roundtrip_and_schema(&explicit_off);
 
     // Explicit values survive round-trip.
     let custom: HostSettingsFile = serde_json::from_value(json!({

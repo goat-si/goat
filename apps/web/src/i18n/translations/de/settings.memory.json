@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "Inaktiv",
   "settings.memory.peer.needsFullRefresh": "Vollständige Aktualisierung nötig",
   "settings.memory.peer.noPending": "Keine ausstehenden Änderungen",
+  "settings.memory.peer.remoteDisabled": "Auf dem entfernten Gerät ist die Gedächtnis-Synchronisierung deaktiviert",
   "settings.memory.peer.syncDisabled": "Sync deaktiviert",
   "settings.memory.peer.syncing": "Wird synchronisiert",
   "settings.memory.peer.syncingChanges": "Änderungen werden synchronisiert",

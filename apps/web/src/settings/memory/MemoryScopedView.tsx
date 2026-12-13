@@ -167,7 +167,7 @@ export function MemoryRemoteScopeView() {
 
   const isLive = status === "live" && liveSettings !== null;
   const memoryEnabled = liveSettings?.memoryEnabled ?? true;
-  const memorySyncEnabled = liveSettings?.memorySyncEnabled ?? false;
+  const memorySyncEnabled = liveSettings?.memorySyncEnabled ?? true;
   const episodicRetention: MemoryEpisodicRetention =
     liveSettings?.memoryEpisodicRetention ?? "90d";
   const dreamEnabled = liveSettings?.memoryDreamEnabled ?? true;

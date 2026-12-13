@@ -76,6 +76,8 @@ pub(super) async fn run_output_detailed(
     launch.kill_grace = Duration::from_secs(1);
     let (removed, set) = cli_env(options);
     launch.env_remove = removed;
+    launch = launch
+        .without_unrelated_provider_credentials(&crate::process::orphans::CLAUDE_CREDENTIAL_ENV);
     launch.env_remove_prefixes = crate::launch::REMOVED_ENV_PREFIXES
         .map(String::from)
         .to_vec();
@@ -131,20 +133,26 @@ pub(crate) async fn run(options: &LaunchOptions, args: &[&str]) -> Result<(bool,
     Ok((ok, stdout))
 }
 
-/// RAII guard that kills the probe child's entire process group on drop (including timeout or
-/// cancelled futures) so a `get_usage` probe can never orphan child processes.
+/// RAII guard that kills the probe child's entire process group (Unix) or Job Object (Windows)
+/// on drop (including timeout or cancelled futures) so a `get_usage` probe can never orphan child
+/// processes.
 pub(super) struct ProbeChildGuard {
     pub(super) child: tokio::process::Child,
+    tree: goat2_engine_api::spawn_guard::ProcessTree,
     #[cfg(unix)]
     pgid: Option<u32>,
 }
 
 impl ProbeChildGuard {
-    pub(super) fn new(child: tokio::process::Child) -> Self {
+    pub(super) fn new(
+        child: tokio::process::Child,
+        tree: goat2_engine_api::spawn_guard::ProcessTree,
+    ) -> Self {
         #[cfg(unix)]
         let pgid = child.id();
         Self {
             child,
+            tree,
             #[cfg(unix)]
             pgid,
         }
@@ -158,7 +166,7 @@ impl ProbeChildGuard {
                 let _ = libc::kill(-(pgid as libc::pid_t), libc::SIGKILL);
             }
         }
-        let _ = self.child.start_kill();
+        self.tree.kill(&mut self.child);
     }
 
     pub(super) async fn cleanup(mut self) {

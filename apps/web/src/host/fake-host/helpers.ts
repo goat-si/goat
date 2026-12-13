@@ -185,7 +185,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     cursorNameLabel: "minimal",
     cursorWindowBorder: true,
     memoryEnabled: true,
-    memorySyncEnabled: false,
+    memorySyncEnabled: true,
     proactiveBot: DEFAULT_PROACTIVE_BOT_SETTINGS,
     ...overrides,
   };

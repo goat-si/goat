@@ -30,6 +30,7 @@ import {
   type RoutineScheduleType,
   type RoutinesMutationResult,
 } from "./types.ts";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 const FIELD_STYLE: CSSProperties = {
   display: "flex",
@@ -67,6 +68,7 @@ export interface RoutineCreatePanelProps {
 }
 
 export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
+  const imeForm = useImeSafeFormProps();
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
   const promptId = `${idPrefix}-prompt`;
@@ -201,7 +203,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
   return (
     <section aria-label={copy.createTitle} style={CARD_STYLE}>
       <CardHeader title={copy.createTitle} description={copy.createSubtitle} />
-      <form
+      <form {...imeForm}
         onSubmit={(event) => void handleSubmit(event)}
         noValidate
         style={{ display: "flex", flexDirection: "column", gap: 14 }}

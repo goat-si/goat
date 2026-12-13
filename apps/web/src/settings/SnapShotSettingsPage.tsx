@@ -34,6 +34,7 @@ import {
   disabledStyle,
   type PillTone,
 } from "./projects/styles.tsx";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export { SETTINGS_SNAP_SHOT_PATH };
 
@@ -242,6 +243,7 @@ function ToggleSwitch({
 }
 
 export function SnapShotSettingsMain() {
+  const imeForm = useImeSafeFormProps();
   const locale = useWebLocale();
   const t = useWebT();
   const ui = useSnapShotUiState();
@@ -447,7 +449,7 @@ export function SnapShotSettingsMain() {
                 })}
               </div>
 
-              <form
+              <form {...imeForm}
                 onSubmit={handleShortcutFormSubmit}
                 style={{
                   display: "flex",

@@ -419,9 +419,7 @@ impl McpSurface {
         drop(fenced);
 
         match self
-            .bot_state()
-            .scheduled_tasks()
-            .run_now(self, &args.task_id, Some(&caller_project_id))
+            .run_scheduled_task_now(&args.task_id, Some(&caller_project_id))
             .await
         {
             Ok(outcome) => SurfaceResult::ok(outcome.to_mcp_json()),
