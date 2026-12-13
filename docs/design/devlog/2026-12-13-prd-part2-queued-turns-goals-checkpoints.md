@@ -26,15 +26,17 @@ Ship vertical end-to-end support across contracts, host/MCP/peer/WS, `@goat2/cli
 
 | Branch | Owner | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/28b16999` | PRD Part 2 lane | Contracts, host-ports/core/peer/ws/mcp, `@goat2/client`, Web UI + 9-locale i18n + tests | Local commit on `f5ffafa7251` (2026-12-13) |
+| `goat/28b16999` | PRD Part 2 lane | Contracts, host-ports/core/peer/ws/mcp, `@goat2/client`, Web UI + 9-locale i18n + tests | `fbcdfea475` on `f5ffafa7251` (2026-12-13) |
 
 ## Verification Proofs
 
-Observed on pre-commit working tree (re-checked via `check-discipline.ts` on commit):
+Observed on `fbcdfea475` (after Dual C-Gate Round 1 P0/P1 fixes and Round 2 `PASS` sign-off from both reviewers):
+- Dual C-Gate Review 1 (Rust Contracts, Host, MCP, Security & Invariants): `PASS` (0 P0/P1)
+- Dual C-Gate Review 2 (`@goat2/client`, Web UI, Design System, 9-Locale i18n & Hygiene): `PASS` (0 P0/P1)
 - `cargo fmt --all -- --check` -> PASS
 - `cargo clippy -p goat2-contracts -p goat2-host-api -p goat2-thread-store -p goat2-host-ports -p goat2-host-peer -p goat2-host-ws -p goat2-host-mcp-catalog -p goat2-host-mcp -p goat2-host-mcp-dispatch -p goat2-host-core -p goat2-host --all-targets -- -D warnings` -> PASS (0 warnings)
 - `cargo test -p goat2-contracts --test generated --test roundtrip` -> PASS (6/6 + 45/45)
-- `cargo test -p goat2-thread-store -p goat2-host-ports -p goat2-host-peer -p goat2-host-ws -p goat2-host-mcp-catalog -p goat2-host-mcp --lib` -> PASS
+- `cargo test -p goat2-thread-store -p goat2-host-ports -p goat2-host-peer -p goat2-host-ws -p goat2-host-mcp-catalog -p goat2-host-mcp --lib` -> PASS (`goat2-host-ports`: 254/254)
 - `cargo test -p goat2-host --test prd_part2_queue_goals_precompact --test orch_v2_queue_and_receipts` -> PASS (3/3 + 11/11)
 - `pnpm -r typecheck` -> PASS
 - `pnpm --filter @goat2/contracts-rs test` -> PASS
@@ -44,11 +46,11 @@ Observed on pre-commit working tree (re-checked via `check-discipline.ts` on com
 - `pnpm run check:i18n` -> PASS (9 languages, 10,479 keys, 0 missing, 0 hardcoded)
 - `python3 scripts/check-frontend-layers.py` -> PASS (0 violations)
 - `pnpm run lint:oxlint` on all 13 touched TS files -> PASS (0 warnings, 0 errors)
-- `pnpm run check:ratchets` -> PASS (`host-core-src-lines: 110,278 / 110,330`, net `-51`; `file-lines-over-1000: 0 / 0`; 8 ratchets improved, 0 regressions)
+- `pnpm run check:ratchets` -> PASS (`host-core-src-lines: 110,290 / 110,330`, net `-39` vs baseline `110,329`; `file-lines-over-1000: 0 / 0`; 8 ratchets improved, 0 regressions)
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> PASS (0 findings)
 - `NOT RUN: cargo test --workspace` (full workspace Rust tests — scoped to touched crates + integration tests; CI opt-in labels frozen during merge freeze)
 - `NOT RUN: apps/mobile` tests (no `apps/mobile/` files changed)
 
 ## Open Gaps
 
-- Dual C-Gate independent review (pending on committed diff before opening Ready PR).
 - Open Ready PR (merge freeze: `0` `ci:*` labels, `merge=false`), upload UI screenshots via `scripts/pr-evidence-upload.sh`, link & watch Fast CI.
