@@ -114,7 +114,6 @@ vi.mock("./ThreadMarkdownVideo", async () => ({
   ThreadMediaVisibleContext: (await import("react")).createContext(false),
   ThreadMarkdownVideo: () => null,
 }));
-vi.mock("../../native/SelectableMarkdownText", () => ({ SelectableMarkdownText: () => null }));
 vi.mock("../../components/VideoPreviewModal", () => ({ VideoPreviewModal: () => null }));
 vi.mock("../../components/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
 vi.mock("./use-visible-second-clock", () => ({
@@ -259,8 +258,8 @@ vi.mock("./AssistantForkButton", () => ({
   useAssistantFork: () => ({ available: false, fork: null }),
 }));
 vi.mock("./LiveAssistantMarkdownContent", () => ({ LiveAssistantMarkdownContent: () => null }));
-vi.mock("../files/FileMarkdownPreview", () => ({
-  FileMarkdownPreview: ({ markdown }: { markdown: string }) => {
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: ({ markdown }: { markdown: string }) => {
     readerTest.preview(markdown);
     return <article>{markdown}</article>;
   },

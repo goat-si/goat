@@ -1,20 +1,23 @@
-import type { EnvironmentId, ThreadId } from "@goat2/contracts";
+import type { EnvironmentId } from "@goat2/contracts";
 import { lazy, Suspense, useState } from "react";
-import { Modal, Pressable, View, type ColorValue } from "react-native";
+import { Modal, Pressable, ScrollView, View, type ColorValue } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
+import { tryOpenEnvironmentUrl } from "../../lib/openEnvironmentUrl";
+import { useMarkdownStyles } from "./threadMarkdownStyles";
 
+// Use the file viewer's native Markdown renderer without bringing workspace
+// file resolution or frontmatter masking into an assistant response.
 const Preview = lazy(async () => ({
-  default: (await import("../files/FileMarkdownPreview")).FileMarkdownPreview,
+  default: (await import("../../native/SelectableMarkdownText")).SelectableMarkdownText,
 }));
 
 interface ResponseProps {
   readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
   readonly text: string;
 }
 
@@ -22,6 +25,7 @@ export function AssistantReader(props: ResponseProps & { readonly onClose: () =>
   const gt = useSafeGT();
   const theme = useUniwindTheme();
   const insets = useSafeAreaInsets();
+  const { assistant } = useMarkdownStyles(theme);
   return (
     <Modal
       visible
@@ -46,16 +50,16 @@ export function AssistantReader(props: ResponseProps & { readonly onClose: () =>
         >
           <SymbolView name="xmark" size={20} tintColor={theme["--color-icon"]} />
         </Pressable>
-        <Suspense fallback={<AppActivityIndicator />}>
-          <Preview
-            captured
-            cwd=""
-            relativePath=""
-            environmentId={props.environmentId}
-            threadId={props.threadId}
-            markdown={props.text}
-          />
-        </Suspense>
+        <ScrollView className="flex-1" contentContainerClassName="px-5 pb-6">
+          <Suspense fallback={<AppActivityIndicator />}>
+            <Preview
+              markdown={props.text}
+              textStyle={assistant.nativeTextStyle}
+              preserveSoftBreaks
+              onLinkPress={(href) => void tryOpenEnvironmentUrl(props.environmentId, href, "markdown-link")}
+            />
+          </Suspense>
+        </ScrollView>
       </View>
     </Modal>
   );

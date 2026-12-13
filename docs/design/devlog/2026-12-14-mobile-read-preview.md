@@ -58,7 +58,7 @@ breaks and entity decoding. The retained Source shows the original decoded
 bytes. Captured Markdown without an environment uses the selectable Markdown
 renderer with file typography.
 
-The full-screen reader loads FileMarkdownPreview on tap. Only the terminal,
+The full-screen reader mounts the native Markdown renderer on tap. Only the terminal,
 settled footer can offer Read, with completed projected status, no failed run
 and at least 800 UTF-16 units in the visible answer. The existing Copy map
 supplies combined segments. The adapter checks the current settled rows on
@@ -101,3 +101,14 @@ On `d94f83a3f3bf903fcb7ce4f39498afb50ba40e43`:
 
 NOT RUN: Device frame-rate profiling. The tests verify mount timing and
 row isolation. The coordinator owns paired Release Hermes screenshots.
+
+## Dependency check
+
+At `f721f037b7`, `pnpm check:ratchets` rejected the direct reader import of
+FileMarkdownPreview (one new cross-feature import and an eighth edge in the
+threads-to-files cycle). The reader now loads the same SelectableMarkdownText
+renderer inside its own scroll view, with assistant typography and the existing
+environment-aware web link handler. This keeps assistant text out of file
+frontmatter masking and removes the new cross-feature dependency. No allowlist
+change. Updated the renderer spy at that boundary. The two feed suites and
+`codeBlockMarkdown.test.ts` passed 24 tests and mobile typecheck passed.

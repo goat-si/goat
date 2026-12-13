@@ -610,7 +610,6 @@ export function renderMessageEntry(
             <ReadResponseButton
               key={JSON.stringify([props.environmentId, props.threadId, message.id])}
               environmentId={props.environmentId}
-              threadId={props.threadId}
               text={responseText}
               tintColor={iconSubtleColor}
               buttonSize={props.replyActionSize.button}
