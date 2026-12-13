@@ -31,7 +31,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function openThread(threadId: string) {
+async function openThread(threadId: string, ready: (container: HTMLElement, client: HostClient) => boolean) {
   const host = new FakeHost(demoWorld());
   const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
   const setUi = vi.fn();
@@ -44,17 +44,16 @@ async function openThread(threadId: string) {
       children: createElement(ThreadMode, { ui: { ...DEFAULT_UI, mode: "threads", threadId, sidebarOpen: false }, setUi, rail: null, lights: null, stamp: null, toggleSidebar: () => {} }),
     }));
   });
-  for (let i = 0; i < 20 && !container.querySelector("[data-thread-not-found]"); i += 1) {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
-  }
   cleanups.push(() => { act(() => root.unmount()); client.close(); host.close(); container.remove(); });
+  await vi.waitFor(() => { if (!ready(container, client)) throw new Error("not ready"); });
+  await act(async () => {});
   return { container, setUi };
 }
 
 describe("a link to a thread that does not exist (#5910)", () => {
   it("shows not-found with explicit ways out, never the new-thread composer", async () => {
     markLinkedThreadKey(UNKNOWN);
-    const { container, setUi } = await openThread(UNKNOWN);
+    const { container, setUi } = await openThread(UNKNOWN, (c) => c.querySelector("[data-thread-not-found]") !== null);
     const notFound = container.querySelector("[data-thread-not-found]");
     expect(notFound?.textContent).toContain("Thread not found");
     expect(container.textContent).not.toContain("What should we build?");
@@ -65,7 +64,8 @@ describe("a link to a thread that does not exist (#5910)", () => {
   });
 
   it("keeps the new-thread canvas for an id the person did not open through a link", async () => {
-    const { container } = await openThread(UNKNOWN);
+    const { container } = await openThread(UNKNOWN, (_c, client) => client.getSnapshot().state.cardsCaughtUp);
     expect(container.querySelector("[data-thread-not-found]")).toBeNull();
+    expect(container.querySelector("[data-thread-not-found-pending]")).toBeNull();
   });
 });

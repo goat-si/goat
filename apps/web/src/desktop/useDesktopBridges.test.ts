@@ -156,6 +156,7 @@ describe("useDesktopBridges", () => {
       activeThreadId: null,
       setUi,
       ready: true,
+      keepAwakeWhileAgentsWork: true,
     });
     act(() => {
       deepLinkListener!({ kind: "thread", threadId: "thr_00000000000000000000000000000000", url: "goat2://threads/env/thr_00000000000000000000000000000000" });

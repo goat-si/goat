@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "Neuer Thread",
   "thread.notFound.back": "Zurück",
   "thread.notFound.body": "Dieser Link verweist auf einen Thread, der weder auf diesem noch auf einem verbundenen Rechner liegt. Er wurde vielleicht gelöscht, oder der Link ist falsch.",
+  "thread.notFound.failedBody": "GOAT konnte nicht alle deine Rechner fragen, wo dieser Thread liegt. Prüfe, ob sie verbunden sind, und öffne den Link dann erneut.",
+  "thread.notFound.failedTitle": "Thread konnte nicht geprüft werden",
   "thread.notFound.newThread": "Neuen Thread starten",
   "thread.notFound.searching": "Thread wird gesucht…",
   "thread.notFound.title": "Thread nicht gefunden",

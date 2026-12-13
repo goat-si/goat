@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "New thread",
   "thread.notFound.back": "Go back",
   "thread.notFound.body": "This link points to a thread that isn't on this machine or any connected machine. It may have been deleted, or the link may be wrong.",
+  "thread.notFound.failedBody": "GOAT couldn't ask all of your machines where this thread is. Check that they're connected, then open the link again.",
+  "thread.notFound.failedTitle": "Couldn't check this thread",
   "thread.notFound.newThread": "Start a new thread",
   "thread.notFound.searching": "Looking for this thread…",
   "thread.notFound.title": "Thread not found",

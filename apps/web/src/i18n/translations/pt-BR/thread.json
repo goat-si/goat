@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "Nova conversa",
   "thread.notFound.back": "Voltar",
   "thread.notFound.body": "Este link aponta para uma conversa que não está nesta máquina nem em nenhuma máquina conectada. Ela pode ter sido excluída, ou o link pode estar errado.",
+  "thread.notFound.failedBody": "O GOAT não conseguiu perguntar a todas as suas máquinas onde esta conversa está. Verifique se estão conectadas e abra o link novamente.",
+  "thread.notFound.failedTitle": "Não foi possível verificar esta conversa",
   "thread.notFound.newThread": "Iniciar uma nova conversa",
   "thread.notFound.searching": "Procurando esta conversa…",
   "thread.notFound.title": "Conversa não encontrada",

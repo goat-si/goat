@@ -172,8 +172,9 @@ function HostDownDiagnostic() {
  * "offline" and hid the cause the desktop had classified. This strip carries the same diagnostic above it. */
 export function DesktopHostDownBanner() {
   const connection = useHostSelector((s) => s.connection, Object.is);
+  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
-  if (connection === "open" || downReason === null) return null;
+  if (refused || connection === "open" || downReason === null) return null;
   return (
     <div data-desktop-host-down-banner="" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: "10px 20px", borderBottom: "1px solid var(--goat2-border)", background: "var(--goat2-surface-subtle)", color: "var(--goat2-muted)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, textAlign: "center" }}>
       <HostDownDiagnostic />

@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "Новый тред",
   "thread.notFound.back": "Назад",
   "thread.notFound.body": "Эта ссылка ведёт на тред, которого нет ни на этой машине, ни на подключённых. Возможно, он удалён или ссылка неверна.",
+  "thread.notFound.failedBody": "GOAT не смог спросить все ваши машины, где находится этот тред. Проверьте, что они подключены, и откройте ссылку снова.",
+  "thread.notFound.failedTitle": "Не удалось проверить тред",
   "thread.notFound.newThread": "Начать новый тред",
   "thread.notFound.searching": "Ищем этот тред…",
   "thread.notFound.title": "Тред не найден",

@@ -167,6 +167,7 @@ pub async fn validate_peer_card_cwd(
 pub async fn validate_peer_git_repo_boundary(ws: &ValidatedWorkspace) -> Result<(), CommandError> {
     let out = crate::checkpoint::git::Git::new(&ws.canonical_cwd, ["rev-parse", "--show-toplevel"])
         .allow_nonzero()
+        .real_only()
         .run()
         .await
         .map_err(|_| command_error(Reason::Internal, "failed to verify git repository root"))?;

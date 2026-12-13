@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "Nuevo hilo",
   "thread.notFound.back": "Volver",
   "thread.notFound.body": "Este enlace apunta a un hilo que no está en esta máquina ni en ninguna máquina conectada. Puede que se haya eliminado o que el enlace sea incorrecto.",
+  "thread.notFound.failedBody": "GOAT no pudo preguntar a todas tus máquinas dónde está este hilo. Comprueba que estén conectadas y vuelve a abrir el enlace.",
+  "thread.notFound.failedTitle": "No se pudo comprobar este hilo",
   "thread.notFound.newThread": "Iniciar un hilo nuevo",
   "thread.notFound.searching": "Buscando este hilo…",
   "thread.notFound.title": "Hilo no encontrado",

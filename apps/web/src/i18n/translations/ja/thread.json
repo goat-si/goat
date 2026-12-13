@@ -17,6 +17,8 @@
   "thread.newThreadLabel": "新しいスレッド",
   "thread.notFound.back": "戻る",
   "thread.notFound.body": "このリンクのスレッドは、このマシンにも接続中のマシンにもありません。削除されたか、リンクが間違っている可能性があります。",
+  "thread.notFound.failedBody": "GOAT はこのスレッドの場所をすべてのマシンに問い合わせられませんでした。マシンが接続されていることを確認してから、もう一度リンクを開いてください。",
+  "thread.notFound.failedTitle": "このスレッドを確認できません",
   "thread.notFound.newThread": "新しいスレッドを開始",
   "thread.notFound.searching": "このスレッドを探しています…",
   "thread.notFound.title": "スレッドが見つかりません",

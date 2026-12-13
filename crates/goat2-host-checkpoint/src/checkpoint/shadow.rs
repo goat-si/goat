@@ -43,18 +43,28 @@ const SKIPPED_DIRS: [&str; 15] = [
 
 /// (project folder, its private git folder), for every attached folder.
 static SHADOWS: LazyLock<Mutex<Vec<(PathBuf, PathBuf)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+/// Folders found too big for a private git folder, not walked again until the host restarts.
+static TOO_BIG: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
 fn shadows() -> MutexGuard<'static, Vec<(PathBuf, PathBuf)>> {
     SHADOWS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The project folder holding `cwd` and its private git folder, when one is attached.
+/// The project folder holding `cwd` and its private git folder, when one is attached and no folder between them is
+/// a repository of its own: a real repository inside a plain folder keeps its own `.git` (GOAT 1 picks the store
+/// from the resolved repository root).
 pub(crate) fn lookup(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
-    shadows()
+    let found = shadows()
         .iter()
         .filter(|(root, _)| cwd.starts_with(root))
         .max_by_key(|(root, _)| root.as_os_str().len())
-        .cloned()
+        .cloned()?;
+    let nested_repo = cwd
+        .ancestors()
+        .take_while(|dir| *dir != found.0)
+        .any(|dir| dir.join(".git").exists());
+    (!nested_repo).then_some(found)
 }
 
 /// Whether `cwd` is in a folder checkpointed through a private git folder.
@@ -81,7 +91,9 @@ pub(crate) fn detach(root: &Path) {
 
 /// Where the private git folder of `root` lives under the host's data folder.
 pub(crate) fn dir_for(data_dir: &Path, root: &Path) -> PathBuf {
-    let digest = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    // The real path, so two spellings of one folder share it.
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let digest = Sha256::digest(real.as_os_str().as_encoded_bytes());
     let name: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
     data_dir.join("checkpoints").join("shadow").join(name)
 }
@@ -104,14 +116,19 @@ pub(crate) fn attach_existing(data_dir: &Path, root: &Path) -> bool {
     true
 }
 
-/// Attaches a private git folder to `root` (made on first use) when the folder is small enough; false otherwise.
-/// The caller knows `root` is no repository.
+/// Attaches a private git folder to `root` (made on first use) while the folder is small enough; false otherwise
+/// (a folder that grew past the budget is detached, so its private git folder stops growing). The caller knows
+/// `root` is no repository.
 pub(crate) async fn ensure(data_dir: &Path, root: &Path) -> bool {
-    if attach_existing(data_dir, root) {
-        return true;
-    }
     // The host's own data never goes into a project's checkpoints.
     if !root.is_absolute() || data_dir.starts_with(root) {
+        return false;
+    }
+    if TOO_BIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(root)
+    {
         return false;
     }
     let scan_root = root.to_path_buf();
@@ -119,7 +136,15 @@ pub(crate) async fn ensure(data_dir: &Path, root: &Path) -> bool {
         .await
         .unwrap_or(false);
     if !small {
+        detach(root);
+        TOO_BIG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(root.to_path_buf());
         return false;
+    }
+    if attach_existing(data_dir, root) {
+        return true;
     }
     let git_dir = dir_for(data_dir, root);
     match init(&git_dir).await {
@@ -129,16 +154,25 @@ pub(crate) async fn ensure(data_dir: &Path, root: &Path) -> bool {
         }
         Err(e) => {
             tracing::warn!(target: "goat2_host_checkpoint::checkpoint", error = %e, "could not make a private checkpoint git folder");
-            let _ = std::fs::remove_dir_all(&git_dir);
             false
         }
     }
 }
 
+/// Makes the private git folder in a scratch folder beside it and moves it in place, so two runs that start at once
+/// never see (or remove) a half-made one.
 async fn init(git_dir: &Path) -> Result<(), String> {
     let parent = git_dir.parent().ok_or("no parent folder")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let dir = git_dir.as_os_str().to_owned();
+    let made = parent.join(format!(".making-{}", uuid::Uuid::new_v4().simple()));
+    let result = make(&made, git_dir).await;
+    let _ = std::fs::remove_dir_all(&made);
+    result
+}
+
+async fn make(made: &Path, git_dir: &Path) -> Result<(), String> {
+    let parent = made.parent().ok_or("no parent folder")?;
+    let dir = made.as_os_str().to_owned();
     Git::new(
         parent,
         [
@@ -169,9 +203,15 @@ async fn init(git_dir: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     let exclude: String = SKIPPED_DIRS.iter().map(|d| format!("{d}/\n")).collect();
-    let info = git_dir.join("info");
+    let info = made.join("info");
     std::fs::create_dir_all(&info).map_err(|e| e.to_string())?;
-    std::fs::write(info.join("exclude"), exclude).map_err(|e| e.to_string())
+    std::fs::write(info.join("exclude"), exclude).map_err(|e| e.to_string())?;
+    match std::fs::rename(made, git_dir) {
+        Ok(()) => Ok(()),
+        // Another run made it first: use that one.
+        Err(_) if git_dir.join("HEAD").is_file() => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Whether `root` holds at most [MAX_FILES] files and [MAX_BYTES] bytes outside [SKIPPED_DIRS], read without

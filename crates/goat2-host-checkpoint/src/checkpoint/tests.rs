@@ -3860,3 +3860,42 @@ async fn a_small_folder_outside_git_gets_a_reviewable_turn_diff() {
     assert_eq!(paths(&list), vec![("README.md".into(), "change".into())]);
     shadow::detach(&project);
 }
+
+// Review of #5909 (P1): a real repository inside a plain folder with a private git folder keeps its own .git.
+#[tokio::test]
+async fn a_repository_inside_a_shadowed_folder_keeps_its_own_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("notes");
+    write(&project, "todo.md", "one\n");
+    let data = dir.path().join("data");
+    for t in ["t", "u"] {
+        std::fs::create_dir_all(data.join("threads").join(t)).unwrap();
+    }
+    let svc = CheckpointService::new(&data);
+    let plain = ThreadId::new("t");
+    svc.before_run(&plain, project.to_str().unwrap(), &RunId::new("p1"))
+        .await;
+    assert!(shadow::is_shadowed(&project));
+
+    let app = project.join("app");
+    write(&app, "x.txt", "a\n");
+    git(&app, &["init", "-q"]);
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-q", "-m", "base"]);
+    assert!(shadow::lookup(&app).is_none());
+    let repo_thread = ThreadId::new("u");
+    let cwd = app.to_str().unwrap();
+    svc.before_run(&repo_thread, cwd, &RunId::new("r1")).await;
+    write(&app, "x.txt", "a\nb\n");
+    svc.after_run(&repo_thread, cwd, &RunId::new("r1"));
+    svc.settled(&repo_thread).await;
+    let list = svc
+        .diff_list(&repo_thread, cwd, &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(paths(&list), vec![("x.txt".into(), "change".into())]);
+    assert!(
+        !git(&app, &["for-each-ref", "refs/goat"]).is_empty(),
+        "the nested repository holds its own checkpoint refs"
+    );
+    shadow::detach(&project);
+}
