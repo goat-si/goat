@@ -58,5 +58,7 @@ One Ready PR against `goat2` (merge freeze active: `merge = false`, `0` `ci:*` l
   - `pnpm check:ratchets` (incl. `audit-unwired-seams.ts`, `desktop-i18n.test.ts`, `react-compiler-bailouts`, `check-frontend-layers.py`): PASS (all ratchets green; `goat2-host-src-lines` 14355/14355, `file-lines-over-1000` 0/0, `react-compiler-bailouts` 0/0).
   - `pnpm check:frontend --changed origin/goat2` & `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings).
   - `NOT RUN:` full workspace `cargo test --workspace` and live Electron GUI smoke (Linux headless build box; covered by unit/bundle/VM harnesses and fast CI).
-  - Dual C-Gate reviews (`antigravity / gemini-4-neon`, `full-access`, `role: "review"`): launching now.
-- **D (Done):** Pending Dual C-Gate PASS, Ready PR creation (`0` `ci:*` labels, `merge = false`), Fast CI green, and `origin.report`.
+  - **Dual C-Gate Reviews (`antigravity / gemini-4-neon`, `full-access`, `role: "review"`):**
+    - Round 1 at `9050959f45`: R1 (`thr_d15f92d18e114b0b9e4625241abe945b`) found 3 P1 + 2 P2; R2 (`thr_df41af23f7ca4dd796911c038ed40229`) found 2 P0 + 1 P1 + 3 P2. All resolved in `26e1400c60`.
+    - Round 2 at `26e1400c60`: **R1 PASS (0 P0, 0 P1, 0 P2)** and **R2 PASS (0 P0, 0 P1, 0 P2)**.
+- **D (Done):** Opening Ready PR against `goat2` (`0` `ci:*` labels, `merge = false`, merge freeze active), linking & watching Fast CI, and reporting completion via `origin.report`.
