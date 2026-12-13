@@ -72,7 +72,7 @@ describe("voice model download from the microphone", () => {
     act(() => button("Download", row).click()); await tick();
     expect(posts).toEqual([{ path: "/api/speech/models/download", body: { modelId: PARAKEET.id } }]);
     expect(row.textContent).toContain("Downloading… 50% · 366 of 731 MB");
-    expect(row.querySelector("progress")?.value).toBe(50);
+    expect(row.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("50");
     expect(button("Download", open.querySelector('[data-voice-model="' + TINY.id + '"]')!).disabled).toBe(true);
 
     catalog = { ...catalog, download: { modelId: PARAKEET.id, state: "verifying", downloadedBytes: 731_357_568, totalBytes: 731_357_568 } };

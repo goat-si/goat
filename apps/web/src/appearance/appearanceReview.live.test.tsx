@@ -170,6 +170,8 @@ describe("protected review bar", () => {
       });
       await vi.waitFor(() => expect(guard().querySelector('[data-guard="review"]')).not.toBeNull());
       expect(guard().querySelector("[data-guard-countdown]")?.getAttribute("data-guard-countdown")).toBe("15");
+      // The countdown interval starts in a passive effect after the review bar renders: wait for it before moving time.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
       act(() => {
         vi.advanceTimersByTime(6_000);
       });
