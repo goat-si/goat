@@ -65,6 +65,69 @@ pub fn check_provider_allowed_surface(
         })
 }
 
+/// Normalized `(github_account_choice_patch, github_account_choices)` validated for `UpdateSettings`.
+pub type NormalizedGithubAccountSettings = (
+    Option<(String, Option<String>)>,
+    Option<BTreeMap<String, String>>,
+);
+
+/// Validate and normalize `githubAccountChoicePatch` / `githubAccountChoices` and optional
+/// `proactiveBot` fields for `ClientFrame::UpdateSettings`.
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn validate_update_settings_extras(
+    github_account_choices: Option<BTreeMap<String, String>>,
+    github_account_choice_patch: Option<BTreeMap<String, Option<String>>>,
+    proactive_bot: Option<&goat2_contracts::ProactiveBotSettings>,
+    normalize_host: impl Fn(&str) -> Option<String>,
+) -> Result<NormalizedGithubAccountSettings, CommandError> {
+    if github_account_choices.is_some() && github_account_choice_patch.is_some() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Choose one GitHub account update form.",
+        ));
+    }
+    let patch = if let Some(patch) = github_account_choice_patch {
+        if patch.len() != 1 {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "Choose exactly one GitHub account host.",
+            ));
+        }
+        let Some((host, login)) = patch.into_iter().next() else {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "Choose exactly one GitHub account host.",
+            ));
+        };
+        let host = normalize_host(&host)
+            .ok_or_else(|| command_error(Reason::InvalidRequest, "Invalid GitHub account host."))?;
+        Some((host, login))
+    } else {
+        None
+    };
+    let choices = if let Some(choices) = github_account_choices {
+        let mut normalized = BTreeMap::new();
+        for (host, login) in choices {
+            let host = normalize_host(&host).ok_or_else(|| {
+                command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+            })?;
+            if normalized.insert(host, login).is_some() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Duplicate GitHub account host.",
+                ));
+            }
+        }
+        Some(normalized)
+    } else {
+        None
+    };
+    if let Some(err) = proactive_bot.and_then(|p| p.validate().err()) {
+        return Err(command_error(Reason::InvalidRequest, err));
+    }
+    Ok((patch, choices))
+}
+
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
