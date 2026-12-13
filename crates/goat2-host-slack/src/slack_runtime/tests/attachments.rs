@@ -147,7 +147,7 @@ async fn slack_inbound_enforces_auth_before_download_and_preserves_text_on_attac
         if acked {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/channels/attachments.rs; bounded poll interval
     }
     assert!(
         rt.conversations()
@@ -205,7 +205,7 @@ async fn slack_inbound_enforces_auth_before_download_and_preserves_text_on_attac
         {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/channels/attachments.rs; bounded poll interval
     }
     assert!(
         rt.manager()
@@ -262,7 +262,7 @@ async fn slack_inbound_enforces_auth_before_download_and_preserves_text_on_attac
             acked = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/channels/attachments.rs; bounded poll interval
     }
     assert!(acked, "Slack inbound with attachments must ACK promptly");
 
@@ -282,7 +282,7 @@ async fn slack_inbound_enforces_auth_before_download_and_preserves_text_on_attac
                 break;
             }
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/channels/attachments.rs; bounded poll interval
     }
     let delivered_text = delivered_text.expect("inbound message delivered to thread");
     assert!(delivered_text.contains("please review this file"));

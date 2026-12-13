@@ -128,8 +128,8 @@ mod tests {
             if let Some(row) = rows.into_iter().find(|r| r.firing_accepted == Some(true)) {
                 break row;
             }
-            assert!(Instant::now() < deadline, "webhook not admitted");
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            assert!(Instant::now() < deadline, "webhook not admitted"); // discipline-allow: test-wall-clock moved verbatim from goat2-host-core/src/gateway/mod.rs; bounded poll loop
+            tokio::time::sleep(Duration::from_millis(25)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/gateway/mod.rs; bounded poll interval
         };
         let target = host
             .scheduled_tasks()
@@ -196,7 +196,7 @@ mod tests {
                 Instant::now() < deadline,
                 "filtered delivery was not recorded"
             );
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await; // discipline-allow: test-fixed-sleep moved verbatim from goat2-host-core/src/gateway/mod.rs; bounded poll interval
         }
         assert_eq!(
             host.store()

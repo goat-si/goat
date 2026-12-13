@@ -845,7 +845,7 @@ fn stage_approved_scripts(
 
 /// Test pause point before an import publishes anything: (entered, release).
 #[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // reason: test-only pause channel pair moved from goat2-host-core
 pub static DEV_IMPORT_TEST_PAUSE: std::sync::Mutex<
     Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 > = std::sync::Mutex::new(None);
