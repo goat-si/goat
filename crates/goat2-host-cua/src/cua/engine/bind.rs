@@ -165,40 +165,68 @@ impl CuaAppEngine {
             .and_then(|v| v.get("apps"))
             .cloned();
         // The driver reads an app's windows only once the manifest admits it, so the app is
-        // approved (and admitted) before its own windows are listed. Its bundle id is the cell's,
-        // or the one list_apps gives the named app (preferring a running row when binding
-        // windowless so a stale non-running row with a different bundle id cannot shadow it).
+        // approved (and admitted) before its own windows are listed. Its bundle id is the cell's
+        // (normalized when it is a Windows executable path), or the one list_apps gives the named
+        // app (deferring when multiple rows match the same name with distinct/unresolved
+        // identities, e.g. two unpacked `electron.exe` instances on Windows).
+        if let Some(raw_b) = bundle_id.as_deref()
+            && crate::cua::windows_identity::looks_like_windows_path(raw_b)
+        {
+            if crate::cua::approvals::is_excluded(raw_b) {
+                return Err(not_sent(
+                    "app_excluded",
+                    "GOAT never controls this app.",
+                    "Do this step another way, or ask the person to do it.",
+                ));
+            }
+            let Some(norm) =
+                crate::cua::windows_identity::normalize_windows_executable_path(raw_b)
+            else {
+                return Err(not_sent(
+                    "invalid_argument",
+                    "bundleId is not a valid Windows executable path.",
+                    "Pass bundleId from screen.discover() or a valid absolute executable path.",
+                ));
+            };
+            bundle_id = Some(norm);
+        }
         let app_bundle = bundle_id.clone().or_else(|| {
             let rows = listed.as_ref()?.as_array()?;
             let extract = |app: &Value| {
-                app.get("bundle_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        app.get("executable")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                    })
-                    .map(str::to_owned)
+                app.as_object()
+                    .and_then(crate::cua::windows_identity::bundle_of_row)
             };
             let matches_name = |app: &&Value| {
                 name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
             };
-            let preferred = if requested == 0 {
-                rows.iter().find(|app| {
+            if requested == 0 {
+                let preferred = rows.iter().find(|app| {
                     matches_name(app)
                         && app
                             .get("pid")
                             .and_then(Value::as_u64)
                             .is_some_and(|p| p > 0)
                         && app.get("running") != Some(&Value::Bool(false))
-                })
-            } else {
-                None
-            };
-            preferred
-                .or_else(|| rows.iter().find(matches_name))
-                .and_then(extract)
+                });
+                return preferred
+                    .or_else(|| rows.iter().find(matches_name))
+                    .and_then(extract);
+            }
+            let matching: Vec<&Value> = rows.iter().filter(matches_name).collect();
+            if matching.is_empty() {
+                return None;
+            }
+            let mut distinct: BTreeSet<String> = BTreeSet::new();
+            let mut single: Option<String> = None;
+            for row in matching {
+                let id = extract(row)?;
+                if crate::cua::approvals::is_excluded(&id) {
+                    return None;
+                }
+                distinct.insert(app_key(&id));
+                single.get_or_insert(id);
+            }
+            (distinct.len() == 1).then_some(single).flatten()
         });
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
             return Err(app_error(&error));
@@ -220,17 +248,37 @@ impl CuaAppEngine {
             .into_iter()
             .flatten()
             .filter(|app| match &bundle_id {
-                Some(b) => {
-                    app.get("bundle_id").and_then(Value::as_str) == Some(b.as_str())
-                        || app.get("executable").and_then(Value::as_str) == Some(b.as_str())
-                }
+                Some(b) => app
+                    .as_object()
+                    .is_some_and(|rec| crate::cua::windows_identity::row_matches_app_id(rec, b)),
                 None => {
                     name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
                 }
             })
             .filter_map(|app| app.get("pid").and_then(Value::as_u64))
             .collect();
-        if bundle_id.is_some() && listed.as_ref().is_some_and(Value::is_array) && pids.is_empty() {
+        let defer_windows_live_pid_lookup = cfg!(windows)
+            && requested > 0
+            && bundle_id
+                .as_deref()
+                .and_then(crate::cua::windows_identity::normalize_windows_executable_path)
+                .is_some()
+            && listed.as_ref().and_then(Value::as_array).is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row.get("pid")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|p| p > 0)
+                        && row.get("running") != Some(&Value::Bool(false))
+                        && row
+                            .as_object()
+                            .is_some_and(|rec| crate::cua::windows_identity::bundle_of_row(rec).is_none())
+                })
+            });
+        if bundle_id.is_some()
+            && listed.as_ref().is_some_and(Value::is_array)
+            && pids.is_empty()
+            && !defer_windows_live_pid_lookup
+        {
             return Err(app_error(&fail("target_missing", "")));
         }
         if requested == 0 {
@@ -363,9 +411,12 @@ impl CuaAppEngine {
             None
         };
         let filter = match (only_pid, &bundle_id) {
-            // #5789: the pinned Linux driver refuses a pid-filtered listing of an app its manifest does not admit
-            // yet, and a Linux app is admitted only after its window names the program: list every window.
-            (Some(_), _) if cfg!(target_os = "linux") && app_bundle.is_none() => None,
+            // #5789 / #5974: the pinned Linux and Windows drivers refuse a pid-filtered listing of
+            // an app its manifest does not admit yet, and an app without a pre-known bundle id is
+            // admitted only after its window names the process: list every window.
+            (Some(_), _) if (cfg!(target_os = "linux") || cfg!(windows)) && app_bundle.is_none() => {
+                None
+            }
             (Some(pid), _) => Some(json!({"pid": pid})),
             (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
                 Some(json!({"app": b}))
@@ -488,48 +539,76 @@ impl CuaAppEngine {
             }
             Err(error) => return Err(app_error(&error)),
         };
-        let row_identity = app_row
-            .as_ref()
-            .and_then(|r| {
-                r.get("bundle_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| {
-                        r.get("executable")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                    })
-            })
-            .map(str::to_owned);
-        // #5789: the pinned Linux driver's rows name no program, and its manifest admits a Linux app only by its
-        // executable, so the bound process's own executable is the app (never the cell's bundle id or name).
-        #[cfg(target_os = "linux")]
-        let row_identity = match row_identity {
-            Some(identity) => Some(identity),
-            None => {
-                let names: Vec<&str> = [
-                    app_row.as_ref().and_then(|r| r.get("name")),
-                    value.get("app_name"),
-                ]
+        let (row_bundle, app_id) = if cfg!(windows) {
+            let extra_names: Vec<&str> = [value.get("app_name").and_then(Value::as_str)]
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_str)
                 .collect();
-                Some(super::linux_identity::bound_executable(
-                    pid,
-                    value.get("process_instance").and_then(Value::as_str),
-                    &names,
-                )?)
+            match crate::cua::windows_identity::resolve_windows_row_identity_live(
+                app_row.as_ref().and_then(Value::as_object),
+                pid,
+                requested,
+                &extra_names,
+            ) {
+                crate::cua::windows_identity::WindowsRowIdentity::Excluded => {
+                    return Err(not_sent(
+                        "app_excluded",
+                        "GOAT never controls this app.",
+                        "Do this step another way, or ask the person to do it.",
+                    ));
+                }
+                crate::cua::windows_identity::WindowsRowIdentity::StaleWindowOwner => {
+                    return Err(not_sent(
+                        "stale_reference",
+                        "The window's process changed after it was listed.",
+                        "Call screen.discover() and bind the window again.",
+                    ));
+                }
+                crate::cua::windows_identity::WindowsRowIdentity::Stable(id) => {
+                    (Some(id.clone()), id)
+                }
+                crate::cua::windows_identity::WindowsRowIdentity::Unresolved => {
+                    // Fail closed to ephemeral `pid <N>`: never trust caller `bundle_id` or bare
+                    // `name` when the process identity could not be safely proven.
+                    (None, format!("pid {pid}"))
+                }
             }
+        } else {
+            let row_identity = app_row
+                .as_ref()
+                .and_then(Value::as_object)
+                .and_then(crate::cua::windows_identity::bundle_of_row);
+            // #5789: the pinned Linux driver's rows name no program, and its manifest admits a Linux app only by its
+            // executable, so the bound process's own executable is the app (never the cell's bundle id or name).
+            #[cfg(target_os = "linux")]
+            let row_identity = match row_identity {
+                Some(identity) => Some(identity),
+                None => {
+                    let names: Vec<&str> = [
+                        app_row.as_ref().and_then(|r| r.get("name")),
+                        value.get("app_name"),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                    Some(super::linux_identity::bound_executable(
+                        pid,
+                        value.get("process_instance").and_then(Value::as_str),
+                        &names,
+                    )?)
+                }
+            };
+            let row_bundle = row_identity.or(bundle_id.clone());
+            let app_id = row_bundle
+                .clone()
+                .or(name.clone())
+                .unwrap_or_else(|| format!("pid {pid}"));
+            (row_bundle, app_id)
         };
-        let row_bundle = row_identity.or(bundle_id.clone());
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
             return Err(app_error(&error));
         }
-        let app_id = row_bundle
-            .clone()
-            .or(name.clone())
-            .unwrap_or_else(|| format!("pid {pid}"));
         if self.live_control_state.is_thread_pid_or_app_controlled(
             &ctx.thread,
             u32::try_from(pid).ok(),
@@ -541,8 +620,8 @@ impl CuaAppEngine {
                 "Wait until the person gives back control, then observe and continue.",
             ));
         }
-        // The identity the manifest admits is always the one approved (#5789).
-        if app_bundle.as_deref() != Some(app_id.as_str()) {
+        // The identity the manifest admits is always the one approved (#5789 / #5974).
+        if app_bundle.as_deref().map(app_key).as_deref() != Some(app_key(&app_id).as_str()) {
             self.approved(inner, ctx, &app_id).await?;
         }
         let app_name = app_row

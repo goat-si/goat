@@ -33,6 +33,7 @@ pub fn always_allowed_apps_in<'a>(
             LogEvent::RequestResolved(r) => {
                 if let Some(app) = asked.remove(&r.request_id)
                     && r.outcome == RequestOutcome::AcceptForSession
+                    && !crate::cua::approvals::is_ephemeral_pid_key(&app)
                 {
                     let key = app_key(&app);
                     allowed.retain(|(k, _)| *k != key);
@@ -471,7 +472,9 @@ pub fn mentioned_app_admitted_in<'a>(
     thread: &ThreadId,
     app: &str,
 ) -> Option<String> {
-    if crate::cua::approvals::is_excluded(app) {
+    if crate::cua::approvals::is_excluded(app)
+        || crate::cua::approvals::is_ephemeral_pid_key(app)
+    {
         return None;
     }
     let key = app_key(app);
@@ -526,7 +529,9 @@ pub fn always_allowed_in<'a>(
     thread: &ThreadId,
     app: &str,
 ) -> bool {
-    if crate::cua::approvals::is_excluded(app) {
+    if crate::cua::approvals::is_excluded(app)
+        || crate::cua::approvals::is_ephemeral_pid_key(app)
+    {
         return false;
     }
     let key = app_key(app);

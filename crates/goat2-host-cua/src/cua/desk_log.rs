@@ -77,7 +77,10 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
             | goat2_contracts::ComposerContextRecord::Window { app_bundle_id, .. } => app_bundle_id,
             _ => continue,
         };
-        if bundle_id.is_empty() || super::approvals::is_excluded(bundle_id) {
+        if bundle_id.is_empty()
+            || super::approvals::is_excluded(bundle_id)
+            || super::approvals::is_ephemeral_pid_key(bundle_id)
+        {
             continue;
         }
         if seen.insert(app_key(bundle_id)) {
@@ -155,7 +158,10 @@ impl crate::gate_log::Selector for DeskEvents {
                             } => app_bundle_id,
                             _ => continue,
                         };
-                        if !bundle_id.is_empty() && !super::approvals::is_excluded(bundle_id) {
+                        if !bundle_id.is_empty()
+                            && !super::approvals::is_excluded(bundle_id)
+                            && !super::approvals::is_ephemeral_pid_key(bundle_id)
+                        {
                             last_mention.insert(app_key(bundle_id), i);
                         }
                     }
@@ -181,6 +187,7 @@ impl crate::gate_log::Selector for DeskEvents {
                 LogEvent::RequestResolved(r) => {
                     if let Some((at, app)) = asked.remove(&r.request_id)
                         && r.outcome == RequestOutcome::AcceptForSession
+                        && !super::approvals::is_ephemeral_pid_key(&app)
                     {
                         last_allow.insert(app_key(&app), (at, i));
                     } else if let Some((rev_open, app)) = revokes.remove(&r.request_id)

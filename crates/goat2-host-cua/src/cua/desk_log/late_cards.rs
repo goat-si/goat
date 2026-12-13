@@ -109,7 +109,12 @@ pub fn carry_late_answers(
         let outcome = match outcome {
             RequestOutcome::Decline => RequestOutcome::Decline,
             _ if base == foreground => RequestOutcome::Accept,
-            RequestOutcome::AcceptForSession if card.computer_use_app.is_some() => {
+            RequestOutcome::AcceptForSession
+                if card
+                    .computer_use_app
+                    .as_ref()
+                    .is_some_and(|a| !crate::cua::approvals::is_ephemeral_pid_key(&a.app)) =>
+            {
                 RequestOutcome::AcceptForSession
             }
             _ => continue,
@@ -147,7 +152,9 @@ pub fn carry_app_always_allows(
         let Some(app) = &card.computer_use_app else {
             continue;
         };
-        if !app_revoked_since(events.iter().copied(), thread, &card.request_id, &app.app) {
+        if !crate::cua::approvals::is_ephemeral_pid_key(&app.app)
+            && !app_revoked_since(events.iter().copied(), thread, &card.request_id, &app.app)
+        {
             records.extend(carried_record(
                 run,
                 base.clone(),

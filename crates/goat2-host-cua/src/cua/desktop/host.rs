@@ -32,12 +32,27 @@ fn same_app(a: Option<&str>, b: Option<&str>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if app_key(a) == app_key(b))
 }
 
-/// A list_apps row's app id: its bundle id.
+/// A list_apps row's app id: its bundle id, executable, or normalized Windows `launch_path`.
 pub fn bundle_of(row: &Map<String, Value>) -> Option<String> {
-    row.get("bundle_id")
-        .and_then(Value::as_str)
-        .filter(|b| !b.is_empty())
-        .map(str::to_owned)
+    crate::cua::windows_identity::bundle_of_row(row)
+}
+
+/// Resolves a list_apps row's app id from its fields first, falling back to `resolve_pid` for
+/// live running rows that lack `bundle_id`/`executable`/`launch_path`.
+fn row_app_id_with_resolver(
+    row: &Map<String, Value>,
+    resolve_pid: &dyn Fn(u32) -> Option<String>,
+) -> Option<String> {
+    if let Some(id) = bundle_of(row) {
+        return Some(id);
+    }
+    if row.get("running") == Some(&Value::Bool(false)) {
+        return None;
+    }
+    let pid = natural(row.get("pid"))
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p > 0)?;
+    resolve_pid(pid)
 }
 
 /// Marks rows another thread uses: its processes, and every row of an app id it names. A row
@@ -56,22 +71,29 @@ pub fn mark_held_rows(
                 return row.clone();
             };
             let pid = natural(rec.get("pid"));
-            let app = app_of(rec);
-            let holder = holders
+            let pid_holder = holders
                 .iter()
-                .find(|h| pid.is_some_and(|p| h.pids.iter().any(|x| u64::from(*x) == p)))
-                .or_else(|| {
-                    holders
-                        .iter()
-                        .find(|h| same_app(h.app.as_deref(), app.as_deref()))
-                });
-            if let Some(holder) = holder {
+                .find(|h| pid.is_some_and(|p| h.pids.iter().any(|x| u64::from(*x) == p)));
+            if let Some(holder) = pid_holder {
                 let mut rec = rec.clone();
                 rec.insert("inUse".into(), json!(true));
                 rec.insert("holderThreadId".into(), json!(holder.holder.as_str()));
                 return Value::Object(rec);
             }
-            if named && app.is_none() {
+            if !named {
+                return row.clone();
+            }
+            let app = app_of(rec);
+            if let Some(holder) = holders
+                .iter()
+                .find(|h| same_app(h.app.as_deref(), app.as_deref()))
+            {
+                let mut rec = rec.clone();
+                rec.insert("inUse".into(), json!(true));
+                rec.insert("holderThreadId".into(), json!(holder.holder.as_str()));
+                return Value::Object(rec);
+            }
+            if app.is_none() {
                 unknown = true;
             }
             row.clone()
@@ -262,6 +284,26 @@ pub fn with_holders(
     app_rows: Option<&[Value]>,
     return_bytes: usize,
 ) -> Discovered {
+    with_holders_with_resolver(
+        value,
+        key,
+        holders,
+        app_rows,
+        return_bytes,
+        &crate::cua::windows_identity::query_non_elevated_process_image_path,
+    )
+}
+
+/// Injectable variant of [with_holders] allowing deterministic unit tests of live PID-to-image
+/// fallback on Windows rows lacking `bundle_id` and `launch_path`.
+pub fn with_holders_with_resolver(
+    value: Option<&Value>,
+    key: ListKey,
+    holders: Option<&[AppHolder]>,
+    app_rows: Option<&[Value]>,
+    return_bytes: usize,
+    resolve_pid: &dyn Fn(u32) -> Option<String>,
+) -> Discovered {
     let listed = value.and_then(Value::as_object);
     let Some((listed, rows)) = listed.and_then(|l| Some((l, l.get(key.as_str())?.as_array()?)))
     else {
@@ -298,16 +340,34 @@ pub fn with_holders(
         return answer(fitted(&original).unwrap_or(original));
     }
     let (marked, partial) = match key {
-        ListKey::Apps => mark_held_rows(rows, holders, bundle_of),
+        ListKey::Apps => {
+            mark_held_rows(rows, holders, |rec| row_app_id_with_resolver(rec, resolve_pid))
+        }
         ListKey::Windows => {
+            let has_app_rows = app_rows.is_some();
             let by_pid: std::collections::HashMap<u64, Option<String>> = app_rows
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(Value::as_object)
-                .filter_map(|rec| Some((natural(rec.get("pid"))?, bundle_of(rec))))
+                .filter_map(|rec| {
+                    Some((
+                        natural(rec.get("pid"))?,
+                        row_app_id_with_resolver(rec, resolve_pid),
+                    ))
+                })
                 .collect();
             mark_held_rows(rows, holders, |row| {
-                natural(row.get("pid")).and_then(|pid| by_pid.get(&pid).cloned().flatten())
+                let pid = natural(row.get("pid"))?;
+                if let Some(found) = by_pid.get(&pid) {
+                    found.clone()
+                } else if has_app_rows {
+                    u32::try_from(pid)
+                        .ok()
+                        .filter(|&p| p > 0)
+                        .and_then(resolve_pid)
+                } else {
+                    None
+                }
             })
         }
     };
@@ -408,6 +468,31 @@ mod tests {
             64 * 1024,
         );
         assert!(!out.listed);
+    }
+
+    #[test]
+    fn windows_launch_path_without_bundle_id_yields_stable_identity_for_holders() {
+        let row = json!({
+            "pid": 40332,
+            "name": "electron.exe",
+            "bundle_id": null,
+            "launch_path": r"C:\Users\dev\app\node_modules\electron\dist\electron.exe"
+        });
+        assert_eq!(
+            bundle_of(row.as_object().unwrap()).as_deref(),
+            Some(r"c:\users\dev\app\node_modules\electron\dist\electron.exe")
+        );
+        let apps = json!({"apps": [row]});
+        let held = [holder(
+            "other",
+            Some(r"\\?\C:\Users\dev\app\node_modules\electron\dist\electron.exe"),
+            &[],
+        )];
+        let out = with_holders(Some(&apps), ListKey::Apps, Some(&held), None, 64 * 1024);
+        let v = out.value.unwrap();
+        assert_eq!(v["apps"][0]["inUse"], true);
+        assert_eq!(v["apps"][0]["holderThreadId"], "other");
+        assert!(v.get("holdersUnknown").is_none());
     }
 }
 
