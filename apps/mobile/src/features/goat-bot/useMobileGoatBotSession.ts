@@ -320,12 +320,20 @@ function newSession(environmentId: EnvironmentId): Session {
         .catch((error) => console.warn("[goat-bot] could not release attachment files", error));
     }
   };
-  // Saves wait for the kept messages to be read back, so an empty queue never overwrites them.
+  // Saves wait for the kept messages to be read back and then write the newest list (merged with them),
+  // so a list taken before the read never overwrites them. A read that failed blocks every save, and
+  // a removed computer's session saves nothing more.
   let restoring: Promise<void> = Promise.resolve();
+  let newestRecords: Parameters<typeof goatBotOutboxStore.save>[1] = [];
   const queue = createGoatBotSendQueue<DraftComposerAttachment>({
     onForget: forget,
     makeKey: uuidv4,
-    persist: (records) => restoring.then(() => goatBotOutboxStore.save(environmentId, records)),
+    persist: (records) => {
+      newestRecords = records;
+      return restoring.then(() =>
+        disposed ? undefined : goatBotOutboxStore.save(environmentId, newestRecords),
+      );
+    },
     onChange: () => {
       const current = sessions.get(environmentId);
       if (current) update(environmentId, { ...current, pending: current.queue.pendingInputs() });
@@ -460,8 +468,10 @@ function newSession(environmentId: EnvironmentId): Session {
           session.retain(record.clientKey, record.attachments);
       }
       if (sessionCanSend(sessions.get(environmentId))) queue.resume();
-    })
-    .catch((error: unknown) => console.warn("[goat-bot] could not read kept messages", error));
+    });
+  restoring.catch((error: unknown) =>
+    console.warn("[goat-bot] could not read kept messages; new ones are not kept this session", error),
+  );
   return session;
 }
 

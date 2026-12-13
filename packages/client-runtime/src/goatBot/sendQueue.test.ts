@@ -495,7 +495,36 @@ describe("durable outbox (Part 7-02, H-36)", () => {
     );
   });
 
-  it("still sends when a save fails", async () => {
+  it("starts an attempt only once it is saved as attempted, so a restart never resends it by itself", async () => {
+    const saves: Array<ReadonlyArray<string>> = [];
+    const gates: Array<ReturnType<typeof deferred<void>>> = [];
+    const sent: string[] = [];
+    const queue = createGoatBotSendQueue({
+      send: ({ text }) => {
+        sent.push(text);
+        return new Promise(() => undefined);
+      },
+      canDispatch: () => true,
+      onChange: () => undefined,
+      makeKey: () => "key-1",
+      persist: (records) => {
+        saves.push(records.map(({ status }) => status));
+        const gate = deferred<void>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    });
+    queue.submit("A1", bot);
+    await vi.waitFor(() => expect(saves).toEqual([["waiting"]]));
+    gates[0]!.resolve();
+    await vi.waitFor(() => expect(saves).toEqual([["waiting"], ["failed"]]));
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    gates[1]!.resolve();
+    await vi.waitFor(() => expect(sent).toEqual(["A1"]));
+  });
+
+  it("still sends when every save fails", async () => {
     const sent: string[] = [];
     const queue = createGoatBotSendQueue({
       send: ({ text }) => {

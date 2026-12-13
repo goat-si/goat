@@ -52,7 +52,10 @@ export interface GoatBotOutboxFiles {
 }
 
 export interface GoatBotOutboxStore {
-  /** The kept messages; an unreadable file is set aside and reads as none. */
+  /**
+   * The kept messages. An unreadable file is set aside and reads as none; a file that cannot be read
+   * or set aside rejects, and the caller then saves nothing over it.
+   */
   readonly load: (environmentId: EnvironmentId) => Promise<ReadonlyArray<MobileGoatBotOutboxRecord>>;
   readonly save: (
     environmentId: EnvironmentId,
@@ -88,19 +91,13 @@ export function makeGoatBotOutboxStore(
   return {
     load: async (environmentId) => {
       const name = goatBotOutboxFileName(environmentId);
-      let contents: string | null;
-      try {
-        contents = await files.read(name);
-      } catch (cause) {
-        warn("could not open kept messages", cause);
-        return [];
-      }
+      const contents = await files.read(name);
       if (contents === null) return [];
       try {
         return decodeOutboxFile(JSON.parse(contents)).records as ReadonlyArray<MobileGoatBotOutboxRecord>;
       } catch (cause) {
         warn("could not read kept messages; the file was set aside", cause);
-        await files.setAside(name).catch((error: unknown) => warn("could not set the file aside", error));
+        await files.setAside(name);
         return [];
       }
     },

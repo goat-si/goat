@@ -71,6 +71,17 @@ describe("GOAT Bot outbox store (Part 7-02, H-36)", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
+  it("rejects when the file cannot be read, so the caller writes nothing over it", async () => {
+    const memory = memoryFiles();
+    const store = makeGoatBotOutboxStore({
+      ...memory.api,
+      read: async () => {
+        throw new Error("locked");
+      },
+    });
+    await expect(store.load(environmentId)).rejects.toThrow("locked");
+  });
+
   it("settles each save only after a write that holds its list, newest last", async () => {
     const memory = memoryFiles();
     const store = makeGoatBotOutboxStore(memory.api);

@@ -144,6 +144,8 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       ];
     });
 
+  // The last save started; an attempt waits for the one that records it as attempted.
+  let lastSave: Promise<void> = Promise.resolve();
   const save = () => {
     if (persist === undefined || disposed) return;
     const saving = entries.filter((entry) => !entry.durable);
@@ -158,7 +160,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       if (unblocked) pump();
     };
     const stored = records();
-    Promise.resolve()
+    lastSave = Promise.resolve()
       .then(() => persist(stored))
       .then(settle, settle);
   };
@@ -234,8 +236,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           busy.delete(botKey);
           break;
         }
-        (async () =>
-          options.send({
+        const message = {
             clientKey: next.clientKey,
             text: next.text,
             attachments: next.attachments,
@@ -243,7 +244,16 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             bot: next.bot,
             ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
             ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
-          }))()
+        };
+        // With a store, the attempt starts once it is saved as attempted (`failed`, never `waiting`), so an
+        // app killed right after the server took it can never send it again by itself.
+        const attempted = lastSave;
+        (persist === undefined
+          ? (async () => options.send(message))()
+          : attempted.then(() => {
+              if (disposed) throw new Error("GOAT Bot send queue is disposed");
+              return options.send(message);
+            }))
           .then(
             (result) => {
               next.state = result.rejected === undefined ? "accepted" : "failed";
