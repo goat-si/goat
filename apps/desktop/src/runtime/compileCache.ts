@@ -543,10 +543,15 @@ export const nodePreparedFs: PreparedFs = {
   exists: (path) => stat(path).then(() => true, () => false),
   copyFile: async (source, destination) => {
     await copyFile(source, destination);
-    // Node creates per-user compile-cache entries as 0600; shipped app resources must be world-readable (0644).
-    await chmod(destination, 0o644).catch(() => undefined);
+    // Node creates its entries 0600; shipped app resources must be readable by every account (0644).
+    await chmod(destination, 0o644);
   },
-  writeFile: (path, text) => writeFile(path, text),
+  writeFile: async (path, text) => {
+    await writeFile(path, text);
+    // The manifest goes last, into the prepared folder: neither may follow a strict packager umask.
+    await chmod(path, 0o644);
+    await chmod(dirname(path), 0o755);
+  },
   removeTree: (path) => rm(path, { recursive: true, force: true }),
 };
 

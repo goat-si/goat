@@ -52,7 +52,8 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
   incomplete run stops packaging; the check requires one entry per lazy chunk, nothing else in the folder.
 - `scripts/release/package-platform-release.ts` runs it after the fuses are flipped and read back, before tar or NSIS
   (the Windows uninstall list includes the files); `--compile-cache prepare` is the CLI default, programmatic callers
-  opt in. `verify-release-artifacts.ts` checks a shipped cache (none is allowed).
+  opt in. `verify-release-artifacts.ts` checks a shipped cache (none is allowed). The chunk list comes from the packed
+  `app.asar` header on all three OSes (`asarDistChunks`), so a name `pack-app-asar.ts` leaves out is never required.
 - macOS 3-stage `Sign -> Prepare -> Re-Sign` (`scripts/build-dev-app.sh`, `scripts/release/package-mac-release.ts`,
   `scripts/release/verify-release-artifacts.ts`, `apps/desktop/scripts/prepare-compile-cache.ts`,
   `apps/desktop/scripts/sign-macos-ad-hoc.ts`, `apps/desktop/src/runtime/compileCache.ts`):
@@ -63,7 +64,9 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
     guard, isolated `HOME`, `CFFIXED_USER_HOME`, `TMPDIR`, `GOAT2_DATA_DIR`, stripped `NODE_OPTIONS`/`ELECTRON_RUN_AS_NODE`/ambient
     `GOAT2_*`, 60 s app cap / 120 s packager timeout), verifying 1:1 8-hex CRC32 entries against `app.asar/dist/*.js`
     and 0 stray files. `nodePreparedFs.copyFile` sets `0644` so shipped cache files are world-readable inside
-    `/Applications/*.app`. Unregisters the staged bundle from LaunchServices (`lsregister -u`) even on failure. Dev
+    `/Applications/*.app`; the manifest is written `0644` and the folder `0755`, whatever the packager's umask.
+    Unregisters the staged bundle from LaunchServices (`lsregister -u`) even on failure. The packager refuses a stapled
+    bundle (`Contents/CodeResources`) before it removes anything, so a shipped app's sealed cache is never touched.
     The run needs no window server, so it runs in every session (the remote build Mac builds over SSH, a Background
     session); a skipped run (no native arm64) fails Nightly/Stable, while Dev goes on and warms at first launch.
     `enablePreparingCompileCache` now allows `darwin` while still refusing unpackaged apps, already-prepared apps, and
@@ -99,11 +102,17 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
 - RED first (index refresh): with the refresh and install short-circuited, 6 of 8 new tests failed (7 and 9 files hashed
   after a no-op refresh, a held `index.lock` and a rewritten index overwritten, a GOAT-created worktree hashed on every
   read); GREEN after: 8 passed. `cargo test --locked -p goat2-host-worktree` (Windows): 77 passed, 0 failed.
-- `node --test apps/desktop/src/runtime/compileCache.test.ts`: 24 passed (Windows, Node 24.19.0); includes a real Node
+- First slice (Linux and Windows): `node --test apps/desktop/src/runtime/compileCache.test.ts`: 24 passed (Windows, Node 24.19.0); includes a real Node
   round trip (prepare in a resources layout with spaces and non-ASCII, seed a launch, the entry still is the shipped
   file and Node wrote no entry of its own; without seeding Node writes exactly at the computed key).
-- `node --test apps/desktop/scripts/prepare-compile-cache.test.ts`: 14 passed (layout on all three OSes with spaces and
+- First slice: `node --test apps/desktop/scripts/prepare-compile-cache.test.ts`: 14 passed (layout on all three OSes with spaces and
   non-ASCII, guard, environment, check, fake runs).
+- macOS slice (macOS arm64, Node 26.12.1): `compileCache.test.ts` 28 and `prepare-compile-cache.test.ts` 23 passed;
+  with the release suites (verify-mac-compile-cache, verify-release-artifacts, package-mac-release,
+  package-windows-stage, audit-electron-fuses, desktop-fuses, verify-electron-fuses, signpath-workflows,
+  check-workflow-pins) 171 passed, 0 failed. Red before: reverting each fix alone fails its test (shipped entry, manifest
+  and folder modes under umask 077; the realpath in `startMainCompileCache` and in `prepareBundledCompileCache`, each
+  through a linked folder; the stapled-bundle refusal before `rm`; the `Contents/CodeResources` path), 7 of 7.
 - Release tests on Linux (WSL2 Ubuntu 26.04 x64, Node 26.12.1): package-windows-stage, package-mac-release,
   verify-release-artifacts, verify-desktop-pen, plus both suites above: 65 passed, 0 failed. On Windows the same
   release files fail 13 tests on the baseline and on this branch alike (symlink EPERM, exec bits).
@@ -144,6 +153,7 @@ tested only).
 NOT RUN: the release workflows themselves (tag or dispatch only).
 NOT RUN: `index_refresh_tests` on Linux and macOS (no Rust toolchain changes in the macOS compile-cache slice).
 NOT RUN: `scripts/release/*.test.ts` in Fast CI (those suites require `node_modules` for `@electron/fuses`; they ran locally with 0 failures, while `apps/desktop/src/runtime/compileCache.test.ts` and `apps/desktop/scripts/prepare-compile-cache.test.ts` both run in Fast CI).
+NOT RUN: this slice's tests on Linux and Windows machines (the Fast CI hygiene job runs the two desktop files on Linux).
 Base failure, not changed here: `scripts/test-dev-app-signing-preflight.sh` fails the same 6 cases (51 pass) on base
 `ab4dc06082` and on this branch. Four expect the old `GOAT2_ELECTRON_RUN_AS_NODE` policy (`e3500f3a4007` changed
 `build-dev-app.sh` to "unset or 0" without the harness); two are Nightly key-source and `gh` PATH cases. Updating
@@ -162,6 +172,10 @@ those expectations needs the coordinator.
    `index.lock` in the new worktree; remove it only when it was created after the refresh started.
 6. P3: a macOS prepare run leaves one StoreKit timestamp key in the build account's preferences for the app's bundle
    id (the app writes the same key on any launch). Environment isolation cannot redirect `cfprefsd`.
+7. P3 (macOS C-Gate review 1): `checkPreparedCompileCache` checks a present cache against `app.asar` only when the
+   archive lists lazy chunks; with no `app.asar` or no `dist` it checks the cache by itself. Requiring the archive
+   changes an existing test expectation ("accepts no cache or a complete one"), which needs the coordinator. On the
+   release path the signature check fails first when the sealed `app.asar` is missing.
 
 ## C-Gate
 
@@ -186,3 +200,13 @@ those expectations needs the coordinator.
   - The v1 call is at `GitVcsDriverCore.ts:4191` @ 916b5ccc1b2 (corrected).
   - Not changed, gap 5: P3-1, a refresh killed by its 5-minute bound or a dropped creation can leave `index.lock`
     (same in v1 and in the existing merge step of create.rs).
+- macOS slice, Review 1, Codex `xai/grok-4.7` xhigh on `f4891650e7`: PASS, no P0/P1. Confirmed Stage 3 seals the cache
+  and Nightly/Stable fail closed on a skip, timeout, partial cache or unexpected output. Fixed: P2-1, the packager
+  removed a stapled app's sealed cache before the app refused (now refused first); P3-2, a failed `chmod` was ignored
+  and the manifest and folder followed the umask. Not changed, gap 7: P3-3.
+- macOS slice, Review 2, Codex `anthropic/claude-opus-5-5` xhigh on `f4891650e7`: PASS, no P0/P1. Fixed: P3-1, red-before
+  tests for the modes and both realpaths; P3-2, Linux and Windows took their chunk list from `dist`, not `app.asar`;
+  P3-3, a test of the CLI exit codes and the two lines `build-dev-app.sh` matches; P3-4, these proof lines.
+  GOAT 1 parity (both reviews): v1 prepares before signing with `ELECTRON_RUN_AS_NODE=1`
+  (`scripts/prepare-server-compile-cache.cjs:54` @ 916b5ccc1b2), which the RunAsNode fuse rules out here, hence the
+  sign, prepare, re-sign order; v1 also prepares macOS x64 under Rosetta, and GOAT 2 ships macOS arm64 only.

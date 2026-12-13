@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { machine, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { COMPILE_CACHE_DIR_NAME, PREPARED_MANIFEST_FILE } from "../src/runtime/compileCache.ts";
 import { packDirectoryToAsar } from "./pack-app-asar.ts";
@@ -10,6 +11,7 @@ import {
   asarDistChunks,
   checkPreparedCompileCache,
   compileCacheWarmGuard,
+  describePreparedCompileCache,
   nativeArch,
   packagedAppLayout,
   parsePrepareArgs,
@@ -324,6 +326,40 @@ describe("prepareBundledCompileCache", () => {
     }
   });
 
+  it("starts the run on the app's real path when the stage is reached through a link", async () => {
+    const { root, appPath, preparedDir, exe } = await stage();
+    const linkedRoot = root + "-link";
+    try {
+      await symlink(root, linkedRoot, process.platform === "win32" ? "junction" : "dir");
+      const executables: string[] = [];
+      const run: WarmRunner = async (executable) => {
+        executables.push(executable);
+        await writeCache(preparedDir, manifestHere(), ["0000000a", "0000000b"]);
+        return { code: 0, signal: null, timedOut: false, output: "" };
+      };
+      const result = await prepareBundledCompileCache(options(linkedRoot + appPath.slice(root.length), run));
+      assert.deepEqual(executables, [exe], "the app runs from its real path, as its chunks load from it");
+      assert.deepEqual(result, { status: "prepared", entries: 2, preparedDir });
+    } finally {
+      await rm(linkedRoot, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a stapled app before it touches the bundle", async () => {
+    const { root, appPath, preparedDir } = await stage();
+    try {
+      await writeCache(preparedDir, manifestHere(), ["0000000a", "0000000b"]);
+      const { resourcesDir } = packagedAppLayout(here as TargetPlatform, appPath, "GOAT 2");
+      await writeFile(join(dirname(resourcesDir), "CodeResources"), "ticket");
+      const run: WarmRunner = async () => assert.fail("a stapled app is never run");
+      await assert.rejects(prepareBundledCompileCache(options(appPath, run)), /notarization ticket/u);
+      assert.deepEqual((await readdir(preparedDir)).sort(), ["0000000a", "0000000b", PREPARED_MANIFEST_FILE].sort(), "the sealed cache is left as it was");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("skips a target this machine cannot run without running anything", async () => {
     const { root, appPath } = await stage();
     try {
@@ -406,5 +442,46 @@ describe("prepareBundledCompileCache", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("prepare-compile-cache CLI (what scripts/build-dev-app.sh reads)", () => {
+  const cli = join(import.meta.dirname, "prepare-compile-cache.ts");
+  const runCli = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+  const here = process.platform === "win32" ? "win32" : process.platform === "darwin" ? "darwin" : "linux";
+
+  it("exits 2 on bad arguments, and prints the skip line and exits 0 for a target this machine does not run", async () => {
+    const missing = runCli([]);
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.match(missing.stderr, /missing required flag: --platform/u);
+
+    const root = await realpath(await mkdtemp(join(tmpdir(), "goat2-prepare-cli-")));
+    try {
+      const host = { platform: process.platform, machine: machine() };
+      const target = { platform: here as TargetPlatform, arch: nativeArch(machine()) === "arm64" ? ("x64" as const) : ("arm64" as const) };
+      const guard = compileCacheWarmGuard(host, target);
+      assert.equal(guard.run, false);
+      const appPath = join(root, here === "darwin" ? "GOAT 2 빌드.app" : "GOAT 2 빌드");
+      const { resourcesDir } = packagedAppLayout(target.platform, appPath, "GOAT 2");
+      const asarStage = join(root, "asar-stage");
+      await mkdir(join(asarStage, "dist"), { recursive: true });
+      await writeFile(join(asarStage, "dist", "main.js"), "export {};\n");
+      await writeFile(join(asarStage, "dist", "a.js"), "export const a = 1;\n");
+      await mkdir(resourcesDir, { recursive: true });
+      packDirectoryToAsar(asarStage, join(resourcesDir, "app.asar"));
+      const skipped = runCli(["--platform", target.platform, "--arch", target.arch, "--app", appPath, "--exe", "GOAT 2", "--version", "0.2.0", "--commit", "abc123def456", "--electron-version", "45.5.0"]);
+      assert.equal(skipped.status, 0, skipped.stderr);
+      assert.equal(skipped.stdout, describePreparedCompileCache({ status: "skipped", reason: guard.run ? "" : guard.reason }) + "\n");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the two lines the macOS build matches", async () => {
+    const script = await readFile(join(import.meta.dirname, "..", "..", "..", "scripts", "build-dev-app.sh"), "utf8");
+    assert.ok(script.includes('"$PREPARE_OUT" == *"prepared compile cache: "*" entries"*'), "build-dev-app.sh matches the prepared line");
+    assert.ok(script.includes('"$PREPARE_OUT" == *"prepared compile cache skipped:"*'), "build-dev-app.sh matches the skip line");
+    assert.match(describePreparedCompileCache({ status: "prepared", entries: 14, preparedDir: "/app/node-compile-cache" }), /^prepared compile cache: 14 entries /u);
+    assert.match(describePreparedCompileCache({ status: "skipped", reason: "a darwin-x64 app does not run natively" }), /^prepared compile cache skipped: /u);
   });
 });

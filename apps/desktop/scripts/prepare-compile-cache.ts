@@ -173,12 +173,6 @@ export async function readPreparedCompileCache(preparedDir: string): Promise<{ r
   return { listing, manifestText };
 }
 
-/** The lazy chunks a packaged app loads: every dist/*.js but the entry main.js. */
-export async function desktopDistChunks(distDir: string): Promise<string[]> {
-  const entries = await readdir(distDir, { withFileTypes: true });
-  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".js") && entry.name !== "main.js").map((entry) => entry.name).sort();
-}
-
 export type AsarDistChunksResult =
   | { readonly status: "chunks"; readonly chunks: readonly string[] }
   | { readonly status: "no-dist" }
@@ -319,10 +313,13 @@ export async function prepareBundledCompileCache(options: {
   // Always resolve the staged app path so macOS /var -> /private/var symlinks match Electron's module paths.
   const appPath = await realpath(options.appPath).catch(() => resolve(options.appPath));
   const layout = packagedAppLayout(options.platform, appPath, options.exeName);
+  const pathApi = options.platform === "win32" ? win32 : posix;
+  // A stapled bundle has shipped: removing its sealed cache below would break its signature.
+  const ticket = pathApi.join(pathApi.dirname(layout.resourcesDir), "CodeResources");
+  if (await stat(ticket).then(() => true, () => false)) throw new Error("the app carries a notarization ticket (" + ticket + "): a shipped bundle is never prepared");
   // A kept stage may hold an earlier run's folder: this run starts from nothing.
   await rm(layout.preparedDir, { recursive: true, force: true });
   // Nothing but the prepared folder may change in the app: whatever else the run wrote would ship.
-  const pathApi = options.platform === "win32" ? win32 : posix;
   const preparedRel = pathApi.relative(appPath, layout.preparedDir).split(pathApi.sep).join("/");
   const before = await snapshotAppTree(appPath, preparedRel);
   const scratch = await mkdtemp(join(tmpdir(), "goat2-compile-cache-"));
