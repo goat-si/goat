@@ -285,6 +285,8 @@ class ComposerImeTest {
     val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication())
     val gutter = composerCaretGutterPx(editor.resources.displayMetrics.density)
     return editor.apply {
+      // TextView reads its layout params when text changes after a layout pass.
+      layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
       textSize = 16f
       includeFontPadding = false
       applyComposerLineBreaking(this)
