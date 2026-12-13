@@ -53,6 +53,8 @@ pub struct HostOptions {
     pub slack_runtime: Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimePort>>,
     /// Control-plane runtime (`goat2-host-control-runtime`, P16-1 C2.1), installed by the facade.
     pub control_runtime: Option<Arc<dyn crate::control::ControlRuntimePort>>,
+    /// Worktree runtime (`goat2-host-worktree-runtime`, P16-1 C2.2), installed by the facade.
+    pub worktree_runtime: Option<Arc<dyn crate::worktree::WorktreeRuntimePort>>,
     /// Bot proposal review (`GOAT2_BOT_PROPOSALS`, read once by [HostOptions::new]): on unless the
     /// variable is 0, false, off or no ([crate::bot::proposals::switch_on]).
     pub bot_proposals_enabled: bool,
@@ -388,6 +390,7 @@ impl HostOptions {
             scheduler_runner: None,
             slack_runtime: None,
             control_runtime: None,
+            worktree_runtime: None,
             bot_proposals_enabled: crate::bot::proposals::enabled(),
             data_dir,
             clone_allowed_roots: None,

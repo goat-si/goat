@@ -21,6 +21,7 @@ mod command_tail_tests;
 pub use goat2_host_mcp::external_mailbox;
 use goat2_host_ports::core::disk_schedule;
 mod facade_access;
+pub use facade_access::WeakHost;
 mod folder_status;
 pub(crate) mod fork;
 pub(crate) mod handoff;

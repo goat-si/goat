@@ -15,7 +15,7 @@ pub(super) async fn close_terminals_before_set_aside(
     thread_id: &ThreadId,
     folder: &Path,
 ) -> Result<(), String> {
-    let service = host.inner.files.terminals();
+    let service = host.files_state().terminals();
     let unchecked = || {
         format!(
             "GOAT couldn't check the terminals open in {}, so it was left where it is. Try again.",
@@ -72,7 +72,10 @@ pub(super) async fn restore_in_place(
     for_start: bool,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
-    let since = host.inner.forge.project_scripts().script_epochs(thread_id);
+    let since = host
+        .forge_state()
+        .project_scripts()
+        .script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
         .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
@@ -134,7 +137,7 @@ pub(super) async fn restore_in_place(
             "the thread log failed to write; restart the host before restoring its workspace",
         ));
     }
-    let Some(current) = host.inner.store.card(thread_id) else {
+    let Some(current) = host.store().card(thread_id) else {
         return Err(RestoreError::passing(
             RestoreErrorKind::ThreadNotFound,
             "thread not found",
@@ -158,7 +161,7 @@ pub(super) async fn restore_in_place(
     }
 
     let git = Git::default();
-    let data_dir = host.inner.opts.data_dir.clone();
+    let data_dir = host.options().data_dir.clone();
 
     if is_present(&git, &data_dir, &loaded.worktree_path, &loaded.project_root).await {
         let head_sha = head_of(&git, &loaded.worktree_path).await;
@@ -246,7 +249,7 @@ pub(super) async fn restore_in_place(
             host.clone(),
             since,
             thread_id.clone(),
-            host.inner.opts.data_dir.clone(),
+            host.options().data_dir.clone(),
             script,
             stop_on_settle,
             file_source,
@@ -360,8 +363,7 @@ pub(super) async fn restore_folder(
         }
 
         let snapshot_row = if saved.is_none() {
-            host.inner
-                .forge
+            host.forge_state()
                 .worktree_snapshots()
                 .latest_for_thread(git, thread_id.as_str())
                 .await
@@ -627,14 +629,13 @@ pub(super) async fn restore_folder(
 
     if let Some(snapshot_ref) = &state.snapshot_ref
         && let Err(e) = host
-            .inner
-            .forge
+            .forge_state()
             .worktree_snapshots()
             .mark_restored(snapshot_ref)
     {
         tracing::warn!(snapshot_ref, error = %e, "worktree restored, but snapshot ledger update failed");
     }
-    let storage = host.inner.forge.storage_cleanup();
+    let storage = host.forge_state().storage_cleanup();
     crate::worktree::cleanup_core::retire_preview_path_async(
         data_dir,
         storage,

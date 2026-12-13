@@ -16,11 +16,11 @@ pub(crate) async fn plan_facts(
     now: i64,
     progress: Option<&Progress>,
 ) -> Vec<Decision> {
-    let cards = host.inner.store.cards();
+    let cards = host.store().cards();
     let by_id: HashMap<&str, &ThreadCard> = cards.iter().map(|c| (c.id.as_str(), c)).collect();
     let live = live_threads(host);
-    let homes = other_homes::read_async(host.inner.opts.data_dir.clone()).await;
-    let terminals = host.inner.files.terminals().open_terminals().await;
+    let homes = other_homes::read_async(host.options().data_dir.clone()).await;
+    let terminals = host.files_state().terminals().open_terminals().await;
     let candidates: Vec<&WorktreeFacts> = facts
         .iter()
         .filter(|f| !f.entry.main && f.entry.managed && !f.entry.missing)

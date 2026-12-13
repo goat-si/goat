@@ -95,6 +95,9 @@ impl Env {
                 "ui-token".into(),
                 workspace_dir.display().to_string(),
             )
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
         };
         let (store, _) = LaneAStore::open(&data_dir).unwrap();
         let stall = StallRecorder::open(&data_dir).unwrap();
@@ -570,7 +573,10 @@ fn open_host(dir: &Path, generation: u64) -> Host {
         generation,
         "secret".into(),
         dir.display().to_string(),
-    );
+    )
+    .with_worktree_runtime(std::sync::Arc::new(
+        goat2_host::worktree::WorktreeRuntimeDispatch,
+    ));
     Host::open_with_factories(
         opts,
         store,

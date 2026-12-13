@@ -21,8 +21,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak};
 
 use goat2_contracts::ThreadCard;
 use goat2_contracts::storage_cleanup::{
@@ -87,8 +87,7 @@ impl Progress {
         s.dirty = false;
         s.last = Some(std::time::Instant::now());
         self.host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .publish_run(s.run.clone());
     }
@@ -183,15 +182,13 @@ pub async fn respond_and_publish(
     background: bool,
 ) -> Result<CommandAnswer, String> {
     let latest = || {
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .latest()
             .map(|r| (*r).clone())
     };
     if !host
-        .inner
-        .settings
+        .settings_store()
         .get()
         .storage_cleanup
         .worktree_cleanup_preview
@@ -199,9 +196,9 @@ pub async fn respond_and_publish(
         return Ok((latest(), None));
     }
     let confirm = matches!(response, CleanupPreviewResponse::Confirm);
-    let storage = host.inner.forge.storage_cleanup();
+    let storage = host.forge_state().storage_cleanup();
     let (answer, generation) =
-        respond_async(&host.inner.opts.data_dir, storage, preview_id, response).await?;
+        respond_async(&host.options().data_dir, storage, preview_id, response).await?;
     if answer == Answer::Stale || (answer == Answer::Repeat && !confirm) {
         return Ok((latest(), None));
     }
@@ -223,7 +220,7 @@ pub async fn respond_and_publish(
         *RESPONSES
             .lock()
             .unwrap()
-            .entry(host.inner.opts.data_dir.clone())
+            .entry(host.options().data_dir.clone())
             .or_default() += 1;
     }
     if background {
@@ -248,8 +245,7 @@ pub async fn run_command(
     background: bool,
 ) -> Result<CommandAnswer, String> {
     let latest = || {
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .latest()
             .map(|r| (*r).clone())
@@ -268,8 +264,7 @@ pub async fn run_command(
 /// The run's latest published state when it is still the latest run, else what the caller had.
 fn finished_run(host: &crate::core::Host, run: &StorageCleanupRun) -> Option<StorageCleanupRun> {
     Some(
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .latest_run()
             .filter(|r| r.run_id == run.run_id)
@@ -281,25 +276,16 @@ fn finished_run(host: &crate::core::Host, run: &StorageCleanupRun) -> Option<Sto
 /// Threads whose agent may still use a folder: busy, an active run, live subagents, or an open
 /// agent session (plan and the last check before each move use the same set).
 fn live_threads(host: &crate::core::Host) -> Vec<String> {
-    host.inner
-        .runtime
-        .lock()
-        .expect("runtime")
-        .iter()
-        .filter(|(_, rt)| {
-            rt.busy || rt.active_run.is_some() || rt.live_subagents > 0 || rt.session_alive
-        })
-        .map(|(id, _)| id.as_str().to_string())
-        .collect()
+    host.live_thread_ids_for_cleanup()
 }
 
 /// Start the automatic storage cleanup schedule (v1 `Schedule.spaced("1 hour")` + coalesced
 /// `requestSweep` worker, `storageCleanup.ts:1110-1155`). Never sweeps at `t = 0` so startup stays
 /// fast and tests are not raced; stops cleanly when the host drops or shuts down.
 pub(crate) fn start_schedule(host: &crate::core::Host) {
-    let weak: Weak<crate::core::Inner> = Arc::downgrade(&host.inner);
-    let every = host.inner.opts.storage_cleanup_sweep;
-    let wake = host.inner.forge.storage_cleanup().wake();
+    let weak = host.downgrade();
+    let every = host.options().storage_cleanup_sweep;
+    let wake = host.forge_state().storage_cleanup().wake();
     let task = tokio::spawn(async move {
         let mut tick = every.map(|d| {
             let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + d, d);
@@ -322,14 +308,13 @@ pub(crate) fn start_schedule(host: &crate::core::Host) {
                 } => false,
                 _ = wake.notified() => true,
             };
-            let Some(inner) = weak.upgrade() else {
+            let Some(host) = weak.upgrade() else {
                 return;
             };
-            let host = crate::core::Host { inner };
             if host.is_shutting_down() {
                 return;
             }
-            let settings = host.inner.settings.get();
+            let settings = host.settings_store().get();
             let active = rules(&settings).is_some()
                 || settings.storage_cleanup.worktree_snapshot_days.is_some();
             if active {
@@ -362,8 +347,7 @@ pub fn accept(
     let started = now_ms();
     let mut first = None;
     let begun = host
-        .inner
-        .forge
+        .forge_state()
         .storage_cleanup()
         .begin(when_active, |id, number| {
             let run = first_run(id, number, trigger.clone(), started);
@@ -374,12 +358,11 @@ pub fn accept(
         Begin::Skipped => None,
         Begin::Joined { id, number, done } => {
             let run = host
-                .inner
-                .forge
+                .forge_state()
                 .storage_cleanup()
                 .latest_run()
                 .filter(|r| r.run_id.0 == id)
-                .or_else(|| host.inner.forge.storage_cleanup().ended_run(&id))
+                .or_else(|| host.forge_state().storage_cleanup().ended_run(&id))
                 .map(|r| (*r).clone())
                 .unwrap_or_else(|| first_run(&id, number, trigger, started));
             Some((run, done))
@@ -441,8 +424,7 @@ impl Drop for FlightGuard {
         }
         let progress = self.progress.clone();
         self.host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .abandon(&self.id, |s| {
                 s.publish_run(progress.finished(None, Some(STOPPED)))
@@ -495,8 +477,7 @@ async fn drive(
             }
         };
         let next =
-            host.inner
-                .forge
+            host.forge_state()
                 .storage_cleanup()
                 .next_pass_or_finish(&id, generation, |storage| {
                     let report = merged.as_ref().map(|m| m.report(started, &id));
@@ -508,7 +489,7 @@ async fn drive(
                     FINISHED
                         .lock()
                         .unwrap()
-                        .entry(host.inner.opts.data_dir.clone())
+                        .entry(host.options().data_dir.clone())
                         .or_default()
                         .push(end.clone());
                     storage.publish_run(end);
@@ -540,8 +521,7 @@ async fn run_pass(
     progress: &Progress,
 ) -> (Result<Pass, String>, u64) {
     let generation_now = || {
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .preview_generation()
             .load(Ordering::SeqCst)
@@ -552,7 +532,7 @@ async fn run_pass(
         *PASSES
             .lock()
             .unwrap()
-            .entry(host.inner.opts.data_dir.clone())
+            .entry(host.options().data_dir.clone())
             .or_default() += 1;
     }
     let result = run_pass_inner(host, trigger, progress, &mut generation).await;
@@ -565,17 +545,16 @@ async fn run_pass_inner(
     progress: &Progress,
     generation: &mut u64,
 ) -> Result<Pass, String> {
-    let lock = host.inner.forge.storage_cleanup().run_lock();
+    let lock = host.forge_state().storage_cleanup().run_lock();
     let _run = lock.lock().await;
     let started = now_ms();
-    let settings = host.inner.settings.get();
+    let settings = host.settings_store().get();
     let preview_setting = settings.storage_cleanup.worktree_cleanup_preview;
-    let data_dir = host.inner.opts.data_dir.clone();
+    let data_dir = host.options().data_dir.clone();
     let trash_root = data_dir.join("trash").join("worktrees");
     let git = Git::default();
     if let Some(days) = settings.storage_cleanup.worktree_snapshot_days {
-        host.inner
-            .forge
+        host.forge_state()
             .worktree_snapshots()
             .expire(&git, started, days)
             .await;
@@ -584,12 +563,12 @@ async fn run_pass_inner(
     let _ = tokio::task::spawn_blocking(move || expire_trash(&trash_for_expire, started)).await;
     let mut entries = Vec::new();
     let mut preview = None;
-    let storage = host.inner.forge.storage_cleanup();
+    let storage = host.forge_state().storage_cleanup();
     if let Some(rules) = rules(&settings) {
         let snapshot_covers =
             rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
         let decisions = plan_with(host, &rules, started, Some(progress)).await?;
-        if crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none() {
+        if crate::worktree::cleanup_run::rules(&host.settings_store().get()).is_none() {
             clear_preview_async(&data_dir, storage).await;
             return Ok(Pass {
                 trigger,
@@ -639,7 +618,7 @@ async fn run_pass_inner(
                 continue;
             }
             let path = d.facts.entry.path.clone();
-            let expected_managed = match super::managed_record::load(&host.inner.opts.data_dir) {
+            let expected_managed = match super::managed_record::load(&host.options().data_dir) {
                 Ok(records) => records
                     .into_iter()
                     .find(|r| super::managed_record::matches_path(r, &path)),
@@ -679,7 +658,7 @@ async fn run_pass_inner(
             };
             let outcome = remove(
                 &git,
-                host.inner.forge.worktree_snapshots(),
+                host.forge_state().worktree_snapshots(),
                 &input,
                 None,
                 async || {
@@ -693,7 +672,7 @@ async fn run_pass_inner(
                     // blockedSinceCheck / removalSettingsChanged): settings, threads (busy, live
                     // session, pinned, shared or new owner), project roots, HEAD commit, and local
                     // changes when snapshot coverage is off.
-                    let current = host.inner.settings.get();
+                    let current = host.settings_store().get();
                     if crate::worktree::cleanup_run::rules(&current).as_ref() != Some(&rules)
                         || current.storage_cleanup.worktree_cleanup_preview != preview_setting
                     {
@@ -717,8 +696,8 @@ async fn run_pass_inner(
                     if contains_project(&ctx.project_roots, &path) {
                         return Some("contains a project checkout".into());
                     }
-                    let homes = other_homes::read_async(host.inner.opts.data_dir.clone()).await;
-                    let open = host.inner.files.terminals().open_terminals().await;
+                    let homes = other_homes::read_async(host.options().data_dir.clone()).await;
+                    let open = host.files_state().terminals().open_terminals().await;
                     if let Some(why) = homes.reason(&path).or_else(|| open.reason(&path)) {
                         return Some(why);
                     }
@@ -738,7 +717,7 @@ async fn run_pass_inner(
                         return Some("a thread started using it".into());
                     }
                     if let Some(owner_id) = current_owner {
-                        let cards = host.inner.store.cards();
+                        let cards = host.store().cards();
                         match cards.iter().find(|c| c.id.as_str() == owner_id) {
                             None => return Some("a thread changed since check".into()),
                             Some(c) if c.pinned_at.is_some() => {

@@ -107,6 +107,9 @@ async fn setup_with_policy(
         },
         pressure_interval: Duration::from_millis(20),
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
             .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     };
     if let Some(enabled) = hard_admission {
@@ -1410,6 +1413,9 @@ async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
         },
         pressure_interval: Duration::from_secs(3600),
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
             .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
     };
     let (store, _) = LaneAStore::open(&path).unwrap();

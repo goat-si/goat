@@ -100,6 +100,7 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         ..HostOptions::new(data.clone(), 1, "token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch))
     };
     let stall = StallRecorder::open(&data).unwrap();
     let host = Host::open(opts, store.clone(), Arc::new(fake.clone()), stall).unwrap();
@@ -108,20 +109,17 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
     let restorer = ThreadId::new("thr-restorer");
     let cwd = repo.to_string_lossy().into_owned();
     let run = RunId::new("run-ckpt-1");
-    host.inner
-        .forge
+    host.forge_state()
         .checkpoints()
         .before_run_with(&restorer, &cwd, &run, crate::checkpoint::PreviousRun::None)
         .await;
     std::fs::write(repo.join("a.txt"), "v1\n").unwrap();
-    host.inner
-        .forge
+    host.forge_state()
         .checkpoints()
         .after_run(&restorer, &cwd, &run);
     for _ in 0..250 {
         if host
-            .inner
-            .forge
+            .forge_state()
             .checkpoints()
             .has_checkpoint(&restorer, &cwd, 1)
             .await
@@ -131,8 +129,7 @@ async fn fixture(script: FakeScript, others: &[(&str, &str)]) -> Fixture {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        host.inner
-            .forge
+        host.forge_state()
             .checkpoints()
             .has_checkpoint(&restorer, &cwd, 1)
             .await
@@ -189,7 +186,7 @@ async fn runs_starting_in_a_folder_inside_or_around_a_restore_wait_for_it() {
         &[("thr-inside", "sub"), ("thr-around", "")],
     )
     .await;
-    let (entered, release) = f.host.inner.forge.checkpoints().arm_restore_pause();
+    let (entered, release) = f.host.forge_state().checkpoints().arm_restore_pause();
     let host = f.host.clone();
     let revert = tokio::spawn(async move { host.command(revert_frame()).await });
     entered

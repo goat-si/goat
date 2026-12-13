@@ -657,7 +657,7 @@ impl Host {
         // holds the store only while it reads the cards (adoption writes worktree records, never
         // the thread store), so the store and its lock never outlive the host through it.
         let store = Arc::downgrade(&self.inner.store);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let adoption_done = self.inner.forge.adoption_done().clone();
         runtime.spawn(async move {
             let timeout = std::time::Duration::from_secs(30);
@@ -678,7 +678,7 @@ impl Host {
                 }
                 Err(_) => tracing::debug!("managed worktree adoption timed out"),
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             adoption_done.notify_one();
         });
     }

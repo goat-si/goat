@@ -830,7 +830,7 @@ pub(super) fn peer_workspace_request_id(peer_node_id: &str, request_id: &str) ->
 }
 
 /// Fail closed if the thread changed after its peer workspace boundary was checked.
-pub(crate) fn check_peer_workspace_binding(
+pub fn check_peer_workspace_binding(
     card: &goat2_contracts::ThreadCard,
 ) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING
@@ -852,7 +852,7 @@ pub(crate) fn check_peer_workspace_binding(
         .unwrap_or(Ok(()))
 }
 
-pub(crate) fn check_peer_restore_project(
+pub fn check_peer_restore_project(
     project: &std::path::Path,
 ) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING

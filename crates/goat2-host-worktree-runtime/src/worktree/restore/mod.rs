@@ -26,8 +26,7 @@ use goat2_contracts::storage_cleanup::{
     WorkspaceRestoreMode, WorkspaceRestoredFrom, WorkspaceSetupScript, WorkspaceStartedFrom,
 };
 use goat2_contracts::{
-    ProjectScript, ThreadCard, ThreadEnvMode, ThreadId, ThreadStatus, ThreadWorkspace,
-    WorktreePreparation,
+    ProjectScript, ThreadCard, ThreadEnvMode, ThreadId, ThreadWorkspace, WorktreePreparation,
 };
 
 use super::create::{CreateWorktreeInput, create_worktree, primary_remote, release_worktree};
@@ -57,58 +56,16 @@ struct LoadedThread {
 }
 
 fn managed_roots(host: &crate::core::Host) -> Vec<PathBuf> {
-    let default_dir = host.inner.opts.data_dir.join("worktrees");
+    let default_dir = host.options().data_dir.join("worktrees");
     let home = std::env::var_os("HOME").map(PathBuf::from);
     managed_worktrees_directories("", &[], &default_dir, home.as_deref())
 }
 
 fn is_fenced(host: &crate::core::Host, thread_id: &ThreadId) -> bool {
-    host.inner
-        .runtime
-        .lock()
-        .expect("runtime")
-        .get(thread_id)
-        .is_some_and(|rt| rt.fenced.is_some())
+    host.is_thread_fenced(thread_id)
 }
 
-pub(crate) fn card_is_busy(host: &crate::core::Host, card: &ThreadCard) -> bool {
-    let preparing = card.workspace.as_ref().is_some_and(|w| {
-        matches!(
-            w.preparation,
-            Some(WorktreePreparation::Preparing | WorktreePreparation::Unknown(_))
-        )
-    });
-    if card.active_run_id.is_some()
-        || card.open_asks > 0
-        || card.open_resends.unwrap_or(0) > 0
-        || preparing
-        || matches!(
-            card.status,
-            ThreadStatus::Queued
-                | ThreadStatus::Running
-                | ThreadStatus::NeedsYou
-                | ThreadStatus::Unknown(_)
-        )
-    {
-        return true;
-    }
-    if host
-        .inner
-        .store
-        .fold(&card.id)
-        .is_some_and(|fold| fold.active_run_id.is_some())
-    {
-        return true;
-    }
-    host.inner
-        .runtime
-        .lock()
-        .expect("runtime")
-        .get(&card.id)
-        .is_some_and(|rt| {
-            rt.busy || rt.active_run.is_some() || rt.start_gate.is_some() || rt.live_subagents > 0
-        })
-}
+pub use goat2_host_core::worktree::restore::card_is_busy;
 
 /// Ask an existing thread actor to stop its warm idle engine session before restoring or rebinding
 /// the thread's worktree. If the actor is not idle (running, pending start, open session request,
@@ -131,7 +88,7 @@ fn load_thread(
     host: &crate::core::Host,
     thread_id: &ThreadId,
 ) -> Result<LoadedThread, RestoreError> {
-    let Some(card) = host.inner.store.card(thread_id) else {
+    let Some(card) = host.store().card(thread_id) else {
         return Err(RestoreError::passing(
             RestoreErrorKind::ThreadNotFound,
             "thread not found",
@@ -159,7 +116,7 @@ fn load_thread(
         ));
     }
     let (project_root, project_scripts) = if let Some(pid) = &card.project_id {
-        let Ok(projects) = host.inner.forge.projects() else {
+        let Ok(projects) = host.forge_state().projects() else {
             return Err(RestoreError::passing(
                 RestoreErrorKind::ProjectUnavailable,
                 "The thread's project is no longer available.",
@@ -175,7 +132,7 @@ fn load_thread(
             PathBuf::from(project.workspace_root.as_str()),
             project.scripts,
         )
-    } else if let Ok(projects) = host.inner.forge.projects()
+    } else if let Ok(projects) = host.forge_state().projects()
         && let Ok(Some(project)) = projects.get_by_workspace_root(&workspace.root, false)
     {
         (
@@ -231,7 +188,7 @@ pub async fn get_thread_workspace_status(
         return none();
     };
     let git = Git::default();
-    let data_dir = host.inner.opts.data_dir.clone();
+    let data_dir = host.options().data_dir.clone();
 
     if is_present(&git, &data_dir, &loaded.worktree_path, &loaded.project_root).await {
         return ThreadWorkspaceStatus {
@@ -275,8 +232,7 @@ pub async fn get_thread_workspace_status(
     }
 
     let snapshot = host
-        .inner
-        .forge
+        .forge_state()
         .worktree_snapshots()
         .latest_for_thread(&git, thread_id.as_str())
         .await
@@ -368,7 +324,7 @@ pub(crate) async fn validate_peer_restore_workspace(
         canonical_root: canonical.0,
         canonical_cwd: cwd,
     };
-    crate::ws::remote_panel::validate_peer_git_repo_boundary(&ws).await?;
+    goat2_host_ports::ws::remote_panel::validate::validate_peer_git_repo_boundary(&ws).await?;
     Ok(approved_project)
 }
 

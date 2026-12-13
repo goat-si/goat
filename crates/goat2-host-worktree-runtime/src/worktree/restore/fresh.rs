@@ -17,8 +17,7 @@ pub(super) async fn spawn_async_setup(
 ) -> WorkspaceSetupScript {
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let shell = host
-        .inner
-        .opts
+        .options()
         .project_script_shell
         .clone()
         .unwrap_or_else(default_shell);
@@ -46,8 +45,7 @@ pub(super) async fn spawn_async_setup(
         }
         if stop_on_settle {
             match host
-                .inner
-                .forge
+                .forge_state()
                 .project_scripts()
                 .spawn_tracked_setup_script(
                     since,
@@ -135,7 +133,10 @@ pub(super) async fn start_fresh(
     thread_id: &ThreadId,
 ) -> Result<ThreadWorkspaceRestoreResult, RestoreError> {
     // Before the thread is checked: a stop, delete or settle from here on refuses a tracked setup.
-    let since = host.inner.forge.project_scripts().script_epochs(thread_id);
+    let since = host
+        .forge_state()
+        .project_scripts()
+        .script_epochs(thread_id);
     let loaded = load_thread(host, thread_id)?;
     crate::mcp::remote_dispatch::check_peer_workspace_binding(&loaded.card)
         .map_err(|e| RestoreError::passing(RestoreErrorKind::Busy, e.message))?;
@@ -167,7 +168,7 @@ pub(super) async fn start_fresh(
             "the thread log failed to write; restart the host before restoring its workspace",
         ));
     }
-    let Some(shell) = host.inner.store.card(thread_id) else {
+    let Some(shell) = host.store().card(thread_id) else {
         return Err(RestoreError::passing(
             RestoreErrorKind::ThreadNotFound,
             "thread not found",
@@ -197,7 +198,7 @@ pub(super) async fn start_fresh(
     stop_idle_session(host, thread_id).await?;
 
     let git = Git::default();
-    let data_dir = host.inner.opts.data_dir.clone();
+    let data_dir = host.options().data_dir.clone();
 
     // Carry the thread's commits along: its branch, else its pushed copy, else the project base.
     let local_rev = format!("refs/heads/{expected_branch}");
@@ -233,8 +234,7 @@ pub(super) async fn start_fresh(
     let snapshot = if present {
         None
     } else {
-        host.inner
-            .forge
+        host.forge_state()
             .worktree_snapshots()
             .latest_for_thread(&git, thread_id.as_str())
             .await
@@ -524,8 +524,7 @@ pub(super) async fn start_fresh(
     // As Restore does once the thread uses the restored checkout.
     if let Some(row) = &snapshot
         && let Err(e) = host
-            .inner
-            .forge
+            .forge_state()
             .worktree_snapshots()
             .mark_restored(&row.snapshot_ref)
     {

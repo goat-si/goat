@@ -179,7 +179,7 @@ pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usiz
     let (roots, mut skipped) = snapshot_root_candidates(host);
     let mut cleaned = 0;
     let git = crate::worktree::git::Git::default();
-    let deadline = orphan_git_deadline(&host.inner.opts.data_dir);
+    let deadline = orphan_git_deadline(&host.options().data_dir);
     let mut warnings = ScanWarnings::default();
     let (roots, roots_skipped) = scan_roots(&git, roots, deadline, &mut warnings).await;
     skipped += roots_skipped;
@@ -242,14 +242,13 @@ pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usiz
                 skipped += 1;
                 continue;
             }
-            let _admission = host.inner.command_lock.lock("fork_cleanup").await;
-            if !host.inner.in_flight.lock().expect("in flight").is_empty() {
+            let _admission = host.command_lock().lock("fork_cleanup").await;
+            if host.has_in_flight_commands() {
                 skipped += 1;
                 continue;
             }
             if !host
-                .inner
-                .fork_cleanup_claims
+                .fork_cleanup_claims()
                 .lock()
                 .expect("fork cleanup claims")
                 .is_empty()
@@ -258,8 +257,8 @@ pub(super) async fn cleanup_unreferenced_refs(host: &crate::core::Host) -> (usiz
                 continue;
             }
             if !crate::dev_import::snapshot_ref_unreferenced_across_homes(
-                &host.inner.opts.data_dir,
-                host.inner.opts.dev_data_dir.as_deref(),
+                &host.options().data_dir,
+                host.options().dev_data_dir.as_deref(),
                 reference,
                 |dir| referenced_snapshots(dir, None),
             ) {

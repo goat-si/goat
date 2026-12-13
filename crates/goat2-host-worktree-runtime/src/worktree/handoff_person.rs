@@ -7,11 +7,10 @@ use super::setup_script::default_shell;
 use crate::api::{CommandError, Reason, WsHost, command_error};
 use crate::core::Host;
 use goat2_contracts::{
-    ClientFrame, ContinuationPrompt, GitRefName, InputMode, ProjectText, ThreadCard,
-    ThreadWorkspace, WorkspaceStrategy, WorktreeContinuationDelivery,
-    WorktreeMcpContinuationStatus, WorktreeMcpContinuationStatusKnown as Continuation,
-    WorktreeMcpHandoffResult, WorktreeMcpSetupScriptStatus,
-    WorktreeMcpSetupScriptStatusKnown as Setup,
+    ClientFrame, GitRefName, InputMode, ProjectText, ThreadCard, ThreadWorkspace,
+    WorkspaceStrategy, WorktreeContinuationDelivery, WorktreeMcpContinuationStatus,
+    WorktreeMcpContinuationStatusKnown as Continuation, WorktreeMcpHandoffResult,
+    WorktreeMcpSetupScriptStatus, WorktreeMcpSetupScriptStatusKnown as Setup,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -50,10 +49,7 @@ pub(crate) fn check_interrupt(data_dir: &Path, point: &str) -> Result<(), Box<Co
     Ok(())
 }
 
-pub(crate) struct HandoffOptions {
-    pub run_setup_script: Option<bool>,
-    pub continuation_prompt: Option<ContinuationPrompt>,
-}
+pub use goat2_host_core::worktree::handoff_person::HandoffOptions;
 
 pub(crate) async fn finish(
     host: &Host,

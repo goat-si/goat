@@ -51,7 +51,8 @@ fn host(base: &Path) -> (crate::core::Host, Arc<crate::store::LaneAStore>, PathB
     let (store, _) = crate::store::LaneAStore::open(&data).unwrap();
     let store = Arc::new(store);
     let host = crate::core::Host::open(
-        crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into()),
+        crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch)),
         store.clone(),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         crate::stall::StallRecorder::open(&data).unwrap(),

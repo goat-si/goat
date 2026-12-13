@@ -458,7 +458,10 @@ mod peer_dispatch;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;
-pub use peer_ui::{FleetPeerCap, MachineDrainAnswer, fleet_peer_call, machine_drain_rpc};
+pub use peer_ui::{
+    FleetPeerCap, MachineDrainAnswer, check_peer_restore_project, check_peer_workspace_binding,
+    fleet_peer_call, machine_drain_rpc,
+};
 
 mod pool_replica;
 pub(crate) use pool_replica::pool_replica_push_rpc;

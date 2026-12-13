@@ -3,9 +3,75 @@
 //! `pub(crate)` or private and the compiler keeps the facade off `Inner`. Each method returns or sets the
 //! field it names, nothing more.
 
+use std::sync::Weak;
+
 use super::*;
 
+/// Weak handle to a running [Host], for background tasks in L6 runtime crates.
+#[derive(Clone)]
+pub struct WeakHost(Weak<Inner>);
+
+impl WeakHost {
+    pub fn upgrade(&self) -> Option<Host> {
+        self.0.upgrade().map(|inner| Host { inner })
+    }
+}
+
 impl Host {
+    /// Downgrade this host handle for a background task that must stop once the host drops.
+    pub fn downgrade(&self) -> WeakHost {
+        WeakHost(Arc::downgrade(&self.inner))
+    }
+
+    /// The host's per-key command lock.
+    pub fn command_lock(&self) -> &goat2_host_ports::core::command_lock::CommandLock {
+        &self.inner.command_lock
+    }
+
+    /// Whether any keyed command is currently in flight on this host.
+    pub fn has_in_flight_commands(&self) -> bool {
+        !self.inner.in_flight.lock().expect("in flight").is_empty()
+    }
+
+    /// Whether a keyed command with `key` is currently in flight on this host.
+    pub fn has_in_flight_command_key(&self, key: &str) -> bool {
+        self.inner
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .contains_key(key)
+    }
+
+    /// Per-key fork cleanup claims held while background orphan cleanup runs.
+    pub fn fork_cleanup_claims(
+        &self,
+    ) -> &Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>> {
+        &self.inner.fork_cleanup_claims
+    }
+
+    /// Threads whose agent may still use a workspace folder (busy, active run, live subagents, or open session).
+    pub fn live_thread_ids_for_cleanup(&self) -> Vec<String> {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .iter()
+            .filter(|(_, rt)| {
+                rt.busy || rt.active_run.is_some() || rt.live_subagents > 0 || rt.session_alive
+            })
+            .map(|(id, _)| id.as_str().to_string())
+            .collect()
+    }
+
+    /// Whether `thread_id` is fenced after a log write failure.
+    pub fn is_thread_fenced(&self, thread_id: &ThreadId) -> bool {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .get(thread_id)
+            .is_some_and(|rt| rt.fenced.is_some())
+    }
     /// Install this host's remote card links once (`OnceLock::set`: a second call returns the links back).
     pub fn set_remote_links(
         &self,

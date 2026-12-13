@@ -368,13 +368,15 @@ async fn start_inner(
         .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
         .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
         .with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch))
-        .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
+        .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch))
+        .with_worktree_runtime(Arc::new(
+            goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
+        ));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
-    // GOAT2_AUTO_SETTLE_AFTER_SECS: the auto-settle quiet time (lane D's restart scenarios, P5-T).
-    // Unset = HostOptions' v1 default (7 days); the sweep reads only HostOptions.
+    // GOAT2_AUTO_SETTLE_AFTER_SECS overrides HostOptions' 7-day auto-settle default (P5-T).
     if let Some(after) = auto_settle_after_from_env()? {
         opts.auto_settle_after = after;
     }
@@ -383,10 +385,7 @@ async fn start_inner(
         real_engine,
         use_keep_awake_setting.then_some(cfg.owner == HostOwner::Service),
     );
-    // P3-U / WL-101 / WL-201: the real computer use engine behind screen.app on macOS, Windows,
-    // and Linux (the driver beside goat2-host or verified cache; approvals through the thread's
-    // needs-you requests). The fake engine's hosts (tests) keep none, so app calls there answer
-    // computer_use_unavailable as before.
+    // P3-U / WL-101 / WL-201: wire the real computer use engine (tests with fake engines keep none).
     let cua_desk = std::sync::Arc::new(crate::cua::desk::HostDesk::default());
     let mut cua_engine = None;
     let mut fake_preview_cua_stop = None;

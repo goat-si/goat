@@ -49,6 +49,9 @@ async fn open_host_with(data: &Path, script: FakeScript) -> TestHost {
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         ..HostOptions::new(data.to_path_buf(), 1, "ui-token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
     };
     let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());

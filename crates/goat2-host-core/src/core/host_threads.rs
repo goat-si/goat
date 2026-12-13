@@ -23,7 +23,7 @@ impl Host {
 
     /// Ask an existing thread actor to stop its warm idle engine session before restoring or
     /// rebinding its worktree. Returns `Err(())` if the actor is busy.
-    pub(crate) async fn stop_idle_session_for_workspace(&self, id: &ThreadId) -> Result<(), ()> {
+    pub async fn stop_idle_session_for_workspace(&self, id: &ThreadId) -> Result<(), ()> {
         self.stop_idle_session_for_workspace_generation(id, None)
             .await
     }
@@ -177,8 +177,8 @@ impl Host {
     }
 
     /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
-    #[cfg(all(test, unix))]
-    pub(crate) fn abort_tracked_since(&self, from: usize) {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub fn abort_tracked_since(&self, from: usize) {
         for task in &self.inner.tasks.lock().expect("tasks")[from..] {
             task.abort();
         }

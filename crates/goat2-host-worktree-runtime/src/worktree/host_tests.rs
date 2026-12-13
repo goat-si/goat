@@ -199,7 +199,8 @@ fn retry_skip_preserves_saved_fork_snapshot_options() {
         fork_admission: None,
     };
     let workspace = super::prepare::initial_workspace(Path::new("/project"), &strategy);
-    let opts = crate::core::HostOptions::new(PathBuf::from("/data"), 1, "t".into(), "/tmp".into());
+    let opts = crate::core::HostOptions::new(PathBuf::from("/data"), 1, "t".into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
     let request = super::wiring::request(
         &opts,
         &workspace,
@@ -420,7 +421,8 @@ async fn carried_checkout_retries_failed_setup_without_reusing_consumed_ref() {
         super::prepare::initial_workspace(&root, &req.strategy),
         saved.created.as_ref().unwrap(),
     );
-    let opts = crate::core::HostOptions::new(dir.path().to_owned(), 1, "t".into(), "/tmp".into());
+    let opts = crate::core::HostOptions::new(dir.path().to_owned(), 1, "t".into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
     req = super::wiring::request(
         &opts,
         &workspace,
@@ -551,7 +553,8 @@ async fn carried_checkout_recovers_stop_after_ref_deletion() {
         )
         .unwrap();
     let host = crate::core::Host::open(
-        crate::core::HostOptions::new(dir.path().to_owned(), 2, "t".into(), "/tmp".into()),
+        crate::core::HostOptions::new(dir.path().to_owned(), 2, "t".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch)),
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
@@ -756,7 +759,8 @@ async fn interrupted_unrecorded_carry_keeps_snapshot_and_refuses_adoption() {
     assert!(worker.await.unwrap_err().is_cancelled());
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = crate::core::Host::open(
-        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "test".into(), "/tmp".into()),
+        crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "test".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch)),
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         crate::stall::StallRecorder::open(dir.path()).unwrap(),
@@ -1422,7 +1426,7 @@ mod removal_tests {
         let host2 = empty_host(&f).await;
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            host2.inner.forge.adoption_done().notified(),
+            host2.forge_state().adoption_done().notified(),
         )
         .await
         .unwrap();
@@ -1558,7 +1562,8 @@ mod removal_tests {
             1,
             "token".into(),
             f.root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         crate::core::Host::open(
             opts,
             Arc::new(store),
@@ -1775,7 +1780,8 @@ mod removal_tests {
             1,
             "token".into(),
             f.root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         opts.terminal_config = Some(TerminalConfig {
             data_dir: f.data.clone(),
             socket: core.socket.clone(),
@@ -1792,7 +1798,7 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
 
-        let terminals: Arc<TerminalService> = host.inner.files.terminals().clone();
+        let terminals: Arc<TerminalService> = host.files_state().terminals().clone();
         let t_wt = terminals
             .open(tid.as_str(), &wt.display().to_string(), vec![], 80, 24)
             .await
@@ -1837,8 +1843,7 @@ mod removal_tests {
         drop(held_lease);
 
         // 2. If a live agent session holds the worktree, removal is refused BEFORE reaping terminals.
-        host.inner
-            .runtime
+        host.runtime_table()
             .lock()
             .unwrap()
             .entry(tid.clone())
@@ -1864,8 +1869,7 @@ mod removal_tests {
 
         // 3. Once clear, removal reaps active terminals in `wt` and `wt/sub`, leaves `wt-sibling`
         //    and foreign terminals untouched, and removes the worktree cleanly.
-        host.inner
-            .runtime
+        host.runtime_table()
             .lock()
             .unwrap()
             .get_mut(&tid)
@@ -2061,7 +2065,8 @@ mod removal_tests {
             1,
             "token".into(),
             f.root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         opts.terminal_config = Some(TerminalConfig {
             data_dir: f.data.clone(),
             socket: core.socket.clone(),
@@ -2078,7 +2083,7 @@ mod removal_tests {
         .unwrap();
         host.start(&[]).await.unwrap();
 
-        let terminals: Arc<TerminalService> = host.inner.files.terminals().clone();
+        let terminals: Arc<TerminalService> = host.files_state().terminals().clone();
         let refused = restore_thread_workspace(&host, &tid, WorkspaceRestoreMode::Restore)
             .await
             .unwrap_err();
@@ -2274,7 +2279,8 @@ mod removal_tests {
             1,
             "token".into(),
             f.root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         let host = Host::open(
             opts,
             Arc::new(store),
@@ -2306,7 +2312,7 @@ mod removal_tests {
         };
         let out = remove(
             &f.git,
-            host.inner.forge.worktree_snapshots(),
+            host.forge_state().worktree_snapshots(),
             &input,
             Some(&complete),
             async || None,
@@ -2611,7 +2617,7 @@ mod removal_tests {
             .await
             .expect("fresh start");
         assert_eq!(fresh.restored_from, WorkspaceRestoredFrom::Snapshot);
-        let rows = host.inner.forge.worktree_snapshots().rows().unwrap();
+        let rows = host.forge_state().worktree_snapshots().rows().unwrap();
         assert!(
             rows.iter()
                 .filter(|r| r.thread_id == tid.as_str())
@@ -2759,7 +2765,8 @@ mod removal_tests {
             1,
             "token".into(),
             f.root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         tweak(&mut opts);
         let host = Host::open(
             opts,
@@ -2802,7 +2809,8 @@ mod removal_tests {
             1,
             "token".into(),
             roots[0].display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         let host = Host::open(
             opts,
             Arc::new(store),
@@ -2883,8 +2891,7 @@ mod removal_tests {
         let ran = std::time::Instant::now();
         // A run over 150 worktrees outlasts eventually_true's 30 s: wait up to 10 minutes.
         while !host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .ended_run(&id)
             .is_some_and(|r| r.state == StorageCleanupRunState::Finished)
@@ -2898,7 +2905,7 @@ mod removal_tests {
         }
         let run_time = ran.elapsed();
         let after_run = spawns();
-        let report = host.inner.forge.storage_cleanup().latest().unwrap();
+        let report = host.forge_state().storage_cleanup().latest().unwrap();
         let by_sub = |list: &[String]| {
             let mut m = std::collections::BTreeMap::<String, usize>::new();
             for s in list {
@@ -2984,13 +2991,13 @@ mod removal_tests {
     /// Worktree cleanup on with "no thread uses it" as its one rule, preview as given.
     fn cleanup_rules(host: &crate::core::Host, preview: bool) {
         use goat2_contracts::storage_cleanup::{WorktreeCleanup, WorktreeCleanupRules};
-        let _ = host.inner.settings.update(|s| {
+        let _ = host.settings_store().update(|s| {
             let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
             rules.worktree_on_delete = true;
             s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
             s.storage_cleanup.worktree_cleanup_preview = preview;
         });
-        let settings = host.inner.settings.get();
+        let settings = host.settings_store().get();
         assert!(
             crate::worktree::cleanup_run::rules(&settings).is_some_and(|r| r.worktree_on_delete)
         );
@@ -3062,8 +3069,7 @@ mod removal_tests {
         let (f, [a, b], host, first) = previewed("wc-join").await;
         let preview = first.worktree_preview.unwrap();
         let held = host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .run_lock()
             .lock_owned()
@@ -3113,11 +3119,10 @@ mod removal_tests {
 
         let (f, [a, b], host, first) = previewed("wc-bg").await;
         let preview = first.worktree_preview.clone().unwrap();
-        let mut feed = host.inner.forge.storage_cleanup().watch_run();
-        let started_before = host.inner.forge.storage_cleanup().runs_started();
+        let mut feed = host.forge_state().storage_cleanup().watch_run();
+        let started_before = host.forge_state().storage_cleanup().runs_started();
         let held = host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .run_lock()
             .lock_owned()
@@ -3148,7 +3153,7 @@ mod removal_tests {
         assert_eq!(ids.len(), 1, "{ids:?}");
         let id = ids.into_iter().next().unwrap();
         assert_eq!(
-            host.inner.forge.storage_cleanup().runs_started(),
+            host.forge_state().storage_cleanup().runs_started(),
             started_before + 1
         );
         drop(held);
@@ -3172,7 +3177,7 @@ mod removal_tests {
                 .unwrap();
         }
         let end = states.last().unwrap();
-        let report = host.inner.forge.storage_cleanup().latest().unwrap();
+        let report = host.forge_state().storage_cleanup().latest().unwrap();
         assert_eq!(report.counts.removed, 2, "{report:?}");
         assert!(report.worktree_preview.is_none(), "{report:?}");
         assert_eq!(end.counts, report.counts, "{states:#?}");
@@ -3188,7 +3193,7 @@ mod removal_tests {
         );
         assert!(!a.exists() && !b.exists());
         assert_eq!(passes(&f), 2, "the preview run and one pass");
-        assert!(host.inner.forge.storage_cleanup().active_run().is_none());
+        assert!(host.forge_state().storage_cleanup().active_run().is_none());
         host.shutdown().await;
     }
 
@@ -3215,14 +3220,13 @@ mod removal_tests {
             .await
             .expect("the automatic pass gated");
         let active = host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .active_run()
             .expect("a run");
         let value = cleanup_command(&host, confirm("wc-late", &preview.id.0, true)).await;
         assert_eq!(value.storage_cleanup_run.unwrap().run_id.0, active);
-        assert!(host.inner.forge.storage_cleanup().follow_up_pending());
+        assert!(host.forge_state().storage_cleanup().follow_up_pending());
         release.notify_one();
         let report = auto.await.unwrap().expect("the run's report");
         assert_eq!(report.counts.removed, 2, "{report:?}");
@@ -3376,10 +3380,9 @@ mod removal_tests {
         .await
         .expect("the waiter hears the end");
         assert!(!matches!(outcome, Some(Ok(_))), "{outcome:?}");
-        assert!(host.inner.forge.storage_cleanup().active_run().is_none());
+        assert!(host.forge_state().storage_cleanup().active_run().is_none());
         let ended = host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .ended_run(&started.run_id.0)
             .expect("its end is published");
@@ -3407,7 +3410,7 @@ mod removal_tests {
         let host = worktree_thread_host(&f, &wt, "r/wc-live", &tid).await;
         // A newer worktree no thread uses ranks first, so the thread's is beyond the most recent one.
         let _newer = worktree(&f, "r/wc-live-newer").await;
-        let _ = host.inner.settings.update(|s| {
+        let _ = host.settings_store().update(|s| {
             let mut rules = WorktreeCleanupRules::from(&s.storage_cleanup);
             rules.worktree_keep_recent = Some(1);
             s.worktree_cleanup = Some(WorktreeCleanup::Custom { rules });
@@ -3416,7 +3419,7 @@ mod removal_tests {
         let reached = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         AFTER_GATE.lock().unwrap().insert(
-            host.inner.opts.data_dir.clone(),
+            host.options().data_dir.clone(),
             (reached.clone(), release.clone()),
         );
         let run_task = {
@@ -3426,8 +3429,7 @@ mod removal_tests {
         tokio::time::timeout(std::time::Duration::from_secs(60), reached.notified())
             .await
             .expect("the pass planned and gated");
-        host.inner
-            .runtime
+        host.runtime_table()
             .lock()
             .unwrap()
             .entry(tid.clone())
@@ -3460,30 +3462,29 @@ mod removal_tests {
         })
         .await;
         let held = host
-            .inner
-            .forge
+            .forge_state()
             .storage_cleanup()
             .run_lock()
             .lock_owned()
             .await;
         cleanup_rules(&host, false);
         eventually_true("a scheduled run started", || {
-            host.inner.forge.storage_cleanup().active_run().is_some()
+            host.forge_state().storage_cleanup().active_run().is_some()
         })
         .await;
-        let id = host.inner.forge.storage_cleanup().active_run().unwrap();
-        let started = host.inner.forge.storage_cleanup().runs_started();
+        let id = host.forge_state().storage_cleanup().active_run().unwrap();
+        let started = host.forge_state().storage_cleanup().runs_started();
         // discipline-allow: test-fixed-sleep negative check: ten 40 ms ticks pass and must start nothing; no event marks a skipped tick
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert_eq!(
-            host.inner.forge.storage_cleanup().runs_started(),
+            host.forge_state().storage_cleanup().runs_started(),
             started,
             "ticks start nothing"
         );
-        assert!(!host.inner.forge.storage_cleanup().follow_up_pending());
-        host.inner.forge.storage_cleanup().request_sweep();
+        assert!(!host.forge_state().storage_cleanup().follow_up_pending());
+        host.forge_state().storage_cleanup().request_sweep();
         eventually_true("the sweep request reached the run", || {
-            host.inner.forge.storage_cleanup().follow_up_pending()
+            host.forge_state().storage_cleanup().follow_up_pending()
         })
         .await;
         drop(held);
@@ -3533,8 +3534,7 @@ mod removal_tests {
     }
 
     fn notices(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> Vec<String> {
-        host.inner
-            .store
+        host.store()
             .read_after(tid, 0)
             .unwrap()
             .into_iter()
@@ -3559,8 +3559,7 @@ mod removal_tests {
         host: &crate::core::Host,
         tid: &goat2_contracts::ThreadId,
     ) -> Option<goat2_contracts::RequestOpened> {
-        host.inner
-            .store
+        host.store()
             .fold(tid)
             .unwrap()
             .open_requests
@@ -3588,8 +3587,7 @@ mod removal_tests {
     }
 
     fn runs_started(host: &crate::core::Host, tid: &goat2_contracts::ThreadId) -> usize {
-        host.inner
-            .store
+        host.store()
             .read_after(tid, 0)
             .unwrap()
             .into_iter()
@@ -3778,8 +3776,7 @@ mod removal_tests {
             "{context}"
         );
         let reason = host
-            .inner
-            .store
+            .store()
             .read_after(&tid, 0)
             .unwrap()
             .into_iter()
@@ -3846,7 +3843,7 @@ mod removal_tests {
         .await;
         send_to(&host, &tid, "first").await;
         eventually_true("the first turn runs", || {
-            host.inner.store.fold(&tid).unwrap().active_run_id.is_some()
+            host.store().fold(&tid).unwrap().active_run_id.is_some()
         })
         .await;
         // A follow-up waits behind the running turn; then the folder goes.
@@ -3870,7 +3867,7 @@ mod removal_tests {
         );
         assert_eq!(runs_started(&host, &tid), 2);
         assert!(
-            host.inner.store.fold(&tid).unwrap().active_run_id.is_none(),
+            host.store().fold(&tid).unwrap().active_run_id.is_none(),
             "the follow-up never ran in the old session"
         );
         assert_eq!(
@@ -4062,8 +4059,7 @@ mod removal_tests {
         std::fs::remove_file(wt.join("wip.txt")).unwrap();
 
         // An agent session still open in it: kept.
-        host.inner
-            .runtime
+        host.runtime_table()
             .lock()
             .unwrap()
             .entry(tid.clone())
@@ -4073,8 +4069,7 @@ mod removal_tests {
         let d = decision_for(&live, &wt);
         assert_eq!(d.remove, None);
         assert_eq!(d.keep, "thread is running or has pending work");
-        host.inner
-            .runtime
+        host.runtime_table()
             .lock()
             .unwrap()
             .entry(tid.clone())
@@ -4243,9 +4238,9 @@ mod removal_tests {
         .await;
         age_worktree(&wt);
         cleanup_rules(&host, false);
-        let terminals = host.inner.files.terminals().clone();
+        let terminals = host.files_state().terminals().clone();
         let now = chrono::Utc::now().timestamp_millis();
-        let rules = rules(&host.inner.settings.get()).unwrap();
+        let rules = rules(&host.settings_store().get()).unwrap();
         assert!(
             decision_for(&plan(&host, &rules, now).await.unwrap(), &wt)
                 .remove
@@ -4307,7 +4302,7 @@ mod removal_tests {
         let wt = worktree(&f, "r/merged-late").await;
         let tid = goat2_contracts::ThreadId::from("thr_merged_late");
         let host = worktree_thread_host(&f, &wt, "r/merged-late", &tid).await;
-        let _ = host.inner.settings.update(|s| {
+        let _ = host.settings_store().update(|s| {
             s.worktree_cleanup = Some(WorktreeCleanup::Custom {
                 rules: only_on_merge(),
             });
@@ -4769,7 +4764,8 @@ mod worktree_safety_tests {
             1,
             "t".into(),
             root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         opts.skills_home_dir = Some(home.clone());
         let host = crate::core::Host::open(
             opts,
@@ -4779,8 +4775,7 @@ mod worktree_safety_tests {
         )
         .unwrap();
         host.start(&[]).await.unwrap();
-        host.inner
-            .forge
+        host.forge_state()
             .projects()
             .as_ref()
             .unwrap()
@@ -5241,7 +5236,8 @@ mod worktree_safety_tests {
             1,
             "ui-token".into(),
             root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         let host = Host::open(
             opts,
             Arc::new(store),
@@ -5359,7 +5355,8 @@ mod worktree_safety_tests {
             1,
             "ui-token".into(),
             root.display().to_string(),
-        );
+        )
+        .with_worktree_runtime(std::sync::Arc::new(crate::WorktreeRuntimeDispatch));
         let host = Host::open(
             opts,
             Arc::new(store),
