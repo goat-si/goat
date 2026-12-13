@@ -33,10 +33,11 @@ Reduce `crates/goat2-host-core/src` production line count from `119,794` (`119,8
 | Branch | Scope | Tip or landed SHA (date) |
 |---|---|---|
 | `goat/cf70eac8` | Wave C1 (`appearance`, `dev_import`, `ws`, `scheduled_tasks`, `slack_runtime`) | landed `12240ab5fa` (#5842, 2026-12-13) |
-| `goat/cf70eac8-wave-c2` | Wave C2.1 (`control/` -> `goat2-host-control-runtime`) | base `ab4dc06082` (2026-12-13) |
+| `goat2_p16-1-wave-c2` | Wave C2.1 (`control/` -> `goat2-host-control-runtime`) | code `beba317e5d` on base `ab4dc06082` (2026-12-13) |
 
 ## Verification Proofs
-All checks observed on `goat/cf70eac8` Wave C1:
+
+### Wave C1 (`goat/cf70eac8`, landed `12240ab5fa`, #5842)
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 63 crates, 0 without a layer, 0 layer violations`
 - `cargo fmt --all -- --check` -> exit 0
 - `cargo clippy -p goat2-host-assets -p goat2-host-ports -p goat2-host-core -p goat2-host-ws -p goat2-host-scheduler -p goat2-host-slack -p goat2-host-bot -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings` -> exit 0
@@ -52,9 +53,24 @@ All checks observed on `goat/cf70eac8` Wave C1:
 - `cargo test -p goat2-host-bot slack_runtime` -> 5 passed, 0 failed
 - `cargo test -p goat2-host-bot cadence_tests` -> 1 passed, 0 failed
 - `cargo test -p goat2-host --test dev_import --test mcp_schedule` -> 13 + 12 passed, 0 failed
-- Dual C-Gate review round 1: Reviewer A PASS (0 P0/P1); Reviewer B caught 2 P1 moved-test failures in `goat2-host-core` (`ui_projects_browse_open_and_create_run_here_for_a_full_peer`, `bot_channel_default_enabled_lists_connections_and_bypasses_dedupe`) and 1 P2 deleted remote `BotChannel` assertion. All 3 re-homed into `goat2-host-ws` and `goat2-host-slack` and verified green.
-- NOT RUN: full `cargo clippy --workspace --all-targets -- -D warnings` (blocked by pre-existing untouched `dead_code` warning in an engine crate on macOS); full `cargo test --workspace`; `goat2-host-ports` unit test suite; edited `goat2-host/tests/remote_*` integration binaries (covered by `cargo clippy --all-targets` and `goat2-host-ws ws_remote` unit tests); Wave C2 (`control/`, `worktree/`, `thread_actions/`).
+- Review round 1: caught 2 P1 moved-test failures in `goat2-host-core` (`ui_projects_browse_open_and_create_run_here_for_a_full_peer`, `bot_channel_default_enabled_lists_connections_and_bypasses_dedupe`) and 1 P2 deleted remote `BotChannel` assertion. All 3 re-homed into `goat2-host-ws` and `goat2-host-slack` and verified green.
+- NOT RUN (Wave C1): full `cargo clippy --workspace --all-targets -- -D warnings` (pre-existing untouched `dead_code` warning in an engine crate on macOS); full `cargo test --workspace`; `goat2-host-ports` unit test suite; edited `goat2-host/tests/remote_*` integration binaries.
+
+### Wave C2.1 (`goat2_p16-1-wave-c2`, code `beba317e5d`)
+- `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 64 crates, 0 without a layer, 0 layer violations`
+- `cargo fmt --all -- --check` -> exit 0
+- `node scripts/check-discipline.ts origin/goat2` -> `discipline: 0 finding(s)`
+- `pnpm check:ratchets` -> exit 0 (`host-core-src-lines: 103482 / 103482`, `goat2-host-src-lines: 14340 / 14340`, `host-core-internal-deps: 35 / 35`, `host-core-inner-fields: 60 / 61`, `host-core-inner-locks: 28 / 29`, `crates-without-layer: 0 / 0`, `crate-layer-violations: 0 / 0`)
+- `pnpm -r typecheck` -> exit 0
+- `cargo clippy -p goat2-host-ports -p goat2-host-core -p goat2-host-control-runtime -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings` -> exit 0
+- `cargo test -p goat2-host-control-runtime` -> 9 passed, 0 failed
+- `cargo test -p goat2-host-mcp-dispatch --lib` -> 556 passed, 1 timing-sensitive paused-clock test (`force_stop_answers_when_the_engine_never_stops`) passed 1/1 on rerun with `RUST_TEST_THREADS=4`
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host-core --lib control` -> 4 passed, 0 failed
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --lib` -> 110 passed, 0 failed
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test pen_links_two_hosts` -> 49 passed, 0 failed (before the fixture fix, 15 of 22 fleet drain/decommission tests failed with `unavailable`)
+- `RUST_TEST_THREADS=4 cargo test -p goat2-host --test remote_ui_thread_start` -> 24 passed, 0 failed
+- Independent review: both reviewers flagged the same P1 (`crates/goat2-host/tests/pen_links_two_hosts.rs` needed `.with_control_runtime(...)` in `open_host_with_id`) and P3 (`handle_peer_decommission` / `handle_peer_forget` visibility narrowed to `pub(crate)`). Both fixed in `beba317e5d`. Note: tracing events in moved `control/` modules now emit under target `goat2_host_control_runtime::control::*` (unaffected under default level-only `GOAT2_LOG=warn`).
+- NOT RUN (Wave C2.1): full `cargo clippy --workspace --all-targets -- -D warnings`; full `cargo test --workspace`; full `goat2-host-core --lib` rerun after `beba317e5d` (3 unrelated `worktree::host_tests::removal_tests` age-check tests failed on `066cccc0c7` without any diff under `worktree/`).
 
 ## Open Gaps
-- Independent Dual C-Gate review on Wave C1 PR and Fast CI verification.
-- Wave C2 (`control/`, `worktree/`, `thread_actions/`, and `Inner` sub-struct grouping) to reduce `host-core-src-lines` from `110,319` to `<= 92,000`.
+- Wave C2.2 (`worktree/`, `thread_actions/`, and remaining upward extraction / `Inner` sub-struct grouping) to reduce `host-core-src-lines` from `103,482` to `<= 92,000`.
