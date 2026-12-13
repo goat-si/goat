@@ -11,7 +11,7 @@
 //! goat2-host-core's modules, and `core` and `mcp` add the moved modules to goat2-host-core's own.
 
 pub(crate) use goat2_host_core::{
-    api, appearance, assets, auth, channels, checkpoint, device, diagnostics, files, forge, grants,
+    api, assets, auth, channels, checkpoint, device, diagnostics, files, forge, grants,
     html_render, mcp_servers, memory, pen_links, projects, providers, scheduled_tasks, secrets,
     skills, ssh, ssh_connect, thread_actions, util, vcs_refs, ws,
 };
@@ -22,10 +22,10 @@ pub(crate) use goat2_host_core::{control_plane, http_guard, pressure, push, term
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use goat2_host_core::{engine, stall, store};
 
-// The appearance MCP tests of goat2-host-core (they call McpHost on a whole Host).
-#[cfg(test)]
-#[path = "appearance/mcp/tests.rs"]
-mod appearance_mcp_tests;
+pub mod appearance {
+    pub use goat2_host_core::appearance::*;
+    pub mod mcp;
+}
 
 pub mod core;
 pub mod mcp;

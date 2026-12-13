@@ -6,6 +6,7 @@
 //!
 //! Each module keeps its folder (`src/<module>/`) so every moved file is a git rename.
 
+pub mod appearance;
 pub mod artifact_ai;
 pub mod artifact_render;
 pub mod artifact_snapshot;

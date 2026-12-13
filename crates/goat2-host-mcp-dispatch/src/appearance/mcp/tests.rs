@@ -126,14 +126,14 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
 
     // Initially disabled.
     let SurfaceResult::Ok { value: initial, .. } =
-        goat2_host_core::appearance::mcp::theme_read(&host).await
+        crate::appearance::mcp::theme_read(&host).await
     else {
         panic!("expected ok theme_read");
     };
     assert_eq!(initial["enableAgentThemeWrites"], false);
 
     // theme_set refused with AGENT_THEME_DISABLED when toggle is off.
-    let disabled_res = goat2_host_core::appearance::mcp::theme_set(
+    let disabled_res = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         AppearanceThemeSetInput {
@@ -158,7 +158,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
         CssSanitizerErrorCode::AgentThemeDisabled.as_str()
     );
     for path in ["appearance.theme_set", "theme.set"] {
-        let precheck_err = goat2_host_core::appearance::mcp::precheck(
+        let precheck_err = crate::appearance::mcp::precheck(
             &host,
             path,
             &serde_json::json!({
@@ -179,7 +179,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     }
 
     // machine.color_set also refused with AGENT_THEME_DISABLED when toggle is off.
-    let color_disabled = goat2_host_core::appearance::mcp::machine_color_set(
+    let color_disabled = crate::appearance::mcp::machine_color_set(
         &host,
         &caller,
         MachineColorSetInput {
@@ -205,7 +205,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
         .unwrap();
 
     // Low-contrast CSS is rejected with NEEDS_CONTRAST_LOW.
-    let low_contrast = goat2_host_core::appearance::mcp::theme_set(
+    let low_contrast = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         AppearanceThemeSetInput {
@@ -230,7 +230,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     );
 
     // Valid theme persists and is returned by theme_read.
-    let applied = goat2_host_core::appearance::mcp::theme_set(
+    let applied = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         AppearanceThemeSetInput {
@@ -259,7 +259,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     assert_eq!(applied_v["theme"]["id"], "midnight");
 
     // Machine color persists and is returned by theme_read.
-    let mc_ok = goat2_host_core::appearance::mcp::machine_color_set(
+    let mc_ok = crate::appearance::mcp::machine_color_set(
         &host,
         &caller,
         MachineColorSetInput {
@@ -276,7 +276,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     assert_eq!(mc_v["machineColor"]["color"], "#0169cc");
 
     let SurfaceResult::Ok { value: after, .. } =
-        goat2_host_core::appearance::mcp::theme_read(&host).await
+        crate::appearance::mcp::theme_read(&host).await
     else {
         panic!("expected ok theme_read");
     };
@@ -285,7 +285,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     assert_eq!(after["machineColor"]["color"], "#0169cc");
 
     // Clear works cleanly.
-    let cleared = goat2_host_core::appearance::mcp::theme_set(
+    let cleared = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         AppearanceThemeSetInput {
@@ -304,7 +304,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     assert!(matches!(cleared, SurfaceResult::Ok { .. }));
     let SurfaceResult::Ok {
         value: final_read, ..
-    } = goat2_host_core::appearance::mcp::theme_read(&host).await
+    } = crate::appearance::mcp::theme_read(&host).await
     else {
         panic!("expected ok theme_read");
     };
@@ -349,7 +349,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
     }
 
     // Stopped run MUST be refused with `no_active_run` and write NOTHING to AppearanceStore.
-    let theme_res = goat2_host_core::appearance::mcp::theme_set(
+    let theme_res = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         AppearanceThemeSetInput {
@@ -373,7 +373,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
         other => panic!("expected no_active_run for theme_set, got {other:?}"),
     }
 
-    let color_res = goat2_host_core::appearance::mcp::machine_color_set(
+    let color_res = crate::appearance::mcp::machine_color_set(
         &host,
         &caller,
         MachineColorSetInput {
@@ -407,7 +407,7 @@ async fn stopped_or_fenced_run_cannot_commit_appearance_writes() {
     let mut rx = host.appearance_store().watch_client();
     rx.borrow_and_update();
     let write_task = tokio::spawn(async move {
-        goat2_host_core::appearance::mcp::theme_set(
+        crate::appearance::mcp::theme_set(
             &host_clone,
             &caller2_clone,
             AppearanceThemeSetInput {
@@ -511,7 +511,7 @@ async fn one_call_sets_colors_and_layout_and_the_host_reverts_it_with_no_window_
     let (_tid, caller) = start_active_caller(&host, &engine, "appearance-layout", &cwd).await;
 
     let value = ok_value(
-        goat2_host_core::appearance::mcp::theme_set(
+        crate::appearance::mcp::theme_set(
             &host,
             &caller,
             warm_theme(
@@ -527,7 +527,7 @@ async fn one_call_sets_colors_and_layout_and_the_host_reverts_it_with_no_window_
     );
     assert_eq!(value["layout"]["composerStyle"], "docked");
     assert_eq!(value["review"]["generation"], 1);
-    let read = ok_value(goat2_host_core::appearance::mcp::theme_read(&host).await);
+    let read = ok_value(crate::appearance::mcp::theme_read(&host).await);
     assert_eq!(read["activeThemeId"], "warm-paper");
     assert_eq!(read["layout"]["toolbarVisibility"]["voice"], false);
     assert!(read["themeReview"]["expiresAt"].is_string());
@@ -553,7 +553,7 @@ async fn layout_cannot_hide_protected_controls_and_the_toggle_still_gates_it() {
     let (_tid, caller) = start_active_caller(&host, &engine, "appearance-protected", &cwd).await;
 
     // Toggle off: a layout-only write is AGENT_THEME_DISABLED like any other.
-    let res = goat2_host_core::appearance::mcp::theme_set(
+    let res = crate::appearance::mcp::theme_set(
         &host,
         &caller,
         layout_set("k-off", serde_json::json!({"composerStyle": "minimal"})),
@@ -588,7 +588,7 @@ async fn layout_cannot_hide_protected_controls_and_the_toggle_still_gates_it() {
         ),
         ("sidebar", "k-sidebar", CssSanitizerErrorCode::CssParseError),
     ] {
-        let res = goat2_host_core::appearance::mcp::theme_set(
+        let res = crate::appearance::mcp::theme_set(
             &host,
             &caller,
             layout_set(
@@ -607,7 +607,7 @@ async fn layout_cannot_hide_protected_controls_and_the_toggle_still_gates_it() {
         // The precheck (before approval) refuses it the same way.
         let args = serde_json::json!({"clientRequestId": "p", "layout": {"toolbarVisibility": {key: false}}});
         assert!(
-            goat2_host_core::appearance::mcp::precheck(&host, "appearance.theme_set", &args)
+            crate::appearance::mcp::precheck(&host, "appearance.theme_set", &args)
                 .is_err()
         );
     }
@@ -630,7 +630,7 @@ async fn layout_only_keeps_the_persons_palette_and_person_actions_answer_the_rev
     .unwrap();
 
     let value = ok_value(
-        goat2_host_core::appearance::mcp::theme_set(
+        crate::appearance::mcp::theme_set(
             &host,
             &caller,
             layout_set("k-layout", serde_json::json!({"composerStyle": "minimal"})),
@@ -699,7 +699,7 @@ async fn layout_only_keeps_the_persons_palette_and_person_actions_answer_the_rev
     );
     // Save preset is atomic with Keep.
     let value = ok_value(
-        goat2_host_core::appearance::mcp::theme_set(&host, &caller, warm_theme("k-warm2", None))
+        crate::appearance::mcp::theme_set(&host, &caller, warm_theme("k-warm2", None))
             .await,
     );
     let generation = value["review"]["generation"].as_u64().unwrap() as u32;

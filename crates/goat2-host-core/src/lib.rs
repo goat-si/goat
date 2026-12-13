@@ -8,7 +8,7 @@
 //! resolve.
 
 pub mod api;
-pub mod appearance;
+pub use goat2_host_assets::appearance;
 pub mod artifacts;
 pub mod auto_update;
 

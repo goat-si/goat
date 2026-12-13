@@ -1,7 +1,6 @@
-//! Host-owned appearance persistence, CSS sanitizer, and MCP handlers.
+//! Host-owned appearance persistence and CSS sanitizer (moved from goat2-host-core, P16-1).
 
 pub mod client_patch;
-pub mod mcp;
 pub mod sanitizer;
 pub mod store;
 

@@ -18,14 +18,14 @@ const CLIENT_FILE: &str = "client.json";
 const CLIENT_MARKER: &str = "client.initialized";
 const KEYBINDINGS_FILE: &str = "keybindings.json";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Test fault: the next client.json write on this thread fails as an I/O error would.
-    pub(crate) static FAIL_NEXT_CLIENT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static FAIL_NEXT_CLIENT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn write_client_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if FAIL_NEXT_CLIENT_WRITE.with(|f| f.replace(false)) {
         return Err(std::io::Error::other(
             "injected client settings write failure",
