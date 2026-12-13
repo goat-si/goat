@@ -126,6 +126,12 @@ fn workspace_save_is_refused_where_no_anchored_write_exists() {
 fn strip_verbatim_drops_prefixes_only() {
     assert_eq!(strip_verbatim(r"\\?\C:\work\a.png"), r"C:\work\a.png");
     assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");
+    assert!(!is_unc_or_network_raw(&strip_verbatim(
+        r"\\?\C:\work\a.png"
+    )));
+    assert!(is_unc_or_network_raw(&strip_verbatim(
+        r"\\?\UNC\srv\share\a"
+    )));
     assert_eq!(strip_verbatim(r"\\?\Volume{x}\a"), r"\\?\Volume{x}\a");
     assert_eq!(strip_verbatim("/Users/a/b"), "/Users/a/b");
     assert_eq!(display_name(r"\\?\C:\work\shot.png"), "shot.png");

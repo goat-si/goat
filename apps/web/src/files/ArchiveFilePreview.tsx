@@ -50,7 +50,7 @@ type ArchiveLoadOutcome =
 interface ArchiveCacheSlot {
   readonly key: string;
   readonly controller: AbortController;
-  readonly promise: Promise<ArchiveLoadOutcome>;
+  promise: Promise<ArchiveLoadOutcome>;
   byteEstimate: number;
   settledOk: boolean;
 }
@@ -151,7 +151,14 @@ export async function inspectZipArrayBuffer(bytes: ArrayBuffer): Promise<LoadedZ
     throw new Error(webT("files.archive.tooManyEntries"));
   }
 
-  const byNormalized = new Map(checkedDir.map((item) => [item.normalizedPath.toLowerCase(), item]));
+  const byNormalized = new Map<string, (typeof checkedDir)[number]>();
+  for (const item of checkedDir) {
+    byNormalized.set(item.normalizedPath.toLowerCase(), item);
+    const rawCheck = validateArchiveEntryPath(item.rawName);
+    if (rawCheck.ok && !byNormalized.has(rawCheck.normalized.toLowerCase())) {
+      byNormalized.set(rawCheck.normalized.toLowerCase(), item);
+    }
+  }
   const entries: SafeArchiveEntry[] = [];
   const postLoadPaths: Array<{ readonly normalized: string; readonly isDirectory: boolean }> = [];
   let totalUncompressedBytes = 0;
@@ -246,6 +253,7 @@ export async function readZipEntryTextBounded(
 
       stream
         .on("data", (chunk) => {
+          if (stoppedEarly) return;
           total += chunk.length;
           const ratioBase = Math.max(1, entry.compressedBytes > 0 ? entry.compressedBytes : archive.compressedBytes);
           if (
@@ -331,8 +339,8 @@ function getOrLoadArchivePromise(src: string, retryNonce: number): Promise<Archi
     }
   })();
 
-  const hydrated: ArchiveCacheSlot = { ...slot, promise };
-  archiveCache.set(key, hydrated);
+  slot.promise = promise;
+  archiveCache.set(key, slot);
   trimArchiveCache(key);
   return promise;
 }

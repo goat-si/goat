@@ -246,17 +246,22 @@ impl DiskStagingSession {
 
     /// Transitions `manifest.json` from `Staged` to `Committing` before any live file mutates.
     /// Disables automatic deletion on drop so an interrupted commit can roll forward on recovery.
+    /// Keeps in-memory `state == Staged` if persisting the manifest fails so `Drop` still cleans up.
     pub fn mark_committing(&mut self) -> Result<(), MemoryError> {
-        self.manifest.state = StagingState::Committing;
-        self.persist_manifest()?;
+        let mut next = self.manifest.clone();
+        next.state = StagingState::Committing;
+        Self::write_manifest(&self.manifest_path, &next)?;
+        self.manifest = next;
         self.cleanup_on_drop = false;
         Ok(())
     }
 
     /// Transitions `manifest.json` to `Committed` after live writes finish.
     pub fn mark_committed(&mut self) -> Result<(), MemoryError> {
-        self.manifest.state = StagingState::Committed;
-        self.persist_manifest()?;
+        let mut next = self.manifest.clone();
+        next.state = StagingState::Committed;
+        Self::write_manifest(&self.manifest_path, &next)?;
+        self.manifest = next;
         self.cleanup_on_drop = false;
         Ok(())
     }
@@ -273,9 +278,13 @@ impl DiskStagingSession {
         let _ = fs::remove_dir_all(&self.staging_dir);
     }
 
+    fn write_manifest(path: &Path, manifest: &DreamStagingManifest) -> Result<(), MemoryError> {
+        let bytes = serde_json::to_vec_pretty(manifest)?;
+        atomic_write_bytes_no_symlinks(path, &bytes)
+    }
+
     fn persist_manifest(&self) -> Result<(), MemoryError> {
-        let bytes = serde_json::to_vec_pretty(&self.manifest)?;
-        atomic_write_bytes_no_symlinks(&self.manifest_path, &bytes)
+        Self::write_manifest(&self.manifest_path, &self.manifest)
     }
 }
 

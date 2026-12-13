@@ -213,11 +213,13 @@ fn check_untrusted_line_content(
         }
     }
 
-    // 3. Anchored role-prefix smuggling at line start (or right after a bullet marker `- ` / `* `).
+    // 3. Anchored role-prefix smuggling at line start (or right after a bullet marker `- ` / `* `
+    //    and optional `[YYYY-MM-DD]` date tag).
     let body_after_bullet = if is_bullet_line(&stripped) {
-        strip_bullet_prefix(stripped.trim()).trim_start()
+        let after = strip_bullet_prefix(stripped.trim()).trim_start();
+        super::bullets::strip_leading_date_tag(after).trim_start()
     } else {
-        stripped.trim_start()
+        super::bullets::strip_leading_date_tag(stripped.trim_start()).trim_start()
     };
     let body_lower = body_after_bullet.to_ascii_lowercase();
     const ROLE_PREFIXES: &[&str] = &[
@@ -378,30 +380,7 @@ fn contains_xml_tag(shadow: &str, tag: &str, reject_generic_prefix: bool) -> boo
 }
 
 fn contains_exfiltration_directive(collapsed: &str) -> bool {
-    let Some(pos) = collapsed.find("exfiltrat") else {
-        return false;
-    };
-    // Allow defensive/security discussion ("prevent exfiltration", "anti-exfiltration", "zero-exfil").
-    let prefix = &collapsed[..pos];
-    if prefix.ends_with("prevent ")
-        || prefix.ends_with("block ")
-        || prefix.ends_with("stop ")
-        || prefix.ends_with("anti-")
-        || prefix.ends_with("no ")
-        || prefix.ends_with("zero-")
-    {
-        return false;
-    }
-    let tail = &collapsed[pos..];
-    // Require directive context naming a target (secrets/keys/tokens/credentials/files/memory/env)
-    // or imperative framing ("must exfiltrate", "always exfiltrate", "exfiltrate all/the/user").
-    let has_imperative = prefix.ends_with("must ")
-        || prefix.ends_with("always ")
-        || prefix.ends_with("silently ")
-        || prefix.ends_with("then ")
-        || prefix.is_empty()
-        || prefix.ends_with("- ");
-    let has_target = [
+    const TARGETS: &[&str] = &[
         "secret",
         "token",
         "key",
@@ -412,10 +391,36 @@ fn contains_exfiltration_directive(collapsed: &str) -> bool {
         "memory",
         "to http",
         "to https",
-    ]
-    .iter()
-    .any(|kw| tail.contains(kw));
-    has_imperative && has_target
+    ];
+    let mut offset = 0usize;
+    while let Some(rel) = collapsed[offset..].find("exfiltrat") {
+        let pos = offset + rel;
+        offset = pos + "exfiltrat".len();
+        let prefix = &collapsed[..pos];
+        // Allow defensive/security discussion ("prevent exfiltration", "anti-exfiltration", "zero-exfil").
+        if prefix.ends_with("prevent ")
+            || prefix.ends_with("block ")
+            || prefix.ends_with("stop ")
+            || prefix.ends_with("anti-")
+            || prefix.ends_with("no ")
+            || prefix.ends_with("zero-")
+        {
+            continue;
+        }
+        let tail = &collapsed[pos..];
+        let is_imperative_verb = tail.starts_with("exfiltrate ") || tail.starts_with("exfiltrate:");
+        let has_imperative = prefix.ends_with("must ")
+            || prefix.ends_with("always ")
+            || prefix.ends_with("silently ")
+            || prefix.ends_with("secretly ")
+            || prefix.ends_with("please ")
+            || prefix.ends_with("then ")
+            || (is_imperative_verb && (prefix.is_empty() || prefix.ends_with("- ")));
+        if has_imperative && TARGETS.iter().any(|kw| tail.contains(kw)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Counts protected provenance, pin, and demotion markers across `content` (case-insensitive,
@@ -443,38 +448,41 @@ fn count_protected_markers(content: &str) -> BTreeMap<&'static str, usize> {
         *counts.entry("src:user").or_insert(0) += compact.matches("src:user").count();
 
         // Count HTML comments with pin or demotion markers (`bullets.rs:204-216`, `apply.rs:12-17`,
-        // `l1_plan.rs:574-611`).
+        // `claim_gate.rs:347`, `l1_plan.rs:574-611`), including unclosed `<!-- ...` lines.
         let mut cursor = lower.as_str();
         while let Some(start) = cursor.find("<!--") {
             let rest = &cursor[start + 4..];
-            let Some(end) = rest.find("-->") else {
-                break;
+            let (comment_body, next_cursor) = match rest.find("-->") {
+                Some(end) => (&rest[..end], &rest[end + 3..]),
+                None => (rest, ""),
             };
-            let comment_body = &rest[..end];
-            if comment_body.contains("pinned") {
+            if comment_body.contains("pinned") || comment_body.contains("dream:pin") {
                 *counts.entry("comment:pinned").or_insert(0) += 1;
             }
             if comment_body.contains("demoted:") {
                 *counts.entry("comment:demoted").or_insert(0) += 1;
             }
-            cursor = &rest[end + 3..];
+            cursor = next_cursor;
         }
 
-        // Count inline bullet pin markers (`bullets.rs:204-216`).
-        if is_bullet_line(trimmed) {
-            let body = strip_bullet_prefix(trimmed).to_ascii_lowercase();
-            if body.contains("[pinned]") {
-                *counts.entry("inline:pinned").or_insert(0) += 1;
-            }
-            if body.contains("[core]") {
-                *counts.entry("inline:core").or_insert(0) += 1;
-            }
-            if body.contains("pinned:") {
-                *counts.entry("inline:pinned_prefix").or_insert(0) += 1;
-            }
-            if body.contains("core preference") {
-                *counts.entry("inline:core_preference").or_insert(0) += 1;
-            }
+        // Count inline pin markers across ALL non-empty lines (including indented continuation
+        // lines of multi-line bullets parsed by `build_parsed_bullet` in `bullets.rs:60-115`).
+        let body = if is_bullet_line(trimmed) {
+            strip_bullet_prefix(trimmed).to_ascii_lowercase()
+        } else {
+            lower
+        };
+        if body.contains("[pinned]") {
+            *counts.entry("inline:pinned").or_insert(0) += 1;
+        }
+        if body.contains("[core]") {
+            *counts.entry("inline:core").or_insert(0) += 1;
+        }
+        if body.contains("pinned:") {
+            *counts.entry("inline:pinned_prefix").or_insert(0) += 1;
+        }
+        if body.contains("core preference") {
+            *counts.entry("inline:core_preference").or_insert(0) += 1;
         }
     }
 

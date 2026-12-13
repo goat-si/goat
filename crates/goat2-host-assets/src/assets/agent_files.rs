@@ -422,7 +422,7 @@ fn is_macos_ephemeral_drag_temp(raw: &str) -> bool {
 
 fn lexical_ok(path: &Path, raw: &str) -> bool {
     path.is_absolute()
-        && !is_unc_or_network_raw(raw)
+        && !is_unc_or_network_raw(&strip_verbatim(raw))
         && !raw.chars().any(char::is_control)
         && !path
             .components()

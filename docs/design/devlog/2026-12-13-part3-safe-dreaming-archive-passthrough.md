@@ -172,4 +172,14 @@
 - `NOT RUN:` Live `memory::watcher::tests::live_watcher_*` on Linux/CI (untouched module; timed out on local macOS FSEvents).
 
 ## C-Gate Independent Diff Reviews
-- Pending dispatch of 2 independent reviewers (`antigravity / gemini-4-neon`, `full-access`).
+- **Round 1 — Review #1 (`antigravity / gemini-4-neon`, WS1–WS3):** 0 P0, 3 P1, 2 P2/P3 -> ALL fixed:
+  - `P1-1` (`trust_gate.rs`): scan inline pin markers across all non-empty lines (multi-line bullet continuations), scan unclosed `<!--` comments to EOL, count `dream:pin`, strip leading `[YYYY-MM-DD]` date tag before `ROLE_PREFIXES`, iterate all `"exfiltrat"` occurrences and avoid defensive CSP bullet false positives.
+  - `P1-2` (`anti_wipeout.rs`): exclude brand-new filler files from `check_batch` char totals and compare `total_unaccounted_char_loss` against `max_batch_char_drop_pct`.
+  - `P1-3` (`recovery.rs`): atomic `compare_exchange(false, true)` + RAII guard on `self.running` in `recover_incomplete_dreams`, plus `resolve_no_symlinks` for `manifest.json`.
+  - `P2` (`staging_overlay.rs`): persist manifest clone BEFORE mutating `self.manifest.state` in `mark_committing` / `mark_committed`.
+- **Round 1 — Review #2 (`antigravity / gemini-4-neon`, WS4–WS5):** 1 P0, 3 P1, 2 P2 -> ALL fixed:
+  - `P0-1` (`files/archive.rs`): import `InternalPlace` under `#[cfg(not(unix))]` and call `guard.place_with_scope(..., None)` (fixes Windows build).
+  - `P1-2` (`files/archive.rs`): add `reject_raw_cd_symlink_or_special` scanning raw central-directory `external_attributes >> 16` to catch spoofed `version_made_by = 0` symlinks + regression test; use Unicode `.to_lowercase()` for collision parity.
+  - `P1-3` (`ArchiveFilePreview.tsx`): mutate `slot.promise = promise` and store `slot` directly in `archiveCache` (fixing 64 MiB LRU tracking & `settledOk` cleanup), add `if (stoppedEarly) return;` in `.on("data")`, and index `byNormalized` by both `normalizedPath` and fallback `rawName`.
+  - `P1-4` (`agent_files.rs`): check `is_unc_or_network_raw(&strip_verbatim(raw))` so Windows verbatim drive paths (`\\?\C:\...`) pass while `\\?\UNC\...` stays rejected + regression test.
+- **Round 2:** Pending final `VERDICT: PASS` confirmation from both independent reviewers.

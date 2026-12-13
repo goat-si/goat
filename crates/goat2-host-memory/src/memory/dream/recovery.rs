@@ -13,10 +13,22 @@ impl MemoryDreamEngine {
         &self,
         service: &MemoryService,
     ) -> Result<DreamRecoverySummary, MemoryError> {
-        // Never delete a live dream run's active `Staged` directory if called concurrently.
-        if self.running.load(Ordering::SeqCst) {
+        // Atomically acquire `self.running` so recovery cannot race with a live dream run
+        // materializing a `Staged` directory (or with another concurrent recovery pass).
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
             return Ok(DreamRecoverySummary::default());
         }
+        struct RecoveryRunningGuard<'a>(&'a AtomicBool);
+        impl Drop for RecoveryRunningGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _guard = RecoveryRunningGuard(&self.running);
         self.recover_incomplete_dreams_inner(service).await
     }
 
@@ -44,10 +56,11 @@ impl MemoryDreamEngine {
         run_dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
         for (name, dir_path) in run_dirs {
-            let manifest_path = dir_path.join("manifest.json");
-            let manifest: Option<DreamStagingManifest> = fs::read_to_string(&manifest_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str(&raw).ok());
+            let manifest: Option<DreamStagingManifest> =
+                resolve_no_symlinks(&dir_path, Path::new("manifest.json"))
+                    .ok()
+                    .and_then(|manifest_path| fs::read_to_string(&manifest_path).ok())
+                    .and_then(|raw| serde_json::from_str(&raw).ok());
 
             let Some(mut manifest) = manifest else {
                 let _ = fs::remove_dir_all(&dir_path);

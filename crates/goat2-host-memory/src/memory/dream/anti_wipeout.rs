@@ -250,8 +250,8 @@ impl AntiWipeoutGuard {
         let mut total_unaccounted_char_loss = 0usize;
 
         for (idx, d) in deltas.iter().enumerate() {
+            // Brand-new files must not dilute or offset unaccounted char loss across existing files.
             if d.base_content.trim().is_empty() {
-                total_new_chars = total_new_chars.saturating_add(d.new_content.chars().count());
                 continue;
             }
             let mut cross_claims = BTreeSet::new();
@@ -291,14 +291,13 @@ impl AntiWipeoutGuard {
         }
 
         let char_wipeout = total_base_chars >= self.config.min_batch_base_chars
-            && total_new_chars < total_base_chars
             && total_unaccounted_char_loss > 0
-            && (total_base_chars - total_new_chars) * 100
-                > total_base_chars * self.config.max_batch_char_drop_pct;
+            && total_unaccounted_char_loss.saturating_mul(100)
+                > total_base_chars.saturating_mul(self.config.max_batch_char_drop_pct);
 
         let bullet_wipeout = total_base_bullets >= self.config.min_batch_base_bullets
-            && total_unaccounted_bullet_drops * 100
-                >= total_base_bullets * self.config.max_batch_bullet_loss_pct;
+            && total_unaccounted_bullet_drops.saturating_mul(100)
+                >= total_base_bullets.saturating_mul(self.config.max_batch_bullet_loss_pct);
 
         if char_wipeout || bullet_wipeout {
             return Err(AntiWipeoutViolation::AggregateBatchWipeout {

@@ -28,6 +28,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use zip::CompressionMethod;
 
+#[cfg(not(unix))]
+use super::file_io::InternalPlace;
 use super::file_io::{FileFailure, InternalGuard};
 use super::policy::{AccessPurpose, is_sensitive_path};
 
@@ -219,7 +221,7 @@ fn check_collisions(entries: &[(String, bool)]) -> Result<(), ArchiveInspectErro
     let mut seen_any: HashMap<String, bool> = HashMap::new();
 
     for (normalized, is_dir) in entries {
-        let key = normalized.to_ascii_lowercase();
+        let key = normalized.to_lowercase();
         if let Some(&prev_dir) = seen_any.get(&key) {
             if !(prev_dir && *is_dir) {
                 return Err(ArchiveInspectError::PathCollision {
@@ -368,8 +370,10 @@ fn read_bounded_workspace_archive_bytes(
             ));
         }
         if guard.is_blocked_resolved(&real)
-            || (matches!(guard.place(&real_root), InternalPlace::Outside)
-                && !matches!(guard.place(&real), InternalPlace::Outside))
+            || (matches!(
+                guard.place_with_scope(&real_root, None),
+                InternalPlace::Outside
+            ) && !matches!(guard.place_with_scope(&real, None), InternalPlace::Outside))
         {
             return Err(ArchiveInspectError::Access(
                 FileFailure::WorkspacePathOutsideRoot,
@@ -406,6 +410,88 @@ fn read_bounded_workspace_archive_bytes(
     Ok(bytes)
 }
 
+/// Scans the ZIP central directory directly to reject Unix symlink/special mode bits
+/// (`external_attributes >> 16`) even when `version_made_by` is spoofed as MS-DOS (`0`),
+/// where `zip::ZipFile::unix_mode()` would otherwise synthesize a regular-file mode.
+fn reject_raw_cd_symlink_or_special(bytes: &[u8]) -> Result<(), ArchiveInspectError> {
+    if bytes.len() < 22 {
+        return Ok(());
+    }
+    let min_eocd = bytes.len().saturating_sub(22 + 0xffff);
+    let mut eocd_pos = None;
+    let mut i = bytes.len() - 22;
+    loop {
+        if bytes.get(i..i + 4) == Some(&[0x50, 0x4b, 0x05, 0x06]) {
+            let comment_len = u16::from_le_bytes([bytes[i + 20], bytes[i + 21]]) as usize;
+            if i + 22 + comment_len == bytes.len() {
+                eocd_pos = Some(i);
+                break;
+            }
+        }
+        if i == min_eocd {
+            break;
+        }
+        i -= 1;
+    }
+    let Some(eocd) = eocd_pos else {
+        return Ok(());
+    };
+    let cd_size = u32::from_le_bytes([
+        bytes[eocd + 12],
+        bytes[eocd + 13],
+        bytes[eocd + 14],
+        bytes[eocd + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        bytes[eocd + 16],
+        bytes[eocd + 17],
+        bytes[eocd + 18],
+        bytes[eocd + 19],
+    ]) as usize;
+    if cd_offset == 0xffff_ffff || cd_size == 0xffff_ffff {
+        return Ok(());
+    }
+    let Some(cd_end) = cd_offset.checked_add(cd_size) else {
+        return Ok(());
+    };
+    if cd_end > eocd {
+        return Ok(());
+    }
+    let mut pos = cd_offset;
+    let mut count = 0usize;
+    while pos + 46 <= cd_end {
+        if bytes.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
+            break;
+        }
+        count += 1;
+        if count > ARCHIVE_MAX_ENTRIES {
+            return Err(ArchiveInspectError::TooManyEntries {
+                limit: ARCHIVE_MAX_ENTRIES,
+            });
+        }
+        let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+        let ext_attrs = u32::from_le_bytes([
+            bytes[pos + 38],
+            bytes[pos + 39],
+            bytes[pos + 40],
+            bytes[pos + 41],
+        ]);
+        let name_end = pos + 46 + name_len;
+        let next_pos = name_end + extra_len + comment_len;
+        if next_pos > cd_end {
+            break;
+        }
+        if is_symlink_or_special_mode(Some(ext_attrs >> 16)) {
+            let path = String::from_utf8_lossy(&bytes[pos + 46..name_end]).into_owned();
+            return Err(ArchiveInspectError::SymlinkOrSpecialEntry { path });
+        }
+        pos = next_pos;
+    }
+    Ok(())
+}
+
 /// Inspects a ZIP archive from raw bytes strictly read-only, enforcing all zip-slip and zip-bomb
 /// invariants without decompressing entry payloads.
 pub fn inspect_zip_bytes(bytes: &[u8]) -> Result<SafeArchiveListing, ArchiveInspectError> {
@@ -415,6 +501,7 @@ pub fn inspect_zip_bytes(bytes: &[u8]) -> Result<SafeArchiveListing, ArchiveInsp
             limit_bytes: ARCHIVE_MAX_BYTES,
         });
     }
+    reject_raw_cd_symlink_or_special(bytes)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ArchiveInspectError::CorruptArchive(e.to_string()))?;
     if archive.len() > ARCHIVE_MAX_ENTRIES {
@@ -735,6 +822,20 @@ mod tests {
         let symlink_zip = sym_buf.into_inner();
         assert!(matches!(
             inspect_zip_bytes(&symlink_zip),
+            Err(ArchiveInspectError::SymlinkOrSpecialEntry { .. })
+        ));
+
+        // Spoofed `version_made_by = 0` (MS-DOS) with Unix symlink bits in external_attributes >> 16.
+        let mut spoofed_symlink_zip = symlink_zip.clone();
+        if let Some(cd_pos) = spoofed_symlink_zip
+            .windows(4)
+            .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+        {
+            // Overwrite version_made_by upper byte (host OS) from Unix (3) to MS-DOS (0).
+            spoofed_symlink_zip[cd_pos + 5] = 0;
+        }
+        assert!(matches!(
+            inspect_zip_bytes(&spoofed_symlink_zip),
             Err(ArchiveInspectError::SymlinkOrSpecialEntry { .. })
         ));
 
