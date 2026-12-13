@@ -44,7 +44,8 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
-import { useThreadListV2 } from "./useThreadListV2";
+import { machineTransportId } from "../../lib/fleetMachineKey";
+import { projectSearchScope, usePagedThreadList } from "./usePagedThreadList";
 import { ThreadListBotsFold } from "./ThreadListBotsFold";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
@@ -87,23 +88,11 @@ import {
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
-  isThreadListV2ListItem,
   threadListV2ListItemsAreEqual,
-  THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   type ThreadListV2ListItem,
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-
-type SidebarListItem =
-  | ThreadListV2ListItem
-  | {
-      readonly type: "v2-show-more";
-      readonly key: string;
-      readonly hiddenCount: number;
-      readonly state?: "loading" | "failed";
-    };
 
 const SIDEBAR_STICKY_HEADER_HEIGHT = 106;
 
@@ -202,17 +191,20 @@ function ThreadNavigationSidebarPane(
   );
   const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
     useHomeListOptions(availableEnvironmentIds);
+  const selectedTransport = options.selectedEnvironmentId === null
+    ? null
+    : machineTransportId(options.selectedEnvironmentId);
   const searchEnvironmentIds =
-    options.selectedEnvironmentId === null
+    selectedTransport === null
       ? workspaceEnvironments
           .filter((environment) => environment.connectionState === "connected")
           .map((environment) => environment.environmentId)
       : workspaceEnvironments.some(
             (environment) =>
-              environment.environmentId === options.selectedEnvironmentId &&
+              environment.environmentId === selectedTransport &&
               environment.connectionState === "connected",
           )
-        ? [options.selectedEnvironmentId]
+        ? [selectedTransport]
         : [];
   const projectScopeKey = options.selectedProjectKey;
   const resolvedProjectKey = resolveScratchProjectScopeKey(projectScopeKey, projects, {
@@ -228,10 +220,10 @@ function ThreadNavigationSidebarPane(
     () =>
       buildHomeProjectScopes({
         projects,
-        environmentId: options.selectedEnvironmentId,
+        environmentId: selectedTransport,
         projectGroupingMode: options.projectGroupingMode,
       }),
-    [projects, options.selectedEnvironmentId, options.projectGroupingMode],
+    [projects, selectedTransport, options.projectGroupingMode],
   );
   const projectFilterOptions = useMemo(
     () => homeProjectFilterOptions(projectScopes, threads),
@@ -257,9 +249,7 @@ function ThreadNavigationSidebarPane(
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
     props.searchQuery,
-    selectedProjectScope === null
-      ? {}
-      : { projectIds: selectedProjectScope.projectRefs.map((ref) => ref.projectId) },
+    projectSearchScope(selectedProjectScope?.projectRefs),
   );
   // This map reaches LegendList's extraData, which re-renders every row whenever it changes
   // identity; the hook keeps it stable.
@@ -273,17 +263,6 @@ function ThreadNavigationSidebarPane(
     return map;
   }, [projects]);
 
-  const [settledVisibleCount, setSettledVisibleCount] = useState(
-    THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  );
-  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${props.searchQuery.trim()}`;
-  const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
-  if (lastSettledResetKey !== settledResetKey) {
-    setLastSettledResetKey(settledResetKey);
-    setSettledVisibleCount(THREAD_LIST_V2_SETTLED_INITIAL_COUNT);
-  }
-  const showMoreSettled = () =>
-    setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT);
   const {
     loaded: shelfPreferencesLoaded,
     settledShelfExpanded,
@@ -319,12 +298,12 @@ function ThreadNavigationSidebarPane(
   const pendingOrder = usePendingThreadOrder();
   const {
     layout: threadListV2Layout,
-    items: threadListV2Items,
+    items: listItems,
     contentOnlyThreadKeys,
-    olderSettledShelf,
+    paging,
     priorityRead,
     launchGroups,
-  } = useThreadListV2({
+  } = usePagedThreadList({
     threads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -336,7 +315,9 @@ function ThreadNavigationSidebarPane(
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     queuedThreadKeys,
-    settledLimit: settledVisibleCount,
+    connected: searchEnvironmentIds,
+    projectKey: selectedProjectKey,
+    visible: props.visible,
     now: effectiveNow,
     pendingOrder,
     shelfPreferencesLoaded,
@@ -359,22 +340,6 @@ function ThreadNavigationSidebarPane(
     return () => clearTimeout(id);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- snoozeWakeTick re-arms clamped timers even when the wake date exceeds 32-bit setTimeout and stays unchanged.
   }, [props.visible, nextSnoozeWakeAt, snoozeWakeTick]);
-  const listItems: readonly SidebarListItem[] =
-    settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
-      ? [
-          ...threadListV2Items,
-          {
-            type: "v2-show-more",
-            key: "v2-show-more",
-            hiddenCount: threadListV2Layout.hiddenSettledCount,
-            ...(olderSettledShelf.loading
-              ? { state: "loading" as const }
-              : olderSettledShelf.failed
-                ? { state: "failed" as const }
-                : {}),
-          },
-        ]
-      : threadListV2Items;
   const listMenuActions = [
     {
       id: "environment",
@@ -510,15 +475,6 @@ function ThreadNavigationSidebarPane(
     workingShelfEnabled,
   };
   useThreadJumpShortcuts(listItems, handleSelectThread);
-  const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
-    if (isThreadListV2ListItem(previous) && isThreadListV2ListItem(item)) {
-      return threadListV2ListItemsAreEqual(previous, item);
-    }
-    if (previous.type === "v2-show-more" && item.type === "v2-show-more") {
-      return previous.hiddenCount === item.hiddenCount && previous.state === item.state;
-    }
-    return false;
-  };
   const focusSearch = () => {
     if (Platform.OS === "android") return false;
     const focus = () => {
@@ -537,7 +493,7 @@ function ThreadNavigationSidebarPane(
     return true;
   };
   useHardwareKeyboardCommand("focusSearch", focusSearch);
-  const renderListItem = ({ item }: { readonly item: SidebarListItem }) => {
+  const renderListItem = ({ item }: { readonly item: ThreadListV2ListItem }) => {
     switch (item.type) {
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
@@ -722,20 +678,11 @@ function ThreadNavigationSidebarPane(
             count={item.count}
             disabled={item.disabled}
             expanded={item.expanded}
-            onToggle={toggleSettledShelf}
-            pane="sidebar"
-          />
-        );
-      case "v2-show-more":
-        return (
-          <ThreadListV2ShowMoreRow
-            pane="sidebar"
-            hiddenCount={item.hiddenCount}
-            {...(item.state === undefined ? {} : { state: item.state })}
-            onPress={() => {
-              olderSettledShelf.retry();
-              showMoreSettled();
+            onToggle={() => {
+              if (settledShelfExpanded) paging.reset();
+              toggleSettledShelf();
             }}
+            pane="sidebar"
           />
         );
     }
@@ -757,11 +704,11 @@ function ThreadNavigationSidebarPane(
     filterMenu,
     onOpenSettings: props.onOpenSettings,
   });
-  const listEmpty = (
+  const listEmpty = props.searchQuery.trim() && paging.failed ? null : (
     <ThreadNavigationSidebarEmpty
       catalogState={catalogState}
       searchQuery={props.searchQuery}
-      searchPending={threadSearch.isPending}
+      searchPending={threadSearch.isPending || paging.loading}
       searchFailed={threadSearch.failed}
       projectScopeTitle={selectedProjectScope?.title ?? null}
       onOpenEnvironmentSettings={props.onOpenEnvironmentSettings}
@@ -805,6 +752,9 @@ function ThreadNavigationSidebarPane(
                 renderScrollComponent={Platform.OS === "ios" ? NativeScrollView : undefined}
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}
                 data={listItems}
+                ListFooterComponent={paging.more || paging.less ? (
+                  <ThreadListV2ShowMoreRow pane="sidebar" paging={paging} />
+                ) : null}
                 ListHeaderComponent={<>
                   <DecisionInboxRow onPress={props.onOpenDecisions} />
                   {props.searchQuery.trim() === "" ? <ThreadListBotsFold visible={props.visible} pane="sidebar" onSelectThread={handleSelectThread} /> : null}
@@ -813,7 +763,7 @@ function ThreadNavigationSidebarPane(
                 estimatedItemSize={64}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
-                itemsAreEqual={sidebarItemsAreEqual}
+                itemsAreEqual={threadListV2ListItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
                 automaticallyAdjustsScrollIndicatorInsets={NATIVE_LIQUID_GLASS_SUPPORTED}
@@ -870,7 +820,7 @@ function ThreadNavigationSidebarPane(
             : { paddingBottom: insets.bottom }
         }
       >
-        {Platform.OS === "android" && listItems.length === 0 ? (
+        {Platform.OS === "android" && listItems.length === 0 && !paging.more ? (
           <View className="flex-1">
             <DecisionInboxRow onPress={props.onOpenDecisions} />
             <View className="flex-1 items-center justify-center">{listEmpty}</View>
@@ -882,6 +832,9 @@ function ThreadNavigationSidebarPane(
               <AnimatedLegendList
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}
                 data={listItems}
+                ListFooterComponent={paging.more || paging.less ? (
+                  <ThreadListV2ShowMoreRow pane="sidebar" paging={paging} />
+                ) : null}
                 ListHeaderComponent={<>
                   <DecisionInboxRow onPress={props.onOpenDecisions} />
                   {props.searchQuery.trim() === "" ? <ThreadListBotsFold visible={props.visible} pane="sidebar" onSelectThread={handleSelectThread} /> : null}
@@ -890,7 +843,7 @@ function ThreadNavigationSidebarPane(
                 estimatedItemSize={64}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
-                itemsAreEqual={sidebarItemsAreEqual}
+                itemsAreEqual={threadListV2ListItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
                 contentContainerStyle={[

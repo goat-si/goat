@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
+import { ProjectCardPager, type ProjectPageAnswer, encodeRemoteMachineThreadId } from "@goat2/client";
+import * as projectPages from "@goat2/client-runtime/goat2/projectPages";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@goat2/contracts";
 import type {
   EnvironmentProject,
@@ -306,12 +308,6 @@ vi.mock("../threads/thread-list-v2-items", () => ({
 vi.mock("../threads/thread-list-v2-priority-header", () => ({
   ThreadListV2PriorityHeader: () => <div>Priority</div>,
 }));
-vi.mock("../threads/thread-list-v2-group-rows", () => ({
-  ThreadListV2LaunchGroupRow: () => null,
-  ThreadListV2LaunchMoreRow: () => null,
-  ThreadListV2Nested: Box,
-  ThreadListV2ShowMoreRow: () => null,
-}));
 vi.mock("../keyboard/threadKeyboardShortcuts", () => ({ useThreadJumpShortcuts: () => {} }));
 vi.mock("../keyboard/hardwareKeyboardCommands", () => ({ useHardwareKeyboardCommand: () => {} }));
 vi.mock("./thread-swipe-actions", () => ({
@@ -350,6 +346,8 @@ import { ThreadsTabHeader } from "../workspace/ThreadsTabHeader";
 vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFace: () => null, GoatBotFaceAvatar: () => null }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
 import { environmentThreadShells } from "../../state/threads";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { WorkspaceTabsContext } from "../workspace/WorkspaceTabsContext";
 import { WorkspaceTabHeaderAboveContext } from "../workspace/workspace-tab-header-context";
@@ -467,6 +465,7 @@ function makeHomeProps(
 
 function PhoneThreadsHomeHarness(props: {
   readonly catalogState: WorkspaceState;
+  readonly list?: Partial<ComponentProps<typeof HomeScreen>>;
   readonly threads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly onSelectThread?: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
   readonly pullRun?: (signal: AbortSignal) => Promise<PullRefreshOutcome>;
@@ -490,6 +489,7 @@ function PhoneThreadsHomeHarness(props: {
           <WorkspaceTabHeaderAboveContext value>
             <HomeScreen
               {...makeHomeProps(props.catalogState, props.threads)}
+              {...props.list}
               {...(props.onSelectThread ? { onSelectThread: props.onSelectThread } : {})}
               pullRefresh={pullRefresh}
             />
@@ -744,7 +744,7 @@ describe("Phone Threads home sync indicator parity (never two Syncing… indicat
   );
 });
 
-describe("Bots · N running on the phone Threads home", () => {
+describe("Phone Threads home list and running bots", () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
   let registry: AtomRegistry.AtomRegistry;
@@ -788,6 +788,7 @@ describe("Bots · N running on the phone Threads home", () => {
   const renderHome = (
     threads: ReadonlyArray<EnvironmentThreadShell>,
     onSelectThread?: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void,
+    list: Partial<ComponentProps<typeof HomeScreen>> = {},
   ) =>
     act(() =>
       root!.render(
@@ -795,12 +796,176 @@ describe("Bots · N running on the phone Threads home", () => {
           <PhoneThreadsHomeHarness
             catalogState={fixture.catalogState}
             threads={threads}
+            list={list}
             {...(onSelectThread ? { onSelectThread } : {})}
           />
         </RegistryContext.Provider>,
       ),
     );
   const foldHeader = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Bots, "]');
+
+  it("limits 1000 idle project threads on Home, grows by 20 and restores the preview", () => {
+    const threads = Array.from({ length: 1000 }, (_, index) =>
+      makeThreadShellFixture({
+        environmentId: ENV_ID,
+        projectId: PROJECT_ID,
+        id: ThreadId.make(`idle-${index}`),
+        title: `Idle ${index}`,
+      }),
+    );
+    const rows = () => container.querySelectorAll('[data-testid="thread-row"]').length;
+    const press = (label: string) => {
+      const button = [...container.querySelectorAll("button")].find((row) => row.textContent === label);
+      expect(button).toBeDefined();
+      act(() => button!.click());
+    };
+    renderHome(threads);
+    expect(rows()).toBe(10);
+    press("Show more (990)");
+    expect(rows()).toBe(30);
+    press("Show more (970)");
+    expect(rows()).toBe(50);
+    press("Show less");
+    expect(rows()).toBe(10);
+  });
+
+  it("pages every short member once, retries only the failure and keeps search out of browse", async () => {
+    const local = { projectId: PROJECT_ID, before: "A10", remaining: 90, totalCount: 100 };
+    const remote = { ...local, nodeId: "peer", before: "B10" };
+    const first = Promise.withResolvers<ProjectPageAnswer>();
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
+      .mockImplementationOnce(() => first.promise)
+      .mockResolvedValueOnce({ cards: [], pages: [{ ...remote, before: "B30", remaining: 70 }] })
+      .mockResolvedValueOnce({ cards: [], pages: [{ ...local, before: "A30", remaining: 70 }] })
+      .mockResolvedValue({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, noop);
+    pager.replace([local, remote], undefined, "settled");
+    using _pager = vi.spyOn(projectPages, "projectCardPagerFor").mockReturnValue(pager);
+    const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => {
+      const id = `${prefix}${i + 1}`;
+      const qualify = (raw: string) => prefix === "B" ? encodeRemoteMachineThreadId("peer", raw) : raw;
+      return makeThreadShellFixture({
+        environmentId: ENV_ID,
+        projectId: ProjectId.make(qualify(PROJECT_ID)),
+        id: ThreadId.make(qualify(id)),
+        title: id,
+        latestUserMessageAt: new Date(Date.UTC(2026, 1, prefix === "A" ? 16 : 1) - i * 86400000).toISOString(),
+        updatedAt: prefix === "B" ? "2026-12-01T00:00:00Z" : "2026-01-01T00:00:00Z",
+      });
+    });
+    const show = (a: number, b: number, searchQuery = "") => renderHome(
+      [...rows("A", a), ...rows("B", b)], undefined,
+      { searchQuery, environments: [{ environmentId: ENV_ID, label: "Hub", connectionState: "connected" }] },
+    );
+    const shown = () => [...container.querySelectorAll('[data-testid="thread-row"]')].map(el => el.textContent);
+    const button = (label: string) => {
+      const el = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      if (!el) throw new Error(`Missing ${label}`);
+      return el;
+    };
+    show(10, 10);
+    expect(shown()).toEqual(rows("A", 10).map(row => row.title));
+    act(() => button("Show more (190)").click());
+    expect(button("Loading").disabled).toBe(true);
+    expect(load.mock.calls.map(([request]) => request)).toEqual([
+      { kind: "next", projectId: PROJECT_ID, before: "A10", sort: "settled" },
+      { kind: "next", projectId: PROJECT_ID, before: "B10", nodeId: "peer", sort: "settled" },
+    ]);
+    await act(async () => first.reject(new Error("offline")));
+    show(10, 30);
+    await act(async () => button("Load failed · Retry").click());
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(load.mock.calls[2]).toEqual(load.mock.calls[0]);
+    show(30, 30);
+    expect(shown()).toHaveLength(30);
+    expect(shown()).toContain("A15");
+    expect(shown()).not.toContain("B10");
+    show(30, 30, "B30");
+    expect(load).toHaveBeenLastCalledWith({ kind: "search", query: "B30" });
+    expect(shown()).toContain("B30");
+    expect(container.textContent).not.toContain("Show less");
+    show(31, 30);
+    expect(shown()).toHaveLength(30);
+    expect(button("Show more (170)")).toBeDefined();
+    act(() => button("Show less").click());
+    expect(shown()).toHaveLength(10);
+    act(() => button("Show more (190)").click());
+    expect(shown()).toHaveLength(30);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  it("requests only the selected machine, even with identical project ids", async () => {
+    const page = { projectId: PROJECT_ID, before: "ten", remaining: 20, totalCount: 30 };
+    const remote = { ...page, nodeId: "remote:1" };
+    const load = vi.fn(async () => ({
+      cards: [], pages: [{ ...remote, remaining: 0, before: null }],
+    }));
+    const pager = new ProjectCardPager(load, noop);
+    pager.replace([page, remote, { ...page, nodeId: "another" }], undefined, "settled");
+    using _pager = vi.spyOn(projectPages, "projectCardPagerFor").mockReturnValue(pager);
+    const thread = makeThreadShellFixture({
+      environmentId: ENV_ID,
+      projectId: ProjectId.make(encodeRemoteMachineThreadId(remote.nodeId, PROJECT_ID)),
+      id: ThreadId.make(encodeRemoteMachineThreadId(remote.nodeId, "t")),
+      title: "Remote",
+    });
+    renderHome([makeThread(), thread], undefined, {
+      selectedEnvironmentId: remoteMachineKey(ENV_ID, remote.nodeId),
+      environments: [{ environmentId: ENV_ID, label: "Hub", connectionState: "connected" }],
+    });
+    expect(container.textContent).not.toContain("Main thread");
+    expect(container.textContent).toContain("Remote");
+    const more = container.querySelector<HTMLButtonElement>('button[aria-label="Show more (20)"]');
+    expect(more).not.toBeNull();
+    await act(async () => more!.click());
+    expect(load).toHaveBeenCalledExactlyOnceWith({
+      kind: "next", nodeId: remote.nodeId, projectId: PROJECT_ID, sort: "settled", before: "ten",
+    });
+    expect(container.textContent).not.toContain("Show more");
+    expect(container.textContent).toContain("Show less");
+  });
+
+  it("waits for coverage before looking up a selected peer thread and retries title search independently", async () => {
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
+      .mockResolvedValueOnce({ cards: [], pages: [] })
+      .mockRejectedValueOnce(new Error("search unavailable"))
+      .mockResolvedValueOnce({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, noop);
+    using _pager = vi.spyOn(projectPages, "projectCardPagerFor").mockReturnValue(pager);
+    const selection = {
+      selectedThreadKey: `${ENV_ID}:${encodeRemoteMachineThreadId("peer", "deep")}`,
+      selectedPullRequestKey: null,
+      presented: true,
+    };
+    const show = (searchQuery: string) => act(async () => root!.render(
+      <RegistryContext.Provider value={registry}>
+        <NativePrimaryColumnContext value={selection}>
+          <PhoneThreadsHomeHarness
+            catalogState={fixture.catalogState}
+            list={{
+              searchQuery,
+              environments: [{ environmentId: ENV_ID, label: "Hub", connectionState: "connected" }],
+            }}
+          />
+        </NativePrimaryColumnContext>
+      </RegistryContext.Provider>,
+    ));
+    await show("");
+    expect(load).not.toHaveBeenCalled();
+    const page = { projectId: PROJECT_ID, nodeId: "peer", before: "ten", remaining: 30, totalCount: 40 };
+    await act(async () => pager.replace([page], undefined, "settled"));
+    expect(load).toHaveBeenCalledExactlyOnceWith({ kind: "lookup", nodeId: "peer", threadIds: ["deep"] });
+    await show("needle");
+    const retry = container.querySelector<HTMLButtonElement>('button[aria-label="Load failed · Retry"]');
+    expect(retry).not.toBeNull();
+    await act(async () => retry!.click());
+    expect(load.mock.calls.slice(1)).toEqual([
+      [{ kind: "search", query: "needle" }],
+      [{ kind: "search", query: "needle" }],
+    ]);
+    expect(container.textContent).not.toContain("Load failed");
+    expect(pager.getSnapshot()).toMatchObject([page]);
+  });
 
   it("shows one folded line in the list header while a bot runs coding", () => {
     act(() => registry.set(shellsAtom, [botCoding("bot-coding", true, false)]));

@@ -37,7 +37,9 @@ import {
 import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 
+import type { SafeGTFn } from "../../i18n/safeGT";
 import type { ThreadListProvider } from "../../state/thread-list-environments";
+import { projectThreadWindow } from "./projectThreadWindow";
 import { threadMachineKey } from "../fleet/threadMachine";
 import type { ThreadListV2FoldedUnseen, ThreadListV2Item } from "./threadListV2Types";
 
@@ -185,7 +187,11 @@ const NO_PRIORITY_HOLDS: ThreadPriorityHolds = new Map();
 export const THREAD_LIST_V2_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_V2_SETTLED_PAGE_COUNT = 25;
 
-export function threadListV2ShowMoreAccessibilityLabel(hiddenCount: number): string {
+export const PROJECT_THREAD_PAGE_COUNT = 20;
+
+export function threadListV2ShowMoreAccessibilityLabel(hiddenCount: number, gt?: SafeGTFn): string {
+  if (gt) return gt("Show {count} more", { count: Math.min(hiddenCount, PROJECT_THREAD_PAGE_COUNT) });
+  // Legacy settled-only lists use their original page size.
   const count = Math.min(hiddenCount, THREAD_LIST_V2_SETTLED_PAGE_COUNT);
   return `Show ${count} more settled ${count === 1 ? "thread" : "threads"}`;
 }
@@ -316,6 +322,7 @@ export interface ThreadListV2Layout {
   readonly priorityFoldedUnseen: ReadonlyArray<ThreadListV2FoldedUnseen>;
   /** Launch group lines and "+N more", each after the row it follows, in order. */
   readonly launchMarkers?: readonly ThreadListV2LaunchMarker[];
+  readonly projectWindow?: Pick<ReturnType<typeof projectThreadWindow>, "hiddenIdle" | "loaded" | "idleCount">;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -386,6 +393,8 @@ export function buildThreadListV2Items(input: {
   readonly settlementEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledLimit?: number;
+  /** Home applies the same limit to idle and settled roots together. */
+  readonly pageProjectThreads?: boolean | undefined;
   readonly now: string;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
@@ -465,8 +474,9 @@ export function buildThreadListV2Items(input: {
       (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&
       (projectKeys === null ||
         projectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
-        isActiveThreadWork(thread) ||
-        queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true),
+        (query.length === 0 &&
+          (isActiveThreadWork(thread) ||
+            queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true))),
   );
   // Launched threads go where their launcher's row goes: a coordinator on this machine folds the threads it launched
   // on other machines (another machine key) or in another folder, so its group counts every child and every running one.
@@ -621,8 +631,19 @@ export function buildThreadListV2Items(input: {
     isListedSettled === undefined ? orderedSettled : orderedSettled.filter(listedWithFolded);
   const settledTotal = orderedSettled.length + (input.unloadedSettledCount ?? 0);
   const settledLimit = input.settledLimit ?? Number.POSITIVE_INFINITY;
-  const limitedSettled =
-    listedSettled.length > settledLimit ? listedSettled.slice(0, settledLimit) : listedSettled;
+  const projectWindow = input.pageProjectThreads
+    ? projectThreadWindow({
+        active: orderedActive,
+        settled: listedSettled,
+        expanded: input.settledShelfExpanded !== false,
+        limit: settledLimit,
+        selected: isSelectedRow,
+        queued: queuedThreadKeys,
+        families: fold?.childrenByParentKey,
+      })
+    : null;
+  const limitedSettled = projectWindow?.settled ??
+    (listedSettled.length > settledLimit ? listedSettled.slice(0, settledLimit) : listedSettled);
   const selectedSettled =
     selectedRowKey === null || limitedSettled.some(isSelectedRow)
       ? undefined
@@ -698,7 +719,7 @@ export function buildThreadListV2Items(input: {
   )) {
     card(thread, true);
   }
-  for (const thread of orderedActive) card(thread, false);
+  for (const thread of projectWindow?.active ?? orderedActive) card(thread, false);
   const workingShelfHeaderIndex = orderedWorking.length > 0 ? items.length : null;
   for (const thread of visibleWorking) card(thread, false);
   const snoozedShelfHeaderIndex = orderedSnoozed.length > 0 ? items.length : null;
@@ -727,6 +748,7 @@ export function buildThreadListV2Items(input: {
               thread,
             })),
           ),
+    ...(projectWindow ? { projectWindow } : {}),
     hiddenSettledCount: Math.max(0, settledTotal - pagedSettled.length),
     listedSettledThreads: listedSettled,
     workingCount: orderedWorking.length,

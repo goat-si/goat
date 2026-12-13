@@ -1,0 +1,155 @@
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
+import { projectCardPagerFor } from "@goat2/client-runtime/goat2/projectPages";
+import { ProjectId, type EnvironmentId } from "@goat2/contracts";
+import { useDeferredValue, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+
+import { machineTransportId, parseRemoteMachineKey } from "../../lib/fleetMachineKey";
+import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { PROJECT_THREAD_PAGE_COUNT, THREAD_LIST_V2_SETTLED_INITIAL_COUNT as PREVIEW } from "./threadListV2";
+import { useThreadListV2 } from "./useThreadListV2";
+
+type Input = Omit<Parameters<typeof useThreadListV2>[0], "settledLimit" | "pageProjectThreads"> & {
+  readonly connected: readonly EnvironmentId[];
+  readonly projectKey: string | null;
+  readonly visible: boolean;
+};
+
+// The host search index uses raw project ids. Apply the full environment and
+// machine-qualified project filter to the returned shells in threadListV2.
+export function projectSearchScope(refs: Input["projectRefs"]) {
+  if (!refs) return {};
+  const ids = refs.map(({ projectId }) => {
+    const remote = decodeRemoteMachineThreadId(projectId);
+    return remote ? ProjectId.make(remote.threadId) : projectId;
+  });
+  return { projectIds: [...new Set(ids)] };
+}
+
+// Keep one subscription per transport. A remote project uses the same qualified
+// id as its shell, even when both machines have a project with the same raw id.
+function pageStore(key: string) {
+  const ids: EnvironmentId[] = JSON.parse(key);
+  const sources = ids.map(id => ({ id, pager: projectCardPagerFor(id) }));
+  const read = () => sources.map(source => ({ ...source, pages: source.pager.getSnapshot() }));
+  let last = read();
+  return {
+    subscribe(notify: () => void) {
+      const releases = sources.map(({ pager }) => pager.subscribe(notify));
+      return () => releases.forEach(release => release());
+    },
+    snapshot() {
+      if (last.some(({ pager, pages }) => pager.getSnapshot() !== pages)) last = read();
+      return last;
+    },
+  };
+}
+
+function useProjectTitleSearch(partialKey: string, query: string) {
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<{ key: string; ok: boolean } | null>(null);
+  const key = JSON.stringify([partialKey, query, attempt]);
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronize the visible title query with the connected shell pagers
+  useEffect(() => {
+    const ids: string[] = JSON.parse(partialKey);
+    const reads = ids.map(id => projectCardPagerFor(id).search(query));
+    if (!query || !reads.length) return;
+    let current = true;
+    void Promise.all(reads).then(results => {
+      if (current) setResult({ key, ok: results.every(Boolean) });
+    });
+    return () => { current = false; };
+  }, [partialKey, query, key]);
+  const active = !!query && partialKey !== "[]";
+  return {
+    pending: active && result?.key !== key,
+    failed: active && result?.key === key && !result.ok,
+    retry: () => retry(value => value + 1),
+  };
+}
+
+export function usePagedThreadList(input: Input) {
+  const scope = JSON.stringify([input.environmentId, input.projectKey]);
+  const [budget, setBudget] = useState({ scope, limit: PREVIEW });
+  const reset = () => setBudget({ scope, limit: PREVIEW });
+  if (scope !== budget.scope) reset();
+  const limit = scope === budget.scope ? budget.limit : PREVIEW;
+  const query = input.searchQuery.trim();
+  const list = useThreadListV2({
+    ...input,
+    pageProjectThreads: true,
+    settledLimit: limit,
+  });
+  const { layout, olderSettledShelf: legacy } = list;
+  const project = layout.projectWindow;
+  const refs = input.projectRefs;
+  const transport = input.environmentId === null ? null : machineTransportId(input.environmentId);
+  const node = input.environmentId === null ? null : parseRemoteMachineKey(input.environmentId)?.nodeId;
+  const key = JSON.stringify([...new Set(input.connected)].filter(id =>
+    (transport === null || id === transport) && (!refs || refs.some(ref => ref.environmentId === id)),
+  ).sort());
+  const store = useMemo(() => pageStore(key), [key]);
+  const sources = useSyncExternalStore(store.subscribe, store.snapshot);
+  const keys = refs && new Set(refs.map(ref => scopedProjectKey(ref.environmentId, ref.projectId)));
+  const members = sources.flatMap(({ id, pager, pages }) => pages.flatMap(page => {
+    if (page.projectId === null || page.remaining <= 0 ||
+        (transport !== null && page.nodeId !== node)) return [];
+    const projectId = page.nodeId ? encodeRemoteMachineThreadId(page.nodeId, page.projectId) : page.projectId;
+    const member = `${id}:${projectId}`;
+    if (keys && !keys.has(member)) return [];
+    return [{ id, pager, page, loaded: project?.loaded.get(member) ?? 0 }];
+  }));
+
+  // Search warms the cache independently of the browse cursor. A missing selected
+  // thread may be restored before the first card_page arrives.
+  const partialKey = JSON.stringify([...new Set(members.map(member => member.id))]);
+  const title = useDeferredValue(input.visible ? query.slice(0, 256) : "");
+  const search = useProjectTitleSearch(partialKey, title);
+  const selected = input.selectedThreadKey;
+  const missing = selected && !input.threads.some(thread =>
+    scopedThreadKey(thread.environmentId, thread.id) === selected) ? selected : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- restore a missing selected shell through its owning transport after page acknowledgement
+  useEffect(() => {
+    if (!missing) return;
+    const ids: string[] = JSON.parse(partialKey);
+    const id = ids.find(candidate => missing.startsWith(`${candidate}:`));
+    if (!id) return;
+    const threadId = missing.slice(id.length + 1);
+    const remote = decodeRemoteMachineThreadId(threadId);
+    void projectCardPagerFor(id).lookup([remote?.threadId ?? threadId], remote?.nodeId);
+  }, [missing, partialKey]);
+
+  const expanded = input.settledShelfExpanded;
+  const browsing = !!project && !query;
+  const canPage = browsing && (expanded || project.idleCount > 0 || layout.settledCount === 0);
+  const loading = (expanded && legacy.loading) || members.some(({ page }) => page.loading);
+  const failed = (expanded && legacy.failed) ||
+    (limit > PREVIEW && members.some(({ page }) => page.failed));
+  // A search hit can already be local without advancing coverage. Never count it twice.
+  const unloaded = members.reduce((count, { page, loaded }) =>
+    count + Math.max(0, Math.min(page.remaining, page.totalCount - loaded)), 0);
+  const hidden = (project?.hiddenIdle ?? 0) + (expanded ? layout.hiddenSettledCount : 0) + unloaded;
+  const more = () => {
+    if (loading || !canPage) return;
+    const target = failed ? limit : limit + PROJECT_THREAD_PAGE_COUNT;
+    if (!failed) setBudget({ scope, limit: target });
+    if (expanded && legacy.failed) legacy.retry();
+    for (const { page, pager } of members) {
+      if (failed ? page.failed : page.sort !== "settled" || page.totalCount - page.remaining < target) {
+        void pager.next(page, "settled");
+      }
+    }
+  };
+  return {
+    ...list,
+    paging: {
+      hidden,
+      loading: query ? search.pending : loading,
+      failed: query ? search.failed : failed,
+      more: query
+        ? search.failed ? search.retry : null
+        : canPage && (hidden > 0 || loading || failed) ? more : null,
+      less: browsing && limit > PREVIEW ? reset : null,
+      reset,
+    },
+  };
+}

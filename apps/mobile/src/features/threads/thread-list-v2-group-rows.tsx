@@ -5,7 +5,9 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
+import { useSafeGT } from "../../i18n/safeGT";
 import { threadListV2ShowMoreAccessibilityLabel } from "./threadListV2";
+import type { usePagedThreadList } from "./usePagedThreadList";
 
 /** How far each launch level indents its rows. */
 export const LAUNCH_GROUP_INDENT = 16;
@@ -107,39 +109,35 @@ export const ThreadListV2LaunchMoreRow = memo(function ThreadListV2LaunchMoreRow
 
 export const ThreadListV2ShowMoreRow = memo(function ThreadListV2ShowMoreRow(props: {
   readonly pane?: "screen" | "sidebar";
-  readonly hiddenCount: number;
-  /** Older settled threads are loading, or their last read failed. */
-  readonly state?: "loading" | "failed";
-  readonly onPress: () => void;
+  readonly paging: ReturnType<typeof usePagedThreadList>["paging"];
 }) {
-  const label =
-    props.state === "loading"
-      ? "Loading"
-      : props.state === "failed"
-        ? "Could not load older threads. Retry"
-        : `Show more (${props.hiddenCount} settled hidden)`;
-  return (
+  const gt = useSafeGT();
+  const { hidden, loading, failed, more, less } = props.paging;
+  const button = (label: string, onPress: () => void, busy = false, hint?: string) => (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={
-        props.state === undefined
-          ? threadListV2ShowMoreAccessibilityLabel(props.hiddenCount)
-          : label
-      }
-      disabled={props.state === "loading"}
-      onPress={props.onPress}
-      className="mx-4 mt-2 items-center rounded-lg border border-dashed border-border py-2.5"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ disabled: busy, busy }}
+      disabled={busy}
+      onPress={onPress}
+      className="mx-4 mt-2 min-h-12 items-center justify-center rounded-lg border border-dashed border-border py-2.5"
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
-      <Text
-        className={
-          props.pane === "sidebar"
-            ? "text-xs font-goat-medium text-drawer-foreground-muted"
-            : "text-xs font-goat-medium text-foreground-muted"
-        }
-      >
-        {label}
-      </Text>
+      <Text className={cn("text-xs font-goat-medium", mutedText(props.pane))}>{label}</Text>
     </Pressable>
+  );
+  return (
+    <>
+      {more && button(
+        loading ? gt("Loading") : failed
+          ? `${gt("Load failed")} · ${gt("Retry")}`
+          : gt("Show more ({count})", { count: hidden }),
+        more,
+        loading,
+        loading || failed ? undefined : threadListV2ShowMoreAccessibilityLabel(hidden, gt),
+      )}
+      {less && button(gt("Show less"), less)}
+    </>
   );
 });

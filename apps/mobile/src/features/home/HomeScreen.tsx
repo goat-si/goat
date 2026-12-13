@@ -74,7 +74,7 @@ import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspace
 import { useThreadSearch } from "../../state/queries";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
-import { useThreadListV2 } from "../threads/useThreadListV2";
+import { projectSearchScope, usePagedThreadList } from "../threads/usePagedThreadList";
 import { useSearchScrollRestoration } from "../workspace/useSearchScrollRestoration";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -103,8 +103,6 @@ import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-reque
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
   threadListV2ListItemsAreEqual,
-  THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   type ThreadListV2ListItem,
 } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
@@ -380,9 +378,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const threadSearch = useThreadSearch(
     searchEnvironmentIds,
     props.searchQuery,
-    v2ScopedProjectGroup === null
-      ? {}
-      : { projectIds: v2ScopedProjectGroup.projectRefs.map((ref) => ref.projectId) },
+    projectSearchScope(v2ScopedProjectGroup?.projectRefs),
   );
   const threadSearchMatchByKey = useThreadListSearchMatches(props.threads, threadSearch);
   const v2ProjectTitleByProjectKey = useMemo(
@@ -411,17 +407,6 @@ export function HomeScreen(props: HomeScreenProps) {
   const handleRenameThread = props.onRenameThread;
   const handleDeleteThread = props.onDeleteThread;
   const handleUnsettleThread = props.onUnsettleThread;
-  const [settledVisibleCount, setSettledVisibleCount] = useState(
-    THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
-  const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
-  if (lastSettledResetKey !== settledResetKey) {
-    setLastSettledResetKey(settledResetKey);
-    setSettledVisibleCount(THREAD_LIST_V2_SETTLED_INITIAL_COUNT);
-  }
-  const showMoreSettled = () =>
-    setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT);
   const {
     loaded: shelfPreferencesLoaded,
     settledShelfExpanded,
@@ -462,10 +447,10 @@ export function HomeScreen(props: HomeScreenProps) {
     layout: threadListV2Layout,
     items: threadListV2AllItems,
     contentOnlyThreadKeys,
-    olderSettledShelf,
+    paging,
     priorityRead,
     launchGroups,
-  } = useThreadListV2({
+  } = usePagedThreadList({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -477,7 +462,9 @@ export function HomeScreen(props: HomeScreenProps) {
     pinReorderEnvironmentIds,
     activeReorderEnvironmentIds,
     queuedThreadKeys,
-    settledLimit: settledVisibleCount,
+    connected: searchEnvironmentIds,
+    projectKey: v2ScopedProjectGroup?.key ?? null,
+    visible: paneVisible,
     now: effectiveNow,
     pendingOrder,
     shelfPreferencesLoaded,
@@ -611,7 +598,10 @@ export function HomeScreen(props: HomeScreenProps) {
           count={item.count}
           disabled={item.disabled}
           expanded={item.expanded}
-          onToggle={toggleSettledShelf}
+          onToggle={() => {
+            if (settledShelfExpanded) paging.reset();
+            toggleSettledShelf();
+          }}
         />
       );
     }
@@ -775,7 +765,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
-    threadListV2Layout.settledCount > 0;
+    threadListV2Layout.settledCount > 0 || paging.more !== null;
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible !== false && hasAnyThreads && threadListV2Items.length > 0;
   // oxlint-disable-next-line goat/react-effect-budget -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
@@ -908,7 +898,8 @@ export function HomeScreen(props: HomeScreenProps) {
   );
 
   const v2ListEmpty =
-    hasSearchQuery && threadSearch.isPending ? (
+    hasSearchQuery && paging.failed ? null :
+    hasSearchQuery && (threadSearch.isPending || paging.loading) ? (
       <EmptyState
         title={gt("Searching thread messages…")}
         detail={gt("Looking for \"{query}\" in messages.", { query: props.searchQuery })}
@@ -951,7 +942,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListV2Items.length === 0) {
+  if (Platform.OS === "android" && threadListV2Items.length === 0 && !paging.more) {
     return (
       <View className={containerClassName}>
         <View
@@ -1027,19 +1018,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 ListHeaderComponent={v2ListHeader}
                 ListFooterComponent={
                   <>
-                    {settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0 ? (
-                      <ThreadListV2ShowMoreRow
-                        hiddenCount={threadListV2Layout.hiddenSettledCount}
-                        {...(olderSettledShelf.loading
-                          ? { state: "loading" as const }
-                          : olderSettledShelf.failed
-                            ? { state: "failed" as const }
-                            : {})}
-                        onPress={() => {
-                          olderSettledShelf.retry();
-                          showMoreSettled();
-                        }}
-                      />
+                    {threadsFilter !== "priority" && (paging.more || paging.less) ? (
+                      <ThreadListV2ShowMoreRow paging={paging} />
                     ) : null}
                     {otherMachines}
                   </>
