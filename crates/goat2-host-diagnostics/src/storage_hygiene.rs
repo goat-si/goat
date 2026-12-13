@@ -16,13 +16,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 use crate::device_audit::{
-    DeviceVerdict, classify_avd_with_days, classify_simulator_with_days, folder_facts, read_avds,
-    read_simulator_entries,
+    DeviceVerdict, classify_avd_with_days, classify_simulator_with_days, folder_facts_with_limits,
+    read_avds, read_simulator_entries,
 };
 
 pub const DEFAULT_HYGIENE_AGE_DAYS: u32 = 30;
@@ -277,20 +277,31 @@ fn scan_owned_cache_root(
         if name.starts_with(".goat2-reclaim-") {
             continue;
         }
-        let (bytes, newest, locked) = if meta.is_dir() {
-            let (b, n, l) = folder_facts(&path);
-            let newest = n.or_else(|| meta.modified().ok());
-            (b, newest, l)
+        let (bytes, newest, locked, truncated) = if meta.is_dir() {
+            // Include directory mtimes and Unix ctime so freshly copied trees (`cp -a` preserving
+            // old file mtimes) are never misclassified as stale.
+            let facts = folder_facts_with_limits(
+                &path,
+                8,
+                20_000,
+                Instant::now() + Duration::from_secs(2),
+                true,
+            );
+            let newest = facts.newest.or_else(|| meta.modified().ok());
+            (facts.bytes, newest, facts.locked, facts.truncated)
         } else if meta.is_file() {
             (
                 meta.len(),
                 meta.modified().ok(),
                 path.extension().and_then(|e| e.to_str()) == Some("lock"),
+                false,
             )
         } else {
             continue;
         };
-        if locked {
+        // Fail closed: if the walk hit depth/entry/time caps, we cannot prove the folder has no
+        // recent file or lock deeper inside, so never mark it Reclaimable.
+        if locked || truncated {
             continue;
         }
         let Some(last) = newest else {
@@ -335,7 +346,11 @@ fn scan_report_only_worktrees(
     let Ok(projects) = fs::read_dir(root) else {
         return;
     };
+    let overall_deadline = Instant::now() + Duration::from_secs(2);
     for proj in projects.flatten() {
+        if Instant::now() >= overall_deadline {
+            break;
+        }
         let proj_path = proj.path();
         let Ok(pm) = fs::symlink_metadata(&proj_path) else {
             continue;
@@ -350,6 +365,9 @@ fn scan_report_only_worktrees(
             continue;
         };
         for wt in wts.flatten() {
+            if Instant::now() >= overall_deadline {
+                break;
+            }
             let wt_path = wt.path();
             let Ok(wm) = fs::symlink_metadata(&wt_path) else {
                 continue;
@@ -360,11 +378,11 @@ fn scan_report_only_worktrees(
                 }
                 continue;
             }
-            let (bytes, newest, locked) = folder_facts(&wt_path);
-            if locked {
+            let facts = folder_facts_with_limits(&wt_path, 8, 20_000, overall_deadline, true);
+            if facts.locked || facts.truncated {
                 continue;
             }
-            let Some(last) = newest.or_else(|| wm.modified().ok()) else {
+            let Some(last) = facts.newest.or_else(|| wm.modified().ok()) else {
                 continue;
             };
             let Ok(age) = now.duration_since(last) else {
@@ -373,7 +391,7 @@ fn scan_report_only_worktrees(
             if age <= cutoff {
                 continue;
             }
-            *report_only_bytes = report_only_bytes.saturating_add(bytes);
+            *report_only_bytes = report_only_bytes.saturating_add(facts.bytes);
             items.push(HygieneCandidate {
                 kind: HygieneItemKind::TempWorktree,
                 name: format!(
@@ -382,7 +400,7 @@ fn scan_report_only_worktrees(
                     wt.file_name().to_string_lossy()
                 ),
                 path: wt_path.display().to_string(),
-                bytes,
+                bytes: facts.bytes,
                 age_days: (age.as_secs() / 86_400) as u32,
                 state: HygieneItemState::ReportOnly,
                 reclaim_hint: format!("scripts/sweep-lane.sh {}", wt_path.display()),
@@ -716,9 +734,9 @@ fn remove_dir_fd_recursive(
         ));
     }
 
-    let dup_fd = unsafe { libc::dup(dir_fd.as_raw_fd()) };
+    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
     if dup_fd < 0 {
-        return Err(("failed", "dup fd failed".to_owned()));
+        return Err(("failed", "fcntl F_DUPFD_CLOEXEC failed".to_owned()));
     }
     let stream = unsafe { libc::fdopendir(dup_fd) };
     if stream.is_null() {
@@ -808,9 +826,9 @@ mod tests {
         ] {
             fs::create_dir_all(d).unwrap();
         }
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86_400);
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86_400);
-        let recent = SystemTime::UNIX_EPOCH + Duration::from_secs(95 * 86_400);
+        let now = SystemTime::now() + Duration::from_secs(90 * 86_400);
+        let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
+        let recent = now - Duration::from_secs(5 * 86_400);
 
         let f_old = old_scratch.join("capture.bin");
         fs::write(&f_old, vec![1u8; 256]).unwrap();
@@ -867,9 +885,9 @@ mod tests {
 
         // Apply removes ONLY stale unlocked owned scratch entry; fresh, locked, worktree, sim, and data_dir stay intact!
         let applied = reclaim_stale_scratch(&roots, 30, true, now).unwrap();
+        assert!(!applied.dry_run);
         #[cfg(unix)]
         {
-            assert!(!applied.dry_run);
             assert_eq!(applied.freed_bytes, 256);
             assert!(!old_scratch.exists());
         }
@@ -878,6 +896,39 @@ mod tests {
         assert!(old_wt.exists());
         assert!(old_sim.exists());
         assert!(data_dir.exists());
+    }
+
+    #[test]
+    fn truncated_deep_scratch_dir_fails_closed_and_is_not_reclaimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let data_dir = home.join(".goat2");
+        let cache_root = home.join(".cache").join("goat2");
+        let mut deep = cache_root.join("derived").join("deep-build");
+        // Exceed MAX_AUDIT_DEPTH (8) so folder_facts sets truncated = true.
+        for i in 0..10 {
+            deep = deep.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let leaf = deep.join("active.lock");
+        fs::write(&leaf, b"1").unwrap();
+        let now = SystemTime::now() + Duration::from_secs(90 * 86_400);
+        let roots = HygieneRoots {
+            data_dir,
+            cache_root: Some(cache_root.clone()),
+            simulators_root: None,
+            avds_root: None,
+            home_dir: Some(home),
+        };
+        let report = audit_storage_hygiene(&roots, 30, now);
+        assert_eq!(
+            report.reclaimable_scratch_bytes, 0,
+            "truncated deep folder must fail closed and never be marked reclaimable"
+        );
+        let res = reclaim_stale_scratch(&roots, 30, true, now).unwrap();
+        assert_eq!(res.freed_bytes, 0);
+        assert!(leaf.exists());
     }
 
     #[test]

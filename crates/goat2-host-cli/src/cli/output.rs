@@ -485,13 +485,24 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 .get("reportOnlyStaleBytes")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let items = value
-                .get("items")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            return format!(
-                "Storage hygiene audit (>{days}d): {items} stale item(s), reclaimable scratch={scratch} B, report-only stale={report_only} B."
-            );
+            let items = value.get("items").and_then(Value::as_array);
+            let count = items.map_or(0, Vec::len);
+            let mut lines = vec![format!(
+                "Storage hygiene audit (>{days}d): {count} stale item(s), reclaimable scratch={scratch} B, report-only stale={report_only} B."
+            )];
+            if let Some(items) = items {
+                for item in items.iter().take(20) {
+                    let kind = item.get("kind").and_then(Value::as_str).unwrap_or("-");
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("-");
+                    let bytes = item.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                    let hint = item
+                        .get("reclaimHint")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    lines.push(format!("  - [{kind}] {name} ({bytes} B): {hint}"));
+                }
+            }
+            return lines.join("\n");
         }
         Some(CliCommand::Storage(StorageCommand::Reclaim { .. })) => {
             let dry_run = value.get("dryRun").and_then(Value::as_bool).unwrap_or(true);

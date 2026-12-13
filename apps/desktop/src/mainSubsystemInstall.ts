@@ -515,9 +515,12 @@ export function buildLateDesktopSubsystems(
     void watchdog.evaluateNow("power-resume");
   };
   const onChildProcessGone = (_event: Electron.Event, details: Electron.Details): void => {
+    const normalizedReason = (details.reason ?? "").trim().toLowerCase();
     const crashClass =
-      m.classifyProcessExit({ reason: details.reason, exitCode: details.exitCode }) ??
-      m.classifyCrashText(`${details.reason ?? ""} ${details.serviceName ?? ""}`);
+      normalizedReason === "clean-exit" || normalizedReason === "killed"
+        ? null
+        : (m.classifyProcessExit({ reason: details.reason, exitCode: details.exitCode }) ??
+          m.classifyCrashText(`${details.reason ?? ""} ${details.serviceName ?? ""}`));
     crashRecorder.record(crashClass);
     if (crashClass !== null) {
       const category = m.crashCategoryOf(crashClass);

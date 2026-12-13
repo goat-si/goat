@@ -644,7 +644,10 @@ pub(super) fn next_flush_delay(
     match cadence {
         FlushCadence::ActiveOrPending => min_base,
         FlushCadence::Idle => {
-            let max_idle = min_base.saturating_mul(8).min(Duration::from_secs(30));
+            let max_idle = min_base
+                .saturating_mul(8)
+                .min(Duration::from_secs(30))
+                .max(min_base);
             current.saturating_mul(2).clamp(min_base, max_idle)
         }
     }
@@ -666,24 +669,24 @@ async fn run_periodic_flusher<R, F, Fut>(
     let mut next_flush_at = tokio::time::Instant::now();
     let mut renew_tick = tokio::time::interval(LEASE_RENEW_INTERVAL);
     renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Keep one pinned `notified` armed across `renew_tick` AND across `on_flush().await` so
+    // `notify_waiters()` can never be dropped in any select/poll gap.
+    let mut notified = Box::pin(notify.notified());
+    notified.as_mut().enable();
     loop {
-        // Pin & arm `notified` BEFORE checking/flushing so `notify_waiters()` fired during
-        // `on_flush().await` is never lost.
-        let mut notified = std::pin::pin!(notify.notified());
-        notified.as_mut().enable();
         tokio::select! {
             biased;
             _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
             _ = renew_tick.tick() => on_renew(),
             _ = tokio::time::sleep_until(next_flush_at) => {
-                let mut post_notify = std::pin::pin!(notify.notified());
-                post_notify.as_mut().enable();
                 let cadence = on_flush().await;
                 let woken_during_flush = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(post_notify.as_mut().poll(cx).is_ready())
+                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
                 })
                 .await;
                 if woken_during_flush {
+                    notified = Box::pin(notify.notified());
+                    notified.as_mut().enable();
                     current_delay = base;
                     next_flush_at = tokio::time::Instant::now();
                 } else {
@@ -692,15 +695,17 @@ async fn run_periodic_flusher<R, F, Fut>(
                 }
             }
             () = &mut notified => {
+                notified = Box::pin(notify.notified());
+                notified.as_mut().enable();
                 current_delay = base;
-                let mut post_notify = std::pin::pin!(notify.notified());
-                post_notify.as_mut().enable();
                 let cadence = on_flush().await;
                 let woken_during_flush = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(post_notify.as_mut().poll(cx).is_ready())
+                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
                 })
                 .await;
                 if woken_during_flush {
+                    notified = Box::pin(notify.notified());
+                    notified.as_mut().enable();
                     next_flush_at = tokio::time::Instant::now();
                 } else {
                     current_delay = next_flush_delay(base, current_delay, cadence);
@@ -3256,6 +3261,9 @@ mod flusher_adaptive_tests {
             next_flush_delay(base, d4, FlushCadence::ActiveOrPending),
             base
         );
+        // base > 30s must never panic in clamp().
+        let large = Duration::from_secs(45);
+        assert_eq!(next_flush_delay(large, large, FlushCadence::Idle), large);
     }
 
     #[tokio::test(start_paused = true)]

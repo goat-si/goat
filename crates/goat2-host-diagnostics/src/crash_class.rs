@@ -136,6 +136,9 @@ const fn is_fatal_crash_signal(sig: i32) -> bool {
 /// Anchored to avoid false positives on routine operational logs (e.g. `"low-memory watchdog [warning]"`).
 pub fn classify_crash(text: &str) -> Option<CrashClass> {
     let lower = text.to_ascii_lowercase();
+    if let Some(structured) = classify_structured_log_line(&lower) {
+        return structured;
+    }
     if lower.contains("javascript heap out of memory")
         || lower.contains("reached heap limit")
         || lower.contains("fatal process out of memory")
@@ -169,6 +172,47 @@ pub fn classify_crash(text: &str) -> Option<CrashClass> {
         return Some(CrashClass::IpcDisconnect);
     }
     None
+}
+
+/// Parses structured desktop renderer/child-process-gone log lines (`render process gone: <reason>`,
+/// `crashclass=<class>`) so `clean-exit` and `killed` stay `None` and `oom`/`crashed`/`unresponsive`
+/// map to their authoritative crash class instead of `IpcDisconnect`.
+fn classify_structured_log_line(lower: &str) -> Option<Option<CrashClass>> {
+    if let Some(idx) = lower.find("crashclass=") {
+        let token = lower[idx + "crashclass=".len()..]
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
+            .next()
+            .unwrap_or("");
+        if let Some(cls) = parse_crash_class_token(token) {
+            return Some(Some(cls));
+        }
+    }
+    if let Some(idx) = lower.find("render process gone:") {
+        let reason = lower[idx + "render process gone:".len()..]
+            .trim_start()
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+            .next()
+            .unwrap_or("");
+        if !reason.is_empty() {
+            return Some(classify_exit(None, None, Some(reason)));
+        }
+    }
+    None
+}
+
+fn parse_crash_class_token(token: &str) -> Option<CrashClass> {
+    match token {
+        "process_oom" => Some(CrashClass::ProcessOom),
+        "watchdog" => Some(CrashClass::Watchdog),
+        "v8_abort" => Some(CrashClass::V8Abort),
+        "v8_check" => Some(CrashClass::V8Check),
+        "node_fatal" => Some(CrashClass::NodeFatal),
+        "node_check" => Some(CrashClass::NodeCheck),
+        "panic" => Some(CrashClass::Panic),
+        "signal" => Some(CrashClass::FatalSignal),
+        "ipc_disconnect" => Some(CrashClass::IpcDisconnect),
+        _ => None,
+    }
 }
 
 fn is_watchdog_crash(lower: &str) -> bool {
@@ -215,8 +259,6 @@ fn is_ipc_disconnect_text(lower: &str) -> bool {
         || lower.contains("ipc channel closed")
         || lower.contains("ipc disconnected")
         || lower.contains("messageport closed")
-        || lower.contains("render-process-gone")
-        || lower.contains("render process gone")
 }
 
 /// Folds classified lines into a summary. Blank and unrecognized lines are ignored.
@@ -314,8 +356,26 @@ mod tests {
             Some(CrashClass::IpcDisconnect)
         );
         assert_eq!(
-            classify_crash("main window render process gone: crashed exit=11"),
-            Some(CrashClass::IpcDisconnect)
+            classify_crash("main window render process gone: crashed exit=11 crashClass=signal"),
+            Some(CrashClass::FatalSignal)
+        );
+        assert_eq!(
+            classify_crash("main window render process gone: oom exit=137 crashClass=process_oom"),
+            Some(CrashClass::ProcessOom)
+        );
+        assert_eq!(
+            classify_crash(
+                "main window render process gone: unresponsive exit=0 crashClass=watchdog"
+            ),
+            Some(CrashClass::Watchdog)
+        );
+        assert_eq!(
+            classify_crash("main window render process gone: clean-exit exit=0"),
+            None
+        );
+        assert_eq!(
+            classify_crash("main window render process gone: killed exit=137, reload in 500 ms"),
+            None
         );
         assert_eq!(classify_crash("peer disconnected cleanly"), None);
     }

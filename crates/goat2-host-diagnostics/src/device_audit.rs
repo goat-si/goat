@@ -167,12 +167,12 @@ pub fn read_avds(root: &Path) -> Vec<AvdRow> {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned();
-        let (bytes, newest, locked) = folder_facts(&path);
+        let facts = folder_facts(&path);
         rows.push(AvdRow {
             name,
-            locked,
-            newest,
-            bytes,
+            locked: facts.locked,
+            newest: facts.newest,
+            bytes: facts.bytes,
         });
     }
     rows
@@ -194,7 +194,7 @@ pub fn read_simulator_entries(root: &Path) -> Vec<SimEntry> {
             continue;
         }
         let udid = entry.file_name().to_string_lossy().into_owned();
-        let (bytes, newest, locked) = folder_facts(&path);
+        let facts = folder_facts(&path);
         let plist_text = read_plist_bounded(&path.join("device.plist"));
         let name = plist_text
             .as_deref()
@@ -208,9 +208,9 @@ pub fn read_simulator_entries(root: &Path) -> Vec<SimEntry> {
             udid,
             row: SimRow {
                 name,
-                shutdown: !locked && !booted,
-                last_booted_at: newest,
-                bytes,
+                shutdown: !facts.locked && !booted,
+                last_booted_at: facts.newest,
+                bytes: facts.bytes,
             },
         });
     }
@@ -264,24 +264,73 @@ fn plist_state_from_str(text: &str) -> Option<i64> {
     rest[start..end].trim().parse::<i64>().ok()
 }
 
-/// Bounded, symlink-skipping recursive walk returning `(bytes, newest_mtime, has_lock)`.
-pub(crate) fn folder_facts(root: &Path) -> (u64, Option<SystemTime>, bool) {
+/// Outcome of a bounded, symlink-skipping recursive walk.
+/// `truncated == true` means depth, entry count, or deadline was hit, so callers making deletion
+/// decisions MUST fail closed and treat the folder as active/unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FolderFacts {
+    pub bytes: u64,
+    pub newest: Option<SystemTime>,
+    pub locked: bool,
+    pub truncated: bool,
+}
+
+fn newest_stamp(meta: &fs::Metadata, include_ctime: bool) -> Option<SystemTime> {
+    let mut best = meta.modified().ok();
+    #[cfg(unix)]
+    if include_ctime {
+        use std::os::unix::fs::MetadataExt;
+        if meta.ctime() > 0 {
+            let ct = SystemTime::UNIX_EPOCH + Duration::from_secs(meta.ctime() as u64);
+            best = Some(best.map_or(ct, |cur| cur.max(ct)));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = include_ctime;
+    best
+}
+
+pub(crate) fn folder_facts(root: &Path) -> FolderFacts {
+    folder_facts_with_limits(
+        root,
+        MAX_AUDIT_DEPTH,
+        MAX_AUDIT_ENTRIES,
+        Instant::now() + MAX_AUDIT_TIME,
+        false,
+    )
+}
+
+pub(crate) fn folder_facts_with_limits(
+    root: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    deadline: Instant,
+    include_dir_and_ctime: bool,
+) -> FolderFacts {
     let mut bytes = 0u64;
-    let mut newest: Option<SystemTime> = None;
+    let mut newest: Option<SystemTime> = if include_dir_and_ctime {
+        fs::symlink_metadata(root)
+            .ok()
+            .and_then(|m| newest_stamp(&m, true))
+    } else {
+        None
+    };
     let mut locked = false;
+    let mut truncated = false;
     let mut visited = 0usize;
-    let deadline = Instant::now() + MAX_AUDIT_TIME;
 
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        if visited >= MAX_AUDIT_ENTRIES || Instant::now() >= deadline {
+        if visited >= max_entries || Instant::now() >= deadline {
+            truncated = true;
             break;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            if visited >= MAX_AUDIT_ENTRIES || Instant::now() >= deadline {
+            if visited >= max_entries || Instant::now() >= deadline {
+                truncated = true;
                 break;
             }
             visited += 1;
@@ -297,15 +346,27 @@ pub(crate) fn folder_facts(root: &Path) -> (u64, Option<SystemTime>, bool) {
             }
             if meta.is_file() {
                 bytes = bytes.saturating_add(meta.len());
-                if let Ok(modified) = meta.modified() {
-                    newest = Some(newest.map_or(modified, |cur| cur.max(modified)));
+                if let Some(stamp) = newest_stamp(&meta, include_dir_and_ctime) {
+                    newest = Some(newest.map_or(stamp, |cur| cur.max(stamp)));
                 }
-            } else if meta.is_dir() && depth < MAX_AUDIT_DEPTH {
-                stack.push((child, depth + 1));
+            } else if meta.is_dir() {
+                if include_dir_and_ctime && let Some(stamp) = newest_stamp(&meta, true) {
+                    newest = Some(newest.map_or(stamp, |cur| cur.max(stamp)));
+                }
+                if depth < max_depth {
+                    stack.push((child, depth + 1));
+                } else {
+                    truncated = true;
+                }
             }
         }
     }
-    (bytes, newest, locked)
+    FolderFacts {
+        bytes,
+        newest,
+        locked,
+        truncated,
+    }
 }
 
 /// Confirms a scan does not remove anything under `root`.

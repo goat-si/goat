@@ -99,11 +99,41 @@ export function classifyProcessExit(input: ProcessExitSignalInput): DesktopCrash
   return null;
 }
 
+function parseCrashClassToken(token: string): DesktopCrashClass | null {
+  switch (token) {
+    case "process_oom":
+    case "watchdog":
+    case "v8_abort":
+    case "v8_check":
+    case "node_fatal":
+    case "node_check":
+    case "panic":
+    case "signal":
+    case "ipc_disconnect":
+      return token;
+    default:
+      return null;
+  }
+}
+
 /**
  * Classifies free-form diagnostic text using the same anchored precedence as Rust `crash_class.rs`.
  */
 export function classifyCrashText(text: string): DesktopCrashClass | null {
   const lower = text.toLowerCase();
+  const classIdx = lower.indexOf("crashclass=");
+  if (classIdx !== -1) {
+    const token = lower.slice(classIdx + "crashclass=".length).split(/[\s,;)]/)[0] ?? "";
+    const parsed = parseCrashClassToken(token);
+    if (parsed !== null) return parsed;
+  }
+  const goneIdx = lower.indexOf("render process gone:");
+  if (goneIdx !== -1) {
+    const reason = lower.slice(goneIdx + "render process gone:".length).trimStart().split(/[\s,;]/)[0] ?? "";
+    if (reason.length > 0) {
+      return classifyProcessExit({ reason });
+    }
+  }
   if (
     lower.includes("javascript heap out of memory") ||
     lower.includes("reached heap limit") ||
@@ -164,9 +194,7 @@ export function classifyCrashText(text: string): DesktopCrashClass | null {
     lower.includes("err_ipc_channel_closed") ||
     lower.includes("ipc channel closed") ||
     lower.includes("ipc disconnected") ||
-    lower.includes("messageport closed") ||
-    lower.includes("render-process-gone") ||
-    lower.includes("render process gone")
+    lower.includes("messageport closed")
   ) {
     return "ipc_disconnect";
   }

@@ -338,14 +338,16 @@ impl MemoryService {
 
         // Adaptive GC + incremental vacuum task: doubles idle sleep up to the store's safe cap
         // (min of 1h idle sweep and earliest inbox TTL expiry; stays at 60s when wal_purge_pending
-        // is set or compaction errors) and resets to 60s on writes/forgets via status_tx.
+        // is set or compaction errors). Status updates pull a backed-off deadline earlier to
+        // `last_run + 60s` without EVER postponing an active deadline (zero starvation under load).
         let weak_gc = Arc::downgrade(self);
         let mut gc_status_rx = self.status_tx.subscribe();
         tokio::spawn(async move {
             let mut wait = PERIODIC_GC_INTERVAL;
+            let mut last_run = tokio::time::Instant::now();
+            let mut sleep_until = last_run + wait;
             loop {
-                let sleep_until = tokio::time::Instant::now() + wait;
-                let reset_on_change = tokio::select! {
+                let status_changed = tokio::select! {
                     _ = tokio::time::sleep_until(sleep_until) => false,
                     changed = gc_status_rx.changed() => {
                         if changed.is_err() {
@@ -354,8 +356,10 @@ impl MemoryService {
                         true
                     }
                 };
-                if reset_on_change {
+                if status_changed {
                     wait = PERIODIC_GC_INTERVAL;
+                    sleep_until =
+                        clamp_gc_deadline_on_activity(sleep_until, last_run, PERIODIC_GC_INTERVAL);
                     continue;
                 }
                 let Some(svc) = weak_gc.upgrade() else {
@@ -364,7 +368,9 @@ impl MemoryService {
                 let outcome = svc.compact_if_needed().await;
                 let cap = svc.compaction_cap_duration(PERIODIC_GC_INTERVAL).await;
                 let compacted_or_err = !matches!(outcome, Ok(None));
+                last_run = tokio::time::Instant::now();
                 wait = next_gc_delay(PERIODIC_GC_INTERVAL, wait, compacted_or_err, cap);
+                sleep_until = last_run + wait;
             }
         });
 
@@ -448,6 +454,16 @@ pub(super) fn next_gc_delay(
     current.saturating_mul(2).clamp(base, ceiling)
 }
 
+/// Pulls a backed-off GC deadline earlier to `last_run + base` on activity without ever pushing
+/// an already-imminent deadline later (preventing GC starvation under continuous writes).
+pub(super) fn clamp_gc_deadline_on_activity(
+    current_deadline: tokio::time::Instant,
+    last_run: tokio::time::Instant,
+    base: Duration,
+) -> tokio::time::Instant {
+    current_deadline.min(last_run + base)
+}
+
 #[cfg(test)]
 mod adaptive_gc_tests {
     use super::*;
@@ -466,5 +482,23 @@ mod adaptive_gc_tests {
         // Pending WAL purge (cap == base) or error/compaction snaps immediately to 60s.
         assert_eq!(next_gc_delay(base, d2, false, base), base);
         assert_eq!(next_gc_delay(base, d2, true, hour), base);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn continuous_status_activity_never_starves_gc_deadline() {
+        let base = Duration::from_secs(60);
+        let last_run = tokio::time::Instant::now();
+        // When backed off to 1h, activity pulls deadline back to last_run + 60s.
+        let backed_off = last_run + Duration::from_secs(3_600);
+        let clamped = clamp_gc_deadline_on_activity(backed_off, last_run, base);
+        assert_eq!(clamped, last_run + base);
+
+        // Repeated status changes every 10s NEVER push the deadline past last_run + 60s.
+        let mut deadline = last_run + base;
+        for _ in 0..5 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            deadline = clamp_gc_deadline_on_activity(deadline, last_run, base);
+            assert_eq!(deadline, last_run + base);
+        }
     }
 }

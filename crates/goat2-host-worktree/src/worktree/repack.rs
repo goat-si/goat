@@ -319,28 +319,45 @@ pub fn repo_locks_or_ops_active(git_dir: &Path, common_dir: &Path) -> bool {
 }
 
 /// Best-effort synchronous resolve of a repo key for `note()` deduplication without spawning git.
+/// Walks ancestors so subdirectories resolve the same canonical `commondir` key as `rev-parse`.
 fn quick_repo_key(cwd: &Path) -> PathBuf {
-    let dot_git = cwd.join(".git");
-    if dot_git.is_dir() {
-        return canonical_repo_key(&dot_git);
-    }
-    if dot_git.is_file()
-        && let Ok(text) = std::fs::read_to_string(&dot_git)
-        && let Some(rest) = text.trim().strip_prefix("gitdir:")
-    {
-        let raw = PathBuf::from(rest.trim());
-        let git_dir = if raw.is_absolute() {
-            raw
-        } else {
-            cwd.join(raw)
-        };
-        if let Ok(common_rel) = std::fs::read_to_string(git_dir.join("commondir")) {
-            let common = git_dir.join(common_rel.trim());
-            return canonical_repo_key(&common);
+    for ancestor in cwd.ancestors() {
+        let dot_git = ancestor.join(".git");
+        if dot_git.is_dir() {
+            return canonical_repo_key(&dot_git);
         }
-        return canonical_repo_key(&git_dir);
+        if dot_git.is_file()
+            && let Ok(text) = std::fs::read_to_string(&dot_git)
+            && let Some(rest) = text.trim().strip_prefix("gitdir:")
+        {
+            let raw = PathBuf::from(rest.trim());
+            let git_dir = if raw.is_absolute() {
+                raw
+            } else {
+                ancestor.join(raw)
+            };
+            if let Ok(common_rel) = std::fs::read_to_string(git_dir.join("commondir")) {
+                let common = git_dir.join(common_rel.trim());
+                return canonical_repo_key(&common);
+            }
+            return canonical_repo_key(&git_dir);
+        }
     }
     canonical_repo_key(cwd)
+}
+
+struct PendingGuard {
+    key: PathBuf,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        let mut map = repo_table().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(&self.key) {
+            entry.pending = false;
+            entry.last_touched_ms = now_ms();
+        }
+    }
 }
 
 pub fn note(program: &Path, cwd: &Path, args: &[String]) {
@@ -368,14 +385,9 @@ pub fn note(program: &Path, cwd: &Path, args: &[String]) {
             }
             entry.pending = true;
         }
+        let pending_guard = PendingGuard { key };
         tokio::time::sleep(REPACK_SETTLE).await;
-        {
-            let mut map = repo_table().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = map.get_mut(&key) {
-                entry.pending = false;
-                entry.last_touched_ms = now_ms();
-            }
-        }
+        drop(pending_guard);
         let git = Git::new(program);
         let _ = repack_once(&git, &cwd).await;
     });

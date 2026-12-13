@@ -36,6 +36,10 @@ describe("desktop crashClassifier", () => {
     assert.equal(classifyCrashText("child terminated by signal SIGSEGV"), "signal");
     assert.equal(classifyCrashText("terminated by signal SIGKILL"), null);
     assert.equal(classifyCrashText("Error [ERR_IPC_CHANNEL_CLOSED]: Channel closed"), "ipc_disconnect");
+    assert.equal(classifyCrashText("main window render process gone: oom exit=137 crashClass=process_oom"), "process_oom");
+    assert.equal(classifyCrashText("main window render process gone: crashed exit=11 crashClass=signal"), "signal");
+    assert.equal(classifyCrashText("main window render process gone: clean-exit exit=0"), null);
+    assert.equal(classifyCrashText("main window render process gone: killed exit=137, reload in 500 ms"), null);
     assert.equal(classifyCrashText("signal 9"), null);
     assert.equal(classifyCrashText("exit 137"), null);
   });

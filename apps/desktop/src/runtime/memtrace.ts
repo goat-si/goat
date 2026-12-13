@@ -87,7 +87,8 @@ function appendPrivateNdjson(dir: string, line: string): boolean {
     }
 
     const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
-    const flags = fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_WRONLY | noFollow;
+    const nonBlock = typeof fs.constants.O_NONBLOCK === "number" ? fs.constants.O_NONBLOCK : 0;
+    const flags = fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_WRONLY | noFollow | nonBlock;
     const fd = fs.openSync(filePath, flags, 0o600);
     try {
       const fstat = fs.fstatSync(fd);

@@ -621,9 +621,13 @@ impl McpEventBus {
             return initial;
         }
         let deadline = tokio::time::Instant::now() + clamped;
-        let mut spool_tick = tokio::time::interval(SPOOL_POLL_INTERVAL);
-        spool_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        spool_tick.tick().await;
+        let mut spool_rx = self.spool_watch.subscribe();
+        let mut poll_every = SPOOL_POLL_INTERVAL;
+        let mut next_spool_at = if *spool_rx.borrow_and_update() {
+            Some(tokio::time::Instant::now() + poll_every)
+        } else {
+            None
+        };
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline {
@@ -633,6 +637,20 @@ impl McpEventBus {
             tokio::select! {
                 biased;
                 _ = tokio::time::sleep(remaining) => return self.poll(query),
+                changed = spool_rx.changed(), if next_spool_at.is_none() => match changed {
+                    Ok(()) if *spool_rx.borrow_and_update() => {
+                        poll_every = SPOOL_POLL_INTERVAL;
+                        if self.sync_spool_tracked() > 0 {
+                            let page = self.poll(query);
+                            if !page.events.is_empty() {
+                                return page;
+                            }
+                        }
+                        next_spool_at = Some(tokio::time::Instant::now() + poll_every);
+                    }
+                    Ok(()) => {}
+                    Err(_) => {}
+                },
                 msg = rx.recv() => match msg {
                     Ok(notice) => {
                         let srv_ok = query.server.as_deref().is_none_or(|s| s == notice.server_name);
@@ -652,13 +670,21 @@ impl McpEventBus {
                     }
                     Err(broadcast::error::RecvError::Closed) => return self.poll(query),
                 },
-                _ = spool_tick.tick() => {
-                    if self.sync_spool_now() > 0 {
+                _ = async {
+                    match next_spool_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if next_spool_at.is_some() => {
+                    let ingested = self.sync_spool_tracked();
+                    if ingested > 0 {
                         let page = self.poll(query);
                         if !page.events.is_empty() {
                             return page;
                         }
                     }
+                    poll_every = next_spool_poll_interval(poll_every, ingested);
+                    next_spool_at = Some(tokio::time::Instant::now() + poll_every);
                 }
             }
         }

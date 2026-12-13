@@ -107,14 +107,14 @@ mod tests {
         fs::create_dir_all(&stale).unwrap();
         let file = stale.join("dump.bin");
         fs::write(&file, vec![0u8; 512]).unwrap();
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86_400);
+        let old = SystemTime::now() - Duration::from_secs(10 * 86_400);
         fs::File::options()
             .write(true)
             .open(&file)
             .unwrap()
             .set_modified(old)
             .unwrap();
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86_400);
+        let now = SystemTime::now() + Duration::from_secs(90 * 86_400);
 
         let roots = HygieneRoots {
             data_dir: data_dir.clone(),
