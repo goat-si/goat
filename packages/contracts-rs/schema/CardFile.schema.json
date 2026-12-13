@@ -82,6 +82,15 @@
         }
       ]
     },
+    "AutoReviewDecision": {
+      "description": "Provider-reported outcome for display only. Never grants permission to run a tool.",
+      "enum": [
+        "approved",
+        "escalated",
+        "denied"
+      ],
+      "type": "string"
+    },
     "BackgroundProcessSummary": {
       "description": "Compact in-memory summary of a host-managed background process currently running for a thread.\nNever persisted to disk; overlaid on `ThreadCard` by the owning host while active.",
       "properties": {
@@ -2232,6 +2241,16 @@
     "NativeItemRef": {
       "description": "v1 `OrchestrationV2ProviderRef`: where the engine keeps this item.",
       "properties": {
+        "autoReview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "driver": {
           "type": "string"
         },

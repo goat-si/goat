@@ -253,3 +253,22 @@ describe("toolRowDecorationsByItem", () => {
     expect(withRunning1.has("c-2")).toBe(true);
   });
 });
+
+it("keeps only Antigravity decisions and prefers the completed audit for a reused tool id", () => {
+  const native = (autoReview: string, driver = "antigravity") => ({
+    nativeItemRef: { driver, nativeId: "call", strength: "weak", autoReview },
+  });
+  const approved = dynamicToolItem("r1", "call", native("approved"));
+  const denied = item("t-deco", "r2", "call", at(2), {
+    type: "command_execution", input: "pwd", ...native("denied"),
+  });
+  const map = toolRowDecorationsByItem([
+    completedLine(1, "r1", approved),
+    completedLine(2, "r3", dynamicToolItem("r3", "other", native("approved", "codex"))),
+    completedLine(3, "r4", dynamicToolItem("r4", "unknown", native("untrusted"))),
+  ], [denied, dynamicToolItem("r1", "call", native("escalated")), dynamicToolItem("r5", "new", native("escalated"))]);
+  expect(map.get("call")?.autoReview).toBe("approved");
+  expect(map.get(qualifiedItemId("call", "r2"))?.autoReview).toBe("denied");
+  expect(map.get("new")?.autoReview).toBe("escalated");
+  expect(map.size).toBe(3);
+});

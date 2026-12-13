@@ -1,4 +1,7 @@
 {
+  "timeline.autoReview.approved": "Одобрено автоматически",
+  "timeline.autoReview.denied": "Отклонено автоматически",
+  "timeline.autoReview.escalated": "На проверке",
   "timeline.botSessionReset": "Сессия бота сброшена",
   "timeline.compactingFor": "Сжатие идёт {duration}",
   "timeline.contextCleared": "Контекст очищен",

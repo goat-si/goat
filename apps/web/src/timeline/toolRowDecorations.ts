@@ -4,16 +4,19 @@
 import { createContext } from "react";
 import {
   isKnownTurnItem,
+  type AutoReviewDecision,
   type CodeRunInnerCall,
   type ScreenRunMeta,
   type ScreenCallMeta,
   type ScreenTargetLabel,
   type TurnItem,
+  type TurnItemKnown,
 } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 
 export interface ToolRowDecoration {
+  readonly autoReview?: AutoReviewDecision;
   readonly innerCalls?: ReadonlyArray<CodeRunInnerCall>;
   readonly innerCallsTotal?: number;
   readonly screenRun?: ScreenRunMeta;
@@ -176,9 +179,13 @@ function parseScreenRun(raw: unknown): ScreenRunMeta | undefined {
   };
 }
 
-function extractToolRowDecoration(
-  item: Extract<TurnItem, { readonly type: "dynamic_tool" }>,
-): ToolRowDecoration | null {
+function extractToolRowDecoration(item: TurnItemKnown): ToolRowDecoration | null {
+  const ref = item.nativeItemRef;
+  const decision = ref?.driver === "antigravity" ? ref.autoReview : undefined;
+  const audit = decision === "approved" || decision === "denied" || decision === "escalated"
+    ? { autoReview: decision }
+    : null;
+  if (item.type !== "dynamic_tool") return audit;
   const meta = isRecord(item.outputMeta) ? item.outputMeta : undefined;
   const output = isRecord(item.output) ? item.output : undefined;
 
@@ -195,8 +202,9 @@ function extractToolRowDecoration(
     }
   }
 
-  if (innerCalls === undefined && screenRun === undefined) return null;
+  if (innerCalls === undefined && screenRun === undefined) return audit;
   return {
+    ...audit,
     ...(innerCalls !== undefined ? { innerCalls } : {}),
     ...(innerCalls !== undefined && innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
     ...(screenRun !== undefined ? { screenRun } : {}),
@@ -229,21 +237,20 @@ export function toolRowDecorationsByItem(
     if (!isKnownTurnItem(item) || item.type === "screen_cell") continue;
     const key = owners.claim(item.id, line.runId);
     completedKeys.add(key);
-    if (item.type === "dynamic_tool") {
-      const decoration = extractToolRowDecoration(item);
-      if (decoration !== null) {
-        const previous = out.get(key);
-        const innerCalls = decoration.innerCalls ?? previous?.innerCalls;
-        const innerCallsTotal = decoration.innerCallsTotal ?? previous?.innerCallsTotal;
-        const screenRun = decoration.screenRun !== undefined
-          ? mergeScreenRun(previous?.screenRun, decoration.screenRun)
-          : previous?.screenRun;
-        out.set(key, {
-          ...(innerCalls !== undefined ? { innerCalls } : {}),
-          ...(innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
-          ...(screenRun !== undefined ? { screenRun } : {}),
-        });
-      }
+    const decoration = extractToolRowDecoration(item);
+    if (decoration !== null) {
+      const previous = out.get(key);
+      const innerCalls = decoration.innerCalls ?? previous?.innerCalls;
+      const innerCallsTotal = decoration.innerCallsTotal ?? previous?.innerCallsTotal;
+      const screenRun = decoration.screenRun !== undefined
+        ? mergeScreenRun(previous?.screenRun, decoration.screenRun)
+        : previous?.screenRun;
+      out.set(key, {
+        ...decoration,
+        ...(innerCalls !== undefined ? { innerCalls } : {}),
+        ...(innerCallsTotal !== undefined ? { innerCallsTotal } : {}),
+        ...(screenRun !== undefined ? { screenRun } : {}),
+      });
     }
   }
 
@@ -255,7 +262,7 @@ export function toolRowDecorationsByItem(
         : Object.values(runningItems);
 
   for (const item of runningList) {
-    if (!isKnownTurnItem(item) || item.type !== "dynamic_tool") continue;
+    if (!isKnownTurnItem(item) || item.type === "screen_cell") continue;
     const key = owners.key(item.id, item.runId);
     if (completedKeys.has(key)) continue;
     const decoration = extractToolRowDecoration(item);

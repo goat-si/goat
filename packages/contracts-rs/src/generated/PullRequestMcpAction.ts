@@ -5,4 +5,4 @@
  * `request_changes` and `rerun_failed_checks` need the head; `request_changes` and `comment`
  * need a body. Field rules: `docs/design/forge-pr-action.md` "Contract".
  */
-export type PullRequestMcpAction = "merge" | "approve" | "request_changes" | "comment" | "rerun_failed_checks" | "ready" | "draft" | "close" | "reopen" | "add_labels" | "remove_labels" | "request_reviewers" | "remove_reviewers";
+export type PullRequestMcpAction = "merge" | "restack" | "fold" | "retarget" | "approve" | "request_changes" | "comment" | "rerun_failed_checks" | "ready" | "draft" | "close" | "reopen" | "add_labels" | "remove_labels" | "request_reviewers" | "remove_reviewers";
