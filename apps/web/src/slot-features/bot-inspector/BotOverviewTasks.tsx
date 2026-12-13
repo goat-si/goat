@@ -310,7 +310,14 @@ export function BotOverviewTasks({
                   data-task-status={bucket}
                   aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
                   onClick={() => onOpenTask(key)}
-                  onContextMenu={onTaskMenu ? (e) => { e.preventDefault(); onTaskMenu(key, bucket === "running", { x: e.clientX, y: e.clientY }); } : undefined}
+                  onContextMenu={onTaskMenu ? (e) => { e.preventDefault(); onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: e.clientX, y: e.clientY }); } : undefined}
+                  onKeyDown={onTaskMenu ? (e) => {
+                    // Shift+F10 or the ContextMenu key opens the same menu under the row (macOS has no ContextMenu key).
+                    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+                    e.preventDefault();
+                    const at = e.currentTarget.getBoundingClientRect();
+                    onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: at.left, y: at.bottom });
+                  } : undefined}
                 >
                   <TaskStatusGlyph bucket={bucket} still={still !== null ? stillRow(card, bucket)?.state : undefined} />
                   <span

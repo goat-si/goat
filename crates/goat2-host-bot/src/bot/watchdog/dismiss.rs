@@ -44,7 +44,7 @@ fn preparation_retry(host: &Host, thread: &ThreadId) -> Option<bool> {
 /// the ledger (`queued`: a lane it freed went to queued work, whose notice waits in the outbox),
 /// None when it is not tracked or its work goes on.
 pub(super) fn settle(host: &Host, card: &ThreadCard, now_ms: i64) -> Option<bool> {
-    if !work_ledger::with(host, |l| l.entry_for_thread(&card.id).is_some()) {
+    if !work_ledger::with(host, |l| l.has_live(&card.id)) {
         return None;
     }
     if !work_dismissed(host, card) {

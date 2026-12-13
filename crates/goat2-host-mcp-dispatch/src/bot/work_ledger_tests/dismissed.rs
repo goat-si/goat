@@ -332,5 +332,38 @@ async fn a_worktree_child_from_a_folder_outside_git_is_refused_before_anything_i
         .await;
     assert_eq!(error_reason(out), "folder_missing");
     assert_eq!(children(&host), before);
+
+    // A cwd written with `~` is read on this host, as thread creation reads it: inside a
+    // repository it passes (#5893 review: the check ran on the raw text).
+    if let Some(home) = goat2_host_worktree::home_path::host_home() {
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let repo = tempfile::Builder::new()
+            .prefix("goat2-test-5893-")
+            .tempdir_in(&cache)
+            .unwrap();
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        let relative = repo
+            .path()
+            .strip_prefix(&home)
+            .unwrap()
+            .display()
+            .to_string();
+        let out = host
+            .mcp()
+            .task_create(
+                &caller,
+                serde_json::from_value(serde_json::json!({
+                    "task": "collect evidence", "title": "PR evidence", "cwd": format!("~/{relative}"),
+                    "isolation": "worktree", "clientRequestId": "k3"
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert!(
+            ok_value(out)["taskId"].is_string(),
+            "a ~ cwd inside a repository starts"
+        );
+    }
     host.shutdown().await;
 }

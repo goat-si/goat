@@ -129,7 +129,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
   // A task row's menu in the bot inspector (#5893): Open peeks it, Archive and Delete clear it.
-  const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }));
+  const openTaskMenu = useTaskRowMenu(client, (id) => setUi({ panelThreadId: id }), (id) => setUi((s) => (s.panelThreadId === id ? { panelThreadId: null } : {})));
   // W2-Pool: on a desktop whose Pool main bot lives on another machine, that bot is the main row (host_status.poolMain).
   const poolMain = usePoolMain(client);
   const poolCard = useHostSelector((s) => poolMainCard(s.state.cards, poolMain), Object.is);

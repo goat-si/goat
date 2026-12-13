@@ -429,13 +429,10 @@ fn decide(
     };
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
-    // Work on this key that can never go on (archived, preparation failed for good) is settled
-    // first, so this request starts afresh instead of joining it (#5893).
-    let over = if remote {
-        Vec::new()
-    } else {
-        super::watchdog::dismissed_workers(host, bot, title)
-    };
+    // Work on this key that can never go on here (archived, preparation failed for good) is
+    // settled first, so this request, for this machine or another, starts afresh instead of
+    // joining it (#5893). Only local workers are checked: a remote one has no card here.
+    let over = super::watchdog::dismissed_workers(host, bot, title);
     let (admission, existing_host) = {
         let mut book = book(host);
         if remote

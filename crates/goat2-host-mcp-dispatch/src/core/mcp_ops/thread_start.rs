@@ -484,13 +484,16 @@ impl McpSurface {
             } else {
                 "this thread's folder (no cwd was passed)"
             };
+            // The folder the thread is created in: `~` expanded on this host, as creation does.
+            let root = goat2_host_worktree::home_path::expand_home_path(&root);
+            let shown = root.display();
             if let Some(refusal) =
                 goat2_host_ports::core::worktree_folder::worktree_folder_refusal(
-                    std::path::Path::new(&root),
+                    &root,
                     &format!("isolation \"worktree\" checks out {given}."),
                     "not_a_git_repository",
                     || format!(
-                        "isolation \"worktree\" needs a folder inside a Git repository, and {given}, {root}, is not one. Nothing was started. Pass a cwd inside a repository, or leave out isolation to work in the folder itself."
+                        "isolation \"worktree\" needs a folder inside a Git repository, and {given}, {shown}, is not one. Nothing was started. Pass a cwd inside a repository, or leave out isolation to work in the folder itself."
                     ),
                 )
                 .await

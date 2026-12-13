@@ -367,16 +367,12 @@ impl WorkLedger {
     }
 
     /// The worker's work can never go on (#5893): its thread was archived, or its workspace
-    /// preparation failed for good (nothing reached the agent and no Retry is offered). The bot
-    /// already knows (the archive was its own or the person's; the failure woke it), so every
-    /// entry of this worker leaves the ledger: its lane goes to the next queued piece, no
-    /// silent-death alert follows, and a new request for its key starts afresh instead of
-    /// joining it (JOINED_NOTE).
+    /// preparation failed for good (nothing reached the agent and no Retry is offered). Its live
+    /// entry leaves the ledger: its lane goes to the next queued piece and a new request for its
+    /// key starts afresh instead of joining it (JOINED_NOTE). An earlier run of it that ended and
+    /// still waits for its report keeps its own entry and its silent-death watch.
     pub fn dismissed(&mut self, thread: &ThreadId, now_ms: i64) -> Option<Promotion> {
-        let promotion = self.ended(thread, true, now_ms);
-        self.entries
-            .retain(|e| e.remote.is_some() || e.thread_id.as_ref() != Some(thread));
-        promotion
+        self.ended(thread, true, now_ms)
     }
 
     /// The local workers of `bot`'s queued or running work on `work_key`: the ones a new

@@ -40,13 +40,24 @@ export interface BotActivityCounts {
 /**
  * The ledger rows of work still in play: a row whose worker card here is archived is left out, so a worker the bot or
  * the person archived leaves the Tasks list even while a host still holds its row (#5893). Unarchived, its card lists it.
+ * A row belongs to a card as the Tasks list matches them (same thread id; a remote card only on its machine): the store
+ * keys a remote card by its machine-scoped key, never its bare id.
  */
 export function liveBotWorkRows(
   rows: ReadonlyArray<BotWorkRow> | undefined,
-  cards: Readonly<Record<string, Pick<ThreadCard, "archivedAt">>>,
+  cards: Readonly<Record<string, Pick<ThreadCard, "id" | "machine" | "archivedAt">>>,
 ): ReadonlyArray<BotWorkRow> | undefined {
-  if (!rows || !rows.some((row) => row.threadId && cards[row.threadId]?.archivedAt)) return rows;
-  return rows.filter((row) => !(row.threadId && cards[row.threadId]?.archivedAt));
+  if (!rows || rows.length === 0) return rows;
+  const ids = new Set(rows.flatMap((row) => (row.threadId ? [row.threadId] : [])));
+  const archived: Array<Pick<ThreadCard, "id" | "machine">> = [];
+  for (const key in cards) {
+    const card = cards[key];
+    if (card?.archivedAt && ids.has(card.id)) archived.push(card);
+  }
+  if (archived.length === 0) return rows;
+  const gone = (row: BotWorkRow) =>
+    archived.some((card) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
+  return rows.some(gone) ? rows.filter((row) => !gone(row)) : rows;
 }
 
 /** The ledger row for a card as the Tasks list matches it: same thread id, and for a remote card the same machine. */

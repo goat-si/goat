@@ -8,6 +8,7 @@ import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import type { TaskRowMenu } from "../feature-sdk/slots.ts";
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { confirmDialog, getThreadConfirmations, isConfirmDialogActive } from "../surfaces.ts";
 import { runWithThreadConfirmation } from "../threads/threadConfirmations.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../sidebar/threadDeleteUndoToast.ts";
@@ -47,7 +48,7 @@ function failed(message: string): void {
 }
 
 /** The shell's task row menu for a feature's task list (slot prop `onTaskMenu`). */
-export function useTaskRowMenu(client: HostClient, open: (key: string) => void): TaskRowMenu {
+export function useTaskRowMenu(client: HostClient, open: (key: string) => void, onDeleted?: (key: string) => void): TaskRowMenu {
   const inFlight = useRef(new Set<string>());
   const cardOf = (key: string) => client.getSnapshot().state.cards[key];
   const archive = (key: string) => {
@@ -65,7 +66,7 @@ export function useTaskRowMenu(client: HostClient, open: (key: string) => void):
       deleteContext: { machine: card.machine ?? null },
       onConfirmed: () => {
         void client.command({ type: "archive_thread", threadId: key, archived: true, ...scope }).then((r) => {
-          if (!r.ok) failed(webT("sidebar.childMenu.archiveFailed", { reason: r.error?.message ?? "" }));
+          if (!r.ok) failed(webT("sidebar.childMenu.archiveFailed", { reason: r.error?.message ? localizeHostError(r.error.message) : "" }));
         });
       },
     });
@@ -85,9 +86,10 @@ export function useTaskRowMenu(client: HostClient, open: (key: string) => void):
       onConfirmed: () => {
         void client.deleteThread(key, card.machine ?? undefined).then((r) => {
           if (!r.ok) {
-            failed(webT("sidebar.childMenu.deleteFailed", { reason: r.error?.message ?? "" }));
+            failed(webT("sidebar.childMenu.deleteFailed", { reason: r.error?.message ? localizeHostError(r.error.message) : "" }));
             return;
           }
+          onDeleted?.(key);
           notifyDeleteReceiptsChanged();
           if (r.value?.deleteReceipt) showThreadDeletedUndoToast({ client, receipt: r.value.deleteReceipt, title: card.title });
         });

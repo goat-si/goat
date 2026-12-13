@@ -88,6 +88,23 @@ describe("bot task cleanup (#5893)", () => {
     ]);
   });
 
+  it("opens the menu from the keyboard (Shift+F10) and holds a task with a live run as running", () => {
+    const onTaskMenu = vi.fn();
+    const host = render(
+      createElement(BotOverviewTasks, {
+        tasks: [task("ask-1", { status: "needs_you", activeRunId: "r2" })],
+        now: new Date("2026-12-13T09:00:00Z"),
+        onOpenTask: vi.fn(),
+        onTaskMenu,
+      }),
+    );
+    const button = host.querySelector<HTMLButtonElement>('button[data-task="ask-1"]')!;
+    act(() => {
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onTaskMenu).toHaveBeenCalledWith("ask-1", true, expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }));
+  });
+
   it("leaves the browser's menu alone when the list offers none", () => {
     const host = render(createElement(BotOverviewTasks, { tasks: [task("fail-1", { status: "failed" })], now: new Date(), onOpenTask: vi.fn() }));
     expect(rightClick(host, "fail-1").defaultPrevented).toBe(false);
@@ -95,9 +112,13 @@ describe("bot task cleanup (#5893)", () => {
 
   it("drops the ledger row of a worker archived here, and keeps it once unarchived", () => {
     const rows = [row("t-dead"), row("t-live", { title: "Docs" })];
-    const archived = { "t-dead": { archivedAt: "2026-12-13T08:20:00Z" }, "t-live": { archivedAt: null } };
+    const archived = { "t-dead": task("t-dead", { archivedAt: "2026-12-13T08:20:00Z" }), "t-live": task("t-live") };
     expect(liveBotWorkRows(rows, archived)?.map((r) => r.threadId)).toEqual(["t-live"]);
-    expect(liveBotWorkRows(rows, { "t-dead": { archivedAt: null } })).toBe(rows);
+    expect(liveBotWorkRows(rows, { "t-dead": task("t-dead") })).toBe(rows);
+    // A remote worker's card lives under its machine-scoped key and matches only the row of its machine.
+    const remote = [row("t-r", { machine: "Mac Studio" }), row("t-r", { machine: "Build Linux", workKey: "other" })];
+    const remoteCards = { "peer-1:t-r": task("t-r", { archivedAt: "2026-12-13T08:20:00Z", machine: { nodeId: "peer-1", name: "Mac Studio" } }) };
+    expect(liveBotWorkRows(remote, remoteCards)?.map((r) => r.machine)).toEqual(["Build Linux"]);
     expect(liveBotWorkRows(undefined, archived)).toBeUndefined();
     const host = render(
       createElement(BotOverviewTasks, {

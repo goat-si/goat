@@ -33,7 +33,10 @@ pub async fn worktree_folder_refusal(
             true,
         ));
     }
-    if folder.ancestors().any(|d| d.join(".git").exists()) {
+    // Git follows a symlink to the folder it points at, so a link into a repository is inside it.
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let in_repository = |p: &Path| p.ancestors().any(|d| d.join(".git").exists());
+    if in_repository(folder) || in_repository(&real) {
         return None;
     }
     Some(SurfaceResult::err(
@@ -42,4 +45,45 @@ pub async fn worktree_folder_refusal(
         not_repository(),
         false,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn reason(folder: &Path) -> Option<String> {
+        match worktree_folder_refusal(folder, "Intro.", "not_a_git_repository", || "no".into())
+            .await
+        {
+            Some(SurfaceResult::Error { error }) => Some(error.reason),
+            Some(other) => panic!("{other:?}"),
+            None => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_inside_a_repository_passes_and_any_other_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert_eq!(reason(&repo.join("sub")).await, None);
+        assert_eq!(
+            reason(&plain).await.as_deref(),
+            Some("not_a_git_repository")
+        );
+        assert_eq!(
+            reason(&dir.path().join("gone")).await.as_deref(),
+            Some("folder_missing")
+        );
+        // A link into a repository is inside it, as git sees it.
+        #[cfg(unix)]
+        {
+            let link = plain.join("link");
+            std::os::unix::fs::symlink(repo.join("sub"), &link).unwrap();
+            assert_eq!(reason(&link).await, None);
+        }
+    }
 }
