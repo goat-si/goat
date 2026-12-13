@@ -107,14 +107,18 @@ pub fn resolve_bot_target<'a>(
 /// `send_input`'s refusal reason for a message addressed to a bot that cannot take it (unknown or archived).
 pub const BOT_TARGET_UNAVAILABLE: &str = "bot_target_unavailable";
 
-fn refusal(code: AgentSurfaceErrorCode, reason: &str, message: impl Into<String>) -> CommandError {
-    CommandError {
+fn refusal(
+    code: AgentSurfaceErrorCode,
+    reason: &str,
+    message: impl Into<String>,
+) -> Box<CommandError> {
+    Box::new(CommandError {
         code,
         reason: reason.to_owned(),
         message: message.into(),
         retryable: false,
         details: None,
-    }
+    })
 }
 
 /// A person's bot-chat `send_input` addressed to a bot by the composer's `bot` record (owner decision 2026-12-13):
@@ -128,7 +132,7 @@ pub fn route_bot_target(
     bots: &[BotProfile],
     thread: ThreadId,
     records: Vec<ComposerContextRecord>,
-) -> Result<(ThreadId, Vec<ComposerContextRecord>), CommandError> {
+) -> Result<(ThreadId, Vec<ComposerContextRecord>), Box<CommandError>> {
     let Some(target) = records
         .iter()
         .find_map(|r| r.bot_target().map(str::to_owned))
