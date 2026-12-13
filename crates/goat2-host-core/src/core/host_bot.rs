@@ -393,12 +393,14 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let inner = self.0.upgrade()?;
         let (mut cards, store) = (inner.cards_tx.subscribe(), Arc::downgrade(&inner.store));
+        let all = move || store.upgrade().map_or_else(Vec::new, |s| wake(&s.cards()));
         tokio::spawn(async move {
+            let mut ids = all();
             loop {
-                let ids = tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) => wake([&*c]), Ok(CardUpdate::Reset(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => store.upgrade().map_or_else(Vec::new, |s| wake(&s.cards())), Ok(_) => continue, Err(_) => break } };
                 if ids.into_iter().any(|id| tx.send(id).is_err()) {
                     break;
                 }
+                ids = tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) => wake([&*c]), Ok(CardUpdate::Reset(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => all(), Ok(_) => Vec::new(), Err(_) => break } };
             }
         });
         Some(rx)
@@ -581,10 +583,10 @@ mod bot_channel_sink_tests {
             let answer = wait_idle_with_answer(&host, &tid).await;
             // What the outbound saw on the run's own wakes: no reply yet.
             assert_eq!(sink.read_thread_replies(&tid, 0).await.unwrap().0, vec![]);
-            while tokio::time::timeout(std::time::Duration::from_millis(100), wakes.recv())
-                .await
-                .is_ok()
-            {}
+            while let Ok(Some(_)) =
+                tokio::time::timeout(std::time::Duration::from_millis(100), wakes.recv()).await
+            {
+            }
             let appended = host
                 .append(
                     &tid,
@@ -608,9 +610,10 @@ mod bot_channel_sink_tests {
         host.shutdown().await;
     }
 
-    /// A lagged or reset card feed lost wakes: every channel conversation thread is read again.
+    /// A subscriber reads every channel thread once when it starts (a reply written before it,
+    /// or before a restart, is posted), and again whenever its card feed lagged or reset.
     #[tokio::test]
-    async fn reset_card_feed_wakes_every_channel_thread() {
+    async fn start_and_reset_card_feed_wake_every_channel_thread() {
         let dir = tempfile::tempdir().unwrap();
         let host = open_host(dir.path()).await;
         let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
@@ -625,22 +628,36 @@ mod bot_channel_sink_tests {
             .unwrap();
         wait_idle_with_answer(&host, &a).await;
         wait_idle_with_answer(&host, &b).await;
-        let mut wakes = sink.subscribe_thread_updates().expect("subscribed");
-        let _ = host.inner.cards_tx.send(CardUpdate::Reset(
-            goat2_contracts::ResetReason::EpochChanged,
-        ));
         let within = std::time::Duration::from_secs(2);
-        assert!(
-            woke_for(&mut wakes, &a, within).await,
-            "slack thread not swept"
-        );
         let mut wakes = sink.subscribe_thread_updates().expect("subscribed");
+        let mut first = Vec::new();
+        while let Ok(Some(id)) = tokio::time::timeout(within, wakes.recv()).await {
+            first.push(id);
+            if first.contains(&a) && first.contains(&b) {
+                break;
+            }
+        }
+        assert!(
+            first.contains(&a) && first.contains(&b),
+            "start sweep: {first:?}"
+        );
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_millis(100), wakes.recv()).await
+        {
+        }
         let _ = host.inner.cards_tx.send(CardUpdate::Reset(
             goat2_contracts::ResetReason::EpochChanged,
         ));
+        let mut swept = Vec::new();
+        while let Ok(Some(id)) = tokio::time::timeout(within, wakes.recv()).await {
+            swept.push(id);
+            if swept.contains(&a) && swept.contains(&b) {
+                break;
+            }
+        }
         assert!(
-            woke_for(&mut wakes, &b, within).await,
-            "telegram thread not swept"
+            swept.contains(&a) && swept.contains(&b),
+            "reset sweep: {swept:?}"
         );
         host.shutdown().await;
     }
