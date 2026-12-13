@@ -28,7 +28,7 @@ function laidOutObserver(): IntersectionObserver | null {
   return laidOutRows;
 }
 
-/** Ref callback for a timeline row ([data-timeline-row-id]); returns the cleanup React 19 runs on unmount. */
+/** Ref callback for a timeline row frame (.messages-timeline-row-frame); returns the cleanup React 19 runs on unmount. */
 export function armTimelineRowSkipping(row: HTMLElement | null): (() => void) | undefined {
   const observer = row === null ? null : laidOutObserver();
   if (row === null || observer === null) return undefined;

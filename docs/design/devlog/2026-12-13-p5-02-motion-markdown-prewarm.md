@@ -3,7 +3,7 @@
 - **Scope:** PRD Part 5-02 §2.5 [P0 DOM-01] (layout-free motion core, shared MotionClock, grapheme-safe
   StreamingWordReveal, AnimatedHeight removal, off-screen transcript row skipping) and §2.6 [P1 H2-#10] (finalized
   assistant messages skip streaming-only markdown work; one idle markdown + highlighter prewarm). Web/Desktop only.
-- **Base:** `origin/goat2` @ `6b22610466`. Branch: `goat/62521235`. Class C3 (new workspace package, UI behaviour).
+- **Base:** `origin/goat2` @ `f5ffafa725` (RED recorded on `6b22610466`). Branch: `goat/62521235`. Class C3 (new workspace package, UI behaviour).
 - **Boundaries:** `apps/mobile` untouched (it keeps reading `MOTION_TOKENS` and `createWorkShimmerArbiter` from
   `@goat2/client/motion`); zero lines under `crates/`; no contracts or host change.
 
@@ -84,7 +84,7 @@
 | A round 2 | Grok 4.7 | FAIL, 1 P1 | `content-visibility: auto` on a never-rendered off-screen row would store 90 px: rows arm only after their first layout. |
 | C round 1 | Opus 5.5 (codex, xhigh) | FAIL, 1 P1, 2 P2, 3 P3 | P1: moved `content-visibility: auto` to full-width `.messages-timeline-row-frame` + gutter hit-test browser proof. P2: added multi-block `live-html` id split/whole test and unconditional `[data-fullscreen="true"]` + `fullscreenAppRowId` exemption. P3: added O(1) grapheme fast path, nearby-row browser assertion, and lockfile check. |
 | C round 1 | Grok 4.7 (codex, xhigh) | PASS, 0 P0/P1, 3 P2 | Folded all 3 P2s: O(1) grapheme boundary fast path, `data-goat-reveal-settled` no-blink for clusters grown after 350 ms window, and `/popout/thread/` markdown prewarm. |
-| C round 2 | Gemini 4 Neon (antigravity) | pending | |
+| C round 2 | Gemini 4 Neon (antigravity) | PASS, 0 P0/P1/P2, 2 P3 | Verified all Round 1 fixes + full diff on `e7c20388cb` (all 39,124 `isSimpleClusterUnit` BMP units cross-checked vs `Intl.Segmenter`, 0 mismatches). Folded both P3 doc nits (`rowVisibility.ts` JSDoc and devlog base SHA). |
 
 ## Verification
 
