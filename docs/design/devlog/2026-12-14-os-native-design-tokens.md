@@ -62,5 +62,16 @@ Both independent reviewers (`A1` CSS Cascade/Platform Contract, `A2` OS Parity/K
   - `linux`: `data-platform="linux"`, `Inter` + `Noto Sans KR` + `Noto Sans CJK KR`, `-webkit-font-smoothing: auto`, `line-height: 1.55` (`24.8px`), `linux-gtk`, `0px` corner token, opaque background + `1px` outer window frame hairline, zero `backdrop-filter` blur, `Ctrl`/`Alt`/`Shift` keycaps (zero stray `⌘`).
   - `[data-main-well]` verified `backdropFilter: "none"` and `boxShadow: "none"` across all 6 profiles (`DESIGN.md` §3.1).
 
-## 4. Dual C-Gate Review
-_Pending final diff review._
+## 4. Dual C-Gate Review (2x `antigravity / gemini-4-neon`)
+
+### Round 1 Findings (on `067cff7763`, both resolved before PR)
+- **C1 P1-1 (`app.css:386-387`):** `::before` pseudo-elements inside `:is(...)` were dropped by CSS Selectors Level 4 / LightningCSS. Fixed by hoisting `[data-slot="composer-shell"]::before` and `[data-slot="composer-context-strip"]::before` outside `:is(...)` as top-level selectors and verifying `[data-slot="composer-shell"]::before` `backdropFilter === "none"` in Chromium.
+- **C1 P1-2 (`app.css:402-409`):** Unlayered `background-color: ... !important` lost to Tailwind `@layer utilities` `.alert-glass` (`background: linear-gradient(...) !important`) under CSS Cascade Level 5, and `.dialog-glass` flattened dark dialog elevation. Fixed by moving opaque `.alert-glass` / `.surface-glass` / `.dialog-glass` / `.dropdown-glass` guards into `@layer base` using `background: ... !important` with `--goat2-overlay-dialog-surface` and `--goat2-overlay-surface-solid`, verified in Chromium (`alertGlass` `backgroundImage === "none"`).
+- **C1 P2-1 / P2-3 / P2-4:** Kept `[data-slot="kbd"]` borderless (preserving `lift-entry.css` & `popupPolish.browser.test.tsx`), wired `--font-sans` / `--font-mono` on `:root` to `--goat2-os-font-sans` / `--goat2-os-font-mono`, and removed unused `--goat2-scrollbar-thumb-hover`.
+- **C2 P1-1 (`platformShortcuts.ts`):** Handled standalone `"+"`, collapsed consecutive `+` separators cleanly (`CommandOrControl+++` -> `Ctrl++`, `Ctrl+++K` -> `Ctrl+K`), and removed unreachable `" ": "Space"` key entry.
+- **C2 P1-2 / C1 P2-2 (`platform.ts` & `platformShortcuts.ts`):** Honored explicit `env.platform: "web"` (ignoring desktop `data-platform`/bridge), fixed live desktop/UA-hint override precedence in `resolveHostOs()`, and made `"web"` matching case-insensitive in `resolveShortcutIsMac()`.
+- **C2 P2-1 / P2-2:** Expanded unit tests in `platform.test.ts` and `platformShortcuts.test.ts` plus `web` font stack, Linux mono stack, `.alert-glass`, and `composer-shell::before` assertions in `osNativeDesign.browser.test.tsx`.
+
+### Round 2 Verification
+- Re-ran all Chromium browser tests (`20/20`), unit tests (`51/51`), `typecheck`, `oxlint` (`0` warnings/errors), `check:i18n`, `check:ratchets` (`0` regressions), `web build && check-entry-bundle.mjs` (`4,839,638 B` raw / `1,423,813 B` gzip), and refreshed all 6 cross-OS Chromium screenshots.
+- _Pending C1 & C2 Round 2 PASS confirmation._

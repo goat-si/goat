@@ -77,11 +77,17 @@ describe("OS-native CSS tokens & rendering (Chromium)", () => {
     expect(getComputedStyle(document.body).fontFamily).toContain("Noto Sans KR");
     expect(getComputedStyle(document.body).fontFamily).toContain("Noto Sans CJK KR");
     expect(getComputedStyle(v1Text).fontFamily).toContain("Noto Sans KR");
+    expect(getComputedStyle(code).fontFamily).toContain("JetBrains Mono");
     expect(getComputedStyle(root).getPropertyValue("-webkit-font-smoothing")).toBe("auto");
     expect(
       parseFloat(getComputedStyle(document.body).lineHeight) /
         parseFloat(getComputedStyle(document.body).fontSize),
     ).toBeGreaterThanOrEqual(1.54);
+
+    syncDocumentPlatformAttribute(document, { platform: "web" });
+    expect(root.getAttribute("data-platform")).toBe("web");
+    expect(getComputedStyle(document.body).fontFamily).toContain("Inter Variable");
+    expect(getComputedStyle(v1Text).fontFamily).toContain("Inter Variable");
 
     // User custom font override must still beat OS defaults.
     root.style.setProperty("--font-sans", '"Custom Sans", sans-serif');
@@ -132,6 +138,8 @@ describe("OS-native CSS tokens & rendering (Chromium)", () => {
     const v1 = mount("div", { "data-v1": "" }, {}, well);
     const dialogBackdrop = mount("div", { "data-slot": "dialog-backdrop", class: "dialog-backdrop" }, {}, v1);
     const dropdownGlass = mount("div", { class: "dropdown-glass" }, {}, v1);
+    const alertGlass = mount("div", { class: "alert-glass" }, {}, v1);
+    const composerShell = mount("div", { "data-slot": "composer-shell" }, {}, v1);
 
     root.setAttribute("data-appearance-preset", "liquid-glass");
 
@@ -148,6 +156,9 @@ describe("OS-native CSS tokens & rendering (Chromium)", () => {
     expect(getComputedStyle(root).getPropertyValue("--goat2-window-corner-radius").trim()).toBe("8px");
     expect(getComputedStyle(dialogBackdrop).backdropFilter).toBe("none");
     expect(getComputedStyle(dropdownGlass).backdropFilter).toBe("none");
+    expect(getComputedStyle(alertGlass).backdropFilter).toBe("none");
+    expect(getComputedStyle(alertGlass).backgroundImage).toBe("none");
+    expect(getComputedStyle(composerShell, "::before").backdropFilter).toBe("none");
     expect(getComputedStyle(shell, "::after").borderTopStyle).toBe("solid");
     expect(getComputedStyle(well).backdropFilter).toBe("none");
     expect(getComputedStyle(well).boxShadow).toBe("none");
@@ -158,6 +169,9 @@ describe("OS-native CSS tokens & rendering (Chromium)", () => {
     expect(getComputedStyle(root).getPropertyValue("--goat2-window-corner-radius").trim()).toBe("0px");
     expect(getComputedStyle(dialogBackdrop).backdropFilter).toBe("none");
     expect(getComputedStyle(dropdownGlass).backdropFilter).toBe("none");
+    expect(getComputedStyle(alertGlass).backdropFilter).toBe("none");
+    expect(getComputedStyle(alertGlass).backgroundImage).toBe("none");
+    expect(getComputedStyle(composerShell, "::before").backdropFilter).toBe("none");
     expect(getComputedStyle(document.body).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(shell, "::after").borderTopStyle).toBe("solid");
     expect(getComputedStyle(well).backdropFilter).toBe("none");

@@ -7,7 +7,6 @@ const KEY_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   esc: "Esc",
   escape: "Esc",
   space: "Space",
-  " ": "Space",
   enter: "Enter",
   return: "Enter",
   tab: "Tab",
@@ -32,20 +31,24 @@ const KEY_DISPLAY_NAMES: Readonly<Record<string, string>> = {
 
 function resolveShortcutIsMac(platform?: HostOs | DocumentPlatform | string): boolean {
   if (platform === undefined) return resolveHostOs() === "darwin";
-  if (platform === "web") return resolveHostOs({ document: null }) === "darwin";
+  if (platform.trim().toLowerCase() === "web") return resolveHostOs({ platform: "web" }) === "darwin";
   const normalized = normalizePlatform(platform);
   return normalized === "darwin";
 }
 
 /**
- * Splits an accelerator string (e.g. `"CommandOrControl+Shift+2"`, `"CommandOrControl++"`, `"⌘⇧K"`,
- * `"Mod+Alt+S"`) into individual key tokens without dropping literal `+` keys or glued macOS symbols.
+ * Splits an accelerator string (e.g. `"CommandOrControl+Shift+2"`, `"CommandOrControl++"`, `"+"`,
+ * `"⌘⇧K"`, `"Mod+Alt+S"`) into individual key tokens without dropping standalone/trailing literal `+`
+ * keys or emitting phantom extra `+` tokens on consecutive separators.
  */
 function tokenizeAccelerator(raw: string): string[] {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return [];
+  if (trimmed === "+") return ["+"];
+
   const tokens: string[] = [];
   let start = 0;
+  let trailingPlus = false;
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed.charAt(i);
     if (ch === "+") {
@@ -53,9 +56,9 @@ function tokenizeAccelerator(raw: string): string[] {
       start = i + 1;
       if (part.length > 0) {
         tokens.push(part);
-      } else if (tokens.length > 0 && (i === trimmed.length - 1 || trimmed.charAt(i + 1) === "+")) {
-        // Literal "+" key at end of chord (e.g. "CommandOrControl++").
-        tokens.push("+");
+        trailingPlus = false;
+      } else if (i === trimmed.length - 1) {
+        trailingPlus = true;
       }
       continue;
     }
@@ -66,10 +69,15 @@ function tokenizeAccelerator(raw: string): string[] {
         tokens.push(part);
       }
       tokens.push(ch);
+      trailingPlus = false;
     }
   }
   const tail = trimmed.slice(start).trim();
-  if (tail.length > 0) tokens.push(tail);
+  if (tail.length > 0) {
+    tokens.push(tail);
+  } else if (trailingPlus) {
+    tokens.push("+");
+  }
   return tokens;
 }
 

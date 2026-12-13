@@ -115,12 +115,13 @@
   /* OS-native platform defaults (specialized per html[data-platform="darwin"|"win32"|"linux"|"web"]). */
   --goat2-os-font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
   --goat2-os-font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: var(--goat2-os-font-sans);
+  --font-mono: var(--goat2-os-font-mono);
   --goat2-os-line-height: 1.5;
   --goat2-platform-material: web-standard;
   --goat2-window-corner-radius: 0px;
   --goat2-window-frame-rim: transparent;
   --goat2-scrollbar-thumb: rgb(0 0 0 / 22%);
-  --goat2-scrollbar-thumb-hover: rgb(0 0 0 / 38%);
   --goat2-selection-bg: rgb(1 105 204 / 18%);
   --goat2-selection-fg: inherit;
 }
@@ -228,7 +229,6 @@ html.dark {
   --goat2-analysis-dotted: rgb(255 255 255 / 16%);
   --goat2-analysis-bg: var(--goat2-canvas);
   --goat2-scrollbar-thumb: rgb(255 255 255 / 26%);
-  --goat2-scrollbar-thumb-hover: rgb(255 255 255 / 42%);
   --goat2-selection-bg: rgb(59 158 255 / 26%);
 }
 
@@ -375,6 +375,8 @@ html[data-platform="linux"],
 html[data-platform="linux"] body {
   background-color: var(--goat2-bg) !important;
 }
+html:is([data-platform="win32"], [data-platform="linux"]) [data-slot="composer-shell"]::before,
+html:is([data-platform="win32"], [data-platform="linux"]) [data-slot="composer-context-strip"]::before,
 html:is([data-platform="win32"], [data-platform="linux"]) :is(
   .surface-glass,
   .alert-glass,
@@ -383,8 +385,6 @@ html:is([data-platform="win32"], [data-platform="linux"]) :is(
   .dropdown-glass,
   [data-slot="dialog-backdrop"],
   [data-slot="sheet-backdrop"],
-  [data-slot="composer-shell"]::before,
-  [data-slot="composer-context-strip"]::before,
   [data-chat-composer-main-surface]
 ),
 html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(
@@ -399,20 +399,27 @@ html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-html:is([data-platform="win32"], [data-platform="linux"]) :is(.dialog-glass, .alert-glass, .surface-glass),
-html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(.dialog-glass, .alert-glass, .surface-glass) {
-  background-color: var(--surface-well) !important;
-}
-html:is([data-platform="win32"], [data-platform="linux"]) .dropdown-glass,
-html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] .dropdown-glass {
-  background-color: var(--surface-popover) !important;
+/* In CSS Cascade Level 5, @layer base !important outranks @layer utilities !important (used by Tailwind @utility alert-glass). */
+@layer base {
+  html:is([data-platform="win32"], [data-platform="linux"]) :is(.alert-glass, .surface-glass),
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(.alert-glass, .surface-glass) {
+    background: var(--surface-well) !important;
+  }
+  html:is([data-platform="win32"], [data-platform="linux"]) .dialog-glass,
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] .dialog-glass {
+    background: var(--goat2-overlay-dialog-surface, var(--surface-well)) !important;
+  }
+  html:is([data-platform="win32"], [data-platform="linux"]) .dropdown-glass,
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] .dropdown-glass {
+    background: var(--goat2-overlay-surface-solid, var(--surface-popover)) !important;
+  }
 }
 
-/* OS-native keycap legibility: multi-character Ctrl / Alt / Shift / Super pills on Windows & Linux never wrap. */
+/* OS-native keycap legibility: multi-character Ctrl / Alt / Shift / Super pills on Windows & Linux never wrap
+   while preserving borderless subtle tint pills (lift-entry.css). */
 html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"], kbd.goat2-kbd) {
   white-space: nowrap;
   padding-inline: 5px;
-  border: 1px solid var(--border-subtle);
 }
 
 /* OS-native text selection (preserves office/PDF transparent overlay text layers). */

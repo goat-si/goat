@@ -86,19 +86,32 @@ function readLiveNavigatorPlatforms(): { readonly uaData: string | null; readonl
  */
 export function resolveHostOs(env?: PlatformEnv): HostOs {
   if (env?.platform && isHostOs(env.platform)) return env.platform;
-  if (env?.desktopPlatform !== undefined) {
-    const normalized = normalizePlatform(env.desktopPlatform);
-    if (normalized !== null) return normalized;
-  }
-  const doc = env?.document !== undefined ? env.document : typeof document !== "undefined" ? document : null;
-  const rootAttr = doc?.documentElement?.getAttribute(PLATFORM_ATTRIBUTE);
-  if (isHostOs(rootAttr)) return rootAttr;
+  const forceWeb = env?.platform === "web";
 
-  const liveDesktop = env ? null : normalizePlatform(readLiveDesktopPlatform());
-  if (liveDesktop !== null) return liveDesktop;
+  if (!forceWeb) {
+    if (env?.desktopPlatform !== undefined) {
+      const normalized = normalizePlatform(env.desktopPlatform);
+      if (normalized !== null) return normalized;
+    }
+    const doc = env?.document !== undefined ? env.document : typeof document !== "undefined" ? document : null;
+    const rootAttr = doc?.documentElement?.getAttribute(PLATFORM_ATTRIBUTE);
+    if (isHostOs(rootAttr)) return rootAttr;
+
+    if (env?.desktopPlatform === undefined) {
+      const liveDesktop = normalizePlatform(readLiveDesktopPlatform());
+      if (liveDesktop !== null) return liveDesktop;
+    }
+  }
 
   const liveNav = readLiveNavigatorPlatforms();
-  const uaData = env?.userAgentDataPlatform !== undefined ? env.userAgentDataPlatform : liveNav.uaData;
+  // When a caller provides navigatorPlatform without userAgentDataPlatform, honor that test override
+  // instead of letting the host browser's live userAgentData shadow it.
+  const uaData =
+    env?.userAgentDataPlatform !== undefined
+      ? env.userAgentDataPlatform
+      : env?.navigatorPlatform !== undefined
+        ? null
+        : liveNav.uaData;
   const fromUaData = normalizePlatform(uaData);
   if (fromUaData !== null) return fromUaData;
 

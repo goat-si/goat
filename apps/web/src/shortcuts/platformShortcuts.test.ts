@@ -23,7 +23,19 @@ describe("shortcuts/platformShortcuts", () => {
 
     expect(formatPlatformShortcutLabel("CommandOrControl++", "darwin")).toBe("⌘+");
     expect(formatPlatformShortcutLabel("CommandOrControl++", "win32")).toBe("Ctrl++");
+    expect(formatPlatformShortcutLabel("CommandOrControl+++", "win32")).toBe("Ctrl++");
+    expect(formatPlatformShortcutLabel("Ctrl+++K", "win32")).toBe("Ctrl+K");
+    expect(formatPlatformShortcutLabel("+", "win32")).toBe("+");
+    expect(formatPlatformShortcutParts("+", "darwin")).toEqual(["+"]);
+    expect(formatPlatformShortcutLabel("Plus", "win32")).toBe("+");
+    expect(formatPlatformShortcutLabel("cOmMaNdOrCoNtRoL+sHiFt+eSc", "win32")).toBe("Ctrl+Shift+Esc");
+    expect(formatPlatformShortcutLabel("", "win32")).toBe("");
+    expect(formatPlatformShortcutLabel("   ", "darwin")).toBe("");
     expect(formatPlatformShortcutLabel("Super+Escape", "linux")).toBe("Super+Esc");
+    // Case-insensitive "web" platform resolution.
+    expect(formatPlatformShortcutLabel("CommandOrControl+K", "web")).toBe(
+      formatPlatformShortcutLabel("CommandOrControl+K", "Web"),
+    );
   });
 
   it("never leaks stray macOS modifier glyphs onto Windows or Linux", () => {

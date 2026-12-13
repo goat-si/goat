@@ -54,6 +54,12 @@ describe("lib/platform", () => {
 
     expect(resolveHostOs({ platform: "darwin", document: winDoc.doc })).toBe("darwin");
     expect(resolveHostOs({ desktopPlatform: "linux", document: webDoc.doc, navigatorPlatform: "MacIntel" })).toBe("linux");
+
+    // Explicit platform: "web" ignores desktop data-platform and falls through to navigator.
+    expect(resolveHostOs({ platform: "web", document: winDoc.doc, userAgentDataPlatform: "macOS" })).toBe("darwin");
+    expect(resolveHostOs({ platform: "web", document: winDoc.doc, navigatorPlatform: "Linux x86_64" })).toBe("linux");
+    // Explicit navigatorPlatform without userAgentDataPlatform is not shadowed by host browser UA hints.
+    expect(resolveHostOs({ document: null, navigatorPlatform: "Win32" })).toBe("win32");
   });
 
   it("syncs data-platform and data-desktop-client deterministically and is SSR-safe", () => {
