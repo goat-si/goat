@@ -4462,6 +4462,126 @@
       },
       "type": "object"
     },
+    "ProjectCardRequest": {
+      "description": "Only `initial` starts a live subscription. Use a fresh subId for each other request\nafter the host acknowledges paging. Remote reads also require `includeRemote`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "First ten ordinary roots per project, plus priority and context cards.",
+          "properties": {
+            "kind": {
+              "const": "initial",
+              "type": "string"
+            },
+            "sort": {
+              "description": "Defaults to updated_at. Also supports created_at and settled.",
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Up to twenty more roots from one machine and project.",
+          "properties": {
+            "before": {
+              "description": "Opaque page cursor. Pass null to start a different sort order.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "next",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "projectId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sort": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "before"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hydrate selected threads without changing the project window.",
+          "properties": {
+            "kind": {
+              "const": "lookup",
+              "type": "string"
+            },
+            "nodeId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+              "type": "string"
+            },
+            "threadIds": {
+              "items": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 20,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "threadIds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Search card titles without changing the project window.",
+          "properties": {
+            "kind": {
+              "const": "search",
+              "type": "string"
+            },
+            "query": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "query"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProjectEntryKindKnown": {
       "enum": [
         "file",
@@ -12508,6 +12628,10 @@
         "options": {
           "$ref": "#/$defs/CardsOptions",
           "description": "Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only\n(null is invalid); a host without the capability ignores it."
+        },
+        "projectPage": {
+          "$ref": "#/$defs/ProjectCardRequest",
+          "description": "Opt into project paging without a cursor or known cards. Older hosts ignore\nthis field and send a complete snapshot without a `card_page` acknowledgement."
         },
         "subId": {
           "maxLength": 256,

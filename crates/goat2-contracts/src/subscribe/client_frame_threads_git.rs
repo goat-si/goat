@@ -32,6 +32,16 @@ macro_rules! client_frame_threads_git {
                 #[ts(optional)]
                 #[schemars(with = "crate::CardsOptions")]
                 options: Option<crate::CardsOptions>,
+                /// Opt into project paging without a cursor or known cards. Older hosts ignore
+                /// this field and send a complete snapshot without a `card_page` acknowledgement.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::ProjectCardRequest")]
+                project_page: Option<crate::ProjectCardRequest>,
             },
             /// This connection's push policy (capability [crate::PUSH_CAPABILITY]): `coalesceMs` 0 (off,
             /// the default) or [crate::PUSH_COALESCE_MIN_MS]..=[crate::PUSH_COALESCE_MAX_MS]. While on, every

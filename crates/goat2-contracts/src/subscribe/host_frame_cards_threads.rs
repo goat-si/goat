@@ -199,6 +199,27 @@ macro_rules! host_frame_cards_threads {
                 sub_id: String,
                 card: Box<ThreadCard>,
             },
+            /// Follows the requested cards. For initial snapshots it replaces page metadata
+            /// before `cards_caught_up`. For one-shot reads this ends the reply without
+            /// advancing the live cursor. Lookup and search return an empty page list.
+            CardPage {
+                sub_id: String,
+                pages: Vec<crate::ProjectCardPage>,
+                /// When present, replace metadata only for this remote machine.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::push::read_node",
+                    serialize_with = "crate::push::write_node"
+                )]
+                #[ts(optional)]
+                #[schemars(
+                    with = "String",
+                    length(min = 1, max = 256),
+                    regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+                )]
+                node_id: Option<String>,
+            },
             /// Several changed cards at once, each as one `card_changed` would carry it, in the order they
             /// would have gone (at most [crate::CARDS_CHANGED_MAX]). Sent only on a connection that turned
             /// coalescing on (`set_push`).

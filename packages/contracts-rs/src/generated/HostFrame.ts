@@ -64,6 +64,7 @@ import type { PoolMainBot } from "./PoolMainBot.ts";
 import type { PreviewFrameEvent } from "./PreviewFrameEvent.ts";
 import type { ProactiveStatusSnapshot } from "./ProactiveStatusSnapshot.ts";
 import type { Project } from "./Project.ts";
+import type { ProjectCardPage } from "./ProjectCardPage.ts";
 import type { ProjectCloneSnapshot } from "./ProjectCloneSnapshot.ts";
 import type { PromptSuggestion } from "./PromptSuggestion.ts";
 import type { ProviderRouteHealth } from "./ProviderRouteHealth.ts";
@@ -627,7 +628,11 @@ externalMcpInjectionEnabled?: boolean,
  * Present while this host's settings file was not read as written (#5720): `settings` are then not
  * (all) the file's own, and the host refuses every settings change. Absent from older hosts.
  */
-settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
+settingsReadIssue?: HostSettingsReadIssue, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, machine?: MachineRef, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_page", subId: string, pages: Array<ProjectCardPage>,
+/**
+ * When present, replace metadata only for this remote machine.
+ */
+nodeId?: string, } | { "type": "cards_changed", subId: string, cards: Array<ThreadCard>, } | { "type": "card_removed",
 /**
  * Forwarded origin; absent for this host.
  */

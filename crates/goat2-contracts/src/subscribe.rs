@@ -42,9 +42,11 @@ use crate::{
 
 mod command_types;
 mod cursors;
+mod project_cards;
 pub use command_types::*;
 use cursors::remote_list;
 pub use cursors::*;
+pub use project_cards::*;
 
 // `ClientFrame` is too large for one file, so its variants live in `subscribe/client_frame_*.rs`: each part is a
 // macro that appends its variants in order, and the last part calls `client_frame_enum!` with all of them.

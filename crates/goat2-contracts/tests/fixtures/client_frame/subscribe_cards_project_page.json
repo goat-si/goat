@@ -1,0 +1,13 @@
+{
+  "type": "subscribe_cards",
+  "subId": "more",
+  "after": null,
+  "includeRemote": true,
+  "projectPage": {
+    "kind": "next",
+    "projectId": "p",
+    "nodeId": "machine-2",
+    "before": null,
+    "sort": "settled"
+  }
+}

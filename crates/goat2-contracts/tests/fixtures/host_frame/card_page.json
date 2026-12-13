@@ -1,0 +1,14 @@
+{
+  "type": "card_page",
+  "subId": "more",
+  "nodeId": "machine-2",
+  "pages": [
+    {
+      "projectId": "p",
+      "nodeId": "machine-2",
+      "before": "opaque",
+      "totalCount": 35,
+      "remaining": 15
+    }
+  ]
+}

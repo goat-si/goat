@@ -1,0 +1,152 @@
+//! Optional project windows on the cards stream, independent of the live card cursor.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use ts_rs::TS;
+
+/// Only `initial` starts a live subscription. Use a fresh subId for each other request
+/// after the host acknowledges paging. Remote reads also require `includeRemote`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProjectCardRequest {
+    /// First ten ordinary roots per project, plus priority and context cards.
+    Initial {
+        /// Defaults to updated_at. Also supports created_at and settled.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_sort"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        sort: Option<String>,
+    },
+    /// Up to twenty more roots from one machine and project.
+    Next {
+        #[serde(deserialize_with = "read_nullable::<_, 256>")]
+        #[schemars(
+            with = "crate::serde_util::Nullable<String>",
+            length(min = 1, max = 256)
+        )]
+        project_id: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::push::read_node",
+            serialize_with = "crate::push::write_node"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        node_id: Option<String>,
+        /// Opaque page cursor. Pass null to start a different sort order.
+        #[serde(deserialize_with = "read_nullable::<_, 4096>")]
+        #[schemars(
+            with = "crate::serde_util::Nullable<String>",
+            length(min = 1, max = 4096)
+        )]
+        before: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_sort"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        sort: Option<String>,
+    },
+    /// Hydrate selected threads without changing the project window.
+    Lookup {
+        #[serde(deserialize_with = "read_ids")]
+        #[schemars(length(min = 1, max = 20), inner(length(min = 1, max = 256)))]
+        thread_ids: Vec<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::push::read_node",
+            serialize_with = "crate::push::write_node"
+        )]
+        #[ts(optional)]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 256),
+            regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        )]
+        node_id: Option<String>,
+    },
+    /// Search card titles without changing the project window.
+    Search {
+        #[serde(deserialize_with = "read_query")]
+        #[schemars(length(min = 1, max = 256))]
+        query: String,
+    },
+}
+
+/// Coverage for ordinary project roots on one machine. A null cursor marks the end.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectCardPage {
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub project_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::push::read_node",
+        serialize_with = "crate::push::write_node"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: Option<String>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub before: Option<String>,
+    pub total_count: u32,
+    pub remaining: u32,
+}
+
+fn valid_field(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max
+}
+
+fn read_nullable<'de, D: Deserializer<'de>, const MAX: usize>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    let value = crate::serde_util::required_nullable::<_, String>(d)?;
+    if value.as_deref().is_some_and(|v| !valid_field(v, MAX)) {
+        return Err(de::Error::custom("invalid project page field"));
+    }
+    Ok(value)
+}
+
+fn read_query<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = String::deserialize(d)?;
+    if !valid_field(&value, 256) {
+        return Err(de::Error::custom("invalid project page text"));
+    }
+    Ok(value)
+}
+
+fn read_sort<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    read_query(d).map(Some)
+}
+
+fn read_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let ids = Vec::<String>::deserialize(d)?;
+    if !(1..=20).contains(&ids.len()) || ids.iter().any(|id| !valid_field(id, 256)) {
+        return Err(de::Error::custom("invalid project page thread ids"));
+    }
+    Ok(ids)
+}

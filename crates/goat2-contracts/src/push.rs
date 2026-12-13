@@ -37,10 +37,10 @@ pub const KNOWN_CARDS_MAX: usize = 20_000;
 /// Most machines in `known.remotes`.
 pub const KNOWN_REMOTES_MAX: usize = 256;
 
-fn read_node<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn read_node<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     crate::machine::read_id(d).map(Some)
 }
-fn write_node<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn write_node<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
     match v {
         Some(id) => crate::machine::write_id(id, s),
         None => s.serialize_none(),

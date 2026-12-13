@@ -384,6 +384,7 @@ where
         sub_id: SUB_ID.to_owned(),
         after: after.map(|(epoch, seq)| CardCursor::local(epoch, seq)),
         options: None,
+        project_page: None,
     };
     let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
     sink.send(Message::Text(text.into()))

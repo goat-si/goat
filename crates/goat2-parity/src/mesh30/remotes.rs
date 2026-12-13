@@ -433,7 +433,7 @@ mod tests {
             if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_mut() {
                 stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             }
-            let frame = ClientFrame::SubscribeCards { sub_id: "sub".into(), after: None, include_remote: None, options: None };
+            let frame = ClientFrame::SubscribeCards { sub_id: "sub".into(), after: None, include_remote: None, options: None, project_page: None };
             socket.send(tungstenite::Message::text(serde_json::to_string(&frame).unwrap())).unwrap();
             let mut count = 0;
             loop {
@@ -464,7 +464,7 @@ mod tests {
                 socket
             };
             let mut socket = connect();
-            let sub = |after| ClientFrame::SubscribeCards { sub_id: "sub".into(), after, include_remote: None, options: None };
+            let sub = |after| ClientFrame::SubscribeCards { sub_id: "sub".into(), after, include_remote: None, options: None, project_page: None };
             socket.send(tungstenite::Message::text(serde_json::to_string(&sub(None)).unwrap())).unwrap();
             let cursor = loop {
                 let frame: HostFrame = serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();

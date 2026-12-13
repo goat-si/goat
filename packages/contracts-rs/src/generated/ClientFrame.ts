@@ -69,6 +69,7 @@ import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
+import type { ProjectCardRequest } from "./ProjectCardRequest.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
@@ -851,7 +852,12 @@ includeRemote?: boolean,
  * Push budget opt-ins (capability [crate::PUSH_CAPABILITY]; [crate::CardsOptions]). Absent-only
  * (null is invalid); a host without the capability ignores it.
  */
-options?: CardsOptions, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+options?: CardsOptions,
+/**
+ * Opt into project paging without a cursor or known cards. Older hosts ignore
+ * this field and send a complete snapshot without a `card_page` acknowledgement.
+ */
+projectPage?: ProjectCardRequest, } | { "type": "set_push", coalesceMs: number, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
 /**
  * Destination machine; omitted for this host.
  */

@@ -18945,6 +18945,49 @@
       ],
       "type": "object"
     },
+    "ProjectCardPage": {
+      "additionalProperties": false,
+      "description": "Coverage for ordinary project roots on one machine. A null cursor marks the end.",
+      "properties": {
+        "before": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "remaining": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projectId",
+        "before",
+        "totalCount",
+        "remaining"
+      ],
+      "type": "object"
+    },
     "ProjectCloneActionResult": {
       "properties": {
         "applied": {
@@ -37371,6 +37414,37 @@
         "type",
         "subId",
         "card"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Follows the requested cards. For initial snapshots it replaces page metadata\nbefore `cards_caught_up`. For one-shot reads this ends the reply without\nadvancing the live cursor. Lookup and search return an empty page list.",
+      "properties": {
+        "nodeId": {
+          "description": "When present, replace metadata only for this remote machine.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "pages": {
+          "items": {
+            "$ref": "#/$defs/ProjectCardPage"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "card_page",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "pages"
       ],
       "type": "object"
     },

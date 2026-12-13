@@ -3754,6 +3754,20 @@ export const client_frame__subscribe_cards_options = {
   "type": "subscribe_cards"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_cards_project_page = {
+  "after": null,
+  "includeRemote": true,
+  "projectPage": {
+    "before": null,
+    "kind": "next",
+    "nodeId": "machine-2",
+    "projectId": "p",
+    "sort": "settled"
+  },
+  "subId": "more",
+  "type": "subscribe_cards"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_cards_remote = {
   "after": {
     "cardSeq": 1,
@@ -6064,6 +6078,21 @@ export const host_frame__card_changed = {
   },
   "subId": "example",
   "type": "card_changed"
+} satisfies HostFrame;
+
+export const host_frame__card_page = {
+  "nodeId": "machine-2",
+  "pages": [
+    {
+      "before": "opaque",
+      "nodeId": "machine-2",
+      "projectId": "p",
+      "remaining": 15,
+      "totalCount": 35
+    }
+  ],
+  "subId": "more",
+  "type": "card_page"
 } satisfies HostFrame;
 
 export const host_frame__card_removed = {

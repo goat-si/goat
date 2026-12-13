@@ -102,6 +102,7 @@ fn subscribe(ws: &mut Ws, sub: &str, after: Option<CardCursor>) {
             sub_id: sub.into(),
             after,
             options: None,
+            project_page: None,
         },
     );
 }
