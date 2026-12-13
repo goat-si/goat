@@ -6,6 +6,10 @@ use super::*;
 /// validation refusals preserve actionable next steps without ever exposing runtime text.
 pub(super) fn static_detail_text(detail: &str) -> Option<(&'static str, &'static str)> {
     match detail {
+        "accessibility_tree_unsupported" => Some((
+            "This window does not support an accessibility tree.",
+            "If capture is enabled, use app.screenshot() to inspect the window visually. Otherwise use screen.discover() to check window bounds.",
+        )),
         "destructive_shortcut_requires_flag" => Some((
             "This shortcut can quit or switch apps, log out, lock, restart or shut down the machine, or open system controls; nothing was sent.",
             "Retry with { destructive: true } only if the person asked for that action.",

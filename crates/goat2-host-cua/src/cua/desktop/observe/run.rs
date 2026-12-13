@@ -60,6 +60,7 @@ pub async fn run_observe(
         call,
         since: since.clone(),
         extras: read_extras(args)?,
+        legacy_capture: false,
         retired: false,
         warnings: Vec::new(),
         driver_ms: 0,

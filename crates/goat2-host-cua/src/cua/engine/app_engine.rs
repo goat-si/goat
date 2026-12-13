@@ -529,8 +529,11 @@ impl CuaAppEngine {
         // Only an answer read for this call is reused by app calls: a peek may have taken a
         // result recorded after its caller left, older than the reuse window (PR-074 review).
         if wait == crate::cua::status::ProbeWait::Full {
+            // A failed Windows launch can recover immediately after a restart. Let the
+            // next request rejoin the probe slot instead of replaying ten seconds of failure.
+            let reuse = !(cfg!(windows) && answer.state == R::DriverUnavailable);
             *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((std::time::Instant::now(), ready.clone()));
+                reuse.then(|| (std::time::Instant::now(), ready.clone()));
         }
         ready
     }

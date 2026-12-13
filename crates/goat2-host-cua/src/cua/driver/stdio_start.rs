@@ -98,8 +98,13 @@ impl CuaDriver {
             (pid, None, None, OverlayTaskGuard(Vec::new()), client)
         };
 
-        #[cfg(all(not(target_os = "macos"), windows))]
-        let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = {
+        #[cfg(windows)]
+        let mut retry_eof = launch.helper.is_none();
+        #[cfg(windows)]
+        let (pid, overlay_tx, overlay_tasks, client, transport_eof, win_lifecycle) = loop {
+            if let Some(tracker) = phase {
+                tracker.set(DriverStartupPhase::Spawn);
+            }
             let mut command = tokio::process::Command::new(&launch.executable);
             // Start suspended so the driver joins its kill-on-close job before it runs and nothing
             // it starts early (cua-driver-uia.exe) escapes the job, as the embedded daemon start.
@@ -123,7 +128,7 @@ impl CuaDriver {
             }
             command
                 .env_clear()
-                .envs(env)
+                .envs(env.iter().map(|(k, v)| (k, v)))
                 .current_dir(&launch.state_dir)
                 .kill_on_drop(true);
             let builder = TokioChildProcess::builder(command).stderr(Stdio::piped());
@@ -170,28 +175,52 @@ impl CuaDriver {
             if let Some(tracker) = phase {
                 tracker.set(DriverStartupPhase::Metadata);
             }
-            let client = ()
+            let initialized = ()
                 .serve(EofTransport {
                     inner: transport,
                     eof,
                 })
-                .await
-                .map_err(|e| {
-                    if let Some(lc) = win_lifecycle.as_ref() {
-                        lc.terminate_job();
+                .await;
+            match initialized {
+                Ok(client) => {
+                    break (
+                        pid,
+                        overlay_tx,
+                        overlay_tasks,
+                        client,
+                        transport_eof,
+                        win_lifecycle,
+                    );
+                }
+                Err(error) => {
+                    if let Some(job) = win_lifecycle.as_ref() {
+                        job.terminate_job();
+                        // #4090. An initialization EOF precedes any tool dispatch. Reuse
+                        // the caller's deadline and only replace a confirmed-empty job.
+                        if retry_eof
+                            && matches!(
+                                error,
+                                rmcp::service::ClientInitializeError::ConnectionClosed(_)
+                            )
+                        {
+                            retry_eof = false;
+                            let stopped = tokio::time::timeout(SIGTERM_GRACE, async {
+                                while job.is_alive() {
+                                    tokio::time::sleep(SIGTERM_POLL).await;
+                                }
+                            })
+                            .await;
+                            if stopped.is_ok() {
+                                tracing::warn!(target: "goat2_host::cua::driver", startup_phase="metadata", "Windows driver closed during initialization; retrying once");
+                                continue;
+                            }
+                        }
                     }
-                    CuaError::Start(format!(
-                        "startup_phase=metadata: MCP initialize failed: {e}"
-                    ))
-                })?;
-            (
-                pid,
-                overlay_tx,
-                overlay_tasks,
-                client,
-                transport_eof,
-                win_lifecycle,
-            )
+                    return Err(CuaError::Start(format!(
+                        "startup_phase=metadata: MCP initialize failed: {error}"
+                    )));
+                }
+            }
         };
 
         #[cfg(all(not(target_os = "macos"), not(windows)))]

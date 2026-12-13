@@ -47,6 +47,8 @@ use super::windows::{
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 mod read_steps;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod resilience;
 use read_steps::*;
 
 use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
@@ -311,6 +313,7 @@ struct Reader<'a> {
     call: &'a ObserveCall,
     since: Option<String>,
     extras: DesktopReadExtras,
+    legacy_capture: bool,
     retired: bool,
     warnings: Vec<String>,
     driver_ms: i64,
@@ -352,10 +355,36 @@ impl Reader<'_> {
             effective_extras.diff_from_snapshot_id = None;
         }
         apply_desktop_read_extras(&mut args, &effective_extras);
-        let reply = self
+        if self.legacy_capture {
+            super::bound::strip_screenshot_options(&mut args);
+        }
+        let mut reply = self
             .driver
             .read(bound, args.clone(), self.call.deadline_ms)
             .await?;
+        // #5972. Never retry a transport failure, a different refusal, or a possibly
+        // delivered action. The downgrade lasts for this observe call only.
+        if cfg!(any(windows, target_os = "linux"))
+            && self.call.capture
+            && !self.legacy_capture
+            && matches!(
+                super::driver_replies::driver_refusal_code(&reply.envelope),
+                Some("invalid_argument" | "invalid_arguments")
+            )
+            && let Some(error) =
+                driver_error(&reply.envelope, Some("get_window_state"), Some(&args))
+            && matches!(error.code, "invalid_argument" | "driver_refused")
+            && !error.effect_started
+            && !error.safety.is_some_and(|s| s.possible_commit)
+            && self.driver.now_ms() < self.call.deadline_ms
+            && super::bound::strip_screenshot_options(&mut args)
+        {
+            self.legacy_capture = true;
+            reply = self
+                .driver
+                .read(bound, args.clone(), self.call.deadline_ms)
+                .await?;
+        }
         super::browser_surface::record(bound, &args, driver_value(&reply.envelope));
         self.driver_ms += self.driver.now_ms() - sent_at;
         for warning in driver_warnings(&reply.envelope, WarningSource::Read) {
@@ -398,7 +427,25 @@ fn verify(
             // A read the driver refused or failed says so (#5789): only an answer that names no window at all is
             // a shape failure.
             let error = match driver_error(&reply.envelope, Some("get_window_state"), None) {
-                Some(driver) if checked.error.code == "downstream_failure" => driver,
+                Some(mut driver) if checked.error.code == "downstream_failure" => {
+                    // #5973. Keep geometry from the last verified window, never from the
+                    // refusal. A separate screenshot still goes through all capture gates.
+                    if cfg!(windows)
+                        && !reader.call.capture
+                        && !driver.effect_started
+                        && matches!(driver.code, "unsupported" | "driver_refused")
+                        && matches!(
+                            super::driver_replies::driver_refusal_code(&reply.envelope),
+                            Some("unsupported")
+                        )
+                    {
+                        driver.code = "unsupported";
+                        driver.recovery_action =
+                            Some(crate::cua::refusal_routing::RecoveryAction::UseDifferentTool);
+                        driver.detail = Some("accessibility_tree_unsupported".into());
+                    }
+                    driver
+                }
                 _ => checked.error,
             };
             Err(ObserveError {
