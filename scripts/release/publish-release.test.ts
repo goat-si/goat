@@ -804,3 +804,16 @@ NodeTest.test("publishRelease enforces monotonic live desktop feed serial (block
   NodeAssert.equal(client.createDraftCalls.length, 0);
   NodeAssert.equal(client.publishCalls.length, 0);
 });
+
+NodeTest.test("publishRelease --stage rc publishes immutable goat2-vX.Y.Z as prerelease without syncing Stable feeds", async (t) => {
+  const dir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeMldsaSig: true });
+  const client = new FakeGitHubClient();
+  const res = await publishRelease({
+    options: { ...makeOptions(dir, "stable", STABLE_VERSION), stage: "rc" },
+    client,
+  });
+  NodeAssert.equal(res.outcome, "published");
+  NodeAssert.equal(client.createDraftCalls[0]?.prerelease, true);
+  NodeAssert.equal(client.publishCalls[0]?.prerelease, true);
+  NodeAssert.equal(client.putContentsCalls.length, 0, "RC staging must not touch feeds/latest.json or latest");
+});

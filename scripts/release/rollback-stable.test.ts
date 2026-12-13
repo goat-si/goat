@@ -130,6 +130,10 @@ function makeRollbackFixture(overrides: {
       events.push(`sync:${repoPath}`);
       syncedFiles.set(repoPath, bytes);
     },
+    deleteRepoFile: async (repoPath) => {
+      events.push(`delete:${repoPath}`);
+      syncedFiles.delete(repoPath);
+    },
     nowUtc: () => new Date(ROLLBACK_NOW),
   };
 
@@ -293,6 +297,8 @@ NodeTest.test("freeze-only mode for first-ever v1.0.0 demotes broken release and
     "set:GOAT2_STABLE_HOLD=true",
     "patch:goat2-v1.0.0:prerelease=true:makeLatest=false",
     "sync:feeds/latest.json",
+    "delete:feeds/host-latest.json",
+    "delete:latest",
   ]);
   const holdFeedBytes = fixture.syncedFiles.get("feeds/latest.json");
   NodeAssert.ok(holdFeedBytes);
@@ -312,6 +318,12 @@ NodeTest.test("freeze-only mode for first-ever v1.0.0 demotes broken release and
     ),
     true,
   );
+
+  // Even if live feeds/latest.json is missing, rollback must exceed broken release's own latest.json asset serial.
+  const missingLive = makeRollbackFixture({ brokenLiveSerial: 1_900_000_000 });
+  missingLive.ports.getLiveFeedJson = async () => null;
+  const planMissingLive = await planStableRollback(missingLive.input, missingLive.ports);
+  NodeAssert.ok(planMissingLive.updaterSerial.rollbackNext > 1_900_000_000);
 });
 
 NodeTest.test("parseRollbackCliArgs defaults to dry-run and enforces mode constraints", () => {

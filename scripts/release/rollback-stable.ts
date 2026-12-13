@@ -22,6 +22,7 @@ import {
   canonicalDesktopFeedPayload,
   desktopFeedExpiresAt,
   desktopFeedSerial,
+  MAX_DESKTOP_FEED_LIFETIME_MS,
   parseFeedSerialFromJson,
   signDesktopFeed,
 } from "./desktop-feed.ts";
@@ -64,6 +65,7 @@ export interface RollbackPorts {
     readonly body: string;
   }): Promise<void>;
   syncRepoFile(repoPath: string, bytes: Uint8Array, tag: string): Promise<void>;
+  deleteRepoFile?(repoPath: string, tag: string): Promise<void>;
   nowUtc?(): Date;
 }
 
@@ -123,6 +125,7 @@ function verifyPreSignedRollbackFeed(input: {
   readonly rawJson: string;
   readonly expectedUnsigned: UpdateFeedManifest;
   readonly brokenLiveSerial: number;
+  readonly nowMs: number;
   readonly trustedPublicKeyPem: string;
 }): string {
   const candidate = JSON.parse(input.rawJson) as UpdateFeedManifest;
@@ -136,7 +139,16 @@ function verifyPreSignedRollbackFeed(input: {
   if (candidate.version !== input.expectedUnsigned.version || candidate.channel !== "latest") {
     throw new RollbackError("Pre-signed rollback desktop feed version/channel mismatch.");
   }
-  if (typeof candidate.serial !== "number" || !Number.isSafeInteger(candidate.serial) || candidate.serial <= input.brokenLiveSerial) {
+  const candExpires = candidate.expiresAt ? Date.parse(candidate.expiresAt) : Number.NaN;
+  if (!Number.isFinite(candExpires) || candExpires <= input.nowMs || candExpires > input.nowMs + MAX_DESKTOP_FEED_LIFETIME_MS) {
+    throw new RollbackError("Pre-signed rollback desktop feed has missing, expired, or excessive expiresAt.");
+  }
+  if (
+    typeof candidate.serial !== "number" ||
+    !Number.isSafeInteger(candidate.serial) ||
+    candidate.serial <= 0 ||
+    candidate.serial <= input.brokenLiveSerial
+  ) {
     throw new RollbackError("Pre-signed rollback desktop feed carries a non-monotonic serial.");
   }
   if (JSON.stringify(candidate.platforms) !== JSON.stringify(input.expectedUnsigned.platforms)) {
@@ -221,7 +233,16 @@ export async function planStableRollback(
   const brokenHasMldsa65 = brokenRelease.assets.some((a) => a.name === SHA256SUMS_MLDSA65_SIG_FILE);
   const liveLatestJson = await ports.getLiveFeedJson("feeds/latest.json");
   const liveSerial = parseFeedSerialFromJson(liveLatestJson);
-  const brokenLiveSerial = liveSerial ?? desktopFeedSerial(brokenRelease.publishedAt ?? nowIso);
+  let brokenAssetSerial: number | null = null;
+  if (brokenRelease.assets.some((a) => a.name === "latest.json")) {
+    const brokenFeedBytes = await ports.downloadReleaseAsset(brokenRelease.id, "latest.json");
+    brokenAssetSerial = parseFeedSerialFromJson(Buffer.from(brokenFeedBytes).toString("utf8"));
+  }
+  const brokenLiveSerial = Math.max(
+    liveSerial ?? 0,
+    brokenAssetSerial ?? 0,
+    desktopFeedSerial(brokenRelease.publishedAt ?? nowIso),
+  );
 
   const stableHoldCommand = `gh variable set GOAT2_STABLE_HOLD --repo ${input.repo} --body true`;
   const expectedConfirmation = expectedConfirmationToken(input.mode, input.brokenTag, input.targetTag);
@@ -251,6 +272,7 @@ export async function planStableRollback(
             rawJson: input.preSignedFeedJson,
             expectedUnsigned: unsignedHoldFeed,
             brokenLiveSerial,
+            nowMs: now.getTime(),
             trustedPublicKeyPem: input.trustedPublicKeyPem,
           })
         : null;
@@ -364,6 +386,7 @@ export async function planStableRollback(
           rawJson: input.preSignedFeedJson,
           expectedUnsigned: unsignedRollbackFeed,
           brokenLiveSerial,
+          nowMs: now.getTime(),
           trustedPublicKeyPem: input.trustedPublicKeyPem,
         })
       : null;
@@ -492,6 +515,11 @@ export async function executeStableRollback(
       Buffer.from(plan.signedDesktopFeedJson, "utf8"),
       plan.brokenTag,
     );
+    if (!ports.deleteRepoFile) {
+      throw new RollbackError("deleteRepoFile port is required in freeze-only mode to neutralize feeds/host-latest.json and latest.");
+    }
+    await ports.deleteRepoFile("feeds/host-latest.json", plan.brokenTag);
+    await ports.deleteRepoFile("latest", plan.brokenTag);
     return { plan, executed: true };
   }
 
@@ -650,30 +678,42 @@ export function createLiveRollbackPorts(input: {
   const releasesClient = input.releasesToken
     ? createGitHubReleasesClient(input.releasesRepo, { token: input.releasesToken })
     : null;
+  const assetCache = new Map<number, readonly RemoteReleaseAssetInfo[]>();
+  const getCachedAssets = (releaseId: number): readonly RemoteReleaseAssetInfo[] => {
+    const cached = assetCache.get(releaseId);
+    if (cached) return cached;
+    const rel = toReleaseRecord(ghApi(`repos/${input.releasesRepo}/releases/${releaseId}`));
+    assetCache.set(releaseId, rel.assets);
+    return rel.assets;
+  };
   return {
     getReleaseByTag: async (tag) => {
       const raw = ghApi(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`, true);
-      return raw === null ? null : toReleaseRecord(raw);
+      if (raw === null) return null;
+      const mapped = toReleaseRecord(raw);
+      assetCache.set(mapped.id, mapped.assets);
+      return mapped;
     },
     downloadReleaseAsset: async (releaseId, assetName) => {
-      const rel = toReleaseRecord(ghApi(`repos/${input.releasesRepo}/releases/${releaseId}`));
-      const asset = rel.assets.find((a) => a.name === assetName);
+      const asset = getCachedAssets(releaseId).find((a) => a.name === assetName);
       if (!asset) throw new RollbackError(`Asset "${assetName}" not found on release ${releaseId}.`);
       if (releasesClient) return releasesClient.downloadAsset(asset.id);
-      const res = NodeChildProcess.spawnSync(
-        "gh",
-        ["api", "-H", "Accept: application/octet-stream", `repos/${input.releasesRepo}/releases/assets/${asset.id}`],
-        { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 },
-      );
-      if (res.status !== 0 || !res.stdout) throw new RollbackError(`Failed to download "${assetName}".`);
-      return new Uint8Array(res.stdout);
+      const token = NodeProcess.env.GH_TOKEN?.trim() || NodeProcess.env.GITHUB_TOKEN?.trim() || "";
+      const headers: Record<string, string> = { Accept: "application/octet-stream", "User-Agent": "goat2-rollback-stable" };
+      if (token.length > 0) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`https://api.github.com/repos/${input.releasesRepo}/releases/assets/${asset.id}`, { headers });
+      if (!res.ok) throw new RollbackError(`Failed to download "${assetName}" (HTTP ${res.status}).`);
+      return new Uint8Array(await res.arrayBuffer());
     },
     getLiveFeedJson: async (repoPath) => {
       const raw = ghApi(
         `repos/${input.releasesRepo}/contents/${repoPath.split("/").map(encodeURIComponent).join("/")}?ref=main`,
         true,
       );
-      if (raw === null || !isRecord(raw) || typeof raw.content !== "string") return null;
+      if (raw === null) return null;
+      if (!isRecord(raw) || typeof raw.content !== "string") {
+        throw new RollbackError(`Malformed GitHub contents payload while reading ${repoPath}.`);
+      }
       return Buffer.from(raw.content.replace(/\s+/g, ""), "base64").toString("utf8");
     },
     setStableHoldTrue: async () => {
@@ -695,17 +735,24 @@ export function createLiveRollbackPorts(input: {
       }
     },
     patchRelease: async ({ tag, prerelease, makeLatest, body }) => {
-      if (!releasesClient) throw new RollbackError("GOAT_RELEASES_TOKEN is required to patch GitHub releases.");
-      const rel = toReleaseRecord(ghApi(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
-      await releasesClient.publishDraft({ id: rel.id, prerelease, name: rel.name, body });
       if (makeLatest === "false" && !prerelease) {
         throw new RollbackError("Cannot clear make_latest on a non-prerelease release without demoting it.");
       }
+      if (!releasesClient) throw new RollbackError("GOAT_RELEASES_TOKEN is required to patch GitHub releases.");
+      const rel = toReleaseRecord(ghApi(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
+      await releasesClient.publishDraft({ id: rel.id, prerelease, name: rel.name, body });
     },
     syncRepoFile: async (repoPath, bytes, tag) => {
       if (!releasesClient) throw new RollbackError("GOAT_RELEASES_TOKEN is required to sync channel feeds.");
       const existing = await releasesClient.getContents(repoPath);
       await releasesClient.putContents(repoPath, bytes, tag, existing?.sha);
+    },
+    deleteRepoFile: async (repoPath, tag) => {
+      if (!releasesClient || !releasesClient.deleteContents) {
+        throw new RollbackError("GOAT_RELEASES_TOKEN is required to neutralize live host feeds.");
+      }
+      const existing = await releasesClient.getContents(repoPath);
+      if (existing) await releasesClient.deleteContents(repoPath, tag, existing.sha);
     },
   };
 }

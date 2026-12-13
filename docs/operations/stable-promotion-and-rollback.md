@@ -22,11 +22,11 @@ To promote **without rebuilding binaries** while respecting Desktop (`apps/deskt
 | Stage | GitHub Release State (`goat-si/goat2-releases`) | Feeds Synced on `main` | Binary Build? |
 |---|---|---|---|
 | **Nightly** | `goat2-v<X.Y.Z>-nightly.<...>`, `prerelease: true`, `make_latest: "false"` | `feeds/nightly.json`, `feeds/host-nightly.json` | Built once on Nightly |
-| **RC** | `goat2-v<X.Y.Z>`, `prerelease: true`, `make_latest: "false"` | `feeds/rc.json`, `feeds/host-rc.json` | **Single immutable release-family build** from soaked Nightly SHA |
-| **Canary** | Same immutable `goat2-v<X.Y.Z>` release (unchanged assets) | `feeds/canary.json` (signed, monotonic serial), verbatim `feeds/host-canary.json` | **0 binary rebuilds** |
-| **Stable** | Same immutable `goat2-v<X.Y.Z>` flipped to `prerelease: false`, `make_latest: "true"` | `feeds/latest.json` (signed, monotonic serial), verbatim `feeds/host-latest.json`, `latest`, `install-goat2-server.{sh,ps1}` | **0 binary rebuilds** |
+| **RC** | `goat2-v<X.Y.Z>`, `prerelease: true`, `make_latest: "false"` (via `goat2-release.yml` with `channel=stable, stage=rc`) | No Stable feeds touched (`feeds/rc.json` signed with `channel: "rc"` + `feeds/stage-rc.json`) | **Single immutable release-family build** from soaked Nightly SHA |
+| **Canary** | Same immutable `goat2-v<X.Y.Z>` release (unchanged assets) | `feeds/canary.json` (signed with `channel: "canary"`, monotonic serial) + `feeds/stage-canary.json` | **0 binary rebuilds** |
+| **Stable** | Same immutable `goat2-v<X.Y.Z>` flipped to `prerelease: false`, `make_latest: "true"` | `feeds/latest.json` (signed with `channel: "latest"`, monotonic serial), verbatim `feeds/host-latest.json`, `latest`, `install-goat2-server.{sh,ps1}` | **0 binary rebuilds** |
 
-Direct `nightly -> stable` no-rebuild promotion is refused fail-closed because Nightly artifacts carry `si.goat.goat2.nightly` and a nightly `GOAT2_BUILD_VERSION`.
+Signing `feeds/rc.json` with `channel: "rc"` and `feeds/canary.json` with `channel: "canary"` prevents a staged feed from ever retargeting Stable desktop clients (`apps/desktop/src/updates/updateIntegrity.ts` requires `channel: "latest"`). Direct `nightly -> stable` no-rebuild promotion is refused fail-closed because Nightly artifacts carry `si.goat.goat2.nightly` and a nightly `GOAT2_BUILD_VERSION`.
 
 ---
 
@@ -79,6 +79,14 @@ gh workflow run goat2-promote.yml -R goat-si/goat --ref goat2-v1.0.0 \
   -f from_stage=canary -f to_stage=stable -f source_tag=goat2-v1.0.0 -f dry_run=true
 ```
 
+### Cut the single immutable RC build (once per version)
+
+```bash
+# Builds goat2-v1.0.0 once as a staged prerelease (prerelease=true, make_latest=false) without touching Stable feeds:
+gh workflow run goat2-release.yml -R goat-si/goat --ref goat2-v1.0.0 \
+  -f channel=stable -f stage=rc -f version=1.0.0 -f publish=true
+```
+
 ### Execute production promotion in CI (protected tag ref required)
 
 Production execution runs exclusively inside `goat2-release-assemble` (Ed25519 feed signing) and `goat2-release-publish` (GitHub App publish token) so signing keys never leave CI:
@@ -120,7 +128,7 @@ gh workflow run goat2-promote.yml -R goat-si/goat --ref goat2-v1.0.1 \
 
 ### First-Ever Stable (`v1.0.0`) Freeze-Only Procedure
 
-If `v1.0.0` has no prior Stable PKG to roll back to, run `--mode freeze-only`:
+If `v1.0.0` has no prior Stable PKG to roll back to, run `--mode freeze-only`. This sets `GOAT2_STABLE_HOLD=true`, demotes `goat2-v1.0.0` off `/releases/latest`, removes `feeds/host-latest.json` and `main/latest` (so `install-goat2-server.sh` fails closed instead of installing broken `v1.0.0`), and publishes a signed empty-platforms hold `feeds/latest.json` with a bumped monotonic serial (Desktop clients receive an explicit `updateDiagnostic08` hold error instead of downloading broken `v1.0.0` while awaiting the `v1.0.1` hotfix):
 
 ```bash
 # 1. Engage hold (T+0..T+5m)

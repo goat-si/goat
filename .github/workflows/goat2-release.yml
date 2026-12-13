@@ -59,6 +59,14 @@ on:
         options:
           - nightly
           - stable
+      stage:
+        description: Stable release stage (rc publishes immutable goat2-vX.Y.Z as prerelease without syncing Stable feeds; stable publishes directly)
+        required: false
+        default: stable
+        type: choice
+        options:
+          - stable
+          - rc
       version:
         description: Optional explicit semver matching the selected channel
         required: false
@@ -99,6 +107,7 @@ jobs:
       short_sha: ${{ steps.resolve.outputs.short_sha }}
       version: ${{ steps.resolve.outputs.version }}
       channel: ${{ steps.resolve.outputs.channel }}
+      stage: ${{ steps.resolve.outputs.stage }}
       tag: ${{ steps.resolve.outputs.tag }}
       release_name: ${{ steps.resolve.outputs.release_name }}
       dry_run: ${{ steps.resolve.outputs.dry_run }}
@@ -118,6 +127,7 @@ jobs:
           EVENT_SHA: ${{ github.sha }}
           INPUT_SHA: ${{ inputs.sha }}
           INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_STAGE: ${{ inputs.stage }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
           INPUT_PUBLISH: ${{ inputs.publish }}
@@ -450,11 +460,18 @@ else:
             release_name="GOAT 2 ${version} (${short_sha})"
           fi
 
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$channel" = "stable" ] && [ "${INPUT_STAGE:-stable}" = "rc" ]; then
+            stage="rc"
+          else
+            stage="stable"
+          fi
+
           {
             echo "sha=$sha"
             echo "short_sha=$short_sha"
             echo "version=$version"
             echo "channel=$channel"
+            echo "stage=$stage"
             echo "tag=$tag"
             echo "release_name=$release_name"
             echo "dry_run=$dry_run"
@@ -531,6 +548,7 @@ else:
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       GOAT_APPLE_TEAM_ID: U9ATA49N28
@@ -952,6 +970,7 @@ else:
       SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PLATFORM: ${{ matrix.platform }}
@@ -1386,6 +1405,7 @@ else:
       SHA: ${{ needs.prepare.outputs.sha }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PARENT_RUN_ID: ${{ github.run_id }}
@@ -1744,6 +1764,7 @@ else:
       SHA: ${{ needs.prepare.outputs.sha }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
       TAG: ${{ needs.prepare.outputs.tag }}
       DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
       PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
@@ -1904,6 +1925,7 @@ else:
       SHA: ${{ needs.prepare.outputs.sha }}
       VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
+      STAGE: ${{ needs.prepare.outputs.stage }}
       TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_NAME: ${{ needs.prepare.outputs.release_name }}
     steps:
@@ -2026,14 +2048,20 @@ else:
           GOAT2_RELEASE_HIGHLIGHTS: ${{ github.event_name == 'push' && github.ref_name == 'goat2-v0.1.0-nightly.20261205.3' && 'Full CI waived by owner for Nightly .3. Last full-CI-green ancestor 7fd0eb2efe1 (run 47519942203). TestFlight (review pending) https://testflight.apple.com/join/zJ5YWq8h' || inputs.highlights }}
         run: |
           set -euo pipefail
-          node scripts/release/publish-release.ts \
-            --repo goat-si/goat2-releases \
-            --dir release \
-            --version "$VERSION" \
-            --tag "$TAG" \
-            --channel "$CHANNEL" \
-            --name "$RELEASE_NAME" \
+          publish_args=(
+            scripts/release/publish-release.ts
+            --repo goat-si/goat2-releases
+            --dir release
+            --version "$VERSION"
+            --tag "$TAG"
+            --channel "$CHANNEL"
+            --name "$RELEASE_NAME"
             --sha "$SHA"
+          )
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            publish_args+=(--stage rc)
+          fi
+          node "${publish_args[@]}"
 
       - name: Write release summary
         shell: bash

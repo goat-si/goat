@@ -3,8 +3,16 @@
  * channel and a bounded expiry, so a mirror can neither retarget nor replay one forever. The client side is
  * apps/desktop/src/updates/updateIntegrity.ts (createCanonicalManifestPayload, assertSignedFeedFields).
  */
-import type { UpdateFeedManifest } from "./release-types.ts";
+import type { FeedChannel, UpdateFeedManifest } from "./release-types.ts";
 import { signEd25519Base64, verifyEd25519Base64 } from "./release-types.ts";
+
+export type SignedDesktopFeedChannel = FeedChannel | "rc" | "canary";
+export type SignableDesktopFeedManifest = Omit<UpdateFeedManifest, "channel"> & {
+  readonly channel?: SignedDesktopFeedChannel;
+};
+
+/** Desktop refuses feeds with expiry further than 400 days ahead (apps/desktop/src/updates/updateIntegrity.ts). */
+export const MAX_DESKTOP_FEED_LIFETIME_MS = 400 * 24 * 60 * 60 * 1000;
 
 /**
  * How long a signed Desktop feed stays valid. Desktop refuses an expiry more than 400 days ahead
@@ -103,7 +111,11 @@ export function canonicalDesktopFeedPayload(feed: Readonly<Record<string, unknow
 }
 
 /** Signs `feed` with the release key and checks the signature against the trusted public keys the release ships. */
-export function signDesktopFeed(feed: UpdateFeedManifest, privateKeyPem: string, publicKeysPem: readonly string[]): UpdateFeedManifest {
+export function signDesktopFeed<T extends SignableDesktopFeedManifest>(
+  feed: T,
+  privateKeyPem: string,
+  publicKeysPem: readonly string[],
+): T {
   if (feed.minOs !== undefined) validateDesktopFeedMinOs(feed.minOs);
   if (feed.minimumSystemVersion !== undefined) validateDesktopFeedMinOs(feed.minimumSystemVersion);
   for (const artifact of Object.values(feed.platforms)) {

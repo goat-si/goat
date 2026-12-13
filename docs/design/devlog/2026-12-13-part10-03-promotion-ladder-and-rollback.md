@@ -31,7 +31,9 @@ Deliver deterministic, fail-closed tooling, workflow guards, unit tests, and an 
 
 ## Verification Proofs
 - RED-first confirmed: `node --test scripts/release/promotion-ladder.test.ts scripts/release/rollback-stable.test.ts` failed with `ERR_MODULE_NOT_FOUND` prior to implementing `promotion-ladder.ts` and `rollback-stable.ts`.
-- Full verification results recorded after C-Gate and PR Fast CI.
+- Dual C-Gate Round 1 (`2c2b1bd784`): Gemini 4 Neon + Claude Opus 5.5 caught P0s (`stage=rc` producer wiring, cone-mode `sparse-checkout` directory path `apps/desktop/resources`, ML-DSA-65 fail-closed verification + continuity + exact `refs/tags/${SOURCE_TAG}` binding, `freeze-only` neutralizing `feeds/host-latest.json` + `latest`) and P1s (channel-scoped `rc`/`canary` feed signing preventing Stable retargeting, per-platform Ed25519 signature + 5-platform completeness checks, fail-closed `getLiveFeedJson`, broken-asset serial floor, pre-App-token hold check, pre-mutation `patchRelease` guard, cached asset lookups + streaming fetch). All fixed in Round 2 commit.
+- Local gates passing on HEAD: `node --test scripts/release/promotion-ladder.test.ts scripts/release/rollback-stable.test.ts scripts/release/publish-release.test.ts scripts/release/desktop-feed.test.ts scripts/release/mldsa65.test.ts scripts/release/signpath-workflows.test.ts scripts/release/standalone-node-policy.test.ts` (49 pass, 0 fail, 1 skipped: `actionlint` not installed locally), `python3 scripts/check-workflow-pins.py` (13 files pinned), `node --test scripts/check-workflow-pins.test.mjs` (20/20 pass), `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings).
+- NOT RUN locally: `cargo build`/`cargo test` (0 lines touched in `crates/`; low-disk host constraint), `actionlint` / `tsc` / `oxlint` / `pnpm check:ratchets` (not installed globally on host; verified in GitHub Actions Fast CI on exact PR head).
 
 ## Open Gaps
-- Dual C-Gate reviews and GitHub Actions Fast CI (`actionlint`, `Repo Hygiene`, `Fast TypeScript checks`) pending execution on final committed HEAD.
+- Dual C-Gate Round 2 verdict and GitHub Actions Fast CI (`Workflow lint`, `Repo Hygiene`, `Fast TypeScript checks`, `PR Fast Gate`) on exact PR head SHA.

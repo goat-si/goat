@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
@@ -75,7 +75,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REF: ${{ github.ref }}
           MODE: ${{ inputs.mode }}
           INCIDENT: ${{ inputs.incident }}
           BROKEN_TAG: ${{ inputs.broken_tag }}
@@ -84,9 +83,11 @@ jobs:
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          if [ "$EXECUTE" = "true" ] && [[ "$GITHUB_REF" != refs/tags/goat2-v* ]]; then
-            echo "::error::Live rollback (execute=true) must be dispatched on a protected goat2-v* tag ref (got '$GITHUB_REF')."
-            exit 1
+          if [ "$EXECUTE" = "true" ]; then
+            if [ "$GITHUB_REF" != "refs/tags/${BROKEN_TAG}" ] && { [ -z "${TARGET_TAG:-}" ] || [ "$GITHUB_REF" != "refs/tags/${TARGET_TAG}" ]; }; then
+              echo "::error::Live rollback (execute=true) must be dispatched on refs/tags/${BROKEN_TAG} or refs/tags/${TARGET_TAG:-<none>} (got '$GITHUB_REF')."
+              exit 1
+            fi
           fi
           pub_key_file="apps/desktop/resources/release-public-key.pem"
           if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
@@ -130,7 +131,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
@@ -207,7 +208,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js

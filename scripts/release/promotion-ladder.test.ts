@@ -434,8 +434,47 @@ NodeTest.test("parsePromotionCliArgs defaults to dry-run and parses explicit hot
   NodeAssert.equal(exec.hotfixOverride, "INC-42: urgent patch");
 });
 
-NodeTest.test("verifyNoRebuildArtifacts rejects spoofed release-public-key.pem that does not match trusted key", () => {
+NodeTest.test("rc -> canary signs with channel canary (never latest) and rejects demoted rollback releases", async () => {
+  const canaryFixture = makeCanaryToStableFixture();
+  const canaryExec = await executePromotion(
+    { ...canaryFixture.input, fromStage: "rc", toStage: "canary", execute: true },
+    canaryFixture.ports,
+  );
+  NodeAssert.equal(canaryExec.executed, true);
+  const canaryFeedSync = canaryFixture.syncedFiles.find((f) => f.repoPath === "feeds/canary.json");
+  NodeAssert.ok(canaryFeedSync);
+  const canaryFeed = JSON.parse(Buffer.from(canaryFeedSync.bytes).toString("utf8")) as Record<string, unknown>;
+  NodeAssert.equal(canaryFeed.channel, "canary", "Canary feed must never be signed with Stable channel 'latest'");
+  NodeAssert.ok(canaryFixture.syncedFiles.some((f) => f.repoPath === "feeds/stage-canary.json"));
+
+  // Demoted rollback release cannot be promoted as an RC/Canary source.
+  const demotedFixture = makeCanaryToStableFixture();
+  const origGet = demotedFixture.ports.getReleaseByTag;
+  demotedFixture.ports.getReleaseByTag = async (tag) => {
+    const rel = await origGet(tag);
+    return rel ? { ...rel, body: "> **EMERGENCY ROLLBACK NOTICE (INC-1)**\n..." } : null;
+  };
+  await NodeAssert.rejects(() => planPromotion(demotedFixture.input, demotedFixture.ports), /emergency rollback/i);
+});
+
+NodeTest.test("verifyNoRebuildArtifacts rejects missing ML-DSA-65 trusted key and forged per-platform signatures", () => {
   const fixture = makeCanaryToStableFixture();
+  // Missing trustedMldsa65PublicKeyPem when SHA256SUMS.mldsa65.sig is present must fail closed.
+  NodeAssert.throws(
+    () =>
+      verifyNoRebuildArtifacts({
+        sourceTag: fixture.bundle.tag,
+        expectedSha: COMMIT_SHA,
+        expectedChannel: "stable",
+        expectedVersion: "1.0.0",
+        files: fixture.bundle.files,
+        trustedPublicKeyPem: KEYS.ed25519PublicPem,
+        requireMldsa65: true,
+        nowMs: Date.parse(NOW_AFTER_25H),
+      }),
+    /trusted ML-DSA-65 public key/i,
+  );
+  // Spoofed release-public-key.pem must fail closed.
   const otherKeys = generateReleaseKeypairs();
   NodeAssert.throws(
     () =>
@@ -467,8 +506,14 @@ NodeTest.test("promotion and rollback workflows enforce pinned actions, workflow
     NodeAssert.match(yml, /ref:\s*\$\{\{\s*github\.workflow_sha\s*\}\}/, `${name} must check out trusted policy at github.workflow_sha`);
     NodeAssert.doesNotMatch(yml, /runs-on:.*self-hosted/, `${name} must run strictly on GitHub-hosted ubuntu-24.04 runners`);
     NodeAssert.match(yml, /runs-on:\s*ubuntu-24\.04/, `${name} must specify ubuntu-24.04 runner`);
+    NodeAssert.doesNotMatch(yml, /apps\/desktop\/resources\/release-public-key\.pem\n\s+crates\//, `${name} cone-mode sparse-checkout must name directory apps/desktop/resources`);
     NodeAssert.match(yml, /vars\.GOAT2_RELEASES_PUBLISH == 'true'/, `${name} must gate publish on GOAT2_RELEASES_PUBLISH`);
   }
+  NodeAssert.ok(
+    promoteYml.indexOf("Recheck GOAT2_STABLE_HOLD") < promoteYml.indexOf("Create goat2-releases App token"),
+    "goat2-promote.yml must check GOAT2_STABLE_HOLD before minting the write-scoped App token",
+  );
+  NodeAssert.match(releaseYml, /stage:/, "goat2-release.yml must expose workflow_dispatch stage input (stable|rc)");
 
   // goat2-release.yml must check GOAT2_STABLE_HOLD fail-closed (case-insensitive) and never accept Hotfix-Override from git tag trailers.
   NodeAssert.doesNotMatch(releaseYml, /Hotfix-Override:/, "hotfix override must never come from a git tag trailer");

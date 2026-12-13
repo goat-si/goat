@@ -65,7 +65,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
@@ -77,7 +77,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REF: ${{ github.ref }}
           FROM_STAGE: ${{ inputs.from_stage }}
           TO_STAGE: ${{ inputs.to_stage }}
           SOURCE_TAG: ${{ inputs.source_tag }}
@@ -87,8 +86,8 @@ jobs:
           GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          if [ "$DRY_RUN" != "true" ] && [[ "$GITHUB_REF" != refs/tags/goat2-v* ]]; then
-            echo "::error::Production promotion (dry_run=false) must be dispatched on a protected goat2-v* tag ref (got '$GITHUB_REF')."
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/tags/${SOURCE_TAG}" ]; then
+            echo "::error::Production promotion (dry_run=false) must be dispatched on the exact protected tag ref refs/tags/${SOURCE_TAG} (got '$GITHUB_REF')."
             exit 1
           fi
           pub_key_file="apps/desktop/resources/release-public-key.pem"
@@ -136,7 +135,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
@@ -217,7 +216,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/desktop/resources/release-public-key.pem
+            apps/desktop/resources
             crates/goat2-host-service/src/update
 
       - name: Setup Node.js
@@ -230,6 +229,26 @@ jobs:
         with:
           name: goat2-promotion-bundle
           path: promoted
+
+      - name: Recheck GOAT2_STABLE_HOLD and release-blocker issues before minting App token
+        if: inputs.to_stage == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+        run: |
+          set -euo pipefail
+          hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
+            echo "::error::Stable promotion blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
+            exit 1
+          fi
+          blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
+            --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
+          if [ "$blockers" -gt 0 ]; then
+            echo "::error::Stable promotion blocked at publish: $blockers open release-blocker issue(s)"
+            exit 1
+          fi
 
       - name: Create goat2-releases App token
         id: app_token

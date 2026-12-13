@@ -11,9 +11,13 @@ import * as NodeProcess from "node:process";
 import {
   canonicalDesktopFeedPayload,
   desktopFeedExpiresAt,
+  MAX_DESKTOP_FEED_LIFETIME_MS,
   parseFeedSerialFromJson,
   signDesktopFeed,
+  type SignableDesktopFeedManifest,
+  type SignedDesktopFeedChannel,
 } from "./desktop-feed.ts";
+import { checkMldsa65PublishContinuity, SHA256SUMS_MLDSA65_SIG_FILE } from "./mldsa65.ts";
 import {
   computeMonotonicFeedSerial,
   DEFAULT_RELEASES_REPO,
@@ -31,7 +35,7 @@ import {
   type SoakVerificationResult,
 } from "./promotion-verify.ts";
 import { compareSemverVersions, createGitHubReleasesClient } from "./publish-release.ts";
-import { normalizeEd25519PublicKeyPem, verifyEd25519Base64, type ReleaseChannel, type ReleaseManifest, type UpdateFeedManifest } from "./release-types.ts";
+import { normalizeEd25519PublicKeyPem, verifyEd25519Base64, type ReleaseChannel, type ReleaseManifest } from "./release-types.ts";
 
 export {
   computeMonotonicFeedSerial,
@@ -154,10 +158,11 @@ const VALID_STAGES: ReadonlySet<string> = new Set(["nightly", "rc", "canary", "s
 export function targetFeedPathsForStage(stage: Exclude<PromotionStage, "nightly">): {
   readonly desktopFeedPath: string;
   readonly hostFeedPath: string;
+  readonly feedChannel: Exclude<SignedDesktopFeedChannel, "nightly">;
 } {
-  if (stage === "rc") return { desktopFeedPath: "feeds/rc.json", hostFeedPath: "feeds/host-rc.json" };
-  if (stage === "canary") return { desktopFeedPath: "feeds/canary.json", hostFeedPath: "feeds/host-canary.json" };
-  return { desktopFeedPath: "feeds/latest.json", hostFeedPath: "feeds/host-latest.json" };
+  if (stage === "rc") return { desktopFeedPath: "feeds/rc.json", hostFeedPath: "feeds/stage-rc.json", feedChannel: "rc" };
+  if (stage === "canary") return { desktopFeedPath: "feeds/canary.json", hostFeedPath: "feeds/stage-canary.json", feedChannel: "canary" };
+  return { desktopFeedPath: "feeds/latest.json", hostFeedPath: "feeds/host-latest.json", feedChannel: "latest" };
 }
 
 function parseSourceTagForStage(stage: PromotionStage, tag: string): {
@@ -206,6 +211,9 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
   if (sourceRelease.draft) throw new PromotionGateError(`Source release "${input.sourceTag}" is a draft.`);
   if (!sourceRelease.prerelease) {
     throw new PromotionGateError(`Source release "${input.sourceTag}" is already marked non-prerelease (expected staged ${input.fromStage} prerelease).`);
+  }
+  if ((sourceRelease.body ?? "").includes("EMERGENCY ROLLBACK NOTICE")) {
+    throw new PromotionGateError(`Source release "${input.sourceTag}" was demoted by an emergency rollback and cannot be promoted.`);
   }
 
   const shortShaFromTitle = TITLE_SHORT_SHA_RE.exec(sourceRelease.name)?.[1];
@@ -268,15 +276,37 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
   const targetTag = input.fromStage === "nightly" ? `goat2-v${parsedSource.version.split("-nightly.")[0]}` : input.sourceTag;
   const targetVersion = targetTag.slice("goat2-v".length);
   if (input.toStage === "stable") {
+    let previousStable: { readonly release: RemoteReleaseRecord; readonly version: string } | null = null;
     for (const rel of await ports.listPublishedReleases()) {
       if (rel.draft || rel.prerelease) continue;
       const m = STABLE_TAG_RE.exec(rel.tagName);
-      if (m?.[1] && compareSemverVersions(m[1], targetVersion) >= 0 && rel.tagName !== targetTag) {
+      if (!m?.[1]) continue;
+      if (compareSemverVersions(m[1], targetVersion) >= 0 && rel.tagName !== targetTag) {
         throw new PromotionGateError(
           `Refusing to promote ${targetTag} to stable: ${rel.tagName} is already published as a same-or-newer stable release.`,
         );
       }
+      if (rel.tagName !== targetTag && (previousStable === null || compareSemverVersions(m[1], previousStable.version) > 0)) {
+        previousStable = { release: rel, version: m[1] };
+      }
     }
+    let previousContinuity: { readonly tag: string; readonly sums: Uint8Array; readonly signature: string | undefined } | undefined;
+    if (previousStable !== null) {
+      const prevAssets = previousStable.release.assets;
+      const hasPrevMldsa = prevAssets.some((a) => a.name === SHA256SUMS_MLDSA65_SIG_FILE);
+      if (hasPrevMldsa) {
+        const prevSums = await ports.downloadReleaseAsset(previousStable.release.id, "SHA256SUMS");
+        const prevSig = Buffer.from(
+          await ports.downloadReleaseAsset(previousStable.release.id, SHA256SUMS_MLDSA65_SIG_FILE),
+        ).toString("utf8");
+        previousContinuity = { tag: previousStable.release.tagName, sums: prevSums, signature: prevSig };
+      }
+    }
+    checkMldsa65PublishContinuity({
+      trustedPublicKeyPem: input.trustedMldsa65PublicKeyPem,
+      candidate: { sums: verified.sha256SumsBytes, signature: verified.mldsa65SignatureText },
+      previous: previousContinuity,
+    });
   }
 
   const targetPaths = targetFeedPathsForStage(input.toStage as Exclude<PromotionStage, "nightly">);
@@ -290,13 +320,13 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
 
   let signedDesktopFeedJson: string | null = null;
   if (input.fromStage !== "nightly") {
-    const promotedUnsigned: UpdateFeedManifest = {
+    const promotedUnsigned: SignableDesktopFeedManifest = {
       version: verified.desktopFeed.version,
       releaseDate: verified.desktopFeed.releaseDate,
       releaseName: verified.desktopFeed.releaseName,
       releaseNotes: verified.desktopFeed.releaseNotes,
       platforms: verified.desktopFeed.platforms,
-      channel: "latest",
+      channel: targetPaths.feedChannel,
       serial: updaterSerial.nextSerial,
       expiresAt: desktopFeedExpiresAt(nowIso),
       ...(verified.desktopFeed.minOs !== undefined ? { minOs: verified.desktopFeed.minOs } : {}),
@@ -306,7 +336,7 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
       const signed = signDesktopFeed(promotedUnsigned, input.signingPrivateKeyPem, [input.trustedPublicKeyPem]);
       signedDesktopFeedJson = `${JSON.stringify(signed, null, 2)}\n`;
     } else if (input.preSignedFeedJson !== undefined) {
-      const candidate = JSON.parse(input.preSignedFeedJson) as UpdateFeedManifest;
+      const candidate = JSON.parse(input.preSignedFeedJson) as SignableDesktopFeedManifest;
       const trustedPub = normalizeEd25519PublicKeyPem(input.trustedPublicKeyPem);
       if (
         !candidate.manifestSignature ||
@@ -314,10 +344,20 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
       ) {
         throw new PromotionGateError("Pre-signed desktop feed failed Ed25519 signature verification against trusted public key.");
       }
-      if (candidate.version !== promotedUnsigned.version || candidate.channel !== "latest") {
+      if (candidate.version !== promotedUnsigned.version || candidate.channel !== targetPaths.feedChannel) {
         throw new PromotionGateError("Pre-signed desktop feed version/channel mismatch.");
       }
-      if (typeof candidate.serial !== "number" || !Number.isSafeInteger(candidate.serial) || (currentTargetSerial !== null && candidate.serial <= currentTargetSerial)) {
+      const candExpires = candidate.expiresAt ? Date.parse(candidate.expiresAt) : Number.NaN;
+      if (!Number.isFinite(candExpires) || candExpires <= now.getTime() || candExpires > now.getTime() + MAX_DESKTOP_FEED_LIFETIME_MS) {
+        throw new PromotionGateError("Pre-signed desktop feed has missing, expired, or excessive expiresAt.");
+      }
+      if (
+        typeof candidate.serial !== "number" ||
+        !Number.isSafeInteger(candidate.serial) ||
+        candidate.serial <= 0 ||
+        (currentTargetSerial !== null && candidate.serial <= currentTargetSerial) ||
+        (verified.desktopFeed.serial !== undefined && candidate.serial < verified.desktopFeed.serial)
+      ) {
         throw new PromotionGateError("Pre-signed desktop feed carries a non-monotonic serial.");
       }
       if (JSON.stringify(candidate.platforms) !== JSON.stringify(promotedUnsigned.platforms)) {
@@ -326,6 +366,14 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
       signedDesktopFeedJson = input.preSignedFeedJson;
     }
   }
+
+  const stageHostPayload =
+    input.toStage === "stable"
+      ? verified.hostFeedBytes
+      : Buffer.from(
+          `${JSON.stringify({ schemaVersion: 1, stage: input.toStage, tag: targetTag, version: targetVersion, commit, hostFeedUrl: `https://github.com/${input.releasesRepo}/releases/download/${encodeURIComponent(targetTag)}/host-latest.json`, sha256sumsUrl: verified.hostFeed.sha256sumsUrl }, null, 2)}\n`,
+          "utf8",
+        );
 
   const installerShBytes = files.get("install-goat2-server.sh");
   const installerPs1Bytes = files.get("install-goat2-server.ps1");
@@ -369,7 +417,7 @@ export async function planPromotion(input: PromotionInput, ports: PromotionGateP
     targetFeedRepoPath: targetPaths.desktopFeedPath,
     targetHostFeedRepoPath: targetPaths.hostFeedPath,
     signedDesktopFeedJson,
-    hostFeedBytes: verified.hostFeedBytes,
+    hostFeedBytes: stageHostPayload,
     installerShBytes,
     installerPs1Bytes,
     steps,
@@ -528,23 +576,32 @@ export function createLivePromotionPorts(input: {
   readonly releasesToken?: string;
 }): PromotionGatePorts {
   const releasesClient = input.releasesToken ? createGitHubReleasesClient(input.releasesRepo, { token: input.releasesToken }) : null;
+  const assetCache = new Map<number, readonly RemoteReleaseAssetInfo[]>();
+  const getCachedAssets = (releaseId: number): readonly RemoteReleaseAssetInfo[] => {
+    const cached = assetCache.get(releaseId);
+    if (cached) return cached;
+    const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/${releaseId}`));
+    assetCache.set(releaseId, rel.assets);
+    return rel.assets;
+  };
   return {
     getReleaseByTag: async (tag) => {
       const raw = ghJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`, { allowNotFound: true });
-      return raw === null ? null : mapRelease(raw);
+      if (raw === null) return null;
+      const mapped = mapRelease(raw);
+      assetCache.set(mapped.id, mapped.assets);
+      return mapped;
     },
     downloadReleaseAsset: async (releaseId, assetName) => {
-      const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/${releaseId}`));
-      const asset = rel.assets.find((a) => a.name === assetName);
+      const asset = getCachedAssets(releaseId).find((a) => a.name === assetName);
       if (!asset) throw new PromotionGateError(`Asset "${assetName}" not found on release ${releaseId}.`);
       if (releasesClient) return releasesClient.downloadAsset(asset.id);
-      const res = NodeChildProcess.spawnSync(
-        "gh",
-        ["api", "-H", "Accept: application/octet-stream", `repos/${input.releasesRepo}/releases/assets/${asset.id}`],
-        { stdio: ["ignore", "pipe", "pipe"], maxBuffer: 512 * 1024 * 1024 },
-      );
-      if (res.status !== 0 || !res.stdout) throw new PromotionGateError(`Failed to download release asset "${assetName}".`);
-      return new Uint8Array(res.stdout);
+      const token = NodeProcess.env.GH_TOKEN?.trim() || NodeProcess.env.GITHUB_TOKEN?.trim() || "";
+      const headers: Record<string, string> = { Accept: "application/octet-stream", "User-Agent": "goat2-promotion-ladder" };
+      if (token.length > 0) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`https://api.github.com/repos/${input.releasesRepo}/releases/assets/${asset.id}`, { headers });
+      if (!res.ok) throw new PromotionGateError(`Failed to download release asset "${assetName}" (HTTP ${res.status}).`);
+      return new Uint8Array(await res.arrayBuffer());
     },
     listPublishedReleases: async () => {
       const pages = ghJson(`repos/${input.releasesRepo}/releases?per_page=100`, { paginate: true });
@@ -602,14 +659,17 @@ export function createLivePromotionPorts(input: {
         `repos/${input.releasesRepo}/contents/${repoPath.split("/").map(encodeURIComponent).join("/")}?ref=main`,
         { allowNotFound: true },
       );
-      if (raw === null || !isObj(raw) || typeof raw.content !== "string") return null;
+      if (raw === null) return null;
+      if (!isObj(raw) || typeof raw.content !== "string") {
+        throw new PromotionGateError(`Malformed GitHub contents payload while reading ${repoPath}.`);
+      }
       return Buffer.from(raw.content.replace(/\s+/g, ""), "base64").toString("utf8");
     },
     patchRelease: async ({ tag, prerelease, makeLatest, body }) => {
+      if (makeLatest === "false" && !prerelease) throw new PromotionGateError("Non-prerelease promotion must set make_latest=true.");
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to mutate GitHub releases.");
       const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
       await releasesClient.publishDraft({ id: rel.id, prerelease, name: rel.name, body: body ?? rel.body ?? "" });
-      if (makeLatest === "false" && !prerelease) throw new PromotionGateError("Non-prerelease promotion must set make_latest=true.");
     },
     syncRepoFile: async (repoPath, bytes, tag) => {
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to sync feeds.");

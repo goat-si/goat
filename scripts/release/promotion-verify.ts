@@ -6,6 +6,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   canonicalDesktopFeedPayload,
   desktopFeedSerial,
+  MAX_DESKTOP_FEED_LIFETIME_MS,
 } from "./desktop-feed.ts";
 import { SHA256SUMS_MLDSA65_SIG_FILE, verifyMlDsa65Base64 } from "./mldsa65.ts";
 import { requiredAssetNames } from "./publish-release.ts";
@@ -62,12 +63,30 @@ export interface RemoteReleaseRecord {
   readonly assets: readonly RemoteReleaseAssetInfo[];
 }
 
+export const REQUIRED_DESKTOP_PLATFORMS = [
+  "darwin-arm64",
+  "linux-x64",
+  "linux-arm64",
+  "win32-x64",
+  "win32-arm64",
+] as const;
+
+export const REQUIRED_HOST_ARCHIVES = [
+  "darwin-arm64",
+  "linux-x64",
+  "linux-arm64",
+  "windows-x64",
+  "windows-arm64",
+] as const;
+
 export interface VerifiedArtifactsSummary {
   readonly manifestCommit: string;
   readonly manifestVersion: string;
   readonly manifestTag: string;
   readonly verifiedCount: number;
   readonly verifiedAssetDigests: ReadonlyMap<string, string>;
+  readonly sha256SumsBytes: Uint8Array;
+  readonly mldsa65SignatureText?: string;
   readonly desktopFeed: UpdateFeedManifest;
   readonly hostFeed: HostReleaseFeed;
   readonly hostFeedBytes: Uint8Array;
@@ -382,8 +401,15 @@ export function verifyNoRebuildArtifacts(input: {
   if (input.requireMldsa65 && !mldsaSigBytes) {
     throw new PromotionGateError(`Source release is missing required ${SHA256SUMS_MLDSA65_SIG_FILE} for Stable promotion.`);
   }
-  if (mldsaSigBytes && input.trustedMldsa65PublicKeyPem) {
-    if (!verifyMlDsa65Base64(sumsBytes, Buffer.from(mldsaSigBytes).toString("utf8"), input.trustedMldsa65PublicKeyPem)) {
+  let mldsa65SignatureText: string | undefined;
+  if (mldsaSigBytes) {
+    if (!input.trustedMldsa65PublicKeyPem) {
+      throw new PromotionGateError(
+        `Source release carries ${SHA256SUMS_MLDSA65_SIG_FILE}, but no trusted ML-DSA-65 public key was provided to verify it.`,
+      );
+    }
+    mldsa65SignatureText = Buffer.from(mldsaSigBytes).toString("utf8");
+    if (!verifyMlDsa65Base64(sumsBytes, mldsa65SignatureText, input.trustedMldsa65PublicKeyPem)) {
       throw new PromotionGateError(`${SHA256SUMS_MLDSA65_SIG_FILE} failed ML-DSA-65 verification against the trusted public key.`);
     }
   }
@@ -453,14 +479,23 @@ export function verifyNoRebuildArtifacts(input: {
   ) {
     throw new PromotionGateError(`Desktop feed ${feedChannel}.json failed Ed25519 signature verification.`);
   }
-  if (!desktopFeed.expiresAt || !Number.isFinite(Date.parse(desktopFeed.expiresAt)) || Date.parse(desktopFeed.expiresAt) <= input.nowMs) {
-    throw new PromotionGateError(`Desktop feed ${feedChannel}.json is expired or missing expiresAt.`);
+  const expiresMs = desktopFeed.expiresAt ? Date.parse(desktopFeed.expiresAt) : Number.NaN;
+  if (!Number.isFinite(expiresMs) || expiresMs <= input.nowMs || expiresMs > input.nowMs + MAX_DESKTOP_FEED_LIFETIME_MS) {
+    throw new PromotionGateError(`Desktop feed ${feedChannel}.json has missing, expired, or excessive expiresAt.`);
+  }
+  for (const requiredPlatform of REQUIRED_DESKTOP_PLATFORMS) {
+    if (!Object.prototype.hasOwnProperty.call(desktopFeed.platforms, requiredPlatform)) {
+      throw new PromotionGateError(`Desktop feed ${feedChannel}.json is missing required platform "${requiredPlatform}".`);
+    }
   }
   for (const [platformKey, artifact] of Object.entries(desktopFeed.platforms)) {
     const bytes = input.files.get(artifact.fileName);
     if (!bytes) throw new PromotionGateError(`Desktop feed platform ${platformKey} references missing file ${artifact.fileName}.`);
     if (sha256Hex(bytes) !== artifact.sha256 || sha512Hex(bytes) !== artifact.sha512 || bytes.byteLength !== artifact.size) {
       throw new PromotionGateError(`Desktop feed digest/size mismatch for platform ${platformKey} (${artifact.fileName}).`);
+    }
+    if (!artifact.signature || !verifyEd25519Base64(bytes, artifact.signature, trustedEdPub)) {
+      throw new PromotionGateError(`Desktop feed platform ${platformKey} (${artifact.fileName}) failed detached Ed25519 artifact signature verification.`);
     }
   }
 
@@ -469,6 +504,11 @@ export function verifyNoRebuildArtifacts(input: {
   const hostFeed = JSON.parse(Buffer.from(hostFeedBytes).toString("utf8")) as HostReleaseFeed;
   if (hostFeed.commit !== input.expectedSha || hostFeed.tag !== input.sourceTag || hostFeed.version !== input.expectedVersion) {
     throw new PromotionGateError(`Host feed host-${feedChannel}.json commit/tag/version mismatch.`);
+  }
+  for (const requiredHost of REQUIRED_HOST_ARCHIVES) {
+    if (!Object.prototype.hasOwnProperty.call(hostFeed.archives, requiredHost)) {
+      throw new PromotionGateError(`Host feed host-${feedChannel}.json is missing required archive "${requiredHost}".`);
+    }
   }
   for (const [archKey, archive] of Object.entries(hostFeed.archives)) {
     const bytes = input.files.get(archive.fileName);
@@ -492,6 +532,8 @@ export function verifyNoRebuildArtifacts(input: {
     manifestTag: manifest.tag,
     verifiedCount: verifiedDigests.size,
     verifiedAssetDigests: verifiedDigests,
+    sha256SumsBytes: sumsBytes,
+    ...(mldsa65SignatureText !== undefined ? { mldsa65SignatureText } : {}),
     desktopFeed,
     hostFeed,
     hostFeedBytes,
