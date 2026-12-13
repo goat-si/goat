@@ -373,9 +373,20 @@ export function createDecisionInboxAtoms(input: {
     ReturnType<typeof createEnvironmentThreadDetailAtoms>,
     "pendingRequestsAtom" | "pendingHandoffsAtom" | "statusAtom" | "errorAtom"
   > & Partial<Pick<ReturnType<typeof createEnvironmentThreadDetailAtoms>, "stateAtom">>;
+  /** GOAT 2 on mobile projects durable thread decisions as answerable user inputs too. */
+  readonly threadBackedDecisions?: boolean;
   /** The environment's decision feed; null while unavailable (older servers, no read scope). */
   readonly feedAtom?: (environmentId: EnvironmentId) => Atom.Atom<DecisionFeed | null>;
 }) {
+  // Use the live thread for a local decision even while the next feed snapshot is in flight.
+  const projectedRequest = (item: DurableDecision, environmentId: EnvironmentId) => {
+    if (item.pending) return item.pending;
+    const threadId = item.from.threadId;
+    if (!input.threadBackedDecisions || !threadId || forwardedRemoteHost(item, environmentId)) return;
+    const prefix = `decision:${threadId}:`;
+    if (!item.id.startsWith(prefix) || item.id.length === prefix.length) return;
+    return { threadId, requestId: RuntimeRequestId.make(item.id.slice(prefix.length)) };
+  };
   const connectedAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
     const connected: EnvironmentId[] = [];
@@ -500,7 +511,7 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        const threadId = item.pending?.threadId;
+        const threadId = projectedRequest(item, environmentId)?.threadId;
         const alreadyFlaggedOnRemote =
           remoteEnvId !== undefined &&
           threadId !== undefined &&
@@ -541,7 +552,7 @@ export function createDecisionInboxAtoms(input: {
     return previousSummary;
   }).pipe(Atom.withLabel("decision-inbox-summary"));
 
-  const itemsAtom = Atom.make((get) => {
+  const makeItemsAtom = (bot?: ScopedThreadRef) => Atom.make((get) => {
     const items: DecisionItem[] = [];
     const authoritativeRefs: ScopedThreadRef[] = [];
     const loadingRefs: ScopedThreadRef[] = [];
@@ -549,7 +560,7 @@ export function createDecisionInboxAtoms(input: {
     const feedEnvironments: EnvironmentId[] = [];
     const catalogEnvironments: EnvironmentId[] = [];
     const catalog = get(input.catalogValueAtom);
-    const connected = get(connectedAtom);
+    const connected = get(connectedAtom).filter((id) => !bot || id === bot.environmentId);
     for (const [id, entry] of catalog.entries) {
       if (entry.enabled) catalogEnvironments.push(id);
     }
@@ -575,34 +586,35 @@ export function createDecisionInboxAtoms(input: {
         if (remoteEnvId !== undefined && hasLoadedFeed.has(remoteEnvId)) {
           continue;
         }
-        if (item.pending !== undefined) {
+        const pending = projectedRequest(item, environmentId);
+        if (pending !== undefined) {
           if (remoteHost === undefined) {
             pendingRouting.set(
-              pendingKey(environmentId, item.pending.threadId, item.pending.requestId),
+              pendingKey(environmentId, pending.threadId, pending.requestId),
               routingOf(environmentId, item),
             );
             continue;
           }
           const scopedRef = remoteEnvId === undefined
-            ? { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, item.pending.threadId)) }
+            ? { environmentId, threadId: ThreadId.make(encodeRemoteMachineThreadId(remoteHost, pending.threadId)) }
             : undefined;
           if (scopedRef !== undefined) {
             const key = threadKey(scopedRef);
             const earlier = remoteOpenedAt.get(key);
             if (!earlier || item.createdAt < earlier) remoteOpenedAt.set(key, item.createdAt);
-            pendingRouting.set(pendingKey(environmentId, scopedRef.threadId, item.pending.requestId), routingOf(environmentId, item));
+            pendingRouting.set(pendingKey(environmentId, scopedRef.threadId, pending.requestId), routingOf(environmentId, item));
             continue;
           }
           if (remoteEnvId !== undefined) {
             pendingRouting.set(
-              pendingKey(remoteEnvId, item.pending.threadId, item.pending.requestId),
+              pendingKey(remoteEnvId, pending.threadId, pending.requestId),
               routingOf(remoteEnvId, item),
             );
             continue;
           }
         }
         const threadId = item.from.threadId ?? item.pending?.threadId;
-        if (threadId === undefined) continue;
+        if (threadId === undefined || (bot && (threadId !== bot.threadId || remoteHost !== undefined))) continue;
         items.push({
           id: decisionKey(environmentId, item.id, item.from.host),
           ref: { environmentId, threadId },
@@ -616,7 +628,7 @@ export function createDecisionInboxAtoms(input: {
     // Approvals open beyond what the capped feeds list; each stays docked in its own thread.
     let unlistedApprovals = 0;
     const seenHandoffIds = new Set<string>();
-    for (const [environmentId, known] of get(knownHandoffsAtom)) {
+    for (const [environmentId, known] of bot ? [] : get(knownHandoffsAtom)) {
       unlistedApprovals += Math.max(known.open - known.handoffs.length, 0);
       for (const entry of known.handoffs) {
         const dec = handoffDecision(environmentId, entry.handoff, handoffRouting(environmentId, entry));
@@ -624,7 +636,7 @@ export function createDecisionInboxAtoms(input: {
         items.push(dec);
       }
     }
-    const refs = get(summaryAtom).refs;
+    const refs = bot ? (connected.length ? [bot] : []) : get(summaryAtom).refs;
     const relayed = refs.filter((ref) => decodeRemoteMachineThreadId(ref.threadId) !== null);
     const overflow = new Map<string, ScopedThreadRef>();
     if (relayed.length > REMOTE_WATCH_LIMIT) {
@@ -696,7 +708,9 @@ export function createDecisionInboxAtoms(input: {
       }
     }
     return {
-      items: orderDecisionQueue(items, []),
+      items: orderDecisionQueue(bot ? items.filter((item) =>
+        item.routing.routedTo === "person" && (item.kind === "decision" || item.kind === "user_input"),
+      ) : items, []),
       ...(overflow.size ? { overflowRefs: [...overflow.values()] } : {}),
       authoritativeRefs,
       feedEnvironments,
@@ -707,6 +721,9 @@ export function createDecisionInboxAtoms(input: {
       isLoading: loadingRefs.length > 0,
     };
   }).pipe(Atom.setIdleTTL(0), Atom.withLabel("decision-inbox-items"));
+
+  const itemsAtom = makeItemsAtom();
+  const botQuestions = Atom.family((key: string) => makeItemsAtom(parseThreadKey(key)));
 
   /**
    * A thread's open approval handoffs for its composer. Reading it keeps the environment's feed
@@ -761,6 +778,7 @@ export function createDecisionInboxAtoms(input: {
   return {
     summaryAtom,
     itemsAtom,
+    botQuestionsAtom: (ref: ScopedThreadRef) => botQuestions(threadKey(ref)),
     openApprovalsAtom: (ref: ScopedThreadRef) => openApprovalsAtomFamily(threadKey(ref)),
     feedAwayAtom: (environmentId: EnvironmentId) => feedAwayAtomFamily(environmentId),
   };

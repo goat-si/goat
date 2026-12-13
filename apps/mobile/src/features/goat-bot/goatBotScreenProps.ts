@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import type { BotProfile, ChannelTaskId } from "@goat2/contracts";
-import type { ReactNode } from "react";
+import type { BotProfile, ChannelTaskId, ScopedThreadRef } from "@goat2/contracts";
+import type { ComponentType, ReactNode } from "react";
 import type { MobileBotApprovalSlot } from "./MobileBotApprovals";
 import type { MobileRestoreMember } from "./MobileDeletedBotBanner";
 import type { GoatBotVisitSnapshot } from "./useGoatBotVisitSnapshot";
@@ -31,6 +31,7 @@ export interface GoatBotScreenProps {
   /** Restores a deleted member, or why not now; absent when this person may not manage bots. */
   readonly onRestoreMember?: MobileRestoreMember | undefined;
   readonly onSelectThread?: (thread: ThreadSelection) => void;
+  readonly questionCards?: ComponentType<ScopedThreadRef> | undefined;
   readonly approvalCards?: MobileBotApprovalSlot;
   /** Floating tabs cover the bottom of the screen; the composer rests above them. */
   readonly floatingTabs?: { readonly bottomSafeArea: number };

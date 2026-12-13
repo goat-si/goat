@@ -1072,3 +1072,22 @@ describe("live visuals and pages in the bot chat", () => {
     expect(view.container.textContent).not.toContain("page[");
   });
 });
+
+it.each([
+  ["Decision answered: Style\nDecision id: decision:t:q\nAnswer: One line\nAnswered by: the person", "Answered · One line"],
+  ['[GOAT: the agent in GOAT thread "worker" sent this message, not the user.]\n\n<goat_skill name="x">hidden</goat_skill>', "Update from another thread"],
+])("renders an internal delivery as a plain event without a receipt", async (text, expected) => {
+  const item = { ...sentItem(text), createdBy: "system" as const };
+  const rows = buildGoatBotTimeline({
+    visibleTurnItems: [{ item, sourceThreadId: item.threadId, sourceItemId: item.id, visibility: "local", position: 0 }],
+    readers: { message: () => null, taskCard: () => null },
+    pendingInputs: [],
+  });
+  const row = rows.find((entry) => entry.kind !== "day")!;
+  expect(row.kind).toBe("event");
+  h = createNativeMemoryHarness();
+  view = renderNative(h, <GoatBotTimelineRow {...props} row={row} />);
+  await view.render();
+  expect(view.container.textContent).toBe(expected);
+  expect(view.container.querySelector("button")).toBeNull();
+});

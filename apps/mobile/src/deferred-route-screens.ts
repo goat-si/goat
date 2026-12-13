@@ -1,6 +1,7 @@
 // Route screens that load on first navigation. Each loader calls require() with a literal path so
 // Metro still bundles the module; its code and imports run when the route first renders instead of at
 // app start. Stack.tsx keeps the initial Home screen as a static import.
+import { createElement, type ComponentProps } from "react";
 import { deferredScreen } from "./features/layout/deferredRouteScreen";
 
 const loadNotesRouteScreen = () =>
@@ -435,7 +436,12 @@ export const SettingsNotificationsRouteScreen = deferredScreen(
 
 const loadGoatBotRouteScreen = () =>
   require("./features/goat-bot/GoatBotRouteScreen") as typeof import("./features/goat-bot/GoatBotRouteScreen");
-export const GoatBotRouteScreen = deferredScreen(() => loadGoatBotRouteScreen().GoatBotRouteScreen);
+// Compose the two features here so the bot screen never imports Inbox or its navigation tree.
+const BotQuestions = deferredScreen(() => loadDecisionsRouteScreen().MobileBotQuestions);
+type BotRouteProps = ComponentProps<ReturnType<typeof loadGoatBotRouteScreen>["GoatBotRouteScreen"]>;
+export function GoatBotRouteScreen(props: Omit<BotRouteProps, "questionCards">) {
+  return createElement(loadGoatBotRouteScreen().GoatBotRouteScreen, { ...props, questionCards: BotQuestions });
+}
 
 /** The routes a workspace list row opens, which run their modules ahead of the first tap. */
 export type ConversationRouteName = "Thread" | "GoatBot";

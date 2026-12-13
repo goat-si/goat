@@ -2572,3 +2572,16 @@ describe("pull request watch updates (goat2-host-core core/pr_watch.rs)", () => 
     expect(users.map((message) => [message.text, message.createdBy])).toEqual([[text, "system"]]);
   });
 });
+
+it("keeps the bot input's agent attribution when a provider echoes it as the user", () => {
+  const threadId = "goat-bot-session:review";
+  const state = applyThreadEvents(emptyThreadState(threadId), threadId, [
+    { v: 1, seq: 1, at: AT, type: "input.accepted", inputId: "agent", from: { kind: "user" },
+      createdBy: "agent", senderThreadId: "worker", mode: "followup", text: "Build finished", clientRequestId: "agent-send" },
+    { v: 1, seq: 2, at: AT, type: "run.started", runId: "run-1", inputIds: ["agent"], generation: 1, engineRef: null },
+    { v: 1, seq: 3, at: AT, type: "item.completed", runId: "run-1", engineLocator: null,
+      item: { ...baseItem("echo", 1), threadId, type: "user_message", messageId: "agent", text: "Build finished",
+        createdBy: "user", creationSource: "provider", inputIntent: "turn_start", attachments: [] } },
+  ]);
+  expect(projectGoat2Thread(state).messages).toMatchObject([{ createdBy: "agent", senderThreadId: "worker" }]);
+});

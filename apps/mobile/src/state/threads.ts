@@ -502,6 +502,7 @@ export const launchSubagentRowsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("mobile-launch-subagent-rows"));
 
 export const decisionInbox = createDecisionInboxAtoms({
+  threadBackedDecisions: true,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   presentationAtom: environmentPresentations.presentationAtom,

@@ -384,3 +384,19 @@ it("Edit on a failed 64 KB message moves it into the composer and discards the f
     await chat.view.unmount();
   }
 });
+
+it("docks the active bot's questions above its composer and releases them when hidden", async () => {
+  setupComposer();
+  screenSession.environmentId = "main";
+  screenSession.threadId = "bot-thread";
+  const Questions = ({ threadId, environmentId }: { threadId: string; environmentId: string }) =>
+    <div>{environmentId}/{threadId} choices</div>;
+  const view = await render(<GoatBotScreen visible questionCards={Questions} />);
+  try {
+    expect(view.container.textContent).toContain("main/bot-thread choices");
+    await view.rerender(<GoatBotScreen visible={false} questionCards={Questions} />);
+    expect(view.container.textContent).not.toContain("choices");
+  } finally {
+    await view.unmount();
+  }
+});

@@ -110,6 +110,7 @@ export function harness() {
   let detailReads = 0;
   const feeds = Atom.family((_id: EnvironmentId) => Atom.make<DecisionFeed | null>(null));
   const inbox = createDecisionInboxAtoms({
+    threadBackedDecisions: true,
     catalogValueAtom: catalog,
     threadShellsAtom: shells,
     presentationAtom: presentations,

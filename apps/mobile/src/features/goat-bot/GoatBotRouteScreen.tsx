@@ -21,6 +21,7 @@ import {
   useGoatBotLocalRead,
   useGoatBotVisitSnapshot,
 } from "./useGoatBotVisitSnapshot";
+import type { GoatBotScreenProps } from "./goatBotScreenProps";
 
 const MobileBotApprovals = lazy(() => import("./MobileBotApprovals"));
 function BotApprovalCards(props: React.ComponentProps<typeof MobileBotApprovals>) {
@@ -33,6 +34,7 @@ function BotApprovalCards(props: React.ComponentProps<typeof MobileBotApprovals>
 
 export function GoatBotRouteScreen({
   route,
+  questionCards,
 }: StaticScreenProps<{
   taskId?: string;
   botId?: string;
@@ -42,7 +44,7 @@ export function GoatBotRouteScreen({
   attentionGeneration?: string;
   attentionEnvironment?: string;
   attentionDetail?: "external";
-}>) {
+}> & Pick<GoatBotScreenProps, "questionCards">) {
   const focused = useIsFocused();
   const active = useAppActive();
   const foreground = useAppForeground();
@@ -159,6 +161,7 @@ export function GoatBotRouteScreen({
     <GoatBotScreen
       visible={focused}
       approvalCards={BotApprovalCards}
+      questionCards={questionCards}
       foreground={foreground}
       seen={seen}
       member={member}

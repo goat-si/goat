@@ -136,7 +136,7 @@ vi.mock("../../state/threads", async () => {
   const emptyChildApprovals = Atom.make([]);
   return {
     olderSettledThreads: { shelfAtom: () => settledShelf },
-    decisionInbox: { itemsAtom: fixture.items, summaryAtom: fixture.summary },
+    decisionInbox: { botQuestionsAtom: () => fixture.items, itemsAtom: fixture.items, summaryAtom: fixture.summary },
     threadEnvironment: { respondToApproval: "approval", respondToUserInput: "userInput" },
     environmentThreads: { stateAtom },
     childThreadApprovalsAtom: () => emptyChildApprovals,
@@ -292,7 +292,7 @@ vi.mock("../threads/QuestionAttachments", () => ({
   ),
 }));
 import { useDecisionInbox, useDecisionInboxSessionState } from "./useDecisionInbox";
-import { DecisionsRouteScreen } from "./DecisionsRouteScreen";
+import { DecisionsRouteScreen, MobileBotQuestions } from "./DecisionsRouteScreen";
 import { InboxTabScreen } from "../workspace/InboxTabScreen";
 import { ChildThreadApprovals } from "../threads/ChildThreadApprovals";
 import { PendingUserInputBody } from "../threads/PendingUserInputBody";
@@ -1889,4 +1889,61 @@ describe("ChildThreadApprovals", () => {
     expect(button("Decline").disabled).toBe(true);
     expect(container.textContent).toContain("Waiting for thread update…");
   });
+});
+
+it.each(["bot", "inbox"])("closes the same question in both views after answering via %s", async (surface) => {
+  const item = userInput();
+  registry.set(fixture.summary!, { count: 1, refs: [item.ref] });
+  await mount([item], <>
+    <section id="inbox"><InboxTabScreen onOpenAccountMenu={() => {}} /></section>
+    <section id="bot"><MobileBotQuestions {...item.ref} /></section>
+  </>);
+  await click("Focus");
+  const buttons = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .filter((el) => el.textContent === label);
+  expect(buttons("OneFirst")).toHaveLength(2);
+  if (surface === "bot") {
+    await act(async () => buttons("OneFirst").find((el) => el.closest("#bot"))!.click());
+  } else {
+    await type(question.question, "Typed reply");
+  }
+  await act(async () => buttons("Submit answers").find((el) => el.closest("#" + surface))!.click());
+  expect(fixture.userInput).toHaveBeenCalledExactlyOnceWith({
+    environmentId: envA,
+    input: { threadId: item.ref.threadId, requestId, answers: { q: surface === "bot" ? ["one"] : "Typed reply" } },
+  });
+  await act(async () => write([]));
+  expect(container.textContent).not.toContain("Choose an answer");
+  expect(container.textContent).not.toContain("Submit answers");
+});
+
+it("answers a durable choice from the bot composer", async () => {
+  const item = durable();
+  write([item], { feedEnvironments: [envA] });
+  await render(<MobileBotQuestions {...item.ref} />);
+  await click("Postgres");
+  await click("Submit decision");
+  expect(fixture.userInput).toHaveBeenCalledExactlyOnceWith({
+    environmentId: envA, input: { id: "decision:1", optionId: "pg", reason: "Chose Postgres." },
+  });
+  await act(async () => write([], { feedEnvironments: [envA] }));
+  expect(container.textContent).not.toContain("Which database?");
+});
+
+it("keeps a typed bot answer on failure and locks a retry until the live close", async () => {
+  const item = userInput();
+  await mount([item], <MobileBotQuestions {...item.ref} />);
+  fixture.userInput.mockRejectedValueOnce(new Error("Connection lost"));
+  await type(question.question, "Keep it on one line");
+  await click("Submit answers");
+  expect(container.textContent).toContain("Connection lost");
+  const submit = button("Submit answers");
+  await act(async () => { submit.click(); submit.click(); });
+  expect(fixture.userInput).toHaveBeenCalledTimes(2);
+  expect(fixture.userInput).toHaveBeenLastCalledWith({
+    environmentId: envA,
+    input: { threadId: item.ref.threadId, requestId, answers: { q: "Keep it on one line" } },
+  });
+  await act(async () => write([]));
+  expect(container.textContent).not.toContain("Choose an answer");
 });

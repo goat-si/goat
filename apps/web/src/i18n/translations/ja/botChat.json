@@ -1,7 +1,10 @@
 {
+  "botChat.answered": "回答済み",
   "botChat.askedPrefix": "質問: {summary}",
   "botChat.cancelEditing": "編集をキャンセル",
+  "botChat.questionClosed": "質問は終了しました",
   "botChat.stopTurnFailed": "Codex ターンを停止できませんでした。",
+  "botChat.threadUpdate": "別のスレッドから更新が届きました",
   "botChat.turnLostThread": "その Codex ターンは現在このスレッドを保持していません。",
   "botChat.waitingState": "待機中"
 }

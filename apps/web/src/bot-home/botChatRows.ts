@@ -1,3 +1,5 @@
+import { botInputNotice } from "@goat2/client/bot-input-notice";
+
 // Bot chat rows (owner 2026-11-30, after Neon's BotChat on V1ThreadTimeline, 2d556806df7): the bot chat shows messages and
 // decision items only; worker threads live in the right panel (Tasks), and tool work, thinking and folds stay in the thread
 // view. Passed as V1ThreadTimeline's rowsFilter (the owner's one recorded MessagesTimeline exception), so the lifted
@@ -13,13 +15,8 @@
 // events, provider context handoffs (engine plumbing: "codex → claude"), proposed plans, viewed images, context compaction
 // and the other coding-only rows. The person's own handoff asks (human_handoff) and secret requests stay: they are decisions.
 //
-// Also left out (owner 2026-12-06: "굳이 다른스레드에서 어떤 알림이 왔는지 bot에서는 보여줄 필요가 없고"): what other threads
-// sent the bot, which the coding thread view draws as a "Sent from another thread" bubble: a child's or worker's report
-// (an input from `from.kind: "child"`, projected with createdBy "agent"), a send that names its sender thread, the host's
-// framed remote dispatch reports (`<remote_reports>`, goat2-host-core mcp/remote_dispatch.rs), a linked machine's agent
-// send (a system input led by the host's "[GOAT: the agent in GOAT thread ..." sender note, core/instructions.rs
-// with_message_sender_note), and the quiet "task finished" notice a child's completion wake becomes (a notification
-// whose source is a delegated task). The bot's own reply about that work still shows.
+// Host input envelopes become quiet notices in projectThread. Suppress any raw copy that
+// survives as a pending message, plus remote report batches and delegated completion wakes.
 //
 // Standalone events are kept by name (owner 2026-12-10, pure bot chat): a stopped run's end, an engine error and the person's
 // own decisions (a handoff ask, a secret request). Any other event type, including one a newer host adds before this list
@@ -46,12 +43,15 @@ interface MessageFields {
   readonly senderThreadId?: string;
 }
 
-/** Text openings only the host writes for what another thread sent (remote reports, an agent's cross-thread send). */
-const CROSS_THREAD_OPENINGS = ["<remote_reports>", "[GOAT: the agent in GOAT thread "];
+// Internal inputs may be queued or starting before reaching the timeline.
+export function isBotChatDraft(input: import("@goat2/contracts-rs").QueuedInput) {
+  const source = input.source.kind;
+  const createdBy = source === "system" ? "system" : source === "child" ? "agent" : input.createdBy;
+  return botInputNotice({ ...input, createdBy }) === null;
+}
 
 function crossThreadText(text: string | undefined): boolean {
-  const start = (text ?? "").trimStart();
-  return CROSS_THREAD_OPENINGS.some((opening) => start.startsWith(opening));
+  return text !== undefined && botInputNotice({ text }) !== null;
 }
 
 /** A message another thread sent the bot (a child's report, a cross-thread send, a remote dispatch report). */
@@ -59,7 +59,7 @@ function fromAnotherThread(row: { readonly kind: string }): boolean {
   if (row.kind !== "message") return false;
   const message = (row as { readonly message?: MessageFields }).message;
   if (message?.role !== "user") return false;
-  return message.createdBy === "agent" || message.senderThreadId !== undefined || crossThreadText(message.text);
+  return botInputNotice({ ...message, text: message.text ?? "" }) !== null;
 }
 
 function crossThreadNotice(entry: WorkEntry): boolean {

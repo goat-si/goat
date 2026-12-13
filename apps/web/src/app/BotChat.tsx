@@ -25,7 +25,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import type { TurnItem } from "../host/wire.ts";
 import { subscribeModelPickerToggle } from "../ui-state/v1ShortcutsDispatch.ts";
 import { clock } from "../lib/format.ts";
-import { botChatRows } from "../bot-home/botChatRows.ts";
+import { botChatRows, isBotChatDraft } from "../bot-home/botChatRows.ts";
 import { BotChatTranscriptLayer, BotReplyChip, useBotChatPolish } from "../bot-home/BotChatPolish.tsx";
 import { BotEmptyState, isBotChatEmpty, seedEmptyDraft } from "../bot-home/BotEmptyState.tsx";
 import { BotLiveStatusFooter, botDeliveredResultAt, hasActiveBotTool, hasStreamedBotAssistantText } from "../bot-home/BotLiveStatusFooter.tsx";
@@ -392,7 +392,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     steering: bot.threadId && !fenced ? thread.steering : NO_STEERING,
     caughtUp: view?.caughtUp === true,
   });
-  const queued = handoff.queued;
+  const queued = handoff.queued.filter(isBotChatDraft);
   const copyOutboxToComposer = useStableCallback((rawText: string) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText);
     if (editing !== null) {
@@ -407,8 +407,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const pending = useMemo(
     () =>
       buildPendingTimelineMessages({
-        starting: thread.starting,
-        steering: handoff.steering,
+        starting: thread.starting.filter(isBotChatDraft),
+        steering: handoff.steering.filter(isBotChatDraft),
         running,
         outbox,
         fenced,

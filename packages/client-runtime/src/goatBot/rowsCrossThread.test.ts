@@ -146,3 +146,21 @@ it("keeps every reply's render key when its run finishes, also with earlier repl
   // A reply outside any run keeps its item id.
   expect(keys([bot("solo", at, "hello")])).toEqual(["solo"]);
 });
+
+it("shows system deliveries as compact events and leaves the same human text alone", () => {
+  const at = "2026-10-12T12:00:00Z";
+  const delivery = "Decision answered: Layout\nDecision id: pending:thread:ask_1\nAnswer:\n- Layout: Single line\n- Scope: Mobile too\nAnswered by: the person";
+  const rows = buildGoatBotTimeline({
+    visibleTurnItems: rowsOf([
+      user("mine", at, delivery),
+      { ...user("answer", at, delivery), createdBy: "system" },
+      { ...user("tool", at, "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\n\n<goat_skill name=\"review\">private</goat_skill>"), createdBy: "system" },
+      { ...user("relay", at, "raw report"), createdBy: "agent", senderThreadId: threadId },
+    ]),
+    pendingInputs: [], readers: readers(),
+  });
+  expect(rows.flatMap((row) => row.kind === "user" ? [row.text] : [])).toEqual([delivery]);
+  expect(rows.flatMap((row) => row.kind === "event" ? [row.text] : [])).toEqual([
+    "Answered · Single line · Mobile too", "Update from another thread", "Update from another thread",
+  ]);
+});

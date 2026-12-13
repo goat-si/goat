@@ -76,7 +76,7 @@ function prune<A>(values: Record<string, A>, keep: (id: string) => boolean) {
   return kept.length === entries.length ? values : Object.fromEntries(kept);
 }
 
-export function useDecisionInboxSessionState() {
+export function useDecisionInboxSessionState(itemsAtom = decisionInbox.itemsAtom) {
   const [selected, setSelected] = useState<DecisionItem | null>(null);
   const [skippedIds, setSkippedIds] = useState<ReadonlyArray<string>>([]);
   const [draftsById, setDraftsById] = useState<
@@ -90,6 +90,7 @@ export function useDecisionInboxSessionState() {
   const [errorsById, setErrorsById] = useState<Record<string, string>>({});
   const inFlight = useRef(new Map<string, DecisionItem>());
   return {
+    itemsAtom,
     selected,
     setSelected,
     skippedIds,
@@ -114,7 +115,8 @@ export function useDecisionInbox(
   handoff?: DecisionItem,
 ) {
   const registry = useContext(RegistryContext);
-  const state = useAtomValue(decisionInbox.itemsAtom);
+  const { itemsAtom } = session;
+  const state = useAtomValue(itemsAtom);
   const {
     selected,
     setSelected,
@@ -252,7 +254,7 @@ export function useDecisionInbox(
     options?: { readonly allowUnfocused?: boolean },
   ): DecisionItem | undefined {
     if (!options?.allowUnfocused && !isFocused()) return undefined;
-    const latest = registry.get(decisionInbox.itemsAtom);
+    const latest = registry.get(itemsAtom);
     const item = latest.items.find((entry) => entry.id === id);
     if (
       !item ||

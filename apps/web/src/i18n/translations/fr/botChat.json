@@ -1,7 +1,10 @@
 {
+  "botChat.answered": "Réponse envoyée",
   "botChat.askedPrefix": "Demandé : {summary}",
   "botChat.cancelEditing": "Annuler la modification",
+  "botChat.questionClosed": "Question fermée",
   "botChat.stopTurnFailed": "Impossible d’arrêter le tour Codex.",
+  "botChat.threadUpdate": "Mise à jour d’un autre fil",
   "botChat.turnLostThread": "Ce tour Codex ne détient plus ce fil.",
   "botChat.waitingState": "en attente"
 }

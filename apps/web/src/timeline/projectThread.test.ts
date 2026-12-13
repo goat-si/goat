@@ -928,3 +928,26 @@ it("keeps mixed reasoning and assistant updates equivalent to a full projection"
   const final = { ...input, timelineEntries, isWorking: false };
   expect(deriveMessagesTimelineRowsWithState(final, next).rows).toEqual(deriveMessagesTimelineRows(final));
 });
+
+it.each([true, false])("keeps one Bot answer for a runless decision when the provider echoes first=%s", (echoFirst) => {
+  const text = "Decision answered: Order\nDecision id: decision:t:sort\nAnswer: Newest first\nAnswered by: the person";
+  const echo = (seq: number) => line(seq, at(seq), {
+    type: "item.completed", runId: "run", engineLocator: null,
+    item: item("t", "run", "provider", at(seq), {
+      type: "user_message", messageId: "delivery", createdBy: "user", creationSource: "provider",
+      inputIntent: "turn_start", text, attachments: [],
+    }),
+  });
+  const lines = [
+    line(1, at(1), { type: "request.opened", origin: "agent", kind: "decision", requestId: "sort", runId: null, itemId: null, summary: "Order" }),
+    line(2, at(2), { type: "request.resolved", requestId: "sort", outcome: "decided", optionId: "new" }),
+    line(3, at(3), { type: "input.accepted", inputId: "delivery", from: { kind: "system" }, mode: "followup", text, clientRequestId: "answer:sort" }),
+    ...(echoFirst ? [echo(4), started(5, "run", ["delivery"])] : [started(4, "run", ["delivery"]), echo(5)]),
+    accepted(6, "human", text), started(7, "human-run", ["human"]),
+  ];
+  const result = projectGoat2Lines("t", lines, undefined, undefined, true);
+  expect(result.visibleTurnItems.map(({ item }) => item)).toMatchObject([
+    { type: "system_notice", message: "Answered · Newest first" },
+    { type: "user_message", text, createdBy: "user" },
+  ]);
+});

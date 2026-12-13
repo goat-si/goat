@@ -274,3 +274,68 @@ describe("web bot chat Show more / Show less (owner 2026-12-06 polish)", () => {
   });
 });
 
+
+it("renders only the human-readable answer and relay notice in Bot chat", async () => {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  act(() => emitLines(transport, THREAD, [
+    accepted(1, "a", "Decision answered: Layout\nDecision id: pending:t:ask_1\nAnswer:\n- Layout: Single line\n- Scope: Mobile too\nAnswered by: the person", { kind: "system" }),
+    started(2, "r1", ["a"]),
+    finished(3, "r1"),
+    accepted(4, "b", "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\n\n<goat_skill name=\"x\">hidden</goat_skill>", { kind: "system" }),
+    started(5, "r2", ["b"]),
+    finished(6, "r2"),
+    { ...accepted(7, "c", "internal update"), createdBy: "agent", senderThreadId: "peer" } as LogLine,
+    started(8, "r3", ["c"]),
+  ]));
+  await flush();
+  const text = mounted.host.textContent ?? "";
+  expect(text).toContain("Answered · Single line · Mobile too");
+  expect(text.match(/Update from another thread/g)).toHaveLength(2);
+  expect(text).not.toMatch(/Decision (id|answered)|Answered by|GOAT:|goat_skill|internal update/);
+});
+
+it.each(["Inbox", "Bot chat"])("closes a runless bot ask answered through %s without sending a chat turn", async (surface) => {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  const requestId = "ask_order";
+  const item = makeItem(THREAD, "r1", "item_ask", at(1), {
+    type: "user_input_request", requestId, questions: [{ id: "sort", header: "Order", question: "Which order?",
+      options: [{ label: "Newest first", description: "Latest" }, { label: "Oldest first", description: "Earliest" }], allowCustomAnswer: true }],
+  });
+  const open = makeLine(2, at(2), { type: "request.opened", requestId, kind: "question", runId: null, itemId: item.id, origin: "agent", responseMode: "async", summary: "Which order?" });
+  act(() => emitLines(transport, THREAD, [
+    makeLine(1, at(1), { type: "item.completed", runId: "r1", engineLocator: null, item }), open,
+  ]));
+  await flush();
+  const composer = () => mounted.host.querySelector("[data-goat2-composer]")!;
+  expect(composer().textContent).toContain("Newest first");
+  if (surface === "Bot chat") {
+    const press = (label: string) => {
+      const target = [...composer().querySelectorAll("button")].find((el) => el.textContent?.includes(label) || el.getAttribute("aria-label") === label);
+      expect(target, label).toBeDefined();
+      act(() => target!.click());
+    };
+    press("Newest first");
+    await flush();
+    press("Submit answer");
+    await flush();
+    expect(transport.sent.filter((f) => f.type === "resolve_request")).toMatchObject([
+      { threadId: THREAD, requestId, outcome: "answered", answers: { sort: "Newest first" } },
+    ]);
+  }
+  const resolve = (seq: number) => makeLine(seq, at(seq), { type: "request.resolved", requestId, outcome: "answered", answers: { sort: "Newest first" } } as never);
+  act(() => emitLines(transport, THREAD, [resolve(3)]));
+  await flush();
+  expect(composer().textContent).not.toContain("Oldest first");
+  expect(transport.sent.filter((frame) => frame.type === "resolve_request")).toHaveLength(surface === "Inbox" ? 0 : 1);
+  expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
+});

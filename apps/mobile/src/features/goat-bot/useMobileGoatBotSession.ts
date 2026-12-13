@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileBotProposalDecision } from "./useMobileBotProposalDecision";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { deriveThreadActivityRun } from "@goat2/client-runtime/state/thread-execution";
@@ -901,9 +902,15 @@ export function useMobileGoatBotSession(
       ),
     [allPending, targetThreadId, hostShownKeys],
   );
+  const gt = useSafeGT();
   const rows = useMemo(
     () =>
       buildGoatBotTimeline({
+        noticeLabels: {
+          answered: gt("Answered"),
+          update: gt("Update from another thread"),
+          closed: gt("Question closed"),
+        },
         visibleTurnItems,
         pendingInputs,
         readers: goatBotItemReaders,
@@ -914,7 +921,7 @@ export function useMobileGoatBotSession(
         // A question card sends its answer with the question, so the server's record decides.
         answerReferences: true,
       }),
-    [visibleTurnItems, pendingInputs, taskId, knownTaskIds, supportsTaskThreads],
+    [visibleTurnItems, pendingInputs, taskId, knownTaskIds, supportsTaskThreads, gt],
   );
   const replyingSince = useMemo(
     () => goatBotReplyingSince({ visibleTurnItems, readers: goatBotItemReaders }),

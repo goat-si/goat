@@ -688,6 +688,10 @@
       "types": "./src/providerSanitize.ts",
       "import": "./src/providerSanitize.ts"
     },
+    "./bot-input-notice": {
+      "types": "./src/botInputNotice.ts",
+      "import": "./src/botInputNotice.ts"
+    },
     "./bot-notify-dedup": {
       "types": "./src/botNotifyDedup.ts",
       "import": "./src/botNotifyDedup.ts"

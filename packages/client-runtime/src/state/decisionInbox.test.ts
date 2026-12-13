@@ -1004,3 +1004,38 @@ describe("decision inbox", () => {
     }
   });
 });
+
+it("shares one open question with the bot and removes it in both views even if the decision feed lags", () => {
+  const h = harness();
+  const scope = ref(a);
+  const bot = h.inbox.botQuestionsAtom(scope);
+  const stop = h.registry.mount(bot);
+  try {
+    const createdAt = "2026-10-13T00:02:00Z";
+    const open = { ...request("question", createdAt), kind: "user_input", responseCapability: { type: "message" } } as const;
+    h.set(scope, [open], "live", null, [questionItem]);
+    h.set(ref(b), [open], "cached", null, [questionItem]);
+    const snapshot = () => h.registry.get(bot);
+    expect(snapshot().items).toHaveLength(1);
+    expect(snapshot().isLoading).toBe(false);
+    expect(snapshot().items[0]?.ref).toEqual(scope);
+    h.flush();
+    expect([...h.activeSources]).toEqual([threadKey(scope)]);
+    const decision: DurableDecision = {
+      id: "decision:thread:question", source: "decision", from: scope, title: "Layout", context: "",
+      options: [{ id: "line", label: "Single line", consequence: "" }], recommended: null,
+      requiredProfile: "default", expiresAt: null, status: "open", answer: null, answeredBy: null,
+      createdAt, updatedAt: createdAt, humanRequired: false,
+    };
+    h.registry.set(h.feeds(a), { items: [decision] });
+    const inbox = () => h.registry.get(h.inbox.itemsAtom).items.filter((entry) => entry.ref.environmentId === a);
+    expect(inbox()).toHaveLength(1);
+    expect(snapshot().items).toEqual(inbox());
+    h.set(scope, [{ ...open, status: "resolved", resolvedAt: v2Now }]);
+    expect(snapshot().items).toEqual([]);
+    expect(inbox()).toEqual([]);
+  } finally {
+    stop();
+    h.registry.dispose();
+  }
+});

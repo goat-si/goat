@@ -16,7 +16,9 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
-import { View } from "react-native";
+import { type ScopedThreadRef } from "@goat2/contracts";
+import { ScrollView, useWindowDimensions, View } from "react-native";
+import { decisionInbox } from "../../state/threads";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -82,6 +84,7 @@ function FocusedDecisionsContent(props: {
       ? targetedHandoffItem(target, result.value.item)
       : undefined;
   const loadingHandoff = read !== undefined && result._tag === "Initial";
+  const inbox = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat(), target, handoff);
   const {
     state,
     queue,
@@ -89,20 +92,15 @@ function FocusedDecisionsContent(props: {
     position,
     paused,
     responding,
-    drafts,
-    answers,
     canOperateThread,
     error,
     skip,
     retry,
     onRespond,
-    onSubmit,
     onAnswerDecision,
     onChangeDecisionDraft,
     decisionDraft,
-    onSelectOption,
-    onChangeCustomAnswer,
-  } = useDecisionInbox(props.session, props.isFocused, useDecisionInboxSideChat(), target, handoff);
+  } = inbox;
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const thread = useThreadShell(current?.ref ?? null);
@@ -279,55 +277,7 @@ function FocusedDecisionsContent(props: {
                   onRespond={onRespond}
                 />
               ) : userInput ? (
-                <View className="gap-3 rounded-[20px] border border-border bg-card-alt p-4">
-                  <Text className="font-goat-bold text-lg text-foreground">
-                    {gt("Fill in the pending answers")}
-                  </Text>
-                  <PendingUserInputBody
-                    environmentId={current.ref.environmentId}
-                    threadId={current.ref.threadId}
-                    workspaceRoot={thread?.worktreePath ?? project?.workspaceRoot ?? null}
-                    pendingUserInput={userInput}
-                    drafts={drafts}
-                    disabled={!canOperateThread || paused}
-                    respondingUserInputId={responding ? userInput.requestId : null}
-                    onSelectOption={onSelectOption}
-                    renderCustomAnswer={(question, draft, disabled) => (
-                      <TextInput
-                        accessibilityLabel={question.question}
-                        value={draft?.customAnswer ?? ""}
-                        editable={!disabled}
-                        multiline={question.initialAnswer !== undefined}
-                        submitBehavior={
-                          question.initialAnswer !== undefined ? "newline" : undefined
-                        }
-                        placeholder={gt("Or type a custom answer")}
-                        onChangeText={(value) =>
-                          onChangeCustomAnswer(userInput.requestId, question.id, value)
-                        }
-                        className="min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
-                      />
-                    )}
-                  />
-                  <Button
-                    label={responding ? gt("Waiting for thread update…") : gt("Submit answers")}
-                    fullWidth
-                    tone={answers ? "primary" : "secondary"}
-                    disabled={
-                      !canOperateThread ||
-                      paused ||
-                      responding ||
-                      answers === null ||
-                      userInput.responseCapability === "not_resumable"
-                    }
-                    onPress={() => void onSubmit()}
-                  />
-                  {!canOperateThread && !paused ? (
-                    <Text className="text-xs text-foreground-muted">
-                      {gt("This connection cannot submit answers.")}
-                    </Text>
-                  ) : null}
-                </View>
+                <DecisionQuestionCard inbox={inbox} workspaceRoot={thread?.worktreePath ?? project?.workspaceRoot ?? null} />
               ) : null}
               {error ? (
                 <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
@@ -379,4 +329,102 @@ function OpenOriginTask({
     );
   }, [navigation, taskId, botId, environmentId, detail]);
   return null;
+}
+
+function DecisionQuestionCard({ inbox, workspaceRoot, compact }: {
+  readonly inbox: ReturnType<typeof useDecisionInbox>;
+  readonly workspaceRoot: string | null;
+  readonly compact?: boolean;
+}) {
+  const gt = useSafeGT();
+  const { current, drafts, answers, onSelectOption, onChangeCustomAnswer, onSubmit, canOperateThread, paused, responding } = inbox;
+  if (current?.kind !== "user_input") return null;
+  const userInput = current.request;
+  return (
+    <View className="gap-3 rounded-3xl border border-border bg-card-alt p-4">
+      {!compact ? <Text className="font-goat-bold text-lg text-foreground">
+        {gt("Fill in the pending answers")}
+      </Text> : null}
+      <PendingUserInputBody
+        environmentId={current.ref.environmentId}
+        threadId={current.ref.threadId}
+        workspaceRoot={workspaceRoot}
+        pendingUserInput={userInput}
+        drafts={drafts}
+        disabled={!canOperateThread || paused}
+        respondingUserInputId={responding ? userInput.requestId : null}
+        onSelectOption={onSelectOption}
+        renderCustomAnswer={(question, draft, disabled) => (
+          <TextInput
+            accessibilityLabel={question.question}
+            value={draft?.customAnswer ?? ""}
+            editable={!disabled}
+            multiline={question.initialAnswer !== undefined}
+            submitBehavior={
+              question.initialAnswer !== undefined ? "newline" : undefined
+            }
+            placeholder={gt("Or type a custom answer")}
+            onChangeText={(value) =>
+              onChangeCustomAnswer(userInput.requestId, question.id, value)
+            }
+            className="min-h-14 rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
+          />
+        )}
+      />
+      <Button
+        label={responding ? gt("Waiting for thread update…") : gt("Submit answers")}
+        fullWidth
+        tone={answers ? "primary" : "secondary"}
+        disabled={
+          !canOperateThread ||
+          paused ||
+          responding ||
+          answers === null ||
+          userInput.responseCapability === "not_resumable"
+        }
+        onPress={() => void onSubmit()}
+      />
+      {!canOperateThread && !paused ? (
+        <Text className="text-xs text-foreground-muted">
+          {gt("This connection cannot submit answers.")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+// GoatBotScreen mounts this only for the visible conversation. A different tab gets a new session.
+const visible = () => true;
+
+export function MobileBotQuestions(ref: ScopedThreadRef) {
+  const { height } = useWindowDimensions();
+  const session = useDecisionInboxSessionState(decisionInbox.botQuestionsAtom(ref));
+  const inbox = useDecisionInbox(session, visible);
+  const { current, responding, canOperateThread, error } = inbox;
+  if (current?.kind !== "decision" && current?.kind !== "user_input") return null;
+  return (
+    <ScrollView
+      key={current.id}
+      className="mx-3 mb-2 grow-0"
+      style={{ maxHeight: height * 0.4 }}
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+    >
+      {current.kind === "decision" ? (
+        <DecisionDurableCard
+          item={current}
+          draft={inbox.decisionDraft}
+          disabled={!canOperateThread}
+          responding={responding}
+          onChange={inbox.onChangeDecisionDraft}
+          onSubmit={(answer) => void inbox.onAnswerDecision(answer)}
+        />
+      ) : (
+        <DecisionQuestionCard inbox={inbox} workspaceRoot={null} compact />
+      )}
+      {error ? (
+        <Text accessibilityRole="alert" className="text-sm text-danger-foreground">{error}</Text>
+      ) : null}
+    </ScrollView>
+  );
 }

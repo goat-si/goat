@@ -1,3 +1,4 @@
+import { botInputNotice, botNoticeText, type BotNoticeLabels } from "@goat2/client/bot-input-notice";
 import type {
   BotProposalCard,
   EnvironmentId,
@@ -362,14 +363,6 @@ export const GOAT_BOT_READING_LIMIT_MS = 90_000;
 const GOAT_BOT_STAMP_GAP_MS = 15 * 60 * 1000;
 const NO_OPTIONS: ReadonlyArray<string> = [];
 
-/** Text openings only the host writes for what another thread sent (remote reports, an agent's cross-thread send). */
-const CROSS_THREAD_OPENINGS = ["<remote_reports>", "[GOAT: the agent in GOAT thread "];
-
-function crossThreadText(text: string): boolean {
-  const start = text.trimStart();
-  return CROSS_THREAD_OPENINGS.some((opening) => start.startsWith(opening));
-}
-
 interface GoatBotQuestionState {
   readonly revision: number;
   /** When the task last changed; a question it closed was open until then. */
@@ -462,7 +455,7 @@ export function goatBotReplyingSince(input: {
       }
       continue;
     }
-    if (item.type !== "user_message") continue;
+    if (item.type !== "user_message" || botInputNotice(item)) continue;
     const presentation = input.readers.message(item);
     if (!presentation?.readAt || !presentation.requestKey) continue;
     if (item.channel === undefined && unkeyedReplyRuns.has(item.runId)) {
@@ -476,6 +469,7 @@ export function goatBotReplyingSince(input: {
 export function buildGoatBotTimeline(input: {
   readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly pendingInputs: ReadonlyArray<GoatBotPendingInput>;
+  readonly noticeLabels?: BotNoticeLabels;
   readonly readers: GoatBotItemReaders;
   readonly taskId?: string | null;
   readonly knownTaskIds?: ReadonlyArray<string>;
@@ -611,9 +605,18 @@ export function buildGoatBotTimeline(input: {
 
   for (const { item } of input.visibleTurnItems) {
     if (item.type === "user_message") {
-      // What another thread sent the bot (a child's report, a cross-thread send, the host's framed remote reports or a
-      // linked machine's agent send) is never the person's bubble in the bot chat (owner 2026-12-06; web botChatRows.ts).
-      if (item.createdBy === "agent" || item.senderThreadId != null || crossThreadText(item.text)) continue;
+      const notice = botInputNotice(item);
+      if (notice) {
+        if (notice.kind !== "hidden") {
+          committed.push({
+            kind: "event",
+            id: item.id,
+            text: botNoticeText(notice, input.noticeLabels),
+            createdAt: itemCreatedAt(item),
+          });
+        }
+        continue;
+      }
       if (item.text.trim().length === 0 && item.attachments.length === 0) continue;
       const presentation = input.readers.message(item);
       if (presentation?.requestKey) {

@@ -18,6 +18,7 @@ import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
+import { botInputNotice, botNoticeText } from "@goat2/client/bot-input-notice";
 import { webT } from "../i18n/index.ts";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
@@ -369,6 +370,9 @@ export function projectGoat2Lines(
       at: string;
       from: string;
       clientRequestId?: string | undefined;
+      createdBy?: string | undefined;
+      senderThreadId?: string | undefined;
+      creationSource?: string | undefined;
       childThreadId?: string | undefined;
       attachments?: readonly ChatAttachment[] | undefined;
     }
@@ -487,11 +491,35 @@ export function projectGoat2Lines(
     }
     order.push(entry);
   };
+  // An engine may echo the accepted input before run.started, or on its own after a checkpoint.
+  const showBotNotice = (
+    inputId: string, runId: string | null, at: string, input: Parameters<typeof botInputNotice>[0],
+    clientRequestId?: string,
+  ) => {
+    const notice = botInputNotice(input);
+    if (!notice) return false;
+    if (notice.kind === "hidden") return true;
+    const message = botNoticeText(notice, {
+      answered: webT("botChat.answered"),
+      update: webT("botChat.threadUpdate"),
+      closed: webT("botChat.questionClosed"),
+    });
+    const prior = notice.kind !== "update" && clientRequestId?.startsWith("answer:")
+      ? asks.get(clientRequestId.slice("answer:".length)) : undefined;
+    if (prior) {
+      prior.entry["message"] = message;
+      prior.entry["updatedAt"] = at;
+    } else {
+      place({ ...base(threadId, `input:${inputId}`, runId, at, "completed", ordinal++), type: "system_notice", message, severity: "info" } as Encoded);
+    }
+    return true;
+  };
   const showInput = (inputId: string, runId: string, intent: "turn_start" | "steer") => {
     const a = accepted.get(inputId);
     if (!a || shown.has(inputId)) return;
     shown.add(inputId);
     if (echoed.has(inputId)) return; // the engine's own user_message item already shows it
+    if (botThread && a.from !== "child" && showBotNotice(inputId, runId, a.at, a, a.clientRequestId)) return;
     // A system input (engine continuation 'continuation:<key>', a wake after a late child result) is never a
     // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
     // A pull request watch update (goat2-host-core core/pr_watch.rs) is a system input too, but it shows as the same
@@ -533,6 +561,7 @@ export function projectGoat2Lines(
         return;
       }
     }
+    if (botThread && a.from === "child" && showBotNotice(inputId, runId, a.at, a)) return;
     order.push(
       withExtractedCapabilityContext({
         ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
@@ -571,6 +600,9 @@ export function projectGoat2Lines(
               text: q.text,
               at: line.at,
               from: q.source.kind,
+              createdBy: q.source.kind === "system" ? "system" : q.source.kind === "child" ? "agent" : q.createdBy,
+              senderThreadId: q.senderThreadId,
+              creationSource: q.creationSource,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
               attachments: q.attachments,
             });
@@ -590,6 +622,9 @@ export function projectGoat2Lines(
           text: line.text,
           at: line.at,
           from: line.from.kind,
+          createdBy: line.from.kind === "system" ? "system" : line.from.kind === "child" ? "agent" : line.createdBy,
+          senderThreadId: line.senderThreadId,
+          creationSource: line.creationSource,
           clientRequestId: line.clientRequestId || undefined,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
@@ -669,6 +704,7 @@ export function projectGoat2Lines(
           }
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
+          if (botThread && showBotNotice(item.messageId, line.runId, line.at, acceptedInput ?? item, acceptedInput?.clientRequestId)) break;
           // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row would be.
           const echo = acceptedInput?.from === "system" ? { ...item, createdBy: "system" as const } : item;
           if (acceptedInput?.from === "system" && !acceptedInput.clientRequestId) {

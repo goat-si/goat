@@ -1,7 +1,10 @@
 {
+  "botChat.answered": "Answered",
   "botChat.askedPrefix": "Asked: {summary}",
   "botChat.cancelEditing": "Cancel editing",
+  "botChat.questionClosed": "Question closed",
   "botChat.stopTurnFailed": "Could not stop the Codex turn.",
+  "botChat.threadUpdate": "Update from another thread",
   "botChat.turnLostThread": "That Codex turn no longer holds this thread.",
   "botChat.waitingState": "waiting"
 }

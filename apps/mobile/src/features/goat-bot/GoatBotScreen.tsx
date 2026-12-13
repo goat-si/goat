@@ -676,6 +676,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     () => buildGoatBotFilesReplies(session.rows, session.streamingReplyIds),
     [session.rows, session.streamingReplyIds],
   );
+  const QuestionCards = props.questionCards;
   const ApprovalCards = props.visible && session.homeConnected ? props.approvalCards : undefined;
   const renderApprovals = botApprovalRenderer(ApprovalCards, session, taskId, onSelectThread);
   // Active Work pill: a running task opens its worker thread, else its own screen, else Home.
@@ -1240,6 +1241,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               onOpenActiveWork={openActiveWork}
               onOpenWork={openHome}
             />
+          ) : null}
+          {QuestionCards && props.visible && !props.taskId && session.homeConnected &&
+          session.historyEnvironmentId && session.threadId ? (
+            <Suspense fallback={null}>
+              <QuestionCards
+                key={JSON.stringify([session.historyEnvironmentId, session.threadId])}
+                environmentId={session.historyEnvironmentId}
+                threadId={session.threadId}
+              />
+            </Suspense>
           ) : null}
           {(taskId === undefined || session.taskChips.has(taskId)) && renderApprovals()}
           {editing.nameRow}

@@ -1472,6 +1472,10 @@ export function projectGoat2Thread(
         // The echo of GOAT's own input (a pull request watch update) stays GOAT's, as the input row it replaces.
         if (matchedInput?.createdBy === "system" && isKnownTurnItem(source) && source.type === "user_message") {
           source = { ...source, createdBy: "system" };
+        } else if (isBotThread && matchedInput && isKnownTurnItem(source) && source.type === "user_message" &&
+          (matchedInput.createdBy === "agent" || matchedInput.senderThreadId || matchedInput.creationSource === "mcp")) {
+          // The provider may describe a relayed input as a human turn. The host knows its sender.
+          source = { ...source, createdBy: "agent", ...(matchedInput.senderThreadId ? { senderThreadId: matchedInput.senderThreadId } : {}) };
         }
       }
       const targetId = allocId(source.id, entry.runId);
