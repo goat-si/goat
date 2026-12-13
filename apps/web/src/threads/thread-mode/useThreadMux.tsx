@@ -160,13 +160,19 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   useEffect(() => {
     const listed = new Set(listedKey === "" ? [] : listedKey.split("\n"));
     const present = new Set(rowsKey === "" ? [] : rowsKey.split("\n"));
+    // A partial answer says nothing about the existence of another pane.
+    const partial = client.projectPages?.partial;
+    if (cardsSettled && partial) {
+      const missing = spaceKeys.filter(key => !spaceCards[key]);
+      if (missing.length) void client.lookupProjectCards(missing);
+    }
     store.reconcile({
-      threadExists: (key) => (spaceCards[key] ? true : cardsSettled ? false : null),
+      threadExists: (key) => (spaceCards[key] ? true : cardsSettled && !partial ? false : null),
       terminalExists: (threadKey, terminalId) => (listed.has(threadKey) ? present.has(threadKey + "/" + terminalId) : null),
       // A remote pane is judged only once the fleet lists its machine online (never on an unknown or offline one).
       machineOffline: (entity) => paneProtectedFromPrune(threadKeyParts(entity.threadKey)?.nodeId ?? null, fleetOf(fleetKey)),
     });
-  }, [store, spaceCards, cardsSettled, listedKey, rowsKey, fleetKey]);
+  }, [store, client, spaceKeys, spaceCards, cardsSettled, listedKey, rowsKey, fleetKey]);
 
   // An open thread outside the active Space (palette, notification, history, New chat) shows the single view.
   useLeaveSpaceOnOutsideOpen(store, ui.threadId, narrow);

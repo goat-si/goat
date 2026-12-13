@@ -3,6 +3,7 @@
 // thread with compact chrome; surface popouts lazy-load SurfacePopoutViews for dedicated File, Diff, and
 // Terminal windows. None of the main workspace's app-wide effects run here (notifications, tray feed, deep
 // links, persisted workspace layout).
+import { usePendingProjectCard } from "../threads/usePendingProjectCard.ts";
 import { lazy, Suspense } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
@@ -93,6 +94,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const caughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   const card: ThreadCard | undefined = cards[key];
+  const lookup = usePendingProjectCard(client, card ? null : key, caughtUp);
   const sideChatOf = card?.sideChatOf ? cards[threadKey(card.sideChatOf, card.machine)] : undefined;
   const unavailable =
     card === undefined || Boolean(card.archivedAt) || (Boolean(card.sideChatOf) && sideChatOf === undefined);
@@ -174,7 +176,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
           onOpenThreadKey={showKeyInMain}
           {...(sideChatOf ? { sideChatOf } : {})}
         />
-      ) : !caughtUp ? (
+      ) : !caughtUp || lookup === "pending" ? (
         <PopoutMessage kind="loading" />
       ) : (
         <PopoutMessage kind="unavailable" onClose={() => window.close()} />

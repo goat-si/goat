@@ -164,7 +164,11 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
       const changed = sameSync ? changedCardKeys(last.cards, cards) : null;
       previous = { cards, caughtUp, fromCache, manual };
       const settled = caughtUp && !fromCache;
-      const patch = baselinePatch(ui, cards, settled, changed);
+      // Paged hosts serve authoritative read state. Loading a history page
+      // must not make every old answer appear newly arrived.
+      const patch = client.projectPages?.supported && !ui.hostReadState
+        ? { hostReadState: true }
+        : baselinePatch(ui, cards, settled, changed);
       if (patch) {
         // The UI store updates synchronously. A second card publication may precede React's next commit.
         setUi((current) => {
@@ -174,6 +178,13 @@ export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
         });
       }
       if (!caughtUp || fromCache) return;
+      if (client.projectPages?.partial) {
+        if (!sameSync || last?.manual !== manual) {
+          const missing = [...manual].filter(key => !cards[key]);
+          if (missing.length) void client.lookupProjectCards(missing);
+        }
+        return;
+      }
       if (changed && last?.manual === manual && changed.every((key) =>
         last.cards[key]?.machine?.nodeId === cards[key]?.machine?.nodeId)) return;
       pruneBaselines(ui, setUi, cards);

@@ -14,6 +14,8 @@ const feed: { cards: Record<string, unknown>; caughtUp: boolean; fromCache: bool
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 const client = {
+  projectPages: { partial: false },
+  lookupProjectCards: vi.fn(async () => true),
   getSnapshot: () => ({ state: { cards: feed.cards, cardsCaughtUp: feed.caughtUp, machinesReplaying: feed.replaying }, fromCache: feed.fromCache }),
   subscribe: (callback: () => void) => { listeners.add(callback); return () => listeners.delete(callback); },
 };
@@ -247,4 +249,27 @@ describe("useReadBaselines with a remote card (store key, never the bare id)", (
     expect(Object.keys(latest.readPositions ?? {})).toEqual([remoteKey]);
     feed.cards = both;
   });
+});
+
+it("keeps read positions and requests a manual unread beyond a partial project window", () => {
+  client.projectPages.partial = true;
+  try {
+    feed.cards = both;
+    feed.caughtUp = true;
+    feed.replaying = [];
+    feed.fromCache = false;
+    markThreadUnread("outside");
+    const store = new UiStore({ readPositions: { outside: { seq: 1, excerpt: "saved" } } }, null);
+    function Probe() {
+      const [ui, setUi] = useUi(store);
+      useReadBaselines(ui, setUi);
+      return null;
+    }
+    act(() => { root = createRoot(document.createElement("div")); root.render(createElement(Probe)); });
+    expect(isThreadManuallyUnread("outside")).toBe(true);
+    expect(store.get().readPositions?.outside?.seq).toBe(1);
+    expect(client.lookupProjectCards).toHaveBeenCalledWith(["outside"]);
+  } finally {
+    client.projectPages.partial = false;
+  }
 });

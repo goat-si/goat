@@ -1,3 +1,4 @@
+import { usePendingProjectCard } from "./usePendingProjectCard.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { localizeHostError } from "../i18n/hostErrors";
 import { effectiveThreadCwd, effectiveWritableThreadCwd } from "../host/threadCwd.ts";
@@ -227,6 +228,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // If the person explicitly marked the open thread unread, leaving it keeps that manual unread mark intact.
   const markReadRef = useLatestRef(markRead);
   const selectedLoaded = selected !== null;
+  const lookup = usePendingProjectCard(client, selectedLoaded ? null : ui.threadId, snap.cardsCaughtUp);
+  const selectionSettled = snap.cardsCaughtUp && lookup !== "pending";
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of showing it as opening (opening is only for a card that has not arrived yet).
   // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
@@ -234,10 +237,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   // Settled during render, so the frame that loses the card already knows whether it showed the draft.
   if (selectedLoaded) {
     if (draftThreadId !== null) setDraftThreadId(null);
-  } else if (ui.threadId !== null && snap.cardsCaughtUp && draftThreadId !== ui.threadId) {
+  } else if (ui.threadId !== null && selectionSettled && lookup !== "failed" && draftThreadId !== ui.threadId) {
     setDraftThreadId(ui.threadId);
   }
-  const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
+  const opening = ui.threadId !== null && !selectedLoaded && !selectionSettled && draftThreadId !== ui.threadId;
   // The started canvas's key: the open card's, or while it is opening the thread id it will have (the same key).
   const canvasKey = selectedKey ?? (opening && ui.threadId !== null ? ui.threadId : null);
   useEffect(() => {
@@ -713,7 +716,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {mux.stage(!opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
-          : selected === null && pendingRemote === null && ui.threadId !== null && isLinkedThreadKey(ui.threadId)
+          : selected === null && pendingRemote === null && ui.threadId !== null && (lookup === "failed" || isLinkedThreadKey(ui.threadId)) && lookup !== "pending"
           ? <ThreadNotFound key={ui.threadId} threadId={ui.threadId}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }}
               onNewThread={() => { forgetLinkedThreadKey(ui.threadId); setUi({ threadId: null, nativeAgent: null }); }} />
