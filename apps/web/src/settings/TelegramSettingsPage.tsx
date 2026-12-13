@@ -185,7 +185,8 @@ export function TelegramSettingsPage({
     setSavingByob(false);
   };
 
-  const activeHandle = pendingLink?.deepLinkBotHandle || DEFAULT_TELEGRAM_BOT_HANDLE;
+  const strippedHandle = pendingLink?.deepLinkBotHandle?.trim().replace(/^@+/, "") || "";
+  const activeHandle = `@${strippedHandle || DEFAULT_TELEGRAM_BOT_HANDLE.replace(/^@+/, "")}`;
 
   return (
     <div

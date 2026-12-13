@@ -419,13 +419,37 @@ export async function handleTelegramOutboundSend(
   const parsed: unknown = await upstreamResp.json().catch(() => null);
   if (!upstreamResp.ok || !isRecord(parsed) || parsed["ok"] !== true) {
     const desc = isRecord(parsed) ? readStringField(parsed, "description") ?? "Telegram API error" : "Telegram API error";
+    const errorCodeRaw = isRecord(parsed) ? parsed["error_code"] : undefined;
+    const errorCode =
+      typeof errorCodeRaw === "number" && Number.isInteger(errorCodeRaw) ? errorCodeRaw : undefined;
+    const paramsObj = isRecord(parsed) && isRecord(parsed["parameters"]) ? parsed["parameters"] : null;
+    const retryAfterRaw = paramsObj !== null ? paramsObj["retry_after"] : undefined;
+    const headerRetryRaw = upstreamResp.headers.get("retry-after")?.trim();
+    const headerRetryNum =
+      headerRetryRaw !== undefined && /^\d+$/.test(headerRetryRaw)
+        ? Number.parseInt(headerRetryRaw, 10)
+        : undefined;
+    const retryAfterSecs =
+      typeof retryAfterRaw === "number" && Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+        ? Math.ceil(retryAfterRaw)
+        : headerRetryNum !== undefined && headerRetryNum > 0
+          ? headerRetryNum
+          : undefined;
+    const status = upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502;
+    const encodedToken = encodeURIComponent(botToken);
+    const redactedDetail = desc
+      .replaceAll(botToken, "[REDACTED]")
+      .replaceAll(encodedToken, "[REDACTED]");
     return jsonResponse(
       {
         error: "telegram_upstream_error",
         upstreamStatus: upstreamResp.status,
-        detail: desc.replaceAll(botToken, "[REDACTED]"),
+        ...(errorCode !== undefined ? { errorCode } : {}),
+        ...(retryAfterSecs !== undefined ? { retryAfterSecs } : {}),
+        detail: redactedDetail,
       },
-      upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
+      status,
+      retryAfterSecs !== undefined ? { "retry-after": String(retryAfterSecs) } : undefined,
     );
   }
 

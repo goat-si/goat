@@ -209,6 +209,7 @@ export interface NormalizedInboundEvent {
   readonly connectionId: string;
   readonly dedupKey: string;
   readonly channelId?: string;
+  readonly chatTitle?: string;
   readonly threadId?: string;
   readonly messageId?: string;
   readonly senderId?: string;

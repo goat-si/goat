@@ -75,7 +75,7 @@ function makePort(overrides: Partial<BotChannelHostPort> = {}): BotChannelHostPo
       authorizeUrl: "https://t.me/trygoat_ai_bot?start=tg_state_1",
       state: "tg_state_1",
       expiresAtMs: Date.now() + 300_000,
-      deepLinkBotHandle: "@trygoat_ai_bot",
+      deepLinkBotHandle: "trygoat_ai_bot",
       manualHandoffSupported: true,
     })),
     completeOAuth: vi.fn(async () => ({
@@ -129,6 +129,7 @@ describe("TelegramSettingsPage", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-connect-deeplink]')?.click());
     expect(port.startOAuth).toHaveBeenCalledWith({ platform: "telegram", clientSurface: "web" });
+    expect(host.querySelector('[data-telegram-connect-deeplink]')?.textContent).toContain("@trygoat_ai_bot");
     expect(host.querySelector('[data-channel-oauth-pending="telegram"]')).not.toBeNull();
 
     const input = host.querySelector<HTMLInputElement>('[data-oauth-handoff-input]');

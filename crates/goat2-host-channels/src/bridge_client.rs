@@ -47,6 +47,7 @@ pub enum BridgeError {
         status: u16,
         code: String,
         message: String,
+        retry_after_secs: Option<u64>,
     },
     #[error("bridge transport error: {0}")]
     Transport(String),
@@ -554,6 +555,12 @@ impl BridgeHttpClient {
             .await
             .map_err(xerr)?;
         let status = resp.status();
+        let header_retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0);
         let text = resp.text().await.map_err(xerr)?;
         let p: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status.is_success() {
@@ -563,10 +570,16 @@ impl BridgeHttpClient {
         let msg = jstr(&p, "message")
             .or_else(|| jstr(&p, "detail"))
             .unwrap_or(text);
+        let retry_after_secs = p
+            .get("retryAfterSecs")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0)
+            .or(header_retry_after);
         Err(BridgeError::HttpStatus {
             status: status.as_u16(),
-            code,
+            code: sanitize(&code, &[jwt]),
             message: sanitize(&msg, &[jwt]),
+            retry_after_secs,
         })
     }
     #[allow(clippy::too_many_arguments)] // -- OAuth init requires explicit auth, node, platform, connection, state, callback and PKCE fields
