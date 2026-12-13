@@ -183,4 +183,33 @@ describe("app window lifecycle (#5630)", () => {
     mac.emit("did-change-theme-color", {}, "#0e1117");
     assert.deepEqual(mac.overlays, []);
   });
+
+  it("applies non-macOS menu bar policy and syncs live backgroundColor/overlay on trusted did-change-theme-color", () => {
+    const calls: string[] = [];
+    const bg: string[] = [];
+    const overlays: unknown[] = [];
+    const win = Object.assign(new FakeWindow(), {
+      setAutoHideMenuBar: (value: boolean) => calls.push(`autoHide:${String(value)}`),
+      setMenuBarVisibility: (value: boolean) => calls.push(`visible:${String(value)}`),
+      setBackgroundColor: (color: string) => bg.push(color),
+      setTitleBarOverlay: (opts: unknown) => overlays.push(opts),
+    });
+    attach(win, { platform: "linux", syncButtonsOnLoad: false });
+    assert.deepEqual(calls, ["autoHide:true", "visible:false"]);
+
+    // Untrusted URL is ignored.
+    win.url = "https://example.com/";
+    win.emit("did-change-theme-color", {}, "#ffffff");
+    assert.deepEqual(bg, []);
+
+    // Trusted app URL syncs background and titlebar overlay symbol contrast (40px transparent WCO overlay).
+    win.url = "goat2-dev://app/popout/thread/t-1";
+    win.emit("did-change-theme-color", {}, "#0d0f12");
+    win.emit("did-change-theme-color", {}, "#ffffff");
+    assert.deepEqual(bg, ["#0d0f12", "#ffffff"]);
+    assert.deepEqual(overlays, [
+      { color: "#01000000", height: 40, symbolColor: "#f8fafc" },
+      { color: "#01000000", height: 40, symbolColor: "#1f2937" },
+    ]);
+  });
 });

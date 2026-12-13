@@ -155,3 +155,43 @@ it('contains no banned raw stop glyph in trayMenu.ts', () => {
   const source = readFileSync(new URL('./trayMenu.ts', import.meta.url), 'utf8');
   assert.equal(source.includes('■'), false);
 });
+
+it('uses fallback title before project/machine suffix and preserves metadata when truncating on win32/linux', () => {
+  const noop = {
+    inbox: () => undefined,
+    openThread: () => undefined,
+    openBot: () => undefined,
+    stopAllComputerUse: () => undefined,
+    openApp: () => undefined,
+    newThread: () => undefined,
+    quit: () => undefined,
+  };
+  for (const platform of ['win32', 'linux'] as const) {
+    const items = trayMenuTemplate(
+      {
+        needsYou: 0,
+        running: 0,
+        recentThreads: [
+          { threadId: 't-empty', title: '   ', project: 'GOAT 2' },
+          {
+            threadId: 't-long',
+            title: 'Investigate Wayland fractional scaling titlebar issue',
+            project: 'goat',
+            machine: 'linux-box',
+          },
+        ],
+        bots: [{ botId: 'b-empty', threadId: 't-bot', name: '  \u0007\u202e ', role: 'main', machine: 'mac-studio' }],
+      },
+      noop,
+      platform,
+    );
+    const botRow = items.find((i) => i.label?.includes('mac-studio'));
+    assert.equal(botRow?.label, 'Untitled bot · mac-studio');
+    const emptyThread = items.find((i) => i.label?.includes('GOAT 2'));
+    assert.equal(emptyThread?.label, 'Untitled thread · GOAT 2');
+    const longThread = items.find((i) => i.label?.includes('goat · linux-box'));
+    assert.ok(longThread?.label, `platform=${platform} must preserve project/machine suffix on long thread title`);
+    assert.ok(longThread.label.includes('… · goat · linux-box'), `unexpected truncated label: ${longThread.label}`);
+  }
+  assert.equal(trayLabel('Safe\u0007\u202eTitle'), 'Safe Title');
+});

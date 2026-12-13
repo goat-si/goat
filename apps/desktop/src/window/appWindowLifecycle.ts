@@ -10,6 +10,7 @@ import {
   syncMacosWindowButtons,
   syncTitleBarOverlay,
 } from "./DesktopWindowAppearance.ts";
+import { applyNonMacMenuBarPolicy, syncWindowSurfaceAppearance } from "./linuxChromePolicy.ts";
 
 export interface AppWindowLifecycleDeps {
   readonly platform: NodeJS.Platform;
@@ -24,6 +25,7 @@ export interface AppWindowLifecycleDeps {
 
 export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
   const contents = win.webContents;
+  applyNonMacMenuBarPolicy(win, deps.platform);
   contents.on("input-event", (_event, input) => {
     if (win.isDestroyed()) return;
     if (input.type === "gestureScrollEnd") contents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
@@ -33,6 +35,26 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   });
   contents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) deps.onZoom(direction);
+  });
+  let lastOverlayDark: boolean | null = null;
+  contents.on("did-change-theme-color", (_event, raw) => {
+    if (win.isDestroyed() || !deps.isAppUrl(contents.getURL())) return;
+    // Sync the native backing backgroundColor across OSes without double-calling setTitleBarOverlay;
+    // Windows/Linux WCO overlay polarity, height (40px), and transparency are synced and deduplicated below.
+    syncWindowSurfaceAppearance(
+      {
+        isDestroyed: () => win.isDestroyed(),
+        setBackgroundColor: (color) => win.setBackgroundColor?.(color),
+      },
+      raw,
+      deps.platform,
+    );
+    if (deps.platform === "darwin") return;
+    const dark = isDarkWindowBackground(raw);
+    if (dark === null || dark === lastOverlayDark) return;
+    if (syncTitleBarOverlay(win, dark, deps.platform)) {
+      lastOverlayDark = dark;
+    }
   });
   if (deps.syncButtonsOnLoad && deps.platform === "darwin") {
     contents.on("did-finish-load", () => {
@@ -44,18 +66,6 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
     // DesktopWindow.ts re-syncs on leave-full-screen).
     win.on("leave-full-screen", () => {
       if (!win.isDestroyed()) syncMacosWindowButtons(win);
-    });
-  } else {
-    // Windows and Linux draw caption symbols through titleBarOverlay: follow the page's <meta name="theme-color">
-    // so Light/Dark switches and custom palettes keep Minimize/Maximize/Close legible without restarting.
-    let lastOverlayDark: boolean | null = null;
-    contents.on("did-change-theme-color", (_event, raw) => {
-      if (win.isDestroyed() || !deps.isAppUrl(contents.getURL())) return;
-      const dark = isDarkWindowBackground(raw);
-      if (dark === null || dark === lastOverlayDark) return;
-      if (syncTitleBarOverlay(win, dark, deps.platform)) {
-        lastOverlayDark = dark;
-      }
     });
   }
 }

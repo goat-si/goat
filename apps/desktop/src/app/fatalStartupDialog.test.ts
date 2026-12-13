@@ -74,4 +74,47 @@ describe("fatal startup dialog (#5639, #5631)", () => {
     assert.match(calls[0]!, /^stderr:GOAT can't write to its data folder: \/data  Fix it\.  EACCES \(the dialog failed: Error: no display\)$/);
     assert.equal(calls[1], "exit:78");
   });
+
+  it("strips raw V8 stack frames and legacy T3 brand leftovers from visible dialog detail while keeping Copy Details diagnostic", async () => {
+    const stackDetail = [
+      "Part of T3 Code failed to load. Reinstalling t3code usually fixes this.",
+      "",
+      "Error: Cannot find module './mainSubsystems.js'\u0007",
+      "    at Module._resolveFilename (node:internal/modules/cjs/loader:1234:15)",
+      "    at Module._load (node:internal/modules/cjs/loader:1051:27)",
+    ].join("\n");
+    const { d, calls, shown } = deps(1);
+    showFatalStartupError(d, {
+      title: "T3 Code",
+      message: "T3 Code couldn't start",
+      detail: stackDetail,
+      quitLabel: "Quit",
+      copyLabel: "Copy Details",
+      exitCode: 1,
+    });
+    await flush();
+
+    const box = shown[0] as { title: string; message: string; detail: string };
+    assert.equal(box.title, "GOAT");
+    assert.equal(box.message, "GOAT couldn't start");
+    assert.equal(box.detail.includes("at Module._resolveFilename"), false, "visible dialog must omit raw stack frames");
+    assert.equal(box.detail.includes("T3 Code"), false, "visible dialog must omit T3 brand leftovers");
+    assert.equal(box.detail.includes("t3code"), false, "visible dialog must omit t3code brand leftovers");
+    assert.equal(box.detail.includes("\u0007"), false, "visible dialog must strip control characters");
+    assert.match(box.detail, /Cannot find module/);
+
+    const copied = calls.find((entry) => entry.startsWith("clipboard:")) ?? "";
+    assert.equal(copied.includes("at Module._resolveFilename"), true, "Copy Details keeps stack frames for bug reports");
+    assert.equal(copied.includes("T3 Code"), false, "Copy Details normalizes T3 brand leftovers");
+    assert.equal(copied.includes("\u0007"), false, "Copy Details strips control characters");
+  });
+
+  it("caps oversized visible dialog detail to prevent native Win32/GTK dialog overflow", () => {
+    const hugeDetail = "A".repeat(1200);
+    const { d, shown } = deps(0);
+    showFatalStartupError(d, { ...error, detail: hugeDetail });
+    const box = shown[0] as { detail: string };
+    assert.ok(box.detail.length <= 800, `visible detail length ${box.detail.length} exceeded 800`);
+    assert.equal(box.detail.endsWith("…"), true);
+  });
 });
