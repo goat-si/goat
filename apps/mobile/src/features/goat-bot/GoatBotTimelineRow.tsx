@@ -92,6 +92,8 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly environmentId?: EnvironmentId | null;
   /** The shown conversation's thread, where a page the bot made (html.render) lives. */
   readonly threadId?: string | null;
+  /** The shown conversation's workspace root, for workspace-relative and `~/` inline media. */
+  readonly workspaceRoot?: string | null | undefined;
   /** Who the conversation belongs to; its name heads each run of bot messages. */
   readonly botName?: string;
   /** The bot's profile avatar, shown beside its name. */
@@ -112,8 +114,9 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   readonly executionLocale?: "en" | "ko" | undefined;
   readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
 }) {
-  const { canSend, onSend, environmentId, onSelectThread, streaming } = props;
+  const { canSend, onPressMediaPreview, onSend, environmentId, onSelectThread, streaming } = props;
   const conversationThreadId = props.threadId ?? null;
+  const workspaceRoot = props.workspaceRoot ?? null;
   const liveText = useGoatBotReplyText(
     environmentId ?? null,
     props.threadId ?? null,
@@ -145,7 +148,9 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           failed={rowTone === "failure"}
           environmentId={environmentId ?? null}
           threadId={conversationThreadId}
+          workspaceRoot={workspaceRoot}
           onSelectThread={onSelectThread}
+          onPressMediaPreview={onPressMediaPreview}
           streaming={streaming}
           visualScopeId={visualScopeId}
           onVisualFollowUp={canSend ? onVisualFollowUp : undefined}
@@ -166,11 +171,13 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
       canSend,
       conversationThreadId,
       environmentId,
+      onPressMediaPreview,
       onSelectThread,
       onVisualFollowUp,
       rowTone,
       streaming,
       visualScopeId,
+      workspaceRoot,
     ],
   );
   if (row.kind === "day") {

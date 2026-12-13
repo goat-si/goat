@@ -1,3 +1,1 @@
-import { createContext } from "react";
-
-export const ThreadMediaVisibleContext = createContext(false);
+export { ThreadMediaVisibleContext } from "../../components/markdown/markdownMediaContext";

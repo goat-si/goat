@@ -21,7 +21,6 @@ import {
   THREAD_LINK_UNPLACED,
 } from "../../../lib/mobileThreadLinks";
 import { executeAtomQuery } from "@goat2/client-runtime/state/runtime";
-import { classifyMarkdownImageSource } from "@goat2/client";
 import {
   resolveViewedImageAsset,
   viewedImageMarkdownSource,
@@ -36,7 +35,6 @@ import { ThreadInlineFilePreview } from "../ThreadInlineFilePreview";
 import { useUniwindTheme } from "../../../lib/useUniwindTheme";
 import { copyTextWithHaptic } from "../../../lib/copyTextWithHaptic";
 import type { MarkdownImageRenderer } from "../../../native/SelectableMarkdownText";
-import { AppText as Text } from "../../../components/ui/AppText";
 import type { VideoPreviewSource } from "../../../components/VideoPreviewModal";
 import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "../../../lib/markdownMedia";
 import {
@@ -61,12 +59,23 @@ import { fileChipClipboardPath, fileChipMenu, resolveFileChipTarget } from "../f
 import { useFileChipShare } from "../useFileChipShare";
 import { useOpenLinkedThread } from "../useOpenLinkedThread";
 import {
+  ThreadMarkdownDirectImage,
   ThreadMarkdownImage,
   ThreadMarkdownImageUnavailable,
-  ThreadMarkdownDirectImage,
 } from "../ThreadMarkdownImage";
+import {
+  renderMarkdownMediaImage,
+  type MarkdownMediaComponents,
+} from "../../../components/markdown/createMarkdownMediaRenderer";
 import type { ThreadFeedProps } from "./types";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
+
+const THREAD_FEED_MARKDOWN_MEDIA_COMPONENTS: MarkdownMediaComponents = {
+  getImage: () => ThreadMarkdownImage,
+  getDirectImage: () => ThreadMarkdownDirectImage,
+  getUnavailable: () => ThreadMarkdownImageUnavailable,
+  getVideo: () => ThreadMarkdownVideo,
+};
 
 /**
  * Links, media and previews inside feed rows: what a tapped link opens, how inline images and
@@ -387,84 +396,33 @@ export function useThreadFeedMarkdown(
     },
   };
   const markdownStyles = useMarkdownStyles(theme);
-  const renderMarkdownImage: MarkdownImageRenderer = (image) => {
-    const media = resolveMarkdownMediaPreview(image.href, {
+  const onPressPreview = (source: FilePreviewSource) => {
+    markdownLinkRequest.current?.abort();
+    openPreview(markdownLinkScope, { file: source });
+  };
+  const renderMarkdownImage: MarkdownImageRenderer = (image) =>
+    renderMarkdownMediaImage(image, {
       environmentId: props.environmentId,
       threadId: props.threadId,
       workspaceRoot: props.workspaceRoot,
-      imageEmbed: true,
-    });
-    if (media?.kind === "video") {
-      return (
-        <ThreadMarkdownVideo
-          key={image.href}
-          source={{ ...media.source, name: image.alt ?? media.source.name }}
-          environmentId={props.environmentId}
-          onPlaybackStart={onInlinePlaybackStart}
-        />
-      );
-    }
-    if (media?.kind === "audio") {
-      return (
+      linkTextStyle: {
+        color: markdownStyles.assistant.nativeTextStyle.linkColor,
+        fontSize: markdownStyles.assistant.nativeTextStyle.fontSize,
+        lineHeight: markdownStyles.assistant.nativeTextStyle.lineHeight,
+      },
+      onOpenFileLink: (href) => onMarkdownLinkPress(href, true),
+      onPressPreview,
+      onPlaybackStart: onInlinePlaybackStart,
+      components: THREAD_FEED_MARKDOWN_MEDIA_COMPONENTS,
+      renderAudio: (source, href) => (
         <ThreadInlineFilePreview
-          key={image.href}
-          source={media.source}
-          onOpen={() => onMarkdownLinkPress(image.href, true)}
+          key={href}
+          source={source}
+          onOpen={() => onMarkdownLinkPress(href, true)}
           onPlaybackStart={onInlinePlaybackStart}
         />
-      );
-    }
-    const fileLink = resolveMarkdownLinkPresentation(image.href);
-    if (
-      (media && (media.kind === "pdf" || media.kind === "document" || media.kind === "file")) ||
-      (fileLink.kind === "file" && fileLink.line !== undefined)
-    ) {
-      const name = media?.source.name ?? (fileLink.kind === "file" ? fileLink.label : "Open file");
-      return (
-        <Text
-          accessibilityRole="link"
-          accessibilityLabel={`Open ${name}`}
-          onPress={() => onMarkdownLinkPress(image.href, true)}
-          style={{
-            color: markdownStyles.assistant.nativeTextStyle.linkColor,
-            fontSize: markdownStyles.assistant.nativeTextStyle.fontSize,
-            lineHeight: markdownStyles.assistant.nativeTextStyle.lineHeight,
-          }}
-        >
-          {name}
-        </Text>
-      );
-    }
-    const imageSource = classifyMarkdownImageSource(image.href, props.workspaceRoot ?? null);
-    if (imageSource._tag === "Direct") {
-      return (
-        <ThreadMarkdownDirectImage
-          environmentId={props.environmentId}
-          uri={imageSource.uri}
-          alt={image.alt}
-          actionsSource={media?.source.actionsSource}
-          onPressPreview={onPressPreview}
-        />
-      );
-    }
-    if (
-      media?.kind !== "image" ||
-      !("resource" in media.source) ||
-      media.source.resource._tag !== "media-file"
-    ) {
-      return <ThreadMarkdownImageUnavailable alt={image.alt} />;
-    }
-    return (
-      <ThreadMarkdownImage
-        environmentId={media.source.environmentId}
-        resource={media.source.resource}
-        alt={image.alt}
-        srcFragment={media.source.srcFragment}
-        actionsSource={media.source.actionsSource}
-        onPressPreview={onPressPreview}
-      />
-    );
-  };
+      ),
+    });
   const renderViewedImage: MarkdownImageRenderer = (image) => {
     const viewedImage = resolveViewedImageAsset(image.href, {
       threadId: props.threadId,
@@ -504,10 +462,6 @@ export function useThreadFeedMarkdown(
       skills={props.skills}
     />
   );
-  const onPressPreview = (source: FilePreviewSource) => {
-    markdownLinkRequest.current?.abort();
-    openPreview(markdownLinkScope, { file: source });
-  };
   return {
     onInlinePlaybackStart,
     expandedFile,

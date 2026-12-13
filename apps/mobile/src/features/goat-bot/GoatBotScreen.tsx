@@ -43,6 +43,7 @@ import {
   Platform,
   Pressable,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import {
@@ -57,6 +58,10 @@ import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import {
+  MarkdownImageAvailableWidthContext,
+  ThreadMediaVisibleContext,
+} from "../../components/markdown/markdownMediaContext";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
 import { part12Flags } from "../../perf/part12Flags";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
@@ -551,13 +556,25 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     composerPaneRef.current?.startAnswering(target);
   }, []);
   const eventsKey = events.key;
+  const workspaceRoot =
+    session.chatShell?.worktreePath?.trim() ||
+    session.chatShell?.source?.effectiveCwd?.trim() ||
+    (session.chatShell?.projectId?.startsWith("goat2-folder:")
+      ? session.chatShell.projectId.slice("goat2-folder:".length).trim() || null
+      : null);
+  const { width: windowWidth } = useWindowDimensions();
+  const [feedWidth, setFeedWidth] = useState(0);
+  const markdownImageAvailableWidth = Math.max(
+    0,
+    (feedWidth > 0 ? feedWidth : windowWidth) - GOAT_BOT_LIST_PADDING * 2 - 28,
+  );
   // Which replies are still arriving, as a value that changes when that does, never per token.
   const streamingKey = [...session.streamingReplyIds].join("\n");
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, streamingKey }),
-    [accent, eventsKey, focusDivider, streamingKey],
+    () => ({ accent, eventsKey, focusDivider, streamingKey, workspaceRoot }),
+    [accent, eventsKey, focusDivider, streamingKey, workspaceRoot],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -578,6 +595,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onOpenEvent={onOpenEvent}
           environmentId={session.historyEnvironmentId}
           threadId={session.threadId}
+          workspaceRoot={workspaceRoot}
           botName={title}
           botEmoji={botEmoji}
           accent={accent}
@@ -602,6 +620,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       session.resolveProposal,
       session.historyEnvironmentId,
       session.threadId,
+      workspaceRoot,
       title,
       botEmoji,
       accent,
@@ -732,7 +751,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [measureList],
   );
   const handleFeedLayout = useCallback(
-    (event: LayoutChangeEvent) => measureList({ viewportHeight: event.nativeEvent.layout.height }),
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width > 0) setFeedWidth(width);
+      measureList({ viewportHeight: height });
+    },
     [measureList],
   );
   const handleFooterLayout = useCallback(
@@ -1034,8 +1057,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onTouchEnd={onFeedTouchEnd}
           onTouchCancel={onFeedTouchCancel}
         >
-          {nativeBotFeed(
-            <LegendList
+          <ThreadMediaVisibleContext value={props.visible && props.foreground !== false}>
+            <MarkdownImageAvailableWidthContext value={markdownImageAvailableWidth}>
+              {nativeBotFeed(
+                <LegendList
               renderScrollComponent={NativeScrollView}
               {...(pullRefresh
                 ? {
@@ -1084,9 +1109,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               onLayout={handleFeedLayout}
               ListEmptyComponent={listEmptyComponent}
               ListHeaderComponent={listHeader}
-              ListFooterComponent={listFooterComponent}
-            />,
-          )}
+                  ListFooterComponent={listFooterComponent}
+                />,
+              )}
+            </MarkdownImageAvailableWidthContext>
+          </ThreadMediaVisibleContext>
           {unread.pill !== null ? (
             <View
               pointerEvents="box-none"
