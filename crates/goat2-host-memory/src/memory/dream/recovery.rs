@@ -13,6 +13,17 @@ impl MemoryDreamEngine {
         &self,
         service: &MemoryService,
     ) -> Result<DreamRecoverySummary, MemoryError> {
+        // Never delete a live dream run's active `Staged` directory if called concurrently.
+        if self.running.load(Ordering::SeqCst) {
+            return Ok(DreamRecoverySummary::default());
+        }
+        self.recover_incomplete_dreams_inner(service).await
+    }
+
+    pub(super) async fn recover_incomplete_dreams_inner(
+        &self,
+        service: &MemoryService,
+    ) -> Result<DreamRecoverySummary, MemoryError> {
         let root = self.memory_root.clone();
         let dream_dir = resolve_no_symlinks(&root, Path::new(WATERMARK_DIR))?;
         if !dream_dir.exists() {
@@ -102,34 +113,75 @@ impl MemoryDreamEngine {
 
                         let mut writes = Vec::with_capacity(group.len());
                         let mut missing_staged = false;
+                        let tombstones = read_tombstones(&self.memory_root).unwrap_or_default();
+                        let on_disk_archived =
+                            collect_archived_demoted_keys_from_disk(&self.memory_root);
+                        let anti_wipeout = AntiWipeoutGuard::default();
                         for entry in group {
-                            let staged_abs = dir_path.join(&entry.staged_rel);
+                            let Ok(staged_abs) =
+                                resolve_no_symlinks(&dir_path, Path::new(&entry.staged_rel))
+                            else {
+                                missing_staged = true;
+                                break;
+                            };
                             let Ok(staged_content) = fs::read_to_string(&staged_abs) else {
                                 missing_staged = true;
                                 break;
                             };
-                            if entry.is_l1 && entry.allow_shrink {
-                                let live_content =
-                                    match service.read_file(entry.path.clone(), false).await {
-                                        Ok(doc) => doc.content,
-                                        Err(MemoryError::NotFound { .. }) => String::new(),
-                                        Err(_) => {
-                                            missing_staged = true;
-                                            break;
-                                        }
-                                    };
-                                let on_disk_archived =
-                                    collect_archived_demoted_keys_from_disk(&self.memory_root);
-                                let tombstones =
-                                    read_tombstones(&self.memory_root).unwrap_or_default();
-                                if validate_claim_level_diff_gate_with_archive(
+                            if sha256_str_hex(&staged_content) != entry.new_sha256 {
+                                missing_staged = true;
+                                break;
+                            }
+                            let live_content =
+                                match service.read_file(entry.path.clone(), false).await {
+                                    Ok(doc) => doc.content,
+                                    Err(MemoryError::NotFound { .. }) => String::new(),
+                                    Err(_) => {
+                                        missing_staged = true;
+                                        break;
+                                    }
+                                };
+                            let live_sha = sha256_str_hex(&live_content);
+                            // If not already written, re-validate every Committing entry through
+                            // Layer 3 MemoryTrustGate and (for non-family entries) Layer 2
+                            // AntiWipeoutGuard + claim gate before rolling forward.
+                            if live_sha != entry.new_sha256 {
+                                if MemoryTrustGate::validate_edit(
                                     &entry.path,
                                     &live_content,
                                     &staged_content,
-                                    &tombstones,
-                                    &on_disk_archived,
+                                    TrustGateMode::Universal,
                                 )
                                 .is_err()
+                                {
+                                    missing_staged = true;
+                                    break;
+                                }
+                                if entry.family.is_none()
+                                    && anti_wipeout
+                                        .check_single_file(
+                                            &entry.path,
+                                            &live_content,
+                                            &staged_content,
+                                            &tombstones,
+                                            &on_disk_archived,
+                                            CleanupGateOptions::default(),
+                                        )
+                                        .is_err()
+                                {
+                                    missing_staged = true;
+                                    break;
+                                }
+                                if entry.is_l1
+                                    && entry.allow_shrink
+                                    && validate_claim_level_diff_gate_with_archive(
+                                        &entry.path,
+                                        &live_content,
+                                        &staged_content,
+                                        &tombstones,
+                                        &on_disk_archived,
+                                    )
+                                    .is_err()
                                 {
                                     missing_staged = true;
                                     break;
@@ -449,6 +501,36 @@ impl MemoryDreamEngine {
                         .unwrap_or_default(),
                     current_content: current_content.to_owned(),
                 });
+            }
+            if let Err(trust_err) = MemoryTrustGate::validate_edit(
+                &target_path,
+                current_content,
+                &pending.proposed_content,
+                TrustGateMode::Universal,
+            ) {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "pending {target_path} approval failed trust gate: {trust_err:?}"
+                )));
+            }
+            let cleanup_approve = CleanupGateOptions {
+                allow_broken_fragments: cleanup_migration,
+                cross_file_preserved_claims: if cleanup_migration {
+                    on_disk_non_l1_claims.as_ref()
+                } else {
+                    None
+                },
+            };
+            if let Err(wipeout_err) = AntiWipeoutGuard::default().check_single_file(
+                &target_path,
+                current_content,
+                &pending.proposed_content,
+                &tombstones,
+                &archived_demoted_keys,
+                cleanup_approve,
+            ) {
+                return Err(MemoryError::InvalidRequest(format!(
+                    "pending {target_path} approval failed anti-wipeout guard: {wipeout_err:?}"
+                )));
             }
             let gate_res = if cleanup_migration {
                 validate_claim_level_diff_gate_with_cleanup(
