@@ -91,14 +91,7 @@ pub fn parse_id(id: &str) -> Option<(ThreadId, RequestId)> {
 }
 
 /// v1 item id: `decision:<thread>:<request>` for a durable decision, `pending:...` otherwise.
-pub fn item_id(thread: &ThreadId, r: &RequestOpened) -> String {
-    let kind = if r.kind == RequestKind::Decision {
-        "decision"
-    } else {
-        "pending"
-    };
-    format!("{kind}:{thread}:{}", r.request_id)
-}
+pub use super::asks::decision_item_id as item_id;
 
 /// The threads whose items the caller sees: its own and its workers'.
 fn visible(host: &Host, caller: &ThreadId) -> Vec<ThreadCard> {

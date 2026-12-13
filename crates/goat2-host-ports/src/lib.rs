@@ -26,6 +26,7 @@ pub mod remote_thread_context;
 pub mod scheduled_tasks;
 pub(crate) mod sync;
 pub mod terminal;
+pub mod thread_actions;
 pub mod thread_rules;
 pub mod unshipped;
 pub mod usage_scope;
