@@ -796,7 +796,10 @@ async fn screen_tools_follow_the_three_local_switches_on_a_host_without_peers() 
     use crate::device::DeviceConfigureInput;
     let dir = TempDir::new().unwrap();
     let (host, _caller, _client) = headless_only_host(&dir, stand_in_browser(&dir)).await;
-    assert!(host.mcp().screen_tools_enabled().await, "defaults keep them listed");
+    assert!(
+        host.mcp().screen_tools_enabled().await,
+        "defaults keep them listed"
+    );
     host.settings_store()
         .update(|s| {
             s.computer_use_enabled = false;
@@ -822,6 +825,9 @@ async fn screen_tools_follow_the_three_local_switches_on_a_host_without_peers() 
     host.settings_store()
         .update(|s| s.enable_agent_browser_access = true)
         .expect("settings update");
-    assert!(host.mcp().screen_tools_enabled().await, "browser access alone lists them");
+    assert!(
+        host.mcp().screen_tools_enabled().await,
+        "browser access alone lists them"
+    );
     host.shutdown().await;
 }
