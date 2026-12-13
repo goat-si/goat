@@ -30,7 +30,7 @@ use crate::telegram::format::{
 
 use super::unified_discord_outbox::flush_managed_discord;
 use super::{
-    OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, ensure_discord_lease,
+    FlushCadence, OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, ensure_discord_lease,
     ensure_slack_lease, ensure_telegram_lease, now_ms, redact_err, resolve_runtime_creds,
     run_periodic_flusher,
 };
@@ -89,6 +89,15 @@ pub(super) async fn run_managed_outbox_loop(
                 flush_all_managed_outboxes(&d, &s).await;
                 d.managed_flush_ticks
                     .send_modify(|n| *n = n.saturating_add(1));
+                let has_pending = !d.pending_oauth.pending_acks().is_empty()
+                    || d.discord.store().has_active_outbox(None)
+                    || d.telegram.store().has_active_outbox(None)
+                    || d.slack.outbox().has_active_outbox();
+                if has_pending {
+                    FlushCadence::ActiveOrPending
+                } else {
+                    FlushCadence::Idle
+                }
             }
         },
     )

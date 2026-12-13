@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::args::{
     BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand, ScheduleCommand,
-    SecretCommand, SshCommand,
+    SecretCommand, SshCommand, StorageCommand,
 };
 use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
@@ -471,6 +471,39 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 },
                 if running { "running" } else { "stopped" }
             );
+        }
+        Some(CliCommand::Storage(StorageCommand::Audit { .. })) => {
+            let days = value
+                .get("unusedAfterDays")
+                .and_then(Value::as_u64)
+                .unwrap_or(30);
+            let scratch = value
+                .get("reclaimableScratchBytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let report_only = value
+                .get("reportOnlyStaleBytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let items = value
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            return format!(
+                "Storage hygiene audit (>{days}d): {items} stale item(s), reclaimable scratch={scratch} B, report-only stale={report_only} B."
+            );
+        }
+        Some(CliCommand::Storage(StorageCommand::Reclaim { .. })) => {
+            let dry_run = value.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
+            let freed = value.get("freedBytes").and_then(Value::as_u64).unwrap_or(0);
+            let entries = value
+                .get("entries")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if dry_run {
+                return format!("Storage reclaim dry-run: {entries} candidate scratch item(s).");
+            }
+            return format!("Storage reclaim finished: {entries} item(s), freed {freed} B.");
         }
         Some(CliCommand::UpdateCheck { .. }) => {
             let current = value

@@ -92,6 +92,21 @@ impl MemoryStore {
         Ok(())
     }
 
+    /// Upper bound on how long the background GC loop may sleep without delaying a pending
+    /// forget WAL purge, an inbox TTL expiration, or the hourly idle sync GC sweep.
+    pub fn next_compaction_cap_ms(&self, ts_ms: u64, base_ms: u64) -> u64 {
+        let floor = base_ms.max(1_000);
+        if self.wal_purge_pending.is_some() {
+            return floor;
+        }
+        let mut cap = COMPACTION_IDLE_SWEEP_MS;
+        if let Ok(Some(expiry_ms)) = self.sync_db.next_inbox_expiry_ms() {
+            let until_expiry = expiry_ms.saturating_sub(ts_ms);
+            cap = cap.min(until_expiry.max(floor));
+        }
+        cap.max(floor)
+    }
+
     /// A forget that could not yet remove old page images from a write-ahead log (a reader held
     /// it, or I/O failed). The forget itself is applied; maintenance retries the purge.
     pub fn pending_wal_purge(&self) -> Option<MemoryError> {

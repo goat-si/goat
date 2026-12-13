@@ -1,4 +1,5 @@
 import type { BrowserWindow } from "electron";
+import { classifyProcessExit } from "../runtime/crashClassifier.ts";
 import { isSameOriginRendererNavigation } from "./rendererNavigation.ts";
 
 export const MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS = 500;
@@ -123,8 +124,10 @@ export function createRendererRecovery(log: (line: string) => void): (
       oldestAttempt === undefined
         ? RENDERER_RECOVERY_RELOAD_DELAY_MS
         : Math.max(RENDERER_RECOVERY_RELOAD_DELAY_MS, oldestAttempt + RENDERER_RECOVERY_WINDOW_MS - now);
+    const crashClass = classifyProcessExit({ reason: details.reason, exitCode: details.exitCode });
     log(
       `main window render process gone: ${details.reason} exit=${details.exitCode}` +
+        (crashClass !== null ? ` crashClass=${crashClass}` : "") +
         (shouldRecover ? `, reload in ${reloadInMs} ms` : ""),
     );
     if (!shouldRecover) return null;

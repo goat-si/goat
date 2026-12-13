@@ -67,3 +67,10 @@ export {
 export { createMainMessagePortRpc } from "./rpc/mainMessagePortRpc.ts";
 export { createMainIdleHeapReclaim, mainIdleHeapReclaimEnabled } from "./runtime/idleHeapReclaim.ts";
 export { createLowMemoryWatchdog, lowMemoryWatchdogEnabled } from "./runtime/lowMemoryWatchdog.ts";
+export {
+  classifyCrashText,
+  classifyProcessExit,
+  crashCategoryOf,
+  createDesktopCrashRecorder,
+} from "./runtime/crashClassifier.ts";
+export { createDesktopMemtrace, desktopMemtraceEnabled } from "./runtime/memtrace.ts";

@@ -45,6 +45,10 @@ pub const EXTERNAL_MAX_DEPTH: usize = 12;
 const LABEL_MAX_CHARS: usize = 60;
 const EXCERPT_MAX_CHARS: usize = 300;
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
+const EXTERNAL_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+const EXTERNAL_VACUUM_MAX_PAGES: u32 = 256;
+const EXTERNAL_FREE_BUDGET_PERCENT: u64 = 5;
+const EXTERNAL_FREE_BUDGET_CAP_BYTES: u64 = 64 << 20;
 
 /// A stable, reason-coded refusal or failure (`external_source_*` / `external_sources_unsupported`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,7 +606,16 @@ impl ExternalIndex {
         }
         let conn = Connection::open(db)?;
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+        if page_count == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(
+            None,
+            "journal_size_limit",
+            EXTERNAL_JOURNAL_SIZE_LIMIT_BYTES,
+        )?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -835,6 +848,7 @@ impl ExternalIndex {
             report.removed += 1;
         }
         tx.commit()?;
+        maintain_external_sqlite(&self.conn, false);
         report.skipped = SkipCountsDisk::from(&skipped);
         self.record_state(&source.id, &report, None)?;
         Ok(report)
@@ -934,9 +948,7 @@ impl ExternalIndex {
             params![source_id],
         )?;
         tx.commit()?;
-        let _ = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |_| Ok(()));
+        maintain_external_sqlite(&self.conn, true);
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
@@ -953,6 +965,9 @@ impl ExternalIndex {
         )?;
         let existed = delete_row(&tx, &id, &rel)?;
         tx.commit()?;
+        if existed {
+            maintain_external_sqlite(&self.conn, false);
+        }
         Ok(existed)
     }
 
@@ -1003,6 +1018,9 @@ impl ExternalIndex {
             }
         }
         tx.commit()?;
+        if changed > 0 {
+            maintain_external_sqlite(&self.conn, false);
+        }
         Ok(changed)
     }
 
@@ -1393,6 +1411,135 @@ mod tests {
         ] {
             assert_eq!(parse_external_path(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn external_sqlite_uses_incremental_auto_vacuum_and_non_blocking_reclaim() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idx = ExternalIndex::open(dir.path()).unwrap();
+        let auto_vacuum: i64 = idx
+            .conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            auto_vacuum, 2,
+            "external.sqlite must use INCREMENTAL auto_vacuum"
+        );
+
+        let blob = "x".repeat(3_500);
+        {
+            let tx = idx.conn.transaction().unwrap();
+            for i in 0..400u32 {
+                tx.execute(
+                    "INSERT INTO files (source_id, rel_path, size, mtime_ns, sha256, content, indexed_at)
+                     VALUES (?1, ?2, ?3, 1, 'h', ?4, '2026-12-13T00:00:00Z')",
+                    params!["src-1", format!("f{i}.md"), blob.len() as i64, &blob],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        idx.conn
+            .execute("DELETE FROM files WHERE source_id = 'src-1'", [])
+            .unwrap();
+        let before: i64 = idx
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(before > 20, "expected freelist pages > 20, got {before}");
+        maintain_external_sqlite(&idx.conn, false);
+        let after: i64 = idx
+            .conn
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            after < before,
+            "expected incremental vacuum to shrink freelist ({before} -> {after})"
+        );
+        assert!(
+            before - after <= i64::from(EXTERNAL_VACUUM_MAX_PAGES),
+            "reclaim must stay bounded to <= {EXTERNAL_VACUUM_MAX_PAGES} pages"
+        );
+
+        let reader = Connection::open(dir.path().join(INDEX_DIR).join(INDEX_DB_FILE)).unwrap();
+        reader
+            .execute_batch("BEGIN DEFERRED; SELECT count(*) FROM files;")
+            .unwrap();
+        let started = std::time::Instant::now();
+        let removed = idx.remove_source("src-1").unwrap();
+        assert_eq!(removed, 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "remove_source checkpoint blocked on concurrent reader: {:?}",
+            started.elapsed()
+        );
+        let _ = reader.execute_batch("COMMIT;");
+    }
+}
+
+/// Bounded incremental vacuum + non-blocking WAL checkpoint for `external.sqlite`.
+/// Never issues full `VACUUM` or `PRAGMA incremental_vacuum(0)` and never blocks on `TRUNCATE`.
+fn external_reclaim_pages(conn: &Connection) -> u32 {
+    let Ok(auto_vacuum) = conn.pragma_query_value(None, "auto_vacuum", |r| r.get::<_, i64>(0))
+    else {
+        return 0;
+    };
+    if auto_vacuum != 2 {
+        return 0;
+    }
+    let page_size = conn
+        .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0);
+    let page_count = conn
+        .pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0);
+    let freelist = conn
+        .pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0);
+    if page_size == 0 {
+        return 0;
+    }
+    let db_bytes = page_count.saturating_mul(page_size);
+    let budget_bytes = (db_bytes.saturating_mul(EXTERNAL_FREE_BUDGET_PERCENT) / 100)
+        .min(EXTERNAL_FREE_BUDGET_CAP_BYTES);
+    let budget_pages = budget_bytes / page_size;
+    freelist
+        .saturating_sub(budget_pages)
+        .min(u64::from(EXTERNAL_VACUUM_MAX_PAGES)) as u32
+}
+
+fn maintain_external_sqlite(conn: &Connection, truncate: bool) {
+    let pages = external_reclaim_pages(conn);
+    if pages > 0
+        && let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
     }
 }
 

@@ -22,13 +22,15 @@ impl MemoryDreamEngine {
         {
             return Ok(DreamRecoverySummary::default());
         }
-        struct RecoveryRunningGuard<'a>(&'a AtomicBool);
+        self.running_tx.send_replace(true);
+        struct RecoveryRunningGuard<'a>(&'a AtomicBool, &'a watch::Sender<bool>);
         impl Drop for RecoveryRunningGuard<'_> {
             fn drop(&mut self) {
                 self.0.store(false, Ordering::SeqCst);
+                self.1.send_replace(false);
             }
         }
-        let _guard = RecoveryRunningGuard(&self.running);
+        let _guard = RecoveryRunningGuard(&self.running, &self.running_tx);
         self.recover_incomplete_dreams_inner(service).await
     }
 

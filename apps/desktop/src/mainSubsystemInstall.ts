@@ -475,6 +475,11 @@ export function buildLateDesktopSubsystems(
     enabled: m.mainIdleHeapReclaimEnabled(process.env),
     log,
   });
+  const desktopMemtrace = m.createDesktopMemtrace({
+    enabled: m.desktopMemtraceEnabled(process.env),
+    dataDir: deps.dataDir,
+  });
+  const crashRecorder = m.createDesktopCrashRecorder();
   const watchdog = m.createLowMemoryWatchdog({
     enabled: m.lowMemoryWatchdogEnabled(process.env),
     readAppWorkingSetBytes: () => {
@@ -487,6 +492,7 @@ export function buildLateDesktopSubsystems(
     reclaimMainHeap: (reason) => idleHeapReclaim.reclaimNow(reason),
     reclaimRenderers: deps.reclaimRenderersOnPressure,
     publishEvent: (event) => {
+      desktopMemtrace.recordEvent(`watchdog:${event.severity}`, event.reason);
       rpc.publish("memory:watchdog", event);
     },
     log,
@@ -495,6 +501,7 @@ export function buildLateDesktopSubsystems(
   rpc.registerMethod("memory.reclaimStats", () => idleHeapReclaim.stats());
   rpc.registerMethod("memory.watchdogStatus", () => watchdog.status());
   rpc.registerMethod("memory.watchdogCheck", () => watchdog.evaluateNow("rpc"));
+  rpc.registerMethod("diagnostics.crashSummary", () => crashRecorder.summary());
   rpc.registerMethod("desktop.availableEditors", () => deps.getAvailableEditors());
 
   const onWindowBlur = (): void => {
@@ -507,19 +514,37 @@ export function buildLateDesktopSubsystems(
   const onPowerResume = (): void => {
     void watchdog.evaluateNow("power-resume");
   };
+  const onChildProcessGone = (_event: Electron.Event, details: Electron.Details): void => {
+    const crashClass =
+      m.classifyProcessExit({ reason: details.reason, exitCode: details.exitCode }) ??
+      m.classifyCrashText(`${details.reason ?? ""} ${details.serviceName ?? ""}`);
+    crashRecorder.record(crashClass);
+    if (crashClass !== null) {
+      const category = m.crashCategoryOf(crashClass);
+      desktopMemtrace.recordEvent("child-process-gone", `${details.type}:${category}:${crashClass}`);
+      log(
+        `child process gone: type=${details.type} reason=${details.reason} exit=${details.exitCode} crashClass=${crashClass} category=${category}`,
+      );
+    }
+  };
   app.on("browser-window-blur", onWindowBlur);
   app.on("browser-window-focus", onWindowFocus);
+  app.on("child-process-gone", onChildProcessGone);
   powerMonitor.on("resume", onPowerResume);
 
   const desktopRuntime = {
     rpc,
     idleHeapReclaim,
     watchdog,
+    desktopMemtrace,
+    crashRecorder,
     dispose() {
       app.removeListener("browser-window-blur", onWindowBlur);
       app.removeListener("browser-window-focus", onWindowFocus);
+      app.removeListener("child-process-gone", onChildProcessGone);
       powerMonitor.removeListener("resume", onPowerResume);
       watchdog.dispose();
+      desktopMemtrace.dispose();
       idleHeapReclaim.dispose();
       rpc.dispose();
     },

@@ -147,6 +147,9 @@ pub struct HostDiagnosticsSnapshot {
     /// Report-only simulator and emulator bytes. Set on a storage rescan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_storage: Option<crate::device_audit::DeviceStorageAudit>,
+    /// Report-only 30-day hygiene summary (scratch caches, stale worktrees, devices). Set on storage rescan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_hygiene: Option<crate::storage_hygiene::StorageHygieneReport>,
 }
 
 /// One forge credential's quota and pauses (no secret, no token fingerprint).
@@ -493,9 +496,24 @@ impl HostDiagnostics {
         let storage_fut = async {
             if opts.rescan_storage {
                 let guard = self.inner.storage.clone();
-                tokio::task::spawn_blocking(move || guard.scan()).await.ok()
+                tokio::task::spawn_blocking(move || {
+                    let report = guard.scan();
+                    let data_dir = PathBuf::from(&report.data_dir);
+                    let device = device_storage_audit();
+                    let roots = crate::storage_hygiene::HygieneRoots::discover(data_dir, None);
+                    let hygiene = crate::storage_hygiene::audit_storage_hygiene(
+                        &roots,
+                        crate::storage_hygiene::DEFAULT_HYGIENE_AGE_DAYS,
+                        std::time::SystemTime::now(),
+                    );
+                    let hygiene_opt = (!hygiene.items.is_empty() || hygiene.protected_count > 0)
+                        .then_some(hygiene);
+                    (Some(report), device, hygiene_opt)
+                })
+                .await
+                .unwrap_or((None, None, None))
             } else {
-                self.inner.storage.latest_report()
+                (self.inner.storage.latest_report(), None, None)
             }
         };
 
@@ -507,7 +525,7 @@ impl HostDiagnostics {
                 .map(AgentMemoryLimitReport::from)
         };
 
-        let (strays, storage, agent_memory_limit) =
+        let (strays, (storage, device_storage, storage_hygiene), agent_memory_limit) =
             tokio::join!(strays_fut, storage_fut, memory_limit_fut);
 
         let stall_summary = stalls.map(|recorder| {
@@ -558,15 +576,20 @@ impl HostDiagnostics {
             agent_memory_limit,
             forge_quota: Vec::new(),
             crashes,
-            device_storage: opts.rescan_storage.then(device_storage_audit).flatten(),
+            device_storage,
+            storage_hygiene,
         }
     }
 }
 
 fn device_storage_audit() -> Option<crate::device_audit::DeviceStorageAudit> {
-    let home = std::env::var_os("HOME")?;
-    let home = PathBuf::from(home);
-    let avds = crate::device_audit::read_avds(&home.join(".android").join("avd"));
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let avd_root = std::env::var_os("ANDROID_AVD_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".android").join("avd"));
+    let avds = crate::device_audit::read_avds(&avd_root);
     let sims = crate::device_audit::read_simulators(
         &home
             .join("Library")

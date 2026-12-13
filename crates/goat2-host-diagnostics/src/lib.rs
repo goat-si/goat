@@ -18,6 +18,7 @@ pub mod memtrace;
 pub mod problem_report;
 pub mod problem_report_zip;
 pub mod storage;
+pub mod storage_hygiene;
 pub mod storage_measure;
 pub mod strays;
 #[cfg(any(test, feature = "test-support"))]

@@ -461,6 +461,27 @@ impl DiscordStateStore {
         }
         Ok(out)
     }
+
+    /// Returns true if any `pending` or `in_flight` row exists for `connection_id` (or globally when `None`).
+    pub fn has_active_outbox(&self, connection_id: Option<&str>) -> bool {
+        let conn = self.lock();
+        match connection_id {
+            Some(cid) => conn
+                .query_row(
+                    "SELECT 1 FROM discord_outbox WHERE connection_id = ?1 AND status IN ('pending', 'in_flight') LIMIT 1",
+                    params![cid],
+                    |_| Ok(()),
+                )
+                .is_ok(),
+            None => conn
+                .query_row(
+                    "SELECT 1 FROM discord_outbox WHERE status IN ('pending', 'in_flight') LIMIT 1",
+                    [],
+                    |_| Ok(()),
+                )
+                .is_ok(),
+        }
+    }
 }
 
 fn ensure_mutable_outbox(entry: &DiscordOutboxEntry) -> Result<(), DiscordStoreError> {

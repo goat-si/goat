@@ -336,19 +336,35 @@ impl MemoryService {
             }
         });
 
-        // Periodic GC + incremental vacuum task; skips the work while the store is idle.
+        // Adaptive GC + incremental vacuum task: doubles idle sleep up to the store's safe cap
+        // (min of 1h idle sweep and earliest inbox TTL expiry; stays at 60s when wal_purge_pending
+        // is set or compaction errors) and resets to 60s on writes/forgets via status_tx.
         let weak_gc = Arc::downgrade(self);
+        let mut gc_status_rx = self.status_tx.subscribe();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval_at(
-                tokio::time::Instant::now() + PERIODIC_GC_INTERVAL,
-                PERIODIC_GC_INTERVAL,
-            );
+            let mut wait = PERIODIC_GC_INTERVAL;
             loop {
-                ticker.tick().await;
+                let sleep_until = tokio::time::Instant::now() + wait;
+                let reset_on_change = tokio::select! {
+                    _ = tokio::time::sleep_until(sleep_until) => false,
+                    changed = gc_status_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        true
+                    }
+                };
+                if reset_on_change {
+                    wait = PERIODIC_GC_INTERVAL;
+                    continue;
+                }
                 let Some(svc) = weak_gc.upgrade() else {
                     return;
                 };
-                let _ = svc.compact_if_needed().await;
+                let outcome = svc.compact_if_needed().await;
+                let cap = svc.compaction_cap_duration(PERIODIC_GC_INTERVAL).await;
+                let compacted_or_err = !matches!(outcome, Ok(None));
+                wait = next_gc_delay(PERIODIC_GC_INTERVAL, wait, compacted_or_err, cap);
             }
         });
 
@@ -414,5 +430,41 @@ impl MemoryService {
                 let _ = self.spawn_background_download(false);
             }
         }
+    }
+}
+
+/// Computes the next adaptive background GC delay: resets to `base` whenever compaction ran or
+/// errored (or `cap <= base`, e.g. `wal_purge_pending`), otherwise doubles up to `cap`.
+pub(super) fn next_gc_delay(
+    base: Duration,
+    current: Duration,
+    compacted_or_err: bool,
+    cap: Duration,
+) -> Duration {
+    let ceiling = cap.max(base);
+    if compacted_or_err {
+        return base;
+    }
+    current.saturating_mul(2).clamp(base, ceiling)
+}
+
+#[cfg(test)]
+mod adaptive_gc_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_gc_delay_backs_off_to_cap_and_honors_wal_purge_and_inbox_cap() {
+        let base = Duration::from_secs(60);
+        let hour = Duration::from_secs(3_600);
+        let d1 = next_gc_delay(base, base, false, hour);
+        assert_eq!(d1, Duration::from_secs(120));
+        let d2 = next_gc_delay(base, d1, false, hour);
+        assert_eq!(d2, Duration::from_secs(240));
+        // Inbox expiry cap (e.g. 180s) bounds backoff immediately.
+        let inbox_capped = next_gc_delay(base, d2, false, Duration::from_secs(180));
+        assert_eq!(inbox_capped, Duration::from_secs(180));
+        // Pending WAL purge (cap == base) or error/compaction snaps immediately to 60s.
+        assert_eq!(next_gc_delay(base, d2, false, base), base);
+        assert_eq!(next_gc_delay(base, d2, true, hour), base);
     }
 }

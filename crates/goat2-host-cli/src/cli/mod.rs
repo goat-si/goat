@@ -146,6 +146,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
 
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
+        args::CliCommand::Storage(storage_cmd) => {
+            domains::storage_cmd::execute(&data_dir, storage_cmd).await
+        }
         args::CliCommand::ServiceInstall { .. }
         | args::CliCommand::ServiceUninstall { .. }
         | args::CliCommand::ServiceStatus { .. } => {

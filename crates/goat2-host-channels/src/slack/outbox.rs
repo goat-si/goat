@@ -599,6 +599,20 @@ impl SlackOutboxLedger {
         }
         Ok(entries)
     }
+
+    /// Returns true if any `pending` or `in_flight` row exists in the Slack outbox.
+    pub fn has_active_outbox(&self) -> bool {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.query_row(
+            "SELECT 1 FROM slack_outbox WHERE status IN ('pending', 'in_flight') LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok()
+    }
 }
 
 fn sanitize_config(cfg: SlackOutboxConfig) -> SlackOutboxConfig {
