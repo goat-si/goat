@@ -3786,5 +3786,10 @@
   "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus.",
   "b60ef0a6a84c7814": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen. Threads mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
   "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
-  "f06c85816552a6b0": "Öffnet eine sichere Browser-Anmeldung und bringt dich nach Abschluss zurück zu GOAT. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto."
+  "f06c85816552a6b0": "Öffnet eine sichere Browser-Anmeldung und bringt dich nach Abschluss zurück zu GOAT. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto.",
+  "c7bf9333f4630c8b": "Die Nachricht ist zu lang ({sizeKB} KB / max. 64 KB). Kürze sie vor dem Senden.",
+  "7954b157f21e78f7": "Nicht zugestellt",
+  "7f787f9f22e4c218": "{botName} hat diese Nachricht nicht angenommen",
+  "8ca37b849f4ea251": "Der Anhang ist abgelaufen. Bitte hänge die Datei erneut an.",
+  "344eb54bee2c3fbc": "Die Nachricht ist größer als 64 KB. Kürze sie und sende sie erneut."
 }

@@ -165,11 +165,26 @@ export function getGoat2CachedBots(wire: Goat2Wire): ReadonlyArray<Goat2BotProfi
   return store ? [...store.bots.values()] : [];
 }
 
+const MAX_DELIVERABLE_PROBLEM_LENGTH = 512;
+
+function clampDeliverableProblem(message: string): string | undefined {
+  const trimmed = message.trim();
+  if (trimmed.length === 0) return undefined;
+  return trimmed.slice(0, MAX_DELIVERABLE_PROBLEM_LENGTH).trim() || undefined;
+}
+
 export function mapBotError(error: unknown): ChannelGatewayError {
   if (error instanceof ChannelGatewayError) return error;
   if (error instanceof Goat2CommandError) {
     if (error.reason === "bot_limit") return new ChannelGatewayError({ reason: "bot_limit" });
     if (error.reason === "bot_busy") return new ChannelGatewayError({ reason: "bot_busy" });
+    if (error.reason === "payload_too_large" || error.code === "payload_too_large") {
+      return new ChannelGatewayError({
+        reason: "delivery_failed",
+        deliveryOutcome: "not_sent",
+        deliverableProblem: clampDeliverableProblem(error.message) ?? "message is larger than 64 KB",
+      });
+    }
     if (error.code === "not_found") return new ChannelGatewayError({ reason: "not_found" });
     if (error.code === "invalid_request") return new ChannelGatewayError({ reason: "invalid_input" });
     if (error.code === "permission_denied") return new ChannelGatewayError({ reason: "forbidden" });
