@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "Recent threads",
   "desktop.trayRunningOne": "{name} · {count} running",
   "desktop.trayRunningOther": "{name} · {count} running",
+  "desktop.trayRunningThreads": "Running threads",
   "desktop.trayStopComputerUseOne": "Stop all computer use ({count})",
   "desktop.trayStopComputerUseOther": "Stop all computer use ({count})",
   "desktop.trayStopFailed": "Could not stop computer use",

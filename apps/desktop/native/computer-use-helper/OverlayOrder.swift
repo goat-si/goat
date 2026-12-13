@@ -168,6 +168,47 @@ enum OverlayCursorOrdering {
   }
 }
 
+/// Pure cancel-banner state for the Esc panic-chord overlay.
+enum OverlayCancelBannerState: Equatable {
+  case idle
+  case stopping(reason: String)
+}
+
+/// Pure status-pill copy formatter honoring `plan.escEnabled`, live `escapeAvailable` panic-chord
+/// liveness, and `OverlayCancelBannerState`. Never advertises bare `Esc` (the tap only triggers on
+/// `Cmd+Shift+Esc` / `Ctrl+Shift+Esc`).
+enum OverlayStatusCopy {
+  static let panicChordHint = "press ⌘⇧Esc to stop"
+  static let fallbackStopHint = "use Stop in GOAT"
+
+  static func stopHint(escEnabled: Bool, escapeAvailable: Bool) -> String {
+    (escEnabled && escapeAvailable) ? panicChordHint : fallbackStopHint
+  }
+
+  static func format(
+    app: String,
+    customStatus: String?,
+    needsYou: Bool,
+    showBorder: Bool,
+    escEnabled: Bool,
+    escapeAvailable: Bool,
+    cancelBanner: OverlayCancelBannerState = .idle
+  ) -> String {
+    if !showBorder { return "" }
+    if case .stopping = cancelBanner {
+      return "Stopping… (\(app))"
+    }
+    let hint = stopHint(escEnabled: escEnabled, escapeAvailable: escapeAvailable)
+    if let customStatus, !customStatus.isEmpty {
+      return needsYou ? customStatus : "\(customStatus) · \(hint)"
+    }
+    if needsYou {
+      return "Waiting for you · \(app)"
+    }
+    return "GOAT is using \(app) — \(hint)"
+  }
+}
+
 /// Pure layout and animation math lifted from GOAT v1
 /// `apps/desktop/native/computer-use-helper/Overlay.swift:85,286-295` @ 916b5ccc1b2.
 enum OverlayCursorLayout {

@@ -81,10 +81,48 @@ describe('desktop tray feed', () => {
       needsYou: 4,
       running: 1,
       recentThreads: [
-        { threadId: 'b', title: 'b', project: null },
+        { threadId: 'b', title: 'b', project: null, status: 'running' },
         { threadId: 'a', title: 'a', project: null },
       ],
     });
+  });
+
+  it('derives Tray Thread Hub project, status, and machine metadata', () => {
+    const cards = [
+      card('t-run', {
+        title: 'Build feature',
+        activeRunId: 'run-1',
+        projectId: 'proj-1',
+        engine: { kind: 'codex', cwd: '/Users/dev/goat' } as unknown as ThreadCard['engine'],
+        machine: { nodeId: 'mac-studio', name: 'Mac Studio' },
+        updatedAt: '2026-12-13T10:00:00Z',
+      }),
+      card('t-wait', {
+        title: 'Approve PR',
+        status: 'needs_you',
+        projectId: null,
+        engine: { kind: 'codex', cwd: '/Users/dev/other-repo' } as unknown as ThreadCard['engine'],
+        updatedAt: '2026-12-13T09:00:00Z',
+      }),
+    ];
+    const menu = deriveTrayMenu(cards, 1, {
+      projects: [{ id: 'proj-1', title: 'GOAT 2', deletedAt: null }],
+    });
+    expect(menu.recentThreads).toEqual([
+      {
+        threadId: threadKey('t-run', { nodeId: 'mac-studio' }),
+        title: 'Build feature',
+        project: 'GOAT 2',
+        status: 'running',
+        machine: 'Mac Studio',
+      },
+      {
+        threadId: 't-wait',
+        title: 'Approve PR',
+        project: 'other-repo',
+        status: 'needs_you',
+      },
+    ]);
   });
 
   it('derives Main Bot and Pinned Bots plus active computer use counts', () => {

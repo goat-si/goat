@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Cargando carpetas...",
   "search.palette.lookup": "Buscar",
   "search.palette.needsSourceControl": "Esta conexión necesita permiso para escribir en el control de código fuente y añadir proyectos.",
+  "search.palette.openInlineDiff": "Abrir diff en línea",
+  "search.palette.pointAndAsk": "Señalar y preguntar (SnapShot)",
   "search.palette.projectName": "Nombre del proyecto",
   "search.palette.relativeNeedsProject": "Las rutas relativas requieren un proyecto activo.",
   "search.palette.repoPathHint": "Introduce la ruta de un repositorio y pulsa Intro para buscarlo.",

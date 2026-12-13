@@ -75,6 +75,7 @@ Commands:
   machines decommissions [node_id]
   computer-use on|off
   computer-use install-driver
+  computer-use snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]
   usage [--window today|7d|30d|all] [--refresh]
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
@@ -389,6 +390,16 @@ pub enum CliCommand {
     },
     /// `goat2 computer-use install-driver`: install the pinned, verified driver locally.
     ComputerUseInstallDriver,
+    /// `goat2 computer-use snapshot`: capture a read-only accessibility snapshot (with optional
+    /// `--since` delta, `--compact` tree mode, and `--read-only` MCP enforcement).
+    ComputerUseSnapshot {
+        pid: u64,
+        window_id: u64,
+        app: Option<String>,
+        since: Option<String>,
+        compact: bool,
+        read_only: bool,
+    },
     Usage {
         window: UsageLedgerWindow,
         refresh: bool,

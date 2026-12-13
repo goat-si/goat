@@ -7,6 +7,7 @@ impl CuaDriver {
         callbacks: DriverCallbacks,
         extra_env: &[(String, String)],
         phase: Option<&StartupPhaseTracker>,
+        mcp_flags: McpSessionFlags,
     ) -> Result<Self, CuaError> {
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
@@ -29,13 +30,19 @@ impl CuaDriver {
         let (pid, child_lifecycle, overlay_tx, overlay_tasks, client) = if launch.helper.is_some() {
             let manifest_path = launch.manifest_path();
             let fd_arg = OVERLAY_CHILD_FD.to_string();
-            let args: Vec<&std::ffi::OsStr> = vec![
+            let mut args: Vec<&std::ffi::OsStr> = vec![
                 std::ffi::OsStr::new("--mcp"),
                 std::ffi::OsStr::new("--capability-manifest"),
                 manifest_path.as_os_str(),
                 std::ffi::OsStr::new(OVERLAY_FD_ARG),
                 std::ffi::OsStr::new(&fd_arg),
             ];
+            if mcp_flags.compact {
+                args.push(std::ffi::OsStr::new("--compact"));
+            }
+            if mcp_flags.read_only {
+                args.push(std::ffi::OsStr::new("--read-only"));
+            }
             let spawned =
                 macos_spawn::spawn_helper(&launch.executable, &args, &env, &launch.state_dir)
                     .map_err(|e| {
@@ -105,6 +112,12 @@ impl CuaDriver {
                     .arg("--mcp")
                     .arg("--capability-manifest")
                     .arg(launch.manifest_path());
+                if mcp_flags.compact {
+                    command.arg("--compact");
+                }
+                if mcp_flags.read_only {
+                    command.arg("--read-only");
+                }
             } else {
                 command.args(["mcp", "--direct", "--embedded"]);
             }
@@ -194,6 +207,12 @@ impl CuaDriver {
                 command
                     .arg(OVERLAY_FD_ARG)
                     .arg(OVERLAY_CHILD_FD.to_string());
+                if mcp_flags.compact {
+                    command.arg("--compact");
+                }
+                if mcp_flags.read_only {
+                    command.arg("--read-only");
+                }
             } else {
                 command.args(["mcp", "--direct", "--embedded"]);
             }
@@ -358,6 +377,7 @@ impl CuaDriver {
             win_lifecycle,
             _active_helper,
             shared_session: None,
+            mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();

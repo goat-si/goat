@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "Недавние треды",
   "desktop.trayRunningOne": "{name} · выполняется {count}",
   "desktop.trayRunningOther": "{name} · выполняется {count}",
+  "desktop.trayRunningThreads": "Активные потоки",
   "desktop.trayStopComputerUseOne": "Остановить всё управление компьютером ({count})",
   "desktop.trayStopComputerUseOther": "Остановить всё управление компьютером ({count})",
   "desktop.trayStopFailed": "Не удалось остановить использование компьютера.",

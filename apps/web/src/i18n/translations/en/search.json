@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Loading folders...",
   "search.palette.lookup": "Lookup",
   "search.palette.needsSourceControl": "This connection needs permission to write source control and add projects.",
+  "search.palette.openInlineDiff": "Open inline diff",
+  "search.palette.pointAndAsk": "Point and Ask (SnapShot)",
   "search.palette.projectName": "Project name",
   "search.palette.relativeNeedsProject": "Relative paths require an active project.",
   "search.palette.repoPathHint": "Enter a repository path and press Enter to look it up.",

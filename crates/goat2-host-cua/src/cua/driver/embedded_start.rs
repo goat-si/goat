@@ -8,6 +8,7 @@ impl CuaDriver {
         manifest_text: &str,
         extra_env: &[(String, String)],
         phase: Option<&StartupPhaseTracker>,
+        mcp_flags: McpSessionFlags,
     ) -> Result<Self, CuaError> {
         if launch.helper.is_some() {
             return Err(CuaError::Start(
@@ -293,6 +294,7 @@ impl CuaDriver {
             win_lifecycle,
             _active_helper: None,
             shared_session: None,
+            mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
         };
 
         if !metadata.embedded {

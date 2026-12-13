@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "Acción enviada",
+  "genui.collapse": "Contraer",
+  "genui.commandProposalPrefix": "Comando propuesto (revisar antes de ejecutar):",
+  "genui.copied": "Copiado",
+  "genui.copy": "Copiar",
+  "genui.dismiss": "Ocultar",
+  "genui.dismissed": "Tarjeta interactiva ocultada",
+  "genui.expand": "Expandir",
+  "genui.openFileUnavailable": "Vista previa de archivo no disponible aquí",
+  "genui.reset": "Restablecido",
+  "genui.restore": "Mostrar tarjeta",
+  "genui.streaming": "Renderizando tarjeta interactiva..."
+}

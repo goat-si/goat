@@ -10,6 +10,9 @@
   "stageMode.railLabel": "Plan et actions",
   "stageMode.region": "Scène",
   "stageMode.surfaces": "Surfaces en direct",
+  "stageMode.tileLeft": "Ancrer à gauche",
+  "stageMode.tileRestore": "Restaurer",
+  "stageMode.tileRight": "Ancrer à droite",
   "stageMode.yielding": "Mise en pause de l’agent…",
   "stageMode.yourDevice": "Votre appareil — GOAT ne l’éteindra pas"
 }

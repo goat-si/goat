@@ -442,6 +442,10 @@ fn tidy(text: &str) -> String {
 
 /// Extracts the text of a PDF; never panics, bounded in time and memory by the limits above.
 pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
+    extract_inner(input, input_truncated).0
+}
+
+fn extract_inner(input: &[u8], input_truncated: bool) -> (PdfText, usize, usize) {
     let mut bytes = input;
     let mut cut = input_truncated;
     if bytes.len() > MAX_INPUT_BYTES {
@@ -450,12 +454,16 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
     }
     let head = &bytes[..bytes.len().min(1024)];
     if find(head, b"%PDF-", 0).is_none() {
-        return PdfText {
-            status: PdfStatus::Unreadable,
-            text: String::new(),
-            pages: 0,
-            truncated: cut,
-        };
+        return (
+            PdfText {
+                status: PdfStatus::Unreadable,
+                text: String::new(),
+                pages: 0,
+                truncated: cut,
+            },
+            0,
+            0,
+        );
     }
     let mut doc = Doc::new(bytes);
     let mut extra: Vec<Vec<u8>> = Vec::new();
@@ -463,14 +471,19 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
     let pages = doc.pages();
     let page_count = pages.len();
     if doc.encrypted() {
-        return PdfText {
-            status: PdfStatus::Encrypted,
-            text: String::new(),
-            pages: page_count,
-            truncated: cut || doc.budget.truncated,
-        };
+        return (
+            PdfText {
+                status: PdfStatus::Encrypted,
+                text: String::new(),
+                pages: page_count,
+                truncated: cut || doc.budget.truncated,
+            },
+            doc.budget.work,
+            0,
+        );
     }
     let mut sink = Sink::new();
+    let mut pages_visited = 0usize;
     if pages.is_empty() {
         for num in doc.loose_content_streams() {
             if let Some(data) = doc.decode(Some(&Pv::Ref(num))) {
@@ -482,6 +495,7 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
         }
     } else {
         for (page, resources) in &pages {
+            pages_visited += 1;
             sink.page();
             let items: std::rc::Rc<Vec<Pv>> = match doc.resolve(page.get("Contents")) {
                 Some(Pv::Arr(list)) => list.clone(),
@@ -512,28 +526,29 @@ pub(crate) fn extract(input: &[u8], input_truncated: bool) -> PdfText {
     }
     let truncated = cut || doc.budget.truncated || sink.full;
     let text = tidy(&sink.parts.concat());
-    if !text.is_empty() && is_readable(&text) && sink.mapped >= sink.unmapped {
-        return PdfText {
+    let result = if !text.is_empty() && is_readable(&text) && sink.mapped >= sink.unmapped {
+        PdfText {
             status: PdfStatus::Text,
             text,
             pages: page_count,
             truncated,
-        };
-    }
-    if sink.shows == 0 && page_count > 0 {
-        return PdfText {
+        }
+    } else if sink.shows == 0 && page_count > 0 {
+        PdfText {
             status: PdfStatus::NoText,
             text: String::new(),
             pages: page_count,
             truncated,
-        };
-    }
-    PdfText {
-        status: PdfStatus::Unreadable,
-        text: String::new(),
-        pages: page_count,
-        truncated,
-    }
+        }
+    } else {
+        PdfText {
+            status: PdfStatus::Unreadable,
+            text: String::new(),
+            pages: page_count,
+            truncated,
+        }
+    };
+    (result, doc.budget.work, pages_visited)
 }
 
 #[cfg(test)]

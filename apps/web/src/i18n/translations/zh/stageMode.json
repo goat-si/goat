@@ -10,6 +10,9 @@
   "stageMode.railLabel": "计划和操作",
   "stageMode.region": "舞台",
   "stageMode.surfaces": "实时画面",
+  "stageMode.tileLeft": "左侧平铺",
+  "stageMode.tileRestore": "还原",
+  "stageMode.tileRight": "右侧平铺",
   "stageMode.yielding": "正在暂停智能体…",
   "stageMode.yourDevice": "你的设备 — GOAT 不会关闭它"
 }

@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "アクションを送信しました",
+  "genui.collapse": "折りたたむ",
+  "genui.commandProposalPrefix": "提案コマンド（実行前に確認）:",
+  "genui.copied": "コピーしました",
+  "genui.copy": "コピー",
+  "genui.dismiss": "閉じる",
+  "genui.dismissed": "インタラクティブカードを閉じました",
+  "genui.expand": "展開",
+  "genui.openFileUnavailable": "このコンテキストではファイルを開けません",
+  "genui.reset": "初期値にリセットしました",
+  "genui.restore": "カードを表示",
+  "genui.streaming": "インタラクティブカードを描画中..."
+}

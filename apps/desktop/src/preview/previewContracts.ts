@@ -346,6 +346,11 @@ export interface DesktopPreviewBridge {
   ) => Promise<DesktopPreviewWebviewConfig>;
   clearCookies: (input?: DesktopPreviewClearDataInput) => Promise<void>;
   clearCache: (input?: DesktopPreviewClearDataInput) => Promise<void>;
+  certTrust?: {
+    list: () => Promise<ReadonlyArray<{ readonly partition: string; readonly origin: string; readonly fingerprint: string; readonly error: string }>>;
+    revoke: (input: { readonly partition: string; readonly origin: string; readonly fingerprint: string }) => Promise<boolean>;
+    revokeAll: () => Promise<void>;
+  };
   onStateChange: (listener: (tabId: string, state: DesktopPreviewTabState) => void) => () => void;
   onOpenLink: (listener: (event: DesktopPreviewOpenLinkEvent) => void) => () => void;
   /** GOAT 2: the automation port opens or closes an agent Browser tab of a thread (scoped thread key). */

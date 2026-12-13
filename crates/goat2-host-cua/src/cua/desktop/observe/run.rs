@@ -40,16 +40,21 @@ pub async fn run_observe(
         .as_ref()
         .is_some_and(|rows| rows.iter().any(|r| r.lifted));
     let interactive_only = args.get("interactiveOnly") == Some(&Value::Bool(true));
-    let since = (!capture
-        && query.is_none()
-        && !interactive_only
-        && mode == Some("diff")
-        && bound.diff_baseline
-        && bound.full_observation_id.is_some()
-        && base_observation_id.is_some()
-        && base_observation_id == bound.observation_id)
-        .then(|| bound.snapshot_id.clone())
-        .flatten();
+    let explicit_since = string(args.get("since")).map(str::to_owned);
+    let since = if !capture && query.is_none() && !interactive_only {
+        if mode == Some("diff")
+            && bound.diff_baseline
+            && bound.full_observation_id.is_some()
+            && base_observation_id.is_some()
+            && base_observation_id == bound.observation_id
+        {
+            bound.snapshot_id.clone()
+        } else {
+            explicit_since
+        }
+    } else {
+        None
+    };
     let mut reader = Reader {
         driver,
         call,
@@ -740,20 +745,30 @@ pub async fn run_observe(
         return Err(err("downstream_failure", OBSERVE_AND_RETRY));
     };
     let mut metadata = captured.metadata;
-    put_window_region(
-        deps.observations,
-        &bound.target_id,
-        &observation_id,
-        &metadata,
-    );
-    bound.screenshots.insert(
-        captured.shot_basis.region_id.clone(),
-        captured.shot_basis.clone(),
-    );
-    bound.latest_screenshot = Some(captured.shot_basis);
-    bound.points_stale = None;
+    let ephemeral = crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(args);
+    if ephemeral {
+        // Ephemeral final window screenshots are single-use visual verification frames: never
+        // populate `observations.index` (`cached_zoom`), `bound.screenshots`, `bound.latest_screenshot`,
+        // or `bound.last_screenshot_hash`.
+        if let Some(map) = metadata.as_object_mut() {
+            map.insert("ephemeral".into(), json!(true));
+        }
+    } else {
+        put_window_region(
+            deps.observations,
+            &bound.target_id,
+            &observation_id,
+            &metadata,
+        );
+        bound.screenshots.insert(
+            captured.shot_basis.region_id.clone(),
+            captured.shot_basis.clone(),
+        );
+        bound.latest_screenshot = Some(captured.shot_basis);
+        bound.points_stale = None;
+        note_paint_freeze(bound, &state, &picture, &mut metadata);
+    }
     let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
-    note_paint_freeze(bound, &state, &picture, &mut metadata);
     let window_title = string(state.get("window_title"))
         .or_else(|| string(state.get("title")))
         .map(str::to_owned);

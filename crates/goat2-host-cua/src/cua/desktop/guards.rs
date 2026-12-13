@@ -11,7 +11,7 @@ use crate::cua::js::js_trim;
 
 mod keys;
 pub(crate) mod open_file;
-mod shortcuts;
+pub(crate) mod shortcuts;
 
 pub use keys::resolve_key_press;
 

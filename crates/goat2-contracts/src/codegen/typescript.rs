@@ -459,6 +459,26 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SkillApprovalResolutionStatus>(&cfg)?;
         export::<SkillApprovalTombstone>(&cfg)?;
         export::<SkillApprovalCommitOutcome>(&cfg)?;
+        export_one::<GenUiStateValue>(&cfg)?;
+        export_one::<GenUiSpacing>(&cfg)?;
+        export_one::<GenUiDirection>(&cfg)?;
+        export_one::<GenUiAlign>(&cfg)?;
+        export_one::<GenUiJustify>(&cfg)?;
+        export_one::<GenUiTone>(&cfg)?;
+        export_one::<GenUiButtonVariant>(&cfg)?;
+        export_one::<GenUiTextStyle>(&cfg)?;
+        export_one::<GenUiListStyle>(&cfg)?;
+        export_one::<GenUiTabItem>(&cfg)?;
+        export_one::<GenUiKeyValueItem>(&cfg)?;
+        export_one::<GenUiTableColumn>(&cfg)?;
+        export_one::<GenUiListItem>(&cfg)?;
+        export_one::<GenUiSelectOption>(&cfg)?;
+        export_one::<GenUiNode>(&cfg)?;
+        export_one::<GenUiConditionOp>(&cfg)?;
+        export_one::<GenUiComputedOp>(&cfg)?;
+        export_one::<GenUiStateBinding>(&cfg)?;
+        export_one::<GenUiIntent>(&cfg)?;
+        export_one::<GenUiCardSpec>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
