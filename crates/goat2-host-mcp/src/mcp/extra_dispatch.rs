@@ -184,7 +184,8 @@ pub async fn dispatch(
         | "thread_group.update"
         | "thread_group.delete"
         | "thread_group.spawn"
-        | "thread.force_stop" => {
+        | "thread.force_stop"
+        | "project.secrets_check" => {
             if let Some(Err(err)) = validate(path, &args) {
                 return Some(super::invalid(e, err.to_string()));
             }
