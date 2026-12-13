@@ -17,7 +17,8 @@ import { HintTooltip } from "../HintTooltip.tsx";
 const FilePreviewPanel = lazy(
   () => import("../components/files/FilePreviewPanel"),
 );
-import { PanelRightIcon } from "../components/solar";
+import { FileIcon, PanelRightIcon } from "../components/solar";
+import "../motion/microMotion.css";
 import { Button } from "../components/ui/button";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
@@ -515,7 +516,7 @@ export function V1FilesSurface({
           {treeOpen ? null : treeToggle}
         </div>
         {selected ? (
-          <div data-files-file className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div data-files-file data-goat-view-enter="" className="flex min-h-0 min-w-0 flex-1 flex-col">
             <Suspense fallback={<FileSurfaceLoading />}>
               {/* Live-html visuals in a Markdown preview are keyed by this tab and file, never by the text, so an edit
                   keeps them mounted and the same file in another tab keeps its own height slot. */}
@@ -544,10 +545,22 @@ export function V1FilesSurface({
             </Suspense>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <div
+            data-files-empty=""
+            data-goat-view-enter=""
+            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center"
+          >
+            <span className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-muted/30 text-muted-foreground">
+              <FileIcon className="size-4" aria-hidden="true" />
+            </span>
             <p className="max-w-xs text-muted-foreground text-sm">
               {t("files.pickInTree")}
             </p>
+            {!treeOpen ? (
+              <Button type="button" size="xs" variant="outline" data-files-empty-show-tree="" onClick={toggleTree}>
+                {t("files.showTree")}
+              </Button>
+            ) : null}
           </div>
         )}
       </section>

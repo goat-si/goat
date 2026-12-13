@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "Загрузка активности агента…",
   "thread.agentActivityUnavailable": "Активность агента недоступна",
+  "thread.breadcrumb.aria": "Навигация по ветке",
+  "thread.breadcrumb.parentFallback": "Родительская ветка",
   "thread.cancel": "Отмена",
   "thread.cancelEditing": "Отменить редактирование",
   "thread.clearSessionFailed": "Не удалось очистить сессию.",

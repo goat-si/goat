@@ -25,6 +25,7 @@ import { addMachineFleet, prefetchAddMachineDialog, useAddMachine } from "./useA
 import { FleetControlBand } from "./FleetControlBand.tsx";
 import { FleetDevicesTab } from "./FleetDevicesTab.tsx";
 import { TailscaleProxyRoutingSection } from "./TailscaleProxyRoutingSection.tsx";
+import "../motion/microMotion.css";
 
 export type FleetWorkspaceTab = "table" | "devices" | "routing" | "analysis";
 
@@ -185,6 +186,7 @@ export function FleetWorkspaceContent({
   return (
     <V1Boundary
       data-fleet-main=""
+      data-goat-view-enter=""
       {...(dataSettingsPage ? { "data-settings-page": dataSettingsPage } : {})}
       style={{
         backgroundColor: "var(--goat2-canvas, #FFFFFF)",
@@ -268,6 +270,7 @@ export function FleetMode(props: {
   const main = detailsState.open ? (
     <div
       data-fleet-machine-details=""
+      data-goat-view-enter=""
       style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
       <div

@@ -4,6 +4,8 @@
 import { useState, type CSSProperties, type FormEvent } from "react";
 import { confirmDialog } from "../surfaces.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
+import "../motion/microMotion.css";
 import { isHostedBrowserOrigin, useHostedWorkspaceStore } from "../hosted/hostedRuntime.ts";
 import { StatusPill, type PillTone } from "../settings/projects/styles.tsx";
 import {
@@ -435,16 +437,25 @@ export function RemoteMcpConnectBand({
 
       {/* Loading Skeleton */}
       {snap.phase === "loading" && data === null ? (
-        <div data-remote-mcp-loading="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
-          <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+        <div
+          role="status"
+          aria-busy="true"
+          aria-label={tr("fleet.remoteMcp.loadingAria")}
+          data-remote-mcp-loading=""
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+        >
+          <span className="sr-only">{tr("fleet.remoteMcp.loadingAria")}</span>
+          <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+            <div style={{ height: 34, borderRadius: 8, backgroundColor: SURFACE_SUBTLE, border: `1px solid ${BORDER}` }} />
+          </div>
         </div>
       ) : null}
 
       {/* Probe / Fetch Error */}
       {snap.error ? (
         <div role="alert" data-remote-mcp-error="" style={{ ...ALERT_FLAT, ...ROW_BETWEEN }}>
-          <span>{snap.error}</span>
+          <span>{formatFleetErrorMessage(snap.error)}</span>
           <button
             type="button"
             onClick={() => void refreshRemoteMcpStatus()}

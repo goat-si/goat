@@ -38,7 +38,9 @@ import {
   type InboxFilter,
 } from "./inboxModel";
 import { inboxSourceAtom } from "./source";
+import { InboxDetailLoadingSkeleton, humanizeInboxReason } from "./InboxStates";
 import "./inbox.css";
+import "../motion/microMotion.css";
 
 const NOOP_SUBSCRIBE = () => () => {};
 
@@ -198,7 +200,7 @@ function SelectedItemDetail({
   const disabled = !source.connected && hostClient?.getSnapshot().connection !== "open";
 
   return (
-    <div data-inbox-detail={item.id} className="goat2-inbox-detail">
+    <div data-inbox-detail={item.id} data-goat-view-enter="" className="goat2-inbox-detail">
       <header className="goat2-inbox-detail-header">
         <div className="goat2-inbox-detail-header-meta">
           <h1 className="goat2-inbox-detail-title">{title}</h1>
@@ -246,7 +248,7 @@ function SelectedItemDetail({
             >
               {t("inbox.escalatedBy", {
                 by: item.routing.escalation.by,
-                reason: item.routing.escalation.reason,
+                reason: humanizeInboxReason(item.routing.escalation.reason),
               })}
             </div>
           ) : null}
@@ -351,7 +353,7 @@ function SelectedCardRowDetail({
   const summary = row.summary || t("inbox.needsYouFallback");
 
   return (
-    <div data-inbox-detail={`card:${row.key}`} className="goat2-inbox-detail">
+    <div data-inbox-detail={`card:${row.key}`} data-goat-view-enter="" className="goat2-inbox-detail">
       <header className="goat2-inbox-detail-header">
         <div className="goat2-inbox-detail-header-meta">
           <h1 className="goat2-inbox-detail-title">{title}</h1>
@@ -457,15 +459,7 @@ export function InboxDetail({
 
   if (selectedEntry === null) {
     if (snapshot.isLoading) {
-      return (
-        <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
-          <div className="goat2-inbox-empty-well">
-            <div role="status" className="text-xs text-muted-foreground">
-              {t("inbox.loadingSr")}
-            </div>
-          </div>
-        </main>
-      );
+      return <InboxDetailLoadingSkeleton />;
     }
 
     if (hasUnfilteredItems && hasActiveFilter) {

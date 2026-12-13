@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "Cargando la actividad del agente…",
   "thread.agentActivityUnavailable": "La actividad del agente no está disponible",
+  "thread.breadcrumb.aria": "Ruta de navegación del hilo",
+  "thread.breadcrumb.parentFallback": "Hilo principal",
   "thread.cancel": "Cancelar",
   "thread.cancelEditing": "Cancelar la edición",
   "thread.clearSessionFailed": "No se pudo limpiar la sesión.",

@@ -65,6 +65,13 @@
   animation: goat-view-enter var(--goat-motion-view-ms) var(--goat-motion-micro-ease-out) var(--goat-motion-skeleton-delay-ms) backwards;
 }
 
+/* Calm static neutral skeleton bar matching BotTranscriptSkeleton (no infinite pulse/shimmer GPU burn). */
+.goat2-skeleton-bar {
+  background-color: var(--goat2-surface-muted, var(--muted, rgb(128 128 136 / 12%)));
+  border-radius: 6px;
+  display: block;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-goat-view-enter],
   [data-thread-hover-preview-card],

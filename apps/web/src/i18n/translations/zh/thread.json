@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "正在加载代理活动…",
   "thread.agentActivityUnavailable": "代理活动不可用",
+  "thread.breadcrumb.aria": "线程路径导航",
+  "thread.breadcrumb.parentFallback": "父线程",
   "thread.cancel": "取消",
   "thread.cancelEditing": "取消编辑",
   "thread.clearSessionFailed": "无法清除会话。",

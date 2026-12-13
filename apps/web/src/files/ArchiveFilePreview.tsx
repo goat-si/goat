@@ -480,7 +480,7 @@ function ArchiveContentView(props: {
                   {entry?.encrypted ? (
                     <LockIcon className="size-3 shrink-0 text-muted-foreground" />
                   ) : null}
-                  <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                     {entry ? formatAttachmentSize(entry.sizeBytes) : `${node.fileCount}`}
                   </span>
                 </button>

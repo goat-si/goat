@@ -18,6 +18,7 @@ import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 import "./botSidebarHeader.css";
+import "../motion/microMotion.css";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
@@ -328,8 +329,45 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
       <div {...dropOnRoster} data-bot-roster="" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
         <h2 id={rosterTitleId} style={{ color: "var(--goat2-ink, #0D0D0D)", fontSize: 12, fontWeight: 500, lineHeight: "16px", margin: 0, padding: "8px 10px 4px" }}>{copy.botsHeader}</h2>
         {rows.length === 0 ? (
-          <div role="status" data-bot-roster-state={connection === "open" || connection === "connecting" ? "loading" : "offline"} style={{ color: MUTED, fontSize: 12, lineHeight: "16px", padding: "6px 10px" }}>
-            {connection === "open" || connection === "connecting" ? copy.botsLoading : copy.botsOffline}
+          connection === "open" || connection === "connecting" ? (
+            <div role="status" aria-busy="true" data-bot-roster-state="loading" style={{ padding: "6px 10px" }}>
+              <span className="bh-sr-only">{copy.botsLoading}</span>
+              <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} style={{ alignItems: "center", display: "flex", gap: 10 }}>
+                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, flexShrink: 0, height: 32, width: 32 }} />
+                    <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 6, minWidth: 0 }}>
+                      <span className="goat2-skeleton-bar" style={{ height: 12, width: idx === 0 ? "58%" : idx === 1 ? "46%" : "52%" }} />
+                      <span className="goat2-skeleton-bar" style={{ height: 10, width: idx === 0 ? "82%" : idx === 1 ? "68%" : "74%" }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div role="status" data-bot-roster-state="offline" style={{ color: MUTED, fontSize: 12, lineHeight: "16px", padding: "6px 10px" }}>
+              {copy.botsOffline}
+            </div>
+          )
+        ) : isSearching && visibleRows.length === 0 ? (
+          <div
+            role="status"
+            data-bot-search-empty=""
+            style={{ alignItems: "flex-start", color: MUTED, display: "flex", flexDirection: "column", gap: 8, fontSize: 12, lineHeight: "16px", padding: "10px 10px" }}
+          >
+            <span>{copy.searchNoMatch}</span>
+            <button
+              type="button"
+              className="bh-button"
+              data-variant="outline"
+              data-bot-search-empty-clear=""
+              onClick={() => {
+                setSearchQuery("");
+                searchInputRef.current?.focus();
+              }}
+            >
+              {copy.clearSearch}
+            </button>
           </div>
         ) : (
           <div role="list" aria-labelledby={rosterTitleId} style={{ display: "flex", flexDirection: "column", gap: 2 }}>{roster.map(row)}</div>

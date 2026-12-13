@@ -14,6 +14,7 @@ import {
 import type { BotFace, MediaCapabilitiesResponse, MediaModelCapability, MediaProviderChoice } from "@goat2/contracts-rs";
 import { V1BotFaceAt } from "../surfaces.ts";
 import { useWebT } from "../i18n/index.ts";
+import "../motion/microMotion.css";
 import {
   fetchMediaCapabilities,
   fetchMediaLibraryViaApi,
@@ -497,8 +498,12 @@ export function BotFacePicker({
               <p>{tr("botFace.ai.noHost")}</p>
             </div>
           ) : capsLoading ? (
-            <div className="bh-face-ai-empty" role="status" data-face-ai-loading="">
+            <div className="bh-face-ai-empty" role="status" aria-busy="true" data-face-ai-loading="">
               <p>{tr("botFace.ai.checking")}</p>
+              <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 4, width: "100%", maxWidth: 220 }}>
+                <span className="goat2-skeleton-bar" style={{ height: 12, width: "80%" }} />
+                <span className="goat2-skeleton-bar" style={{ height: 12, width: "56%" }} />
+              </div>
             </div>
           ) : availableImageModels.length === 0 ? (
             <div className="bh-face-ai-empty" data-face-ai-setup="">

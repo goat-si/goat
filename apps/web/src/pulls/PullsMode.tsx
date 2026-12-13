@@ -18,6 +18,7 @@ import {
   PullsSidebar,
   type PullsSidebarStatusPreset,
 } from "./PullsSidebar.tsx";
+import "../motion/microMotion.css";
 
 const PULL_REQUEST_FILTERS_STORAGE_KEY = "goat2.pullRequests.preferences";
 
@@ -269,6 +270,7 @@ export function PullsMode({
       main={
         <V1Boundary
           data-pulls-main=""
+          data-goat-view-enter=""
           style={{
             display: "flex",
             flex: 1,

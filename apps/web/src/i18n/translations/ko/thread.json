@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "에이전트 활동 불러오는 중…",
   "thread.agentActivityUnavailable": "에이전트 활동을 볼 수 없어요",
+  "thread.breadcrumb.aria": "스레드 경로",
+  "thread.breadcrumb.parentFallback": "상위 스레드",
   "thread.cancel": "취소",
   "thread.cancelEditing": "수정 취소",
   "thread.clearSessionFailed": "세션을 초기화하지 못했습니다.",

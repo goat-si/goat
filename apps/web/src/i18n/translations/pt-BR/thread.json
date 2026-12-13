@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "Carregando a atividade do agente…",
   "thread.agentActivityUnavailable": "A atividade do agente não está disponível",
+  "thread.breadcrumb.aria": "Trilha de navegação da conversa",
+  "thread.breadcrumb.parentFallback": "Conversa principal",
   "thread.cancel": "Cancelar",
   "thread.cancelEditing": "Cancelar edição",
   "thread.clearSessionFailed": "Não foi possível limpar a sessão.",

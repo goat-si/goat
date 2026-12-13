@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "進捗なし · {duration}",
   "botHome.work.queued": "待機中",
   "botHome.work.waitingReset": "利用上限のリセット待ち",
-  "botHome.work.waitingResetUntil": "利用上限のリセット待ち · {time} に再開"
+  "botHome.work.waitingResetUntil": "利用上限のリセット待ち · {time} に再開",
+  "botHome.worker.stepsOne": "{count} ステップ",
+  "botHome.worker.stepsOther": "{count} ステップ",
+  "botHome.worker.stoppedAfter": "{elapsed}後に停止しました",
+  "botHome.worker.workedFor": "{elapsed} 作業しました",
+  "botHome.worker.workingFor": "{elapsed} 作業中"
 }

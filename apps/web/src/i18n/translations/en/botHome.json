@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "No progress · {duration}",
   "botHome.work.queued": "Queued",
   "botHome.work.waitingReset": "Waiting for usage reset",
-  "botHome.work.waitingResetUntil": "Waiting for usage reset · resumes {time}"
+  "botHome.work.waitingResetUntil": "Waiting for usage reset · resumes {time}",
+  "botHome.worker.stepsOne": "{count} step",
+  "botHome.worker.stepsOther": "{count} steps",
+  "botHome.worker.stoppedAfter": "You stopped after {elapsed}",
+  "botHome.worker.workedFor": "Worked for {elapsed}",
+  "botHome.worker.workingFor": "Working for {elapsed}"
 }

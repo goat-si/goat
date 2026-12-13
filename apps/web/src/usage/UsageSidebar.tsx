@@ -51,8 +51,8 @@ function rowTextStyle(active: boolean): CSSProperties {
 const COUNT_STYLE: CSSProperties = {
   flexShrink: 0,
   fontFamily: '"SF Pro", system-ui, sans-serif',
-  fontSize: 11,
-  lineHeight: "14px",
+  fontSize: 12,
+  lineHeight: "16px",
   fontVariantNumeric: "tabular-nums",
   color: FAINT,
 };

@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "Loading agent activity…",
   "thread.agentActivityUnavailable": "Agent activity is unavailable",
+  "thread.breadcrumb.aria": "Thread breadcrumb",
+  "thread.breadcrumb.parentFallback": "Parent thread",
   "thread.cancel": "Cancel",
   "thread.cancelEditing": "Cancel editing",
   "thread.clearSessionFailed": "Could not clear the session.",

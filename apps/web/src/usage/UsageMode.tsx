@@ -37,6 +37,7 @@ import {
   type UsageScopeContextValue,
   type UsageScopeTab,
 } from "./usageScopeContext.tsx";
+import "../motion/microMotion.css";
 
 const USAGE_PREFS_STORAGE_KEY = "goat:usage-page-preferences.v1";
 
@@ -292,6 +293,7 @@ export function UsageMode(props: {
         main={
           <V1Boundary
             data-usage-main=""
+            data-goat-view-enter=""
             style={{
               display: "flex",
               flex: 1,
