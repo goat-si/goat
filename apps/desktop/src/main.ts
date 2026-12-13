@@ -995,5 +995,6 @@ ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
     },
   }),
 );
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false); // Legacy settings callers see the retired HUD as disabled, including on upgrades.
+// Legacy settings callers see the retired HUD as disabled, including on upgrades.
+ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
 ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);
