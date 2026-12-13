@@ -993,16 +993,16 @@ export function NewTaskDraftScreen(props: {
   const hero = flow.isScratchDraft ? (
     <View className="items-center gap-2 px-6" testID="new-task-hero">
       <Text className="text-center text-2xl font-goat-medium tracking-tight text-foreground">
-        What should we work on?
+        {gt("What should we work on?")}
       </Text>
       <View className="flex-row flex-wrap items-center justify-center gap-x-1">
         <ComposerInlineControl
-          accessibilityHint="Opens the project picker"
-          accessibilityLabel="No project"
+          accessibilityHint={gt("Opens the project picker")}
+          accessibilityLabel={gt("No project")}
           chevronDirection="right"
           disabled={isComposerInteractionLocked}
           icon="folder"
-          label="No project"
+          label={gt("No project")}
           onPress={chooseProject}
         />
         {environmentControl}
@@ -1012,12 +1012,14 @@ export function NewTaskDraftScreen(props: {
     <View className="items-center gap-6 px-6" testID="new-task-hero">
       <View className="w-full items-center gap-1.5">
         <Text className="text-center text-2xl font-goat-medium tracking-tight text-foreground">
-          What should we build
+          {gt("What should we build")}
         </Text>
         <View className="max-w-full flex-row items-center justify-center">
-          <Text className="text-2xl font-goat-medium tracking-tight text-foreground">in </Text>
+          <Text className="text-2xl font-goat-medium tracking-tight text-foreground">
+            {gt("in")}{" "}
+          </Text>
           <Pressable
-            accessibilityHint="Opens the project picker"
+            accessibilityHint={gt("Opens the project picker")}
             accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
             accessibilityRole="button"
             disabled={isComposerInteractionLocked}
@@ -1112,7 +1114,7 @@ export function NewTaskDraftScreen(props: {
     return (
       <ThreadScreenFallback>
         <AppBar
-          title="New thread"
+          title={gt("New thread")}
           sidebar={false}
           onBack={goBack}
           options={{
@@ -1135,7 +1137,7 @@ export function NewTaskDraftScreen(props: {
               draftKey={flow.draftKey}
               value={flow.prompt}
               onChangeText={flow.setPrompt}
-              placeholder="Ask anything"
+              placeholder={gt("Ask anything")}
               multiline
               style={{ minHeight: 64 }}
             />

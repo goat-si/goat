@@ -18,11 +18,13 @@ import {
   CardHeader,
   MONO_TEXT,
   SECONDARY_BUTTON,
+  SELECT_STYLE,
   SettingRow,
   StatusPill,
   disabledStyle,
   type PillTone,
 } from "./projects/styles.tsx";
+import { SettingsSkeleton } from "./SettingsPageShell.tsx";
 
 export { SETTINGS_SOURCE_CONTROL_PATH };
 
@@ -36,7 +38,13 @@ function providerPill(provider: ForgeProviderStatus): {
   return { tone: "muted", key: "unknown" };
 }
 
-export function SourceControlSettingsMain({ hideScopeSentence = false }: { readonly hideScopeSentence?: boolean } = {}) {
+export function SourceControlSettingsMain({
+  hideScopeSentence = false,
+  embedded = false,
+}: {
+  readonly hideScopeSentence?: boolean;
+  readonly embedded?: boolean;
+} = {}) {
   const webT = useWebT();
   const client = useClient();
 
@@ -224,12 +232,12 @@ export function SourceControlSettingsMain({ hideScopeSentence = false }: { reado
     <div
       data-settings-page="source-control"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
-        flex: "1 1 0%",
+        flex: embedded ? "none" : "1 1 0%",
         justifyContent: "center",
         minWidth: 0,
-        overflow: "auto",
+        ...(embedded ? {} : { overflow: "auto" }),
       }}
     >
       <div
@@ -239,12 +247,16 @@ export function SourceControlSettingsMain({ hideScopeSentence = false }: { reado
           flexDirection: "column",
           gap: 18,
           maxWidth: 720,
-          padding: "28px 28px 48px",
+          padding: embedded ? "18px 28px 48px" : "28px 28px 48px",
           width: "100%",
         }}
       >
         <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.sourceControl.title")}</h1>
+          {embedded ? (
+            <h2 style={{ ...text(18, INK, 600), margin: 0 }}>{webT("settings.sourceControl.title")}</h2>
+          ) : (
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.sourceControl.title")}</h1>
+          )}
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.sourceControl.subtitle")}</p>
         </header>
         {hideScopeSentence ? null : <SettingsScopeSentence compact />}
@@ -286,9 +298,7 @@ export function SourceControlSettingsMain({ hideScopeSentence = false }: { reado
           ) : null}
 
           {forgeBlocked ? null : forgeLoading && providers.length === 0 ? (
-            <div role="status" style={text(12, MUTED)}>
-              {webT("settings.sourceControl.loading")}
-            </div>
+            <SettingsSkeleton compact rows={2} label={webT("settings.sourceControl.loading")} />
           ) : providers.length === 0 ? (
             <div style={text(12, MUTED)}>{webT("settings.sourceControl.empty")}</div>
           ) : (
@@ -319,7 +329,7 @@ export function SourceControlSettingsMain({ hideScopeSentence = false }: { reado
                       <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
                         <span style={text(13, INK, 600)}>{provider.label}</span>
                         {provider.executable ? (
-                          <code style={{ ...text(11, MUTED), ...MONO_TEXT }}>{provider.executable}</code>
+                          <code style={{ ...text(12, MUTED), ...MONO_TEXT }}>{provider.executable}</code>
                         ) : null}
                       </div>
                       <StatusPill label={pillLabel(badge.key)} tone={badge.tone} dot />
@@ -367,14 +377,14 @@ export function SourceControlSettingsMain({ hideScopeSentence = false }: { reado
                       const selected = hostSettings?.githubAccountChoices?.[host] ?? "";
                       return <label key={host} style={text(12, MUTED)}>
                         {webT("settings.sourceControl.githubAccount")} ({host}){" "}
-                        <select data-github-account-host={host} value={selected} disabled={!hostLive || savingAccount} onChange={(event) => chooseAccount(host, event.target.value)} style={{ background: "var(--surface-well)", color: "var(--fg-primary)", border: "1px solid var(--border-subtle)" }}>
+                        <select data-github-account-host={host} value={selected} disabled={!hostLive || savingAccount} onChange={(event) => chooseAccount(host, event.target.value)} style={{ ...SELECT_STYLE, ...disabledStyle(!hostLive || savingAccount) }}>
                           <option value="">{webT("settings.sourceControl.githubActiveAccount")}</option>
                           {selected && !accounts.some((entry) => entry.account === selected) ? <option value={selected}>{selected}</option> : null}
                           {accounts.map((entry) => <option key={entry.account} value={entry.account}>{entry.account}</option>)}
                         </select>
                       </label>;
                     }) : null}
-                    {provider.kind === "github" && accountError ? <div role="alert" style={text(12, "var(--signal-danger-text)")}>{accountError}</div> : null}
+                    {provider.kind === "github" && accountError ? <div role="alert" style={text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))")}>{accountError}</div> : null}
                     {provider.status === "missing" && provider.installHint ? (
                       <div style={text(12, FAINT)}>
                         {webT("settings.sourceControl.installHintLabel")}:{" "}

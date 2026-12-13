@@ -298,7 +298,9 @@ export function MemorySearchPanel({
               {result.hits.map((hit, index) => {
                 const updatedLabel = formatRelativeMemoryTime(hit.updatedAt, nowMs);
                 const lineLabel =
-                  hit.endLine > hit.line ? `Lines ${hit.line}-${hit.endLine}` : `Line ${hit.line}`;
+                  hit.endLine > hit.line
+                    ? webT("settings.memory.search.lineRange", { start: hit.line, end: hit.endLine })
+                    : webT("settings.memory.search.lineSingle", { line: hit.line });
                 const matchKind: string = hit.matchKind;
                 const badgeText = matchBadgeLabel(matchKind, webT);
                 const threadId = hit.kind === "thread" ? threadIdFromPath(hit.path) : null;

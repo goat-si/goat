@@ -17,7 +17,7 @@ import {
   ReferenceSlots,
   routeShortLabelKey,
 } from "./MediaStudioOptions.tsx";
-import { useMediaStudioFocusNonce } from "../../media-gen/studio.ts";
+import { formatMediaRatioLabel, useMediaStudioFocusNonce } from "../../media-gen/studio.ts";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 
 type Menu = "mode" | "model" | "ratio" | "count" | "length" | "quality" | "add";
@@ -149,12 +149,12 @@ export function MediaPromptBar({
             }}
           />
         </div>
-        {issueKey ? <div className="ms-hint" role="alert">{t(issueKey)}</div> : null}
+        {issueKey ? <div className="ms-hint" role="alert" data-goat-view-enter="">{t(issueKey)}</div> : null}
         <div className="ms-capsule-foot">
           <div className="ms-capsule-chips">
             <button type="button" className="ms-chip" aria-expanded={menu === "mode"} onClick={() => toggle("mode")} data-media-chip="mode">
               {t(modeLabelKey(draft.mode))}
-              <ChevronDownIcon className="size-3" />
+              <ChevronDownIcon className="size-3 ms-chip-chevron" />
             </button>
             {draft.mode === "image" && draft.references.length === 0 ? (
               <button type="button" className="ms-chip" aria-expanded={menu === "add"} onClick={() => toggle("add")} data-media-chip="reference">
@@ -169,7 +169,7 @@ export function MediaPromptBar({
             ) : studio.needsModelSelection ? (
               <button type="button" className="ms-chip ms-chip-key" aria-expanded={menu === "model"} onClick={() => toggle("model")} data-media-chip="model" data-media-choose-model="">
                 <span>{t("mediaGen.studio.chooseModel")}</span>
-                <ChevronDownIcon className="size-3" />
+                <ChevronDownIcon className="size-3 ms-chip-chevron" />
               </button>
             ) : (
               <>
@@ -181,7 +181,14 @@ export function MediaPromptBar({
                   </button>
                 ) : null}
                 {studio.ratios.length > 0 ? (
-                  <button type="button" className="ms-chip" aria-expanded={menu === "ratio"} onClick={() => toggle("ratio")} data-media-chip="ratio">
+                  <button
+                    type="button"
+                    className="ms-chip"
+                    aria-expanded={menu === "ratio"}
+                    aria-label={ratio ? formatMediaRatioLabel(ratio, t) : t("mediaGen.studio.ratio")}
+                    onClick={() => toggle("ratio")}
+                    data-media-chip="ratio"
+                  >
                     <RatioGlyph ratio={mediaAspect(ratio ?? "1:1")} className="size-3.5" />
                     {ratio ?? t("mediaGen.studio.auto")}
                   </button>

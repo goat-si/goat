@@ -23,7 +23,7 @@ export function AboutVersionTitle() {
   return (
     <span className="inline-flex items-baseline gap-2">
       <span>{gt("Version")}</span>
-      <code className="text-2xs font-medium">
+      <code className="text-xs font-medium">
         <Tooltip>
           <TooltipTrigger
             render={

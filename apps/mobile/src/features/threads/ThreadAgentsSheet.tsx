@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidSheetHeader } from "../../components/ui/AndroidScreenHeader";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import { environmentThreadDetails } from "../../state/threads";
 import { NativeStackScreenOptions, nativeHeaderScrollEdgeEffects } from "../../native/StackHeader";
@@ -58,6 +59,7 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
 }
 
 export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
+  const gt = useSafeGT();
   const { layout } = useAdaptiveWorkspaceLayout();
   const target = route.params;
   const navigation = useNavigation();
@@ -122,7 +124,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
       }}
       ListEmptyComponent={
         <Text className="pt-6 text-center text-sm text-foreground-muted">
-          No agents in this turn.
+          {gt("No agents in this turn.")}
         </Text>
       }
       renderItem={({ item: subagent }) => {
@@ -173,14 +175,14 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
                 {
                   type: "button",
                   icon: { name: "xmark", type: "sfSymbol" },
-                  accessibilityLabel: "Close agents",
+                  accessibilityLabel: gt("Close agents"),
                   identifier: "thread-agents-close",
                   onPress: () => navigation.goBack(),
                 },
               ]}
               hideBackButton
               hideShadow={false}
-              title="Agents"
+              title={gt("Agents")}
               titleColorClassName="accent-foreground"
               titleFontSize={18}
               titleFontWeight="800"
@@ -195,7 +197,7 @@ export function ThreadAgentsSheet({ route }: StaticScreenProps<AgentsTarget>) {
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <NativeStackScreenOptions options={{ sheetCornerRadius: 28 }} />
-      <AndroidSheetHeader title="Agents" onBack={() => navigation.goBack()} />
+      <AndroidSheetHeader title={gt("Agents")} onBack={() => navigation.goBack()} />
       <ScreenContent insetHorizontal={layout.usesSplitView}>{content}</ScreenContent>
     </View>
   );
@@ -209,6 +211,7 @@ function AgentRow(props: {
   readonly tickSeconds: boolean;
   readonly onOpen: (open: SubagentOpenTarget) => void;
 }) {
+  const gt = useSafeGT();
   const { subagent } = props;
   const open = resolveSubagentOpenTarget(subagent, props.environmentId, props.resolveHost);
 
@@ -231,8 +234,10 @@ function AgentRow(props: {
         className="min-w-0 flex-1"
         accessibilityHint={
           subagent.remote === undefined
-            ? "Provider-managed agent. Its work appears in the transcript."
-            : `Runs on ${subagent.remote.host}. Connect to it to open this agent's thread.`
+            ? gt("Provider-managed agent. Its work appears in the transcript.")
+            : gt("Runs on {host}. Connect to it to open this agent's thread.", {
+                host: subagent.remote.host,
+              })
         }
       >
         {row}
@@ -240,7 +245,7 @@ function AgentRow(props: {
     ) : (
       <Pressable
         accessibilityRole="link"
-        accessibilityHint="Opens this agent's thread"
+        accessibilityHint={gt("Opens this agent's thread")}
         onPress={() => props.onOpen(open)}
         className="min-w-0 flex-1 active:opacity-70"
       >

@@ -84,8 +84,11 @@ describe("ContextUsageRing", () => {
 
     const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn?.getAttribute("aria-label")).toBe("Context window 25% used");
-    expect(btn?.style.width).toBe("24px");
+    expect(btn?.style.minWidth).toBe("24px");
     expect(btn?.style.height).toBe("24px");
+    const inlinePct = btn?.querySelector<HTMLSpanElement>("[data-context-usage-pct]");
+    expect(inlinePct?.textContent).toBe("25%");
+    expect(inlinePct?.style.color).toBe("var(--goat2-muted, #5E5E64)");
     const svg = btn?.querySelector("svg");
     expect(svg?.getAttribute("width")).toBe("14");
     expect(svg?.getAttribute("height")).toBe("14");
@@ -108,6 +111,8 @@ describe("ContextUsageRing", () => {
     const host = render(createElement(ContextUsageRing, { usage: null }));
     const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn?.getAttribute("aria-label")).toBe("Context window: No usage reported yet");
+    expect(btn?.style.width).toBe("24px");
+    expect(btn?.querySelector("[data-context-usage-pct]")).toBeNull();
   });
 
   it("prefers reported capacity, falls back only to valid capacity, and keeps unknown usage unknown", () => {
@@ -325,6 +330,9 @@ describe("threads danger CSS token discipline", () => {
 
     const btn = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
     expect(btn).not.toBeNull();
+    const inlinePct = btn?.querySelector<HTMLSpanElement>("[data-context-usage-pct]");
+    expect(inlinePct?.textContent).toBe("96%");
+    expect(inlinePct?.style.color).toBe("var(--goat2-danger, #D83A3A)");
     act(() => btn?.click());
 
     const popover = document.querySelector("[data-context-usage-popover]");

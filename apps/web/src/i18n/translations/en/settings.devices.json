@@ -24,6 +24,7 @@
   "settings.devices.lanTimeout": "This computer didn't start accepting connections on this network in time. Try Pair a device again.",
   "settings.devices.lastSeenAgo": "Last seen {time}",
   "settings.devices.linkCopied": "Link copied. Open it on your phone before the code expires.",
+  "settings.devices.loading": "Loading device settings…",
   "settings.devices.overviewSubtitle": "Connect iPhones, iPads, Android devices, simulators, and paired mobile companions for Phone Use.",
   "settings.devices.pairDevice": "Pair a device",
   "settings.devices.pairedAgo": "Paired {time}",

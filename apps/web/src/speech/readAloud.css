@@ -1,0 +1,95 @@
+/* Neutral monochrome Read-Aloud control and audio-wave indicator (FE-COLOR-RESTRAINT-01). */
+.read-aloud-btn {
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.read-aloud-btn:hover:not([aria-disabled="true"]),
+.read-aloud-btn:active:not([aria-disabled="true"]) {
+  transition-duration: 0ms;
+}
+
+.read-aloud-btn[data-read-aloud-state="speaking"] {
+  background-color: var(--surface-row-selected, var(--goat2-row-selected));
+  color: var(--fg-primary, var(--goat2-ink));
+  padding-inline: 6px;
+}
+
+.read-aloud-btn[data-read-aloud-state="error"] {
+  color: var(--goat2-danger-text);
+}
+
+.read-aloud-wave {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1.5px;
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.read-aloud-wave-bar {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background-color: currentColor;
+  transform-origin: center bottom;
+  animation: read-aloud-wave-pulse 900ms ease-in-out infinite;
+}
+
+.read-aloud-wave-bar:nth-child(1) {
+  transform: scaleY(0.55);
+  animation-delay: 0ms;
+}
+
+.read-aloud-wave-bar:nth-child(2) {
+  transform: scaleY(0.95);
+  animation-delay: 180ms;
+}
+
+.read-aloud-wave-bar:nth-child(3) {
+  transform: scaleY(0.7);
+  animation-delay: 360ms;
+}
+
+@keyframes read-aloud-wave-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .read-aloud-wave-bar {
+    animation: none;
+  }
+  .read-aloud-wave-bar:nth-child(1) {
+    transform: scaleY(0.55);
+  }
+  .read-aloud-wave-bar:nth-child(2) {
+    transform: scaleY(0.95);
+  }
+  .read-aloud-wave-bar:nth-child(3) {
+    transform: scaleY(0.7);
+  }
+}
+
+html[data-reduced-motion="true"] .read-aloud-wave-bar {
+  animation: none;
+}
+
+html[data-reduced-motion="true"] .read-aloud-wave-bar:nth-child(1) {
+  transform: scaleY(0.55);
+}
+
+html[data-reduced-motion="true"] .read-aloud-wave-bar:nth-child(2) {
+  transform: scaleY(0.95);
+}
+
+html[data-reduced-motion="true"] .read-aloud-wave-bar:nth-child(3) {
+  transform: scaleY(0.7);
+}

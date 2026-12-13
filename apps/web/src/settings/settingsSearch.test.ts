@@ -119,6 +119,16 @@ describe("settingsSearch", () => {
       ["저장", "/settings/storage"],
       ["알림", "/settings/notifications"],
       ["단축키", "/settings/keybindings"],
+      ["hotkey", "/settings/keybindings"],
+      ["keybind", "/settings/keybindings"],
+      ["keymap", "/settings/keybindings"],
+      ["chrome bridge", "/settings/browser"],
+      ["native messaging", "/settings/browser"],
+      ["브릿지", "/settings/browser"],
+      ["네이티브 메시징", "/settings/browser"],
+      ["mirroring", "/settings/computer-use"],
+      ["미러링", "/settings/computer-use"],
+      ["agent cursor", "/settings/computer-use"],
       ["다크모드", "/settings/appearance"],
     ];
     const allEntries = [...SETTINGS_SEARCH_ENTRIES, ...EXTRA_SETTINGS_SEARCH_ENTRIES];

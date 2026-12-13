@@ -170,7 +170,7 @@ export function SlackSetupWizard(p: SlackSetupWizardProps) {
               <Chevron open={p.advancedOpen} />
               <span>{t("settings.slack.setup.advanced")}</span>
             </button>
-            <span style={text(11, FAINT)}>{t("settings.slack.setup.advancedHint")}</span>
+            <span style={text(12, FAINT)}>{t("settings.slack.setup.advancedHint")}</span>
           </div>
           {p.advancedOpen ? (
             <CredentialField
@@ -220,7 +220,7 @@ export function SlackSetupWizard(p: SlackSetupWizardProps) {
             >
               {p.generatingLinkCode ? t("settings.slack.linking.generating") : t("settings.slack.setup.generate")}
             </ActionButton>
-            {p.linkCode ? <span style={{ ...text(11, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.slack.linking.expires", { time: p.linkCode.expiresAt })}</span> : null}
+            {p.linkCode ? <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.slack.linking.expires", { time: p.linkCode.expiresAt })}</span> : null}
           </div>
           {linkCommand ? <LinkCommandCopy command={linkCommand} /> : null}
           {p.linkCodeError ? <div role="alert" style={{ ...boxStyle(DANGER_BORDER), ...text(12, DANGER) }}>{p.linkCodeError}</div> : null}

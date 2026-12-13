@@ -60,7 +60,7 @@ import {
 } from "@goat2/contracts";
 import type { ActiveTurnComposerAction } from "@goat2/client-runtime/state/composer-dispatch";
 import * as Haptics from "expo-haptics";
-import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   AppState,
   Keyboard,
@@ -120,6 +120,10 @@ import {
 } from "../../state/thread-composer-error";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+} from "../../state/foreground-resume-coordinator";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -195,6 +199,41 @@ function ThreadStreamHaptics(props: { readonly threadRef: ScopedThreadRef | null
   const screenIsFocused = useIsFocused();
   const appIsActive = useAppActive();
   useAtomMount(threadStreamHaptics(screenIsFocused && appIsActive ? props.threadRef : null));
+  return null;
+}
+// Isolated snooze countdown leaf: only mounts when `snoozedUntil !== null` so non-snoozed
+// threads never subscribe to `useAppActive()` or re-render `ThreadDetailBody` on lock/unlock.
+function ThreadSnoozeClockEffect(props: {
+  readonly snoozedUntil: string;
+  readonly onTick: (nowIso: string) => void;
+}) {
+  const appActive = useAppActive();
+  const { snoozedUntil, onTick } = props;
+  const lastReportedMinuteRef = useRef<number | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (!appActive) return;
+      const emit = () => {
+        const nowMs = Date.now();
+        const wakeAtMs = Date.parse(snoozedUntil);
+        const minuteBucket = Math.floor(nowMs / 60_000);
+        const passedWake = Number.isFinite(wakeAtMs) && nowMs >= wakeAtMs;
+        if (!passedWake && lastReportedMinuteRef.current === minuteBucket) return;
+        lastReportedMinuteRef.current = minuteBucket;
+        startTransition(() => {
+          onTick(new Date(nowMs).toISOString());
+        });
+      };
+      emit();
+      const wakeAtMs = Date.parse(snoozedUntil);
+      if (Number.isNaN(wakeAtMs) || wakeAtMs <= Date.now()) return;
+      const timer = setInterval(() => {
+        emit();
+        if (Date.now() >= wakeAtMs) clearInterval(timer);
+      }, 60_000);
+      return () => clearInterval(timer);
+    }, [snoozedUntil, appActive, onTick]),
+  );
   return null;
 }
 // The body remounts per thread, except for a draft-to-host ID handoff
@@ -311,15 +350,13 @@ function ThreadDetailBody(
     if (Platform.OS !== "android") {
       return;
     }
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") {
-        setKeyboardStateSuspect(!ownedInputFocusedRef.current);
-      }
+    attachForegroundResumeAppState(AppState, Platform.OS);
+    return foregroundResumeCoordinator.subscribeResume("urgent", () => {
+      if (typeof navigation.isFocused === "function" && !navigation.isFocused()) return;
+      const nextSuspect = !ownedInputFocusedRef.current;
+      setKeyboardStateSuspect((current) => (current === nextSuspect ? current : nextSuspect));
     });
-    return () => {
-      subscription.remove();
-    };
-  }, []);
+  }, [navigation]);
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Any native keyboard report clears the suspect flag set when the app resumed.
     setKeyboardStateSuspect(false);
@@ -575,20 +612,6 @@ function ThreadDetailBody(
   );
   const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
   const snoozedUntil = props.selectedThread.snoozedUntil;
-  const appActive = useAppActive();
-  useFocusEffect(
-    useCallback(() => {
-      if (snoozedUntil === null || !appActive) return;
-      setLifecycleNow(new Date().toISOString());
-      const wakeAtMs = Date.parse(snoozedUntil);
-      if (Number.isNaN(wakeAtMs) || wakeAtMs <= Date.now()) return;
-      const timer = setInterval(() => {
-        setLifecycleNow(new Date().toISOString());
-        if (Date.now() >= wakeAtMs) clearInterval(timer);
-      }, 60_000);
-      return () => clearInterval(timer);
-    }, [snoozedUntil, appActive]),
-  );
   const snoozed =
     props.serverConfig?.environment.capabilities.threadSnooze === true &&
     effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
@@ -1361,6 +1384,9 @@ function ThreadDetailBody(
   return (
     <View className="flex-1" onLayout={handleScreenLayout}>
       <ThreadStreamHaptics threadRef={props.selectedThreadDetailRef} />
+      {snoozedUntil !== null ? (
+        <ThreadSnoozeClockEffect snoozedUntil={snoozedUntil} onTick={setLifecycleNow} />
+      ) : null}
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (
         props.draftMode.content(

@@ -256,6 +256,9 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
     const macSpawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
     let macRelaunched = 0;
     let macExit: number | null = null;
+    // The stop timeout is unref'd (it must never hold Electron open) and the fake stop never settles, so without
+    // this the test's event loop would drain before the 60 ms timeout fires and node:test cancels the whole file.
+    const keepAlive = setInterval(() => undefined, 1_000);
     await performForceQuitAndRelaunch({
       platform: "darwin",
       isPackaged: true,
@@ -268,7 +271,7 @@ describe("Updater Hardening Audit — P0/P1 Regression Suite", () => {
       spawnDetached: async (file, args, env) => { macSpawns.push({ file, args, env }); },
       relaunchApp: () => { macRelaunched += 1; },
       exitApp: (c) => { macExit = c; },
-    });
+    }).finally(() => clearInterval(keepAlive));
     assert.equal(macSpawns.length, 1);
     assert.equal(macSpawns[0]?.file, "/bin/sh");
     assert.ok(macSpawns[0]?.args.includes("open"));

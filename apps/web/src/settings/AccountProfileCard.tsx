@@ -6,6 +6,7 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import { AccountSignInSheet, sanitizeExternalUrl, type AccountSignInFlow } from "./AccountSignInSheet.tsx";
 import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsBanner.tsx";
+import { SettingsSkeleton } from "./SettingsPageShell.tsx";
 import type { DeleteAccountStep } from "../auth/cloudAccountManage.ts";
 import {
   CARD_STYLE,
@@ -103,7 +104,7 @@ const ICON_BUTTON: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 4,
-  ...text(11, MUTED, 500),
+  ...text(12, MUTED, 500),
 };
 const MAX_AVATAR_DATA_URL_LENGTH = 262_144;
 const RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -349,9 +350,12 @@ export function AccountProfileCard({
       )}
 
       {effectiveSession.status === "loading" && (
-        <div role="status" data-account-loading="" style={SUBTLE_BOX_STYLE}>
-          <span style={text(13, MUTED)}>{webT("settings.account.loadingDetail")}</span>
-        </div>
+        <SettingsSkeleton
+          compact
+          rows={2}
+          label={webT("settings.account.loadingDetail")}
+          dataAttr={{ "data-account-loading": "" }}
+        />
       )}
 
       {effectiveSession.status === "signed_in" && (

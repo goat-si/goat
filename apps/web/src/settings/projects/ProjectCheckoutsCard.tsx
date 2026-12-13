@@ -173,7 +173,7 @@ export function ProjectCheckoutsCard({ project }: { readonly project: Project })
             </div>
           ))}
           {truncated && (
-            <p style={{ ...text(11, MUTED), margin: 0 }}>
+            <p style={{ ...text(12, MUTED), margin: 0 }}>
               {webT("settings.projects.checkouts.truncated")}
             </p>
           )}

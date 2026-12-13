@@ -1,6 +1,5 @@
 import type { EnvironmentId, OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import {
-  COMPUTER_USE_RUN_STATUS_LABELS,
   computerUseObservedTarget,
   type ComputerUseRun,
   type ComputerUseRunStatus,
@@ -14,6 +13,8 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { localizeComputerUseStatus } from "../../components/ui/statusLabels";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useTurnItemDetail } from "../../state/queries";
 import { MobileComputerUseEmergencyStop } from "./MobileComputerUseEmergencyStop";
 import { ThreadComputerUseHistory } from "./ThreadComputerUseHistory";
@@ -37,6 +38,7 @@ export function ThreadComputerUseCard(props: {
   readonly row: OrchestrationV2ProjectedTurnItem;
   readonly environmentId: EnvironmentId;
 }) {
+  const gt = useSafeGT();
   const wireOutput = props.row.item.type === "dynamic_tool" ? props.row.item.output : undefined;
   const detail = useTurnItemDetail(
     computerUseNeedsResultDetail(props.run, wireOutput) && turnItemNeedsDetailFetch(props.row.item)
@@ -66,7 +68,7 @@ export function ThreadComputerUseCard(props: {
       <View className="flex-row items-center gap-2">
         {status === null ? null : (
           <Text className={`font-goat-medium text-xs ${STATUS_CLASS[status]}`}>
-            {COMPUTER_USE_RUN_STATUS_LABELS[status]}
+            {localizeComputerUseStatus(status, gt)}
           </Text>
         )}
         {target === null ? null : (

@@ -74,7 +74,7 @@ function StatCell({
 }) {
   return (
     <div className="min-w-0 border-border/60 px-4 py-3 sm:px-5" data-testid={testId}>
-      <div className="truncate text-2xs font-medium uppercase tracking-widest text-muted-foreground/70">
+      <div className="truncate text-xs font-medium uppercase tracking-widest text-muted-foreground/70">
         {label}
       </div>
       <div
@@ -87,7 +87,7 @@ function StatCell({
         {value}
       </div>
       {hint ? (
-        <div className="mt-0.5 truncate text-2xs text-muted-foreground">{hint}</div>
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</div>
       ) : null}
     </div>
   );
@@ -425,7 +425,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
               className="w-full max-w-full"
             >
               <table className="w-full min-w-[580px] text-left text-xs" data-testid="developer-provider-table">
-                <thead className="border-b border-border/60 text-2xs uppercase tracking-widest text-muted-foreground/70">
+                <thead className="border-b border-border/60 text-xs uppercase tracking-widest text-muted-foreground/70">
                   <tr>
                     <th className="whitespace-nowrap px-4 py-2.5 font-semibold sm:pl-5">{webT("settings.developer.table.driver")}</th>
                     <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">{webT("settings.developer.ready")}</th>
@@ -442,7 +442,7 @@ export function DeveloperSettingsScreen({ data, onSnapshotCopied }: DeveloperSet
                       <td className="px-4 py-2.5 align-middle font-medium text-foreground sm:pl-5">
                         <div className="flex items-center gap-2">
                           <span>{driverLabel(row.driver)}</span>
-                          <span className="font-mono text-2xs text-muted-foreground">{row.driver}</span>
+                          <span className="font-mono text-xs text-muted-foreground">{row.driver}</span>
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right align-middle font-mono tabular-nums">

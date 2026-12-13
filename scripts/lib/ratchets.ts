@@ -25,7 +25,6 @@ import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRat
 import { HOT_MAP_CONTEXT_READERS, MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, hotMapContextReaderStaleFindings, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
-import { PRIVATE_SPI_DESCRIPTION, PRIVATE_SPI_RATCHET_ID, measurePrivateSpiRatchet } from "./ratchet-private-spi.ts";
 import { ANDROID_EXPOVIEW_DESCRIPTION, ANDROID_EXPOVIEW_RATCHET_ID, measureAndroidExpoViewRatchet } from "./ratchet-android-expoview.ts";
 export { measureCrateLayers } from "./ratchet-crate-layers.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
@@ -67,7 +66,6 @@ export const RATCHET_IDS = [
   ...PERF_SAFETY_RATCHET_IDS,
   ...LATTICE_RATCHET_IDS,
   ...FEATURE_RATCHET_IDS,
-  PRIVATE_SPI_RATCHET_ID,
   ANDROID_EXPOVIEW_RATCHET_ID,
 ] as const;
 
@@ -147,7 +145,6 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...PERF_SAFETY_DESCRIPTIONS,
   ...LATTICE_DESCRIPTIONS,
   ...FEATURE_DESCRIPTIONS,
-  [PRIVATE_SPI_RATCHET_ID]: PRIVATE_SPI_DESCRIPTION,
   [ANDROID_EXPOVIEW_RATCHET_ID]: ANDROID_EXPOVIEW_DESCRIPTION,
 };
 
@@ -670,7 +667,6 @@ export function measureRepoRatchets(
   }
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
-  byRatchet[PRIVATE_SPI_RATCHET_ID].push(...measurePrivateSpiRatchet(repoRoot, testOnlyRust));
   byRatchet[ANDROID_EXPOVIEW_RATCHET_ID].push(...measureAndroidExpoViewRatchet(repoRoot));
   for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));

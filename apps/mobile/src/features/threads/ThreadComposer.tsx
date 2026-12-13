@@ -117,6 +117,7 @@ import {
 } from "../voice-input/ComposerDictationControl";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   rememberModelOptions,
   withRememberedModelOptions,
@@ -134,6 +135,7 @@ import type { ThreadComposerProps } from "./thread-composer-props";
 export const THREAD_COMPOSER_BOTTOM_GUTTER = 6;
 
 export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps) {
+  const gt = useSafeGT();
   const project = useProject(scopeProjectRef(props.environmentId, props.selectedThread.projectId));
   // layoutTokens: agent layout slots; only the attach button and the voice control may be hidden.
   const { themeVariables: materialTheme, layoutTokens = DEFAULT_LAYOUT_TOKENS } = useAppearancePreferences();
@@ -389,6 +391,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const voicePresentation = resolveVoiceComposerPresentation(
     voiceInput.state,
     voiceInput.elapsedSeconds,
+    gt,
   );
   const isVoiceInputPresented = voicePresentation.statusLabel !== null;
   const isExpanded = isFocused || settingsSheetPresentation.keepsComposerExpanded;
@@ -1031,7 +1034,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 ) : showResumeAction ? (
                   <ComposerActionButton
                     size={hasSidebarTabBar ? "large" : "regular"}
-                    accessibilityLabel="Resume thread"
+                    accessibilityLabel={gt("Resume thread")}
                     icon="play"
                     disabled={!props.canOperateThread || resumingQueue || stop.replacementBlocked}
                     onPress={() => void handleResumeQueue()}
@@ -1124,7 +1127,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   ) : showResumeAction && voicePresentation.showsSend ? (
                     <ComposerActionButton
                       size={hasSidebarTabBar ? "large" : "regular"}
-                      accessibilityLabel="Resume thread"
+                      accessibilityLabel={gt("Resume thread")}
                       icon="play"
                       disabled={!props.canOperateThread || resumingQueue || stop.replacementBlocked}
                       onPress={() => void handleResumeQueue()}

@@ -720,17 +720,11 @@ export function ComputerUseSettingsMain({
                 <span
                   data-cua-helper-source={helper.source}
                   style={{
-                    backgroundColor: helper.isSharedHelper
-                      ? "var(--goat2-banner-info-bg, #F4F7FE)"
-                      : "var(--goat2-surface-muted, #F3F3F3)",
-                    border: "1px solid var(--goat2-border, #ECECEC)",
+                    backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
+                    border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                     borderRadius: 999,
                     padding: "2px 9px",
-                    ...text(
-                      11,
-                      helper.isSharedHelper ? "var(--goat2-accent-blue, #0169CC)" : INK,
-                      600,
-                    ),
+                    ...text(12, helper.isSharedHelper ? INK : MUTED, 500),
                   }}
                 >
                   {helper.sourceBadge}
@@ -739,11 +733,11 @@ export function ComputerUseSettingsMain({
                   <span
                     data-cua-zero-regrant=""
                     style={{
-                      backgroundColor: "var(--goat2-banner-info-bg, #F4F7FE)",
-                      border: "1px solid var(--goat2-border, #ECECEC)",
+                      backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F3F3F3))",
+                      border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
                       borderRadius: 999,
                       padding: "2px 9px",
-                      ...text(11, "var(--goat2-status-ready, #1F9D55)", 600),
+                      ...text(12, INK, 500),
                       whiteSpace: "nowrap",
                     }}
                   >

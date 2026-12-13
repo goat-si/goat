@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { ThreadListV2Section } from "./thread-list-v2-section";
 
 type ThreadListV2ShelfHeaderProps = {
@@ -9,12 +10,46 @@ type ThreadListV2ShelfHeaderProps = {
   readonly pane?: "screen" | "sidebar";
 };
 
-const SHELF_LABEL = { working: "Working", snoozed: "Snoozed", settled: "Settled" } as const;
+type ShelfKind = "working" | "snoozed" | "settled";
+
+function shelfLabel(kind: ShelfKind, gt: SafeGTFn): string {
+  switch (kind) {
+    case "working":
+      return gt("Working");
+    case "snoozed":
+      return gt("Snoozed");
+    case "settled":
+      return gt("Settled");
+  }
+}
+
+function shelfAccessibilityLabel(kind: ShelfKind, count: number, gt: SafeGTFn): string {
+  switch (kind) {
+    case "working":
+      return gt("{count, plural, one {# working thread} other {# working threads}}", { count });
+    case "snoozed":
+      return gt("{count, plural, one {# snoozed thread} other {# snoozed threads}}", { count });
+    case "settled":
+      return gt("{count, plural, one {# settled thread} other {# settled threads}}", { count });
+  }
+}
+
+function shelfAccessibilityHint(kind: ShelfKind, expanded: boolean, gt: SafeGTFn): string {
+  switch (kind) {
+    case "working":
+      return expanded ? gt("Collapses the working threads.") : gt("Expands the working threads.");
+    case "snoozed":
+      return expanded ? gt("Collapses the snoozed threads.") : gt("Expands the snoozed threads.");
+    case "settled":
+      return expanded ? gt("Collapses the settled threads.") : gt("Expands the settled threads.");
+  }
+}
 
 function ThreadListV2ShelfHeader(
-  props: ThreadListV2ShelfHeaderProps & { readonly kind: keyof typeof SHELF_LABEL },
+  props: ThreadListV2ShelfHeaderProps & { readonly kind: ShelfKind },
 ) {
-  const label = SHELF_LABEL[props.kind];
+  const gt = useSafeGT();
+  const label = shelfLabel(props.kind, gt);
   return (
     <ThreadListV2Section
       label={props.expanded ? label : `${label} (${props.count})`}
@@ -24,8 +59,8 @@ function ThreadListV2ShelfHeader(
         expanded: props.expanded,
         disabled: props.disabled,
         onToggle: props.onToggle,
-        accessibilityLabel: `${props.count} ${props.kind} ${props.count === 1 ? "thread" : "threads"}`,
-        accessibilityHint: `${props.expanded ? "Collapses" : "Expands"} the ${props.kind} threads.`,
+        accessibilityLabel: shelfAccessibilityLabel(props.kind, props.count, gt),
+        accessibilityHint: shelfAccessibilityHint(props.kind, props.expanded, gt),
       }}
     />
   );

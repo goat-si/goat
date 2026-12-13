@@ -71,6 +71,7 @@ fn ctx(epoch: u64, budget: Duration) -> PhoneCallCtx {
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + budget,
         secret_requests: None,
+        cursor_batch_hook: None,
     }
 }
 

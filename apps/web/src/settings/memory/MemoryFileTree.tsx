@@ -25,12 +25,14 @@ export interface MemoryFileTreeProps {
   readonly failed?: boolean | undefined;
   readonly truncated?: boolean | undefined;
   readonly scopeFilter?: MemoryOverviewScopeFilter | undefined;
+  readonly botNames?: ReadonlyMap<string, string> | undefined;
   readonly creatingPage?: boolean | undefined;
   readonly nowIso?: string | undefined;
   readonly expandedFolders: ReadonlySet<string>;
   readonly onToggleFolder: (folderKey: string) => void;
   readonly onSelectFile: (path: string) => void;
   readonly onCreatePage?: ((path: string, initialContent: string) => void) | undefined;
+  readonly onResetScope?: (() => void) | undefined;
 }
 
 const GROUP_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
@@ -94,12 +96,14 @@ export function MemoryFileTree({
   failed,
   truncated,
   scopeFilter,
+  botNames,
   creatingPage,
   nowIso,
   expandedFolders,
   onToggleFolder,
   onSelectFile,
   onCreatePage,
+  onResetScope,
 }: MemoryFileTreeProps) {
   const imeForm = useImeSafeFormProps();
   const webT = useWebT();
@@ -122,7 +126,10 @@ export function MemoryFileTree({
 
   const handleCreateUserMd = () => {
     if (!onCreatePage || creatingPage) return;
-    onCreatePage("USER.md", buildNewPageTemplate("USER.md", "User Preferences", resolveNowIso()));
+    onCreatePage(
+      "USER.md",
+      buildNewPageTemplate("USER.md", webT("settings.memory.fileTree.userPreferences"), resolveNowIso()),
+    );
   };
 
   const handleNewPageSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -214,7 +221,7 @@ export function MemoryFileTree({
               <span
                 data-memory-file-secondary=""
                 style={{
-                  ...text(11, FAINT),
+                  ...text(12, FAINT),
                   fontFamily: "var(--font-mono, ui-monospace, monospace)",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
@@ -330,8 +337,21 @@ export function MemoryFileTree({
           </div>
         )
       ) : groups.length === 0 ? (
-        <div data-memory-tree-scope-empty="" style={{ padding: "12px 8px", ...text(12, MUTED) }}>
-          {webT("settings.memory.tree.emptyTitle")}
+        <div
+          data-memory-tree-scope-empty=""
+          style={{
+            padding: "12px 8px",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: 8,
+            ...text(12, MUTED),
+          }}
+        >
+          <span>{webT("settings.memory.tree.emptyTitle")}</span>
+          {onResetScope ? (
+            <Button onClick={onResetScope}>{webT("settings.memory.fileTree.showAllScopes")}</Button>
+          ) : null}
         </div>
       ) : (
         groups.map((group) => {
@@ -466,9 +486,9 @@ export function MemoryFileTree({
                   }}
                 >
                   {group.id === "people" && presentKinds.length > 0 ? (
-                    <div role="group" aria-label={webT("settings.memory.v3.people")} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                    <div role="group" aria-label={webT("settings.memory.v3.people")} style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 4px 4px" }}>
                       {(["all", ...presentKinds] as const).map((kind) => (
-                        <button key={kind} type="button" className="memory-tree-btn" aria-pressed={entityKind === kind} onClick={() => setEntityKind(kind)}>
+                        <button key={kind} type="button" className="memory-tree-btn memory-entity-pill" aria-pressed={entityKind === kind} onClick={() => setEntityKind(kind)}>
                           {webT(`settings.memory.v3.${kind}`)}
                         </button>
                       ))}
@@ -501,15 +521,19 @@ export function MemoryFileTree({
                             data-memory-folder-toggle={monthToggleKey}
                             onClick={handleToggleMonth}
                             style={{
-                              all: "unset",
+                              appearance: "none",
+                              border: "none",
                               boxSizing: "border-box",
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "space-between",
                               gap: 6,
+                              margin: 0,
                               padding: "4px 8px",
                               borderRadius: 6,
                               cursor: "pointer",
+                              textAlign: "left",
+                              width: "100%",
                             }}
                           >
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
@@ -533,11 +557,49 @@ export function MemoryFileTree({
                   ) : group.id === "bots" ? (
                     Array.from(new Set(group.files.map((file) => file.path.split("/")[1]).filter((id): id is string => Boolean(id)))).map((botId) => {
                       const botPrefix = `bots/${botId}/`;
+                      const botFiles = group.files.filter((file) => file.path.startsWith(botPrefix));
                       const open = expandedFolders.has(botPrefix);
-                      return <div key={botId} data-memory-bot-group={botId}>
-                        <button type="button" className="memory-tree-btn" aria-expanded={open} onClick={() => onToggleFolder(botPrefix)}><Chevron open={open} /> {botId}</button>
-                        {open ? <div>{group.files.filter((file) => file.path.startsWith(botPrefix)).map((file) => renderFileRow(file, botPrefix))}</div> : null}
-                      </div>;
+                      const botLabel = botNames?.get(botId)?.trim() || botId;
+                      return (
+                        <div key={botId} data-memory-bot-group={botId} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                          <button
+                            type="button"
+                            className="memory-tree-btn"
+                            aria-expanded={open}
+                            onClick={() => onToggleFolder(botPrefix)}
+                            style={{
+                              appearance: "none",
+                              border: "none",
+                              boxSizing: "border-box",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              margin: 0,
+                              padding: "4px 8px",
+                              borderRadius: 6,
+                              cursor: "pointer",
+                              textAlign: "left",
+                              width: "100%",
+                            }}
+                          >
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                              <Chevron open={open} />
+                              <span style={{ ...text(12, MUTED, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {botLabel}
+                              </span>
+                            </span>
+                            <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                              {botFiles.length}
+                            </span>
+                          </button>
+                          {open ? (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 2, paddingLeft: 10 }}>
+                              {botFiles.map((file) => renderFileRow(file, botPrefix))}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
                     })
                   ) : (
                     shownFiles.map((file) => renderFileRow(file, group.prefix))

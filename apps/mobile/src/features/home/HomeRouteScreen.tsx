@@ -26,6 +26,7 @@ import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
+import { useSafeGT } from "../../i18n/safeGT";
 import { checkForAppUpdateOnLaunch, startAppUpdateForegroundRecheck } from "../updates/app-updates";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
@@ -65,25 +66,27 @@ export function HomeRouteScreen() {
   const botModel = useMobileGoatBotModelMenu();
   const compactBot = workspace === null && !layout.usesSplitView && botHome.mode === "bot";
   const selectDetail = useSelectWorkspaceDetail();
-  const projects = useProjects();
   // Streaming turns rewrite thread shells many times a second. While a Thread
   // covers Home, rebuilding this list is invisible work.
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const { visible: routeVisible, runWhenCovered } = useHomeRouteVisibility();
   const visible = routeVisible && tabActive;
+  const listVisible =
+    tabActive &&
+    (layout.usesSplitView
+      ? nativePrimaryColumn !== null && panes.primarySidebarVisible
+      : visible && !compactBot);
+  const projects = useProjects(listVisible);
   const threads = useLaunchingThreads(
-    useAtomValueWhileVisible(
-      steadyNavigationThreadShellsAtom,
-      tabActive &&
-        (layout.usesSplitView
-          ? nativePrimaryColumn !== null && panes.primarySidebarVisible
-          : visible && !compactBot),
-    ),
+    useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, listVisible),
   );
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState(
+    visible || listVisible,
+  );
   const { savedConnectionsById } = useSavedRemoteConnections();
   const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();
+  const gt = useSafeGT();
   const selectTab = useSelectWorkspaceTab();
   const pullRefresh = useHomePullRefresh();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
@@ -231,7 +234,7 @@ export function HomeRouteScreen() {
           <Toolbar placement="left">
             {workspace === null ? (
               <Toolbar.Button
-                accessibilityLabel="Open notes"
+                accessibilityLabel={gt("Open notes")}
                 icon="doc.text"
                 onPress={() => navigation.navigate("Notes")}
               />
@@ -255,7 +258,7 @@ export function HomeRouteScreen() {
               </Toolbar.Menu>
             ) : null}
             <Toolbar.Button
-              accessibilityLabel="New task"
+              accessibilityLabel={gt("New task")}
               icon="square.and.pencil"
               onPress={startNewTask}
             />
@@ -263,7 +266,7 @@ export function HomeRouteScreen() {
         ) : null}
         {Platform.OS === "android" ? (
           <AndroidScreenHeader
-            title={legacyBotSplit ? "GOAT Bot" : "Threads"}
+            title={legacyBotSplit ? "GOAT Bot" : gt("Threads")}
             trailing={
               legacyBotSplit && botModel ? <GoatBotModelAndroidMenu menu={botModel} /> : null
             }

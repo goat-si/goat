@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
@@ -66,16 +66,19 @@ const NOTIFICATION_POLICIES: readonly RoutineNotificationPolicy[] = [
 
 export interface RoutinesGlobalSettingsMainProps {
   readonly onOpenRoutines?: () => void;
+  readonly embedded?: boolean;
 }
 
 export function RoutinesGlobalSettingsMain({
   onOpenRoutines,
+  embedded = false,
 }: RoutinesGlobalSettingsMainProps = {}) {
   const imeForm = useImeSafeFormProps();
   const locale = useWebLocale();
   const copy = getRoutinesCopy(locale);
   const hostClient = useOptionalHostClient();
   const idPrefix = useId();
+  const scheduleRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const initial = loadRoutinesGlobalSettings();
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
@@ -163,9 +166,22 @@ export function RoutinesGlobalSettingsMain({
           ? copy.globalHostStatusDisconnected
           : copy.globalHostStatusUnavailable;
 
-  return (
-    <main data-routines-global-settings="" aria-label={copy.globalTitle} style={PAGE_SHELL}>
-      <div style={WIDE_PAGE_COLUMN}>
+  const handleScheduleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % SCHEDULE_TYPES.length;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + SCHEDULE_TYPES.length) % SCHEDULE_TYPES.length;
+    else if (event.key === "Home") nextIdx = 0;
+    else if (event.key === "End") nextIdx = SCHEDULE_TYPES.length - 1;
+    if (nextIdx === null) return;
+    const nextItem = SCHEDULE_TYPES[nextIdx];
+    if (!nextItem) return;
+    event.preventDefault();
+    setScheduleType(nextItem);
+    scheduleRadioRefs.current[nextIdx]?.focus();
+  };
+
+  const innerContent = (
+      <div style={embedded ? { boxSizing: "border-box", width: "100%", padding: "16px 20px 20px", display: "flex", flexDirection: "column", gap: 16 } : WIDE_PAGE_COLUMN}>
         <header
           style={{
             display: "flex",
@@ -176,7 +192,11 @@ export function RoutinesGlobalSettingsMain({
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.globalTitle}</h1>
+            {embedded ? (
+              <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{copy.globalTitle}</h2>
+            ) : (
+              <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{copy.globalTitle}</h1>
+            )}
             <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>
               {copy.globalSubtitle}
             </p>
@@ -248,14 +268,19 @@ export function RoutinesGlobalSettingsMain({
                 aria-label={copy.globalDefaultTriggerLabel}
                 style={SEGMENT_TRACK}
               >
-                {SCHEDULE_TYPES.map((item) => {
+                {SCHEDULE_TYPES.map((item, idx) => {
                   const active = scheduleType === item;
                   return (
                     <button
                       key={item}
+                      ref={(el) => {
+                        scheduleRadioRefs.current[idx] = el;
+                      }}
                       type="button"
                       role="radio"
                       aria-checked={active}
+                      tabIndex={active ? 0 : -1}
+                      onKeyDown={(event) => handleScheduleKeyDown(event, idx)}
                       onClick={() => setScheduleType(item)}
                       style={segmentButtonStyle(active)}
                     >
@@ -290,7 +315,7 @@ export function RoutinesGlobalSettingsMain({
                     {intervalError}
                   </div>
                 ) : (
-                  <div style={text(11, FAINT)}>{copy.intervalMinutesHint}</div>
+                  <div style={text(12, FAINT)}>{copy.intervalMinutesHint}</div>
                 )}
               </div>
 
@@ -317,7 +342,7 @@ export function RoutinesGlobalSettingsMain({
                     {timeError}
                   </div>
                 ) : (
-                  <div style={text(11, FAINT)}>{copy.timeOfDayHint}</div>
+                  <div style={text(12, FAINT)}>{copy.timeOfDayHint}</div>
                 )}
               </div>
 
@@ -369,6 +394,19 @@ export function RoutinesGlobalSettingsMain({
           <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{hostStatusText}</p>
         </section>
       </div>
+  );
+
+  if (embedded) {
+    return (
+      <section data-routines-global-settings="" aria-label={copy.globalTitle}>
+        {innerContent}
+      </section>
+    );
+  }
+
+  return (
+    <main data-routines-global-settings="" aria-label={copy.globalTitle} style={PAGE_SHELL}>
+      {innerContent}
     </main>
   );
 }

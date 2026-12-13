@@ -1,7 +1,7 @@
 // Compact, dismissible & re-openable Setup Checklist inside Settings > General (zero one-way doors).
 // Reflects live account, provider, pairing/connection, notifications, and Computer Use state and
 // reconciles any interrupted onboarding checkpoint without trapping the user.
-import { useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   deriveOnboardingChecklist,
@@ -32,7 +32,7 @@ export interface SetupChecklistSectionProps {
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
 }
 
-const FONT = '"SF Pro", system-ui, sans-serif';
+const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 
 const EMPTY_PHONES: PhonesFeed = {
   known: false,
@@ -421,6 +421,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
     },
   });
 
+  const rowsId = useId();
   const isCollapsed = checklist.collapsed && !reviewOpen;
 
   const handleToggleVisibility = (collapseNext: boolean) => {
@@ -448,7 +449,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
             type="button"
             data-setup-checklist-toggle=""
             aria-expanded={!isCollapsed}
-            aria-controls="setup-checklist-rows"
+            aria-controls={isCollapsed ? undefined : rowsId}
             onClick={() => handleToggleVisibility(!isCollapsed)}
             style={{
               backgroundColor: "transparent",
@@ -468,7 +469,7 @@ export function SetupChecklistSection({ onOpenSettings }: SetupChecklistSectionP
         </div>
 
         {!isCollapsed ? (
-          <div id="setup-checklist-rows" data-setup-checklist-rows="">
+          <div id={rowsId} data-setup-checklist-rows="">
             {recovery.action === "resume" ||
             recovery.action === "advance" ||
             recovery.action === "escape_hatch" ? (

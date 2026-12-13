@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "Neuer Abschnitt",
   "orchestration.section.openBoard": "Board öffnen",
   "orchestration.section.openBoardFor": "Board für {title} öffnen",
+  "orchestration.section.openPrCount": "{count} offene Pull Requests",
   "orchestration.section.removeFrom": "Aus {title} entfernen",
   "orchestration.section.rename": "Umbenennen",
   "orchestration.section.untitled": "Abschnitt ohne Namen",

@@ -18,6 +18,9 @@ import type {
   ThreadId,
 } from "@goat2/contracts";
 import { resolveSelectableModel } from "@goat2/shared/model";
+import type { SafeGTFn } from "../../i18n/safeGT";
+
+const identityGT: SafeGTFn = (source) => source;
 
 export type SubagentRowTone = "working" | "completed" | "failed" | "stopped";
 
@@ -30,11 +33,14 @@ export interface SubagentRowPresentation {
   readonly canOpenThread: boolean;
 }
 
-function rowTitle(subagent: Pick<OrchestrationV2Subagent, "title" | "prompt">): string {
+function rowTitle(
+  subagent: Pick<OrchestrationV2Subagent, "title" | "prompt">,
+  gt: SafeGTFn,
+): string {
   const title = subagent.title?.trim();
   if (title) return formatSubagentDisplayTitle(title);
   const prompt = subagent.prompt.trim();
-  if (prompt.length === 0) return "Subagent";
+  if (prompt.length === 0) return gt("Subagent");
   return promptTitle(prompt);
 }
 
@@ -45,23 +51,26 @@ function rowTone(status: OrchestrationV2Subagent["status"]): SubagentRowTone {
   return "stopped";
 }
 
-function rowStatusLabel(status: OrchestrationV2Subagent["status"]): string {
+function rowStatusLabel(
+  status: OrchestrationV2Subagent["status"],
+  gt: SafeGTFn,
+): string {
   switch (status) {
     case "pending":
     case "running":
-      return "Working";
+      return gt("Working");
     case "waiting":
-      return "Waiting";
+      return gt("Waiting");
     case "idle":
-      return "Idle";
+      return gt("Idle");
     case "completed":
-      return "Completed";
+      return gt("Completed");
     case "failed":
-      return "Failed";
+      return gt("Failed");
     case "cancelled":
-      return "Cancelled";
+      return gt("Cancelled");
     case "interrupted":
-      return "Interrupted";
+      return gt("Interrupted");
   }
 }
 
@@ -70,12 +79,13 @@ export function resolveSubagentRowPresentation(
     OrchestrationV2Subagent,
     "title" | "prompt" | "status" | "progress" | "result" | "childThreadId"
   >,
+  gt: SafeGTFn = identityGT,
 ): SubagentRowPresentation {
   const live = isActiveSubagentStatus(subagent.status);
   return {
-    title: rowTitle(subagent),
+    title: rowTitle(subagent, gt),
     detail: subagentDetailPreview(subagent),
-    statusLabel: rowStatusLabel(subagent.status),
+    statusLabel: rowStatusLabel(subagent.status, gt),
     tone: rowTone(subagent.status),
     live,
     canOpenThread: subagent.childThreadId !== null,

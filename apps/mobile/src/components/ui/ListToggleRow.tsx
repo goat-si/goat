@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Pressable } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { AppText } from "./AppText";
 import { ListRowLayout, type ListRowContentProps } from "./ListRowLayout";
 import { ThemedSwitch } from "./ThemedSwitch";
@@ -44,6 +45,7 @@ export function ListToggleRow(
     readonly onValueChange: (value: boolean) => unknown;
   },
 ) {
+  const gt = useSafeGT();
   const [picked, setPicked] = useState(false);
   const [pending, setPending] = useState<PendingToggle | null>(null);
   const saving = useRef(false);
@@ -85,7 +87,11 @@ export function ListToggleRow(
       accessory={
         props.value === null ? (
           <Pressable
-            accessibilityLabel={`Set ${props.label} ${picked ? "off" : "on"} for selected environments`}
+            accessibilityLabel={
+              picked
+                ? gt("Set {label} off for selected environments", { label: props.label })
+                : gt("Set {label} on for selected environments", { label: props.label })
+            }
             accessibilityRole="button"
             accessibilityHint={props.description}
             accessibilityState={{ disabled: Boolean(props.disabled) }}
@@ -94,7 +100,7 @@ export function ListToggleRow(
             onPress={() => pick(!picked)}
           >
             <AppText className="text-sm font-goat-medium text-foreground">
-              Mixed · Set {picked ? "off" : "on"}
+              {picked ? gt("Mixed · Set off") : gt("Mixed · Set on")}
             </AppText>
           </Pressable>
         ) : (

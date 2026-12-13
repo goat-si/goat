@@ -39,6 +39,7 @@ import { NativeInspectorContent } from "../../native/NativeInspectorContent";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
@@ -182,6 +183,7 @@ function ReviewHeader(
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
 const ReviewNotice = function ReviewNotice(props: { readonly notice: string }) {
+  const gt = useSafeGT();
   return (
     <View
       className={cn(
@@ -189,7 +191,9 @@ const ReviewNotice = function ReviewNotice(props: { readonly notice: string }) {
         Platform.OS === "android" ? "m-2 rounded-[20px]" : "border-b border-warning-border",
       )}
     >
-      <Text className="text-xs font-goat-bold uppercase text-warning-foreground">Partial diff</Text>
+      <Text className="text-xs font-goat-bold uppercase text-warning-foreground">
+        {gt("Partial diff")}
+      </Text>
       <Text className="text-xs leading-normal text-warning-foreground">{props.notice}</Text>
     </View>
   );
@@ -335,6 +339,7 @@ function ReviewFileNavigator({
   onSelectFile,
   ref,
 }: ReviewFileNavigatorProps) {
+  const gt = useSafeGT();
   const theme = useUniwindTheme();
   const sheetColor = theme["--color-sheet"];
   const foregroundColor = theme["--color-foreground"];
@@ -415,8 +420,8 @@ function ReviewFileNavigator({
               hideBackButton
               hideShadow={false}
               navigationItemStyle="editor"
-              subtitle={`${files.length} ${files.length === 1 ? "file" : "files"}`}
-              title="Changed files"
+              subtitle={gt("{count, plural, one {# file} other {# files}}", { count: files.length })}
+              title={gt("Changed files")}
               titleColor={foregroundColor}
               titleFontSize={17}
               titleFontWeight="700"
@@ -436,16 +441,16 @@ function ReviewFileNavigator({
     >
       {Platform.OS === "android" ? (
         <AndroidScreenHeader
-          title="Changed files"
-          subtitle={`${files.length} ${files.length === 1 ? "file" : "files"}`}
+          title={gt("Changed files")}
+          subtitle={gt("{count, plural, one {# file} other {# files}}", { count: files.length })}
           hideBottomBorder
         />
       ) : (
         <View className="border-b border-border" style={{ paddingTop: headerInset }}>
           <View className="px-4 py-3">
-            <Text className="text-sm font-goat-bold text-foreground">Changed files</Text>
+            <Text className="text-sm font-goat-bold text-foreground">{gt("Changed files")}</Text>
             <Text className="text-xs text-foreground-muted">
-              {files.length} {files.length === 1 ? "file" : "files"}
+              {gt("{count, plural, one {# file} other {# files}}", { count: files.length })}
             </Text>
           </View>
         </View>
@@ -483,6 +488,7 @@ export function ReviewSheet(props: ReviewSheetProps) {
 
 function ReviewSheetContent(props: ReviewSheetProps) {
   const reduceMotion = useReduceMotionEnabled();
+  const gt = useSafeGT();
   const { nativeReviewDiffStyle } = useAppearanceCodeSurface();
   useAdaptiveWorkspacePaneRole("inspector");
   const { panes, showAuxiliaryPane } = useAdaptiveWorkspaceLayout();
@@ -715,7 +721,7 @@ function ReviewSheetContent(props: ReviewSheetProps) {
             Platform.OS === "android" ? "m-2 rounded-[20px]" : "border-b border-border",
           )}
         >
-          <Text className="text-sm font-goat-bold text-foreground">Review unavailable</Text>
+          <Text className="text-sm font-goat-bold text-foreground">{gt("Review unavailable")}</Text>
           <Text className="text-xs leading-normal text-foreground-muted">{error}</Text>
         </View>,
       );
@@ -729,9 +735,11 @@ function ReviewSheetContent(props: ReviewSheetProps) {
       children.push(
         <EmptyState
           key="review-tests-hidden"
-          title={"Only test files changed"}
-          detail={"Test files are hidden from this review."}
-          action={<Button label={"Show test files"} tone="contrast" onPress={fileFilter.showAll} />}
+          title={gt("Only test files changed")}
+          detail={gt("Test files are hidden from this review.")}
+          action={
+            <Button label={gt("Show test files")} tone="contrast" onPress={fileFilter.showAll} />
+          }
           variant="plain"
         />,
       );
@@ -883,14 +891,16 @@ function ReviewSheetContent(props: ReviewSheetProps) {
                         : "border-b border-border bg-card px-4 py-5"
                     }
                   >
-                    <Text className="text-sm font-goat-bold text-foreground">No review diffs</Text>
+                    <Text className="text-sm font-goat-bold text-foreground">
+                      {gt("No review diffs")}
+                    </Text>
                     <Text
                       className={cn(
                         "text-xs leading-normal text-foreground-muted",
                         Platform.OS === "android" && "mt-2 text-center",
                       )}
                     >
-                      This thread has no ready turn diffs and the worktree diff is empty.
+                      {gt("This thread has no ready turn diffs and the worktree diff is empty.")}
                     </Text>
                   </View>
                 )
@@ -903,7 +913,7 @@ function ReviewSheetContent(props: ReviewSheetProps) {
                 >
                   <PerceivedLatencySkeleton variant="code-file" label="Loading diff…" />
                   <AppActivityIndicator size="small" />
-                  <Text className="text-xs text-foreground-muted">Loading diff…</Text>
+                  <Text className="text-xs text-foreground-muted">{gt("Loading diff…")}</Text>
                 </View>
               ) : parsedDiff.kind === "empty" ? (
                 <View
@@ -913,14 +923,16 @@ function ReviewSheetContent(props: ReviewSheetProps) {
                       : "border-b border-border bg-card px-4 py-5"
                   }
                 >
-                  <Text className="text-sm font-goat-bold text-foreground">No changes</Text>
+                  <Text className="text-sm font-goat-bold text-foreground">
+                    {gt("No changes")}
+                  </Text>
                   <Text
                     className={cn(
                       "text-xs leading-normal text-foreground-muted",
                       Platform.OS === "android" && "mt-2 text-center",
                     )}
                   >
-                    {selectedSection.subtitle ?? "This diff is empty."}
+                    {selectedSection.subtitle ?? gt("This diff is empty.")}
                   </Text>
                 </View>
               ) : parsedDiff.kind === "raw" ? (
@@ -948,8 +960,8 @@ function ReviewSheetContent(props: ReviewSheetProps) {
                 >
                   <Text className="text-xs leading-normal text-foreground-muted">
                     {fileFilter.hiddenCount > 0
-                      ? "Native diff view unavailable while test files are hidden."
-                      : "Native diff view unavailable. Showing the raw patch."}
+                      ? gt("Native diff view unavailable while test files are hidden.")
+                      : gt("Native diff view unavailable. Showing the raw patch.")}
                   </Text>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} bounces={false}>
                     <Text selectable className="font-mono text-xs leading-relaxed text-foreground">

@@ -6,6 +6,7 @@ import { View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { IconButton } from "../../components/ui/IconButton";
+import { useSafeGT } from "../../i18n/safeGT";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -19,6 +20,7 @@ export function SubagentStopButton(props: {
   readonly subagent: OrchestrationV2Subagent;
   readonly className?: string;
 }) {
+  const gt = useSafeGT();
   const target = resolveSubagentStopTarget(props.subagent);
   const canStop = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(props.environmentId),
@@ -31,7 +33,7 @@ export function SubagentStopButton(props: {
 
   const workflow = target.kind === "workflow";
   const label =
-    props.subagent.workflow?.name ?? resolveSubagentRowPresentation(props.subagent).title;
+    props.subagent.workflow?.name ?? resolveSubagentRowPresentation(props.subagent, gt).title;
   const stop = async () => {
     setStopping(true);
     const result = await (

@@ -9,6 +9,7 @@ import {
   type OnboardingErrorCode,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export interface OnboardingDiagnosticsBannerProps {
@@ -29,8 +30,8 @@ export interface OnboardingDiagnosticsBannerProps {
   readonly context?: Readonly<Record<string, string | number | boolean | null | undefined>> | undefined;
 }
 
-const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)';
+const MONO = 'var(--font-mono, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace)';
 
 const CONTAINER_STYLE: CSSProperties = {
   backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))",
@@ -137,7 +138,11 @@ export function OnboardingDiagnosticsBanner({
   const webT = useWebT();
   const detailId = useId();
   const [expanded, setExpanded] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const [copyState, setCopyState] = useState<{ readonly error: unknown; readonly status: "idle" | "copied" | "failed" }>({
+    error,
+    status: "idle",
+  });
+  const copyStatus = copyState.error === error ? copyState.status : "idle";
 
   const deviceOnline = typeof navigator !== "undefined" && typeof navigator.onLine === "boolean"
     ? navigator.onLine
@@ -164,31 +169,34 @@ export function OnboardingDiagnosticsBanner({
     });
     const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!clipboard || typeof clipboard.writeText !== "function") {
-      setCopyStatus("failed");
+      setCopyState({ error, status: "failed" });
       return;
     }
     void clipboard.writeText(payload).then(
-      () => setCopyStatus("copied"),
-      () => setCopyStatus("failed"),
+      () => setCopyState({ error, status: "copied" }),
+      () => setCopyState({ error, status: "failed" }),
     );
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || isImeComposingEvent(event)) return;
     if (expanded) {
-      event.stopPropagation();
+      consumeEscape(event);
       setExpanded(false);
     } else if (onDismiss) {
-      event.stopPropagation();
+      consumeEscape(event);
       onDismiss();
     }
   };
 
   const primaryAttrProp = primaryDataAttr ? { [primaryDataAttr]: "" } : {};
 
+  const ownsEscape = expanded || Boolean(onDismiss);
+
   return (
     <div
       data-onboarding-diagnostics-banner={classified.code}
+      data-settings-escape-owner={ownsEscape ? "true" : undefined}
       onKeyDown={handleKeyDown}
       style={CONTAINER_STYLE}
     >

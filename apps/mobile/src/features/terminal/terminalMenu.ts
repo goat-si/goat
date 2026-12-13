@@ -4,6 +4,7 @@ import { fileBasename, isWindowsAbsolutePath } from "@goat2/client/path";
 import { nextTerminalId, resolveTerminalSessionLabel } from "@goat2/client/terminal-labels";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 export {
   getTerminalLabel,
@@ -40,24 +41,27 @@ export function basename(input: string | null): string | null {
   return normalized.length === 0 ? "/" : normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-export function getTerminalStatusLabel(input: {
-  readonly status: TerminalMenuSession["status"];
-  readonly hasRunningSubprocess?: boolean;
-}): string {
+export function getTerminalStatusLabel(
+  input: {
+    readonly status: TerminalMenuSession["status"];
+    readonly hasRunningSubprocess?: boolean;
+  },
+  gt: SafeGTFn = fallbackTranslate,
+): string {
   if (input.status === "running") {
-    return input.hasRunningSubprocess ? "Task running" : "Ready";
+    return input.hasRunningSubprocess ? gt("Task running") : gt("Ready");
   }
   if (input.status === "starting") {
-    return "Starting";
+    return gt("Starting");
   }
   if (input.status === "exited") {
-    return "Exited";
+    return gt("Exited");
   }
   if (input.status === "error") {
-    return "Error";
+    return gt("Error");
   }
 
-  return "Not started";
+  return gt("Not started");
 }
 
 /** Count the mounted terminal before sessions load, or new-terminal navigation may replace it with itself. */

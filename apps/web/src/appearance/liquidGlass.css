@@ -1,6 +1,11 @@
 /* One tint per structural pane; only marked full-size fills become transparent. */
 @media not ((prefers-reduced-transparency: reduce) or (prefers-contrast: more) or (forced-colors: active)) {
-  html[data-appearance-preset="liquid-glass"]:not([data-glass-solid], [data-desktop-glass-opaque]) {
+  html[data-appearance-preset="liquid-glass"]:not(
+      [data-glass-solid],
+      [data-desktop-glass-opaque],
+      [data-platform="win32"],
+      [data-platform="linux"]
+    ) {
     --lg-pane: color-mix(in srgb, var(--background) calc(var(--glass-opacity) * 0.8), transparent);
     --lg-rail: color-mix(in srgb, var(--sidebar) calc(var(--glass-opacity) * 0.7), transparent);
     --lg-terminal: color-mix(
@@ -83,11 +88,10 @@
 
   html[data-appearance-preset="liquid-glass"]:not(
       [data-glass-solid],
-      [data-desktop-glass-opaque]
-    ):is(
-      [data-desktop-window-material="macos-glass"],
-      [data-desktop-window-material="windows-mica"]
-    ) {
+      [data-desktop-glass-opaque],
+      [data-platform="win32"],
+      [data-platform="linux"]
+    )[data-desktop-window-material="macos-glass"] {
     /* Native vibrancy already blurs and tints; SidebarInset and the chat column stack two layers,
        so each takes half the backdrop tint. */
     --lg-native-pane: color-mix(
@@ -131,11 +135,10 @@
 
   html[data-desktop-client][data-appearance-preset="liquid-glass"]:not(
       [data-glass-solid],
-      [data-desktop-glass-opaque]
-    ):is(
-      [data-desktop-window-material="macos-glass"],
-      [data-desktop-window-material="windows-mica"]
-    ) {
+      [data-desktop-glass-opaque],
+      [data-platform="win32"],
+      [data-platform="linux"]
+    )[data-desktop-window-material="macos-glass"] {
     .dialog-glass {
       background: color-mix(
         in srgb,

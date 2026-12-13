@@ -403,7 +403,7 @@ export function ProjectDetails({
                       }}
                     >
                       <span style={text(12, INK, 500)}>{entry.name}</span>
-                      <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
+                      <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
                     </button>
                   ))}
                 </div>

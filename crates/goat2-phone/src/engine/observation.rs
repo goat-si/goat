@@ -294,7 +294,7 @@ impl CommandEngine {
             Ok(obs) => {
                 let curtain_active = self.privacy_curtain.is_active(device_id);
                 let snap = obs.snapshot_id.clone();
-                let detail = json!({
+                let mut detail = json!({
                     "method": method,
                     "deviceId": obs.device_id,
                     "snapshotId": obs.snapshot_id,
@@ -306,6 +306,16 @@ impl CommandEngine {
                     "privacyCurtainActive": curtain_active,
                     "elements": obs.elements,
                 });
+                if let (Some(vw), Some(vh)) = (obs.viewport_width, obs.viewport_height)
+                    && vw.is_finite()
+                    && vh.is_finite()
+                    && vw > 0.0
+                    && vh > 0.0
+                    && let Some(obj) = detail.as_object_mut()
+                {
+                    obj.insert("viewportWidth".into(), json!(vw));
+                    obj.insert("viewportHeight".into(), json!(vh));
+                }
                 let mut state = self.state.lock().await;
                 if let Some(session) = state.sessions.get_mut(device_id) {
                     session.descriptor.orientation = obs.orientation;

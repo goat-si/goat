@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "New section",
   "orchestration.section.openBoard": "Open board",
   "orchestration.section.openBoardFor": "Open the board for {title}",
+  "orchestration.section.openPrCount": "{count} open pull requests",
   "orchestration.section.removeFrom": "Remove from {title}",
   "orchestration.section.rename": "Rename",
   "orchestration.section.untitled": "Untitled section",

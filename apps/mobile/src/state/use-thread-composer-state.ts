@@ -36,7 +36,9 @@ import {
   announcedRun,
   isDetailBehindShell,
 } from "@goat2/client-runtime/state/thread-activity-announcement";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { minuteTick } from "@goat2/client/clock";
+import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
 
 import {
   CommandId,
@@ -57,7 +59,67 @@ import {
 } from "@goat2/client-runtime/state/threads";
 import { resolveThreadWorkingStartedAt } from "@goat2/client-runtime/state/models";
 import { composerContextSendBlockReason } from "../lib/composerContext";
-import { useNowMinuteMs } from "../lib/clock";
+import * as MobileClock from "../lib/clock";
+
+const NOOP_MINUTE_SUBSCRIBE = () => () => undefined;
+
+function readMinuteTickToEpochMs(): ((minute: string) => number) | undefined {
+  try {
+    return typeof MobileClock.minuteTickToEpochMs === "function"
+      ? MobileClock.minuteTickToEpochMs
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const MINUTE_TICK_TO_EPOCH_MS = readMinuteTickToEpochMs();
+
+function subscribeBackgroundSafeMinuteTick(onChange: () => void): () => void {
+  let stopTick: (() => void) | null = null;
+  const attach = () => {
+    if (stopTick === null) stopTick = minuteTick.subscribe(onChange);
+  };
+  const detach = () => {
+    stopTick?.();
+    stopTick = null;
+  };
+  if (!foregroundResumeCoordinator.isBackgroundRenderPaused()) {
+    attach();
+  }
+  const stopBg = foregroundResumeCoordinator.subscribeBackground(detach);
+  const stopResume = foregroundResumeCoordinator.subscribeResume("afterPaint", () => {
+    attach();
+    onChange();
+  });
+  return () => {
+    detach();
+    stopBg();
+    stopResume();
+  };
+}
+
+function makeResumeCompactionNowMinuteMsHook(
+  toEpochMs: (minute: string) => number,
+): (enabled: boolean) => number {
+  return function useResumeCompactionNowMinuteMsDirect(enabled: boolean): number {
+    const subscribe = enabled ? subscribeBackgroundSafeMinuteTick : NOOP_MINUTE_SUBSCRIBE;
+    return toEpochMs(
+      useSyncExternalStore(subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot),
+    );
+  };
+}
+
+/**
+ * Minute clock for resume-compaction checks without calling `useAppActive()` in the parent thread
+ * route controller: skips subscribing when disabled and pauses in background without triggering
+ * 3x synchronous `AppState` re-renders across `active -> inactive -> background -> active`.
+ * Falls back to `MobileClock.useNowMinuteMs` only when a Vitest suite partially mocks `../lib/clock`.
+ */
+const useResumeCompactionNowMinuteMs: (enabled: boolean) => number =
+  MINUTE_TICK_TO_EPOCH_MS !== undefined
+    ? makeResumeCompactionNowMinuteMsHook(MINUTE_TICK_TO_EPOCH_MS)
+    : MobileClock.useNowMinuteMs;
 
 import { makeQueuedMessageMetadata } from "../lib/commandMetadata";
 import {
@@ -461,7 +523,9 @@ export function useThreadComposerState() {
           now,
         })
       : null;
-  const nowMinuteMs = useNowMinuteMs(resumeCompactionEligible && threadIdleForResumeCompaction);
+  const nowMinuteMs = useResumeCompactionNowMinuteMs(
+    resumeCompactionEligible && threadIdleForResumeCompaction,
+  );
   const compactTokens = resumeCompactionTokens(
     modelSelection,
     "",

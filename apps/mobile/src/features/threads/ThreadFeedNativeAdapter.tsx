@@ -32,6 +32,7 @@ import {
 import { FilePreviewModal } from "../../components/FilePreviewModal";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { VideoPreviewModal } from "../../components/VideoPreviewModal";
+import { localizeThreadStatus } from "../../components/ui/statusLabels";
 import { useSafeGT } from "../../i18n/safeGT";
 import { resolveMarkdownFontSizes } from "../../lib/appearancePreferences";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
@@ -351,7 +352,7 @@ export function ThreadFeedNativeAdapter({
     () =>
       mapThreadFeedRows(presented, {
         // The RN thinking row's own fallback label (thread-work-log ThreadThinkingRow).
-        labels: { thinking: "Thinking", changedFiles: (count) => gt("{count} files", { count }) },
+        labels: { thinking: gt("Thinking"), changedFiles: (count) => gt("{count} files", { count }) },
         expandedWorkRows: interaction.expandedWorkRows,
         footers: {
           formatTime: formatMessageTime,
@@ -359,9 +360,17 @@ export function ThreadFeedNativeAdapter({
           unsettledRunId,
           forkableIds,
           editableIds,
-          statusBadge: (message, showMeta) => assistantReplyStatusBadge(message.projectedItem, showMeta),
+          statusBadge: (message, showMeta) => {
+            const raw = assistantReplyStatusBadge(message.projectedItem, showMeta);
+            return raw ? localizeThreadStatus(raw, gt) : null;
+          },
           // The RN buttons' accessibility labels.
-          labels: { copy: "Copy message", edit: "Edit pending message", fork: "Fork from this response", pending: "Pending" },
+          labels: {
+            copy: gt("Copy message"),
+            edit: gt("Edit pending message"),
+            fork: gt("Fork from this response"),
+            pending: gt("Pending"),
+          },
         },
       }),
     [

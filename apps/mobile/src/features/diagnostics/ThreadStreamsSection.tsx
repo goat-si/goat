@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { SettingsSection } from "../settings/components/SettingsSection";
 
 const subscribeNever = () => () => {};
@@ -34,11 +35,12 @@ export function useThreadStreamDiagnostics() {
 export function ThreadStreamsSection(props: {
   readonly diagnostics: ReturnType<typeof readThreadStreamDiagnostics>;
 }) {
+  const gt = useSafeGT();
   return (
-    <SettingsSection title="Thread streams">
+    <SettingsSection title={gt("Thread streams")}>
       {props.diagnostics.length === 0 ? (
         <Text className="p-4 text-sm text-foreground-muted">
-          Open a thread to see how its live updates arrive.
+          {gt("Open a thread to see how its live updates arrive.")}
         </Text>
       ) : (
         props.diagnostics.map((diagnostic, index) => (

@@ -9,9 +9,11 @@ import type {
   EnvironmentId,
   ThreadId,
 } from "@goat2/contracts";
-import { Alert, Text, View } from "react-native";
+import { Alert, View } from "react-native";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { localizeStatusOrProse } from "../../components/ui/statusLabels";
+import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -26,6 +28,7 @@ function MobileBotFollowedThread({
   readonly row: ChannelListFollowedThreadsResult["followedThreads"][number];
   readonly onOpen: (thread: { environmentId: EnvironmentId; id: ThreadId }) => void;
 }) {
+  const gt = useSafeGT();
   const thread = useQuietThreadShell(scopeThreadRef(row.environmentId, row.threadId));
   const canStop = useAtomValue(
     channelEnvironment.stopFollowingThread.permissionAtom(environmentId),
@@ -42,22 +45,40 @@ function MobileBotFollowedThread({
       input: { botId, environmentId: row.environmentId, threadId: row.threadId },
     })
       .then((result) => {
-        if (result._tag === "Failure") Alert.alert("Could not stop following this thread.");
+        if (result._tag === "Failure") Alert.alert(gt("Could not stop following this thread."));
       })
       .finally(() => {
         stopInFlight.current = false;
         setStopping(false);
       });
   };
+  const statusText = row.status ? localizeStatusOrProse(row.status, gt) : null;
   return (
-    <View className="gap-1 px-2 py-2">
+    <View className="gap-1.5 px-2 py-2">
       <Button
-        label={thread?.title ?? "Open followed thread"}
+        label={thread?.title ?? gt("Open followed thread")}
         onPress={() => onOpen({ environmentId: row.environmentId, id: row.threadId })}
       />
-      {row.status && <AppText>{row.status}</AppText>}
-      {row.pullRequest && <AppText>{row.pullRequest}</AppText>}
-      {canStop && <Button label="Stop following" loading={stopping} onPress={stopFollowing} />}
+      {statusText ? (
+        <AppText className="text-xs text-foreground-muted">{statusText}</AppText>
+      ) : null}
+      {row.pullRequest ? (
+        <AppText className="text-xs text-foreground-muted">{row.pullRequest}</AppText>
+      ) : null}
+      {canStop ? (
+        <Button label={gt("Stop following")} loading={stopping} onPress={stopFollowing} />
+      ) : null}
+    </View>
+  );
+}
+
+function FollowedThreadsSectionLabel() {
+  const gt = useSafeGT();
+  return (
+    <View className="mt-5 flex-row items-center justify-between">
+      <AppText className="text-xs font-medium text-foreground-muted">
+        {gt("Followed threads")}
+      </AppText>
     </View>
   );
 }
@@ -71,7 +92,7 @@ export const sectionLabel = (
   key,
   render: () => (
     <View className={`${first ? "mt-2" : "mt-5"} flex-row items-center justify-between`}>
-      <Text className="text-xs font-medium text-foreground-muted">{text}</Text>
+      <AppText className="text-xs font-medium text-foreground-muted">{text}</AppText>
       {action}
     </View>
   ),
@@ -85,7 +106,7 @@ export function mobileBotFollowedItems(
 ): MobileBotHomeItem[] {
   if (!environmentId || !rows?.length) return [];
   return [
-    sectionLabel("followed-threads", "Followed threads"),
+    { key: "followed-threads", render: () => <FollowedThreadsSectionLabel /> },
     ...rows.map((row) => ({
       key: `follow:${row.threadId}`,
       render: () => (

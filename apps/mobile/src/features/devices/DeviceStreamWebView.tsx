@@ -13,6 +13,7 @@ import type { DeviceStreamStatus } from "@goat2/client-runtime/device/stream";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 
 import {
   deviceStreamBaseUrl,
@@ -118,6 +119,7 @@ function DeviceStreamDocumentView({
   readonly onStreaming: () => void;
   readonly onRecoverProcess: () => boolean;
 }) {
+  const gt = useSafeGT();
   const webView = useRef<WebView<object>>(null);
   const active = useRef(false);
   const failed = useRef(false);
@@ -229,11 +231,11 @@ function DeviceStreamDocumentView({
             accessibilityLiveRegion="polite"
             className="text-center text-sm text-foreground-muted"
           >
-            {status === "error" ? error : "Connecting to device..."}
+            {status === "error" ? error : gt("Connecting to device…")}
           </AppText>
           {status === "error" ? (
             <View className="items-center">
-              <Button label="Reconnect" tone="secondary" onPress={onRetry} />
+              <Button label={gt("Reconnect")} tone="secondary" onPress={onRetry} />
             </View>
           ) : null}
         </View>

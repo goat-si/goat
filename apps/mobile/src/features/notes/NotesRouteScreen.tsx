@@ -10,8 +10,11 @@ import { AppBar } from "../../components/ui/AppBar";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { Notice } from "../../components/ui/Notice";
+import { localizeNoteStatus } from "../../components/ui/statusLabels";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { ScreenContentReveal } from "../../components/motion/ScreenContentReveal";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { Button } from "../../components/ui/Button";
 import { noteListRows, noteSyncLabel } from "./notes-model";
@@ -28,6 +31,7 @@ import * as Schema from "effect/Schema";
 const decodeNotePath = Schema.decodeUnknownOption(NotePath);
 
 export function NotesRouteScreen() {
+  const gt = useSafeGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const environments = Object.values(savedConnectionsById);
   const [selected, setSelected] = useState<string | null>(null);
@@ -37,7 +41,7 @@ export function NotesRouteScreen() {
   const insets = useSafeAreaInsets();
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title="Notes" sidebar={false} onBack={() => navigation.goBack()} />
+      <AppBar title={gt("Notes")} sidebar={false} onBack={() => navigation.goBack()} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
@@ -46,7 +50,7 @@ export function NotesRouteScreen() {
         keyboardShouldPersistTaps="handled"
       >
         <Text className="text-sm text-foreground-muted">
-          Notes live on the selected hub. Edits save on this phone before syncing.
+          {gt("Notes live on the selected hub. Edits save on this phone before syncing.")}
         </Text>
         <View className="flex-row flex-wrap gap-2">
           {environments.map((entry) => (
@@ -64,7 +68,10 @@ export function NotesRouteScreen() {
             environmentId={environment.environmentId}
           />
         ) : (
-          <EmptyState title="Connect a hub" detail="Pair with your hub to read and edit notes." />
+          <EmptyState
+            title={gt("Connect a hub")}
+            detail={gt("Pair with your hub to read and edit notes.")}
+          />
         )}
       </ScrollView>
     </View>
@@ -72,6 +79,7 @@ export function NotesRouteScreen() {
 }
 
 function EnvironmentNotes({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const feed = useNotesFeed(environmentId);
   const outbox = useNotesOutbox();
@@ -87,11 +95,11 @@ function EnvironmentNotes({ environmentId }: { readonly environmentId: Environme
     const canonical = path.trim().normalize("NFC");
     const valid = decodeNotePath(canonical);
     if (Option.isNone(valid)) {
-      setError("Use note.md or folder/note.md without hidden or empty path segments.");
+      setError(gt("Use note.md or folder/note.md without hidden or empty path segments."));
       return;
     }
     if (rows.some((row) => row.path === valid.value)) {
-      setError("A note with this path already exists. Open it from the list.");
+      setError(gt("A note with this path already exists. Open it from the list."));
       return;
     }
     setError(null);
@@ -100,14 +108,16 @@ function EnvironmentNotes({ environmentId }: { readonly environmentId: Environme
   return (
     <View className="gap-4">
       {!connected ? (
-        <Text className="text-sm text-foreground-muted">
-          Offline drafts stay on this phone and sync when this connection has edit access.
-        </Text>
+        <Notice
+          message={gt(
+            "Offline drafts stay on this phone and sync when this connection has edit access.",
+          )}
+        />
       ) : null}
       {canWrite ? (
         <View className="gap-2">
           <TextInput
-            accessibilityLabel="New note path"
+            accessibilityLabel={gt("New note path")}
             placeholder="folder/note.md"
             autoCapitalize="none"
             value={path}
@@ -116,80 +126,86 @@ function EnvironmentNotes({ environmentId }: { readonly environmentId: Environme
           />
           <Button
             fullWidth
-            label="Create note"
+            label={gt("Create note")}
             tone="secondary"
             disabled={!path.trim()}
             onPress={create}
           />
         </View>
       ) : (
-        <Text className="text-sm text-foreground-muted">This connection has read-only access.</Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("This connection has read-only access.")}
+        </Text>
       )}
-      {error ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
-          {error}
-        </Text>
-      ) : null}
+      {error ? <Notice tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
       {AsyncResult.isFailure(feed) ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
-          {notesError(Cause.squash(feed.cause))} Saved edits remain on this phone.
-        </Text>
+        <Notice
+          tone="danger"
+          message={gt("{error} Saved edits remain on this phone.", {
+            error: notesError(Cause.squash(feed.cause)),
+          })}
+        />
       ) : null}
-      {value?.error ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
-          {value.error}
-        </Text>
-      ) : null}
+      {value?.error ? <Notice tone="danger" message={value.error} /> : null}
       {value?.truncated ? (
-        <Text className="text-foreground-muted">The hub returned a partial list.</Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("The hub returned a partial list.")}
+        </Text>
       ) : null}
       <ScreenContentReveal
         loading={rows.length === 0 && !value}
         skeleton={
           <View className="gap-2">
-            <Text className="text-foreground-muted">Connecting to the hub…</Text>
-            <PerceivedLatencySkeleton variant="notes" label="Connecting to the hub…" />
+            <Text className="text-foreground-muted">{gt("Connecting to the hub…")}</Text>
+            <PerceivedLatencySkeleton variant="notes" label={gt("Connecting to the hub…")} />
           </View>
         }
       >
         <View className="gap-4">
           {rows.length === 0 && value ? (
-            <Text className="text-foreground-muted">No notes yet.</Text>
+            <EmptyState
+              title={gt("No notes yet.")}
+              detail={gt("Create a note above to save it on this phone and sync with your hub.")}
+            />
           ) : null}
-          {rows.map((row, index) => (
-            <View key={row.path} className="gap-2">
-              {index === 0 || rows[index - 1]?.group !== row.group ? (
-                <Text className="font-goat-bold text-lg text-foreground">{row.group}</Text>
-              ) : null}
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
-                className="gap-1 rounded-xl border border-border bg-card p-4"
-              >
-                <Text className="font-goat-bold text-foreground">{row.title}</Text>
-                {row.preview ? (
-                  <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                    {row.preview}
+          {rows.map((row, index) => {
+            const groupLabel = row.pinned ? gt("Pinned") : (row.folder ?? gt("Notes"));
+            const syncLabel = noteSyncLabel(row.sync, gt);
+            return (
+              <View key={row.path} className="gap-2">
+                {index === 0 || rows[index - 1]?.group !== row.group ? (
+                  <Text className="font-goat-bold text-lg text-foreground">{groupLabel}</Text>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
+                  className="gap-1 rounded-xl border border-border bg-card p-4"
+                >
+                  <Text className="font-goat-bold text-foreground">{row.title}</Text>
+                  {row.preview ? (
+                    <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                      {row.preview}
+                    </Text>
+                  ) : null}
+                  <Text className="text-sm text-foreground-muted">
+                    {localizeNoteStatus(row.status, gt)} · {row.path}
                   </Text>
-                ) : null}
-                <Text className="text-sm text-foreground-muted">
-                  {row.status} · {row.path}
-                </Text>
-                {row.sync !== "synced" ? (
-                  <View className="flex-row items-center gap-2">
-                    <View
-                      className={
-                        row.sync === "conflict"
-                          ? "size-1.5 rounded-full bg-warning-foreground"
-                          : "size-1.5 rounded-full bg-foreground-muted"
-                      }
-                    />
-                    <Text className="text-xs text-foreground-muted">{noteSyncLabel(row.sync)}</Text>
-                  </View>
-                ) : null}
-              </Pressable>
-            </View>
-          ))}
+                  {syncLabel ? (
+                    <View className="flex-row items-center gap-2">
+                      <View
+                        className={
+                          row.sync === "conflict"
+                            ? "size-1.5 rounded-full bg-warning-foreground"
+                            : "size-1.5 rounded-full bg-foreground-muted"
+                        }
+                      />
+                      <Text className="text-xs text-foreground-muted">{syncLabel}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              </View>
+            );
+          })}
         </View>
       </ScreenContentReveal>
     </View>

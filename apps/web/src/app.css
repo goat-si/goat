@@ -112,6 +112,19 @@
   --goat2-danger-strong: #DC2626;
   --goat2-bot-face-eyes: #FFFFFF;
 
+  /* OS-native platform defaults (specialized per html[data-platform="darwin"|"win32"|"linux"|"web"]). */
+  --goat2-os-font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
+  --goat2-os-font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: var(--goat2-os-font-sans);
+  --font-mono: var(--goat2-os-font-mono);
+  --goat2-os-line-height: 1.5;
+  --goat2-platform-material: web-standard;
+  --goat2-window-corner-radius: 0px;
+  --goat2-window-frame-rim: transparent;
+  --goat2-scrollbar-thumb: rgb(0 0 0 / 22%);
+  --goat2-selection-bg: rgb(1 105 204 / 18%);
+  --goat2-selection-fg: inherit;
+
   /* Global window chrome / Window Controls Overlay tokens (inherited by both GOAT 2 shell and [data-v1] boundaries). */
   --workspace-topbar-height: 40px;
   --workspace-controls-top: 0px;
@@ -246,6 +259,67 @@ html.dark {
   --goat2-analysis-rule: rgb(255 255 255 / 8%);
   --goat2-analysis-dotted: rgb(255 255 255 / 16%);
   --goat2-analysis-bg: var(--goat2-canvas);
+  --goat2-scrollbar-thumb: rgb(255 255 255 / 26%);
+  --goat2-selection-bg: rgb(59 158 255 / 26%);
+}
+
+/* OS-native typography, rendering, surface material, and selection tokens per html[data-platform]. */
+html[data-platform="darwin"] {
+  --goat2-os-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Inter Variable", system-ui, sans-serif;
+  --goat2-os-font-mono: "SF Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --goat2-os-line-height: 1.5;
+  --goat2-platform-material: macos-vibrancy;
+  --goat2-window-corner-radius: 10px;
+  --goat2-window-frame-rim: transparent;
+  --goat2-selection-bg: rgb(1 105 204 / 20%);
+  -moz-osx-font-smoothing: grayscale;
+}
+html.dark[data-platform="darwin"] {
+  --goat2-selection-bg: rgb(59 158 255 / 28%);
+}
+
+html[data-platform="win32"] {
+  --goat2-os-font-sans: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Inter Variable", system-ui, sans-serif;
+  --goat2-os-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "Liberation Mono", monospace;
+  --goat2-os-line-height: 1.5;
+  --goat2-platform-material: windows-fluent;
+  --goat2-window-corner-radius: 8px;
+  --goat2-window-frame-rim: rgb(0 0 0 / 10%);
+  --goat2-selection-bg: rgb(0 120 212 / 22%);
+  /* Override inline -webkit-font-smoothing: antialiased from applyAppearanceFontVariables so Windows
+     DirectWrite ClearType renders crisp text on non-Retina and 1.25x/1.5x displays. */
+  -webkit-font-smoothing: auto !important;
+  text-rendering: auto;
+}
+html.dark[data-platform="win32"] {
+  --goat2-window-frame-rim: rgb(255 255 255 / 11%);
+  --goat2-selection-bg: rgb(96 165 250 / 32%);
+}
+
+html[data-platform="linux"] {
+  --goat2-os-font-sans: "Inter", "Inter Variable", "Noto Sans KR", "Noto Sans CJK KR", "Ubuntu", "Cantarell", system-ui, sans-serif;
+  --goat2-os-font-mono: "JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", ui-monospace, monospace;
+  --goat2-os-line-height: 1.55;
+  --goat2-platform-material: linux-gtk;
+  --goat2-window-corner-radius: 0px;
+  --goat2-window-frame-rim: rgb(0 0 0 / 10%);
+  --goat2-selection-bg: rgb(53 132 228 / 22%);
+  /* Keep FreeType/fontconfig hinting sharp and prevent Hangul/Latin clipping on Linux WMs. */
+  -webkit-font-smoothing: auto !important;
+  text-rendering: optimizeLegibility;
+}
+html.dark[data-platform="linux"] {
+  --goat2-window-frame-rim: rgb(255 255 255 / 11%);
+  --goat2-selection-bg: rgb(98 160 234 / 30%);
+}
+
+html[data-platform="web"] {
+  --goat2-os-font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", "Noto Sans KR", system-ui, sans-serif;
+  --goat2-os-font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --goat2-os-line-height: 1.5;
+  --goat2-platform-material: web-standard;
+  --goat2-window-corner-radius: 0px;
+  --goat2-window-frame-rim: transparent;
 }
 
 html[data-high-contrast="true"] {
@@ -264,6 +338,8 @@ html[data-high-contrast="true"] {
   --goat2-status-idle: var(--goat2-muted);
   --goat2-status-live: var(--goat2-status-ready);
   --goat2-focus-ring: color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink));
+  --goat2-selection-bg: #0169CC;
+  --goat2-selection-fg: #FFFFFF;
 }
 
 html.dark[data-high-contrast="true"] {
@@ -289,6 +365,8 @@ html.dark[data-high-contrast="true"] {
   --goat2-status-idle: var(--goat2-muted);
   --goat2-status-live: var(--goat2-status-ready);
   --goat2-focus-ring: color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink));
+  --goat2-selection-bg: #3B9EFF;
+  --goat2-selection-fg: #0E1117;
 }
 
 html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); color: var(--goat2-ink); }
@@ -297,13 +375,90 @@ html, body, #root { margin: 0; height: 100%; background-color: var(--goat2-bg); 
 html.dark [data-goat2-provider-icon] { fill: var(--goat2-icon-dark); }
 [data-goat2-provider-path] { fill: var(--goat2-path-light); }
 html.dark [data-goat2-provider-path] { fill: var(--goat2-path-dark); }
-body { overflow: hidden; font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif); }
-code, pre, kbd, samp { font-family: var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace); }
+body {
+  overflow: hidden;
+  font-family: var(--font-sans, var(--goat2-os-font-sans));
+  line-height: var(--goat2-os-line-height, 1.5);
+}
+code, pre, kbd:not([data-slot="kbd"]), samp {
+  font-family: var(--font-mono, var(--goat2-os-font-mono));
+}
 /* #6C: inherit runtime typography overrides from document.documentElement into [data-v1] boundaries
-   (v1-css-scope.js rewrites Tailwind @theme :root to [data-v1], which otherwise shadows --font-sans/--font-mono). */
+   (v1-css-scope.js rewrites Tailwind @theme :root to [data-v1], which otherwise shadows --font-sans/--font-mono).
+   Fall back to OS-native --goat2-os-font-sans / --goat2-os-font-mono when no user custom font is active. */
 [data-v1] {
-  --font-sans: var(--goat2-font-sans, -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif);
-  --font-mono: var(--goat2-font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace);
+  --font-sans: var(--goat2-font-sans, var(--goat2-os-font-sans));
+  --font-mono: var(--goat2-font-mono, var(--goat2-os-font-mono));
+}
+
+/* OS-native window chrome & material guards (Windows Fluent/Mica solid neutral & Linux GTK/Wayland opaque safety).
+   DESIGN.md §3.1: [data-main-well] stays strictly free of box-shadow and backdrop-filter across all platforms. */
+html:is([data-platform="win32"], [data-platform="linux"]) [data-host-shell]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 35;
+  box-sizing: border-box;
+  border: 1px solid var(--goat2-window-frame-rim);
+}
+html[data-platform="linux"],
+html[data-platform="linux"] body {
+  background-color: var(--goat2-bg) !important;
+}
+html:is([data-platform="win32"], [data-platform="linux"]) [data-slot="composer-shell"]::before,
+html:is([data-platform="win32"], [data-platform="linux"]) [data-slot="composer-context-strip"]::before,
+html:is([data-platform="win32"], [data-platform="linux"]) :is(
+  .surface-glass,
+  .alert-glass,
+  .dialog-glass,
+  .dialog-backdrop,
+  .dropdown-glass,
+  [data-slot="dialog-backdrop"],
+  [data-slot="sheet-backdrop"],
+  [data-chat-composer-main-surface]
+),
+html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(
+  .surface-glass,
+  .alert-glass,
+  .dialog-glass,
+  .dialog-backdrop,
+  .dropdown-glass,
+  [data-slot="dialog-backdrop"],
+  [data-slot="sheet-backdrop"]
+) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+/* In CSS Cascade Level 5, @layer base !important outranks @layer utilities !important (used by Tailwind @utility alert-glass). */
+@layer base {
+  html:is([data-platform="win32"], [data-platform="linux"]) :is(.alert-glass, .surface-glass),
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] :is(.alert-glass, .surface-glass) {
+    background: var(--surface-well) !important;
+  }
+  html:is([data-platform="win32"], [data-platform="linux"]) .dialog-glass,
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] .dialog-glass {
+    background: var(--goat2-overlay-dialog-surface, var(--surface-well)) !important;
+  }
+  html:is([data-platform="win32"], [data-platform="linux"]) .dropdown-glass,
+  html:is([data-platform="win32"], [data-platform="linux"]) [data-v1] .dropdown-glass {
+    background: var(--goat2-overlay-surface-solid, var(--surface-popover)) !important;
+  }
+}
+
+/* OS-native keycap legibility: multi-character Ctrl / Alt / Shift / Super pills on Windows & Linux never wrap
+   while preserving borderless subtle tint pills (lift-entry.css). */
+html:is([data-platform="win32"], [data-platform="linux"]) :is([data-slot="kbd"], kbd.goat2-kbd) {
+  white-space: nowrap;
+  padding-inline: 5px;
+}
+
+/* OS-native text selection (preserves office/PDF transparent overlay text layers). */
+@layer base {
+  :where(:not(.goat-office-text-layer, .goat-office-text-layer *, .textLayer, .textLayer *))::selection {
+    background-color: var(--goat2-selection-bg);
+    color: var(--goat2-selection-fg);
+  }
 }
 [data-host-shell] { height: 100%; display: flex; flex-direction: column; }
 [data-host-app] { flex: 1; min-height: 0; }
@@ -731,11 +886,19 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   :where(:not(iframe)) {
     scrollbar-color: transparent transparent;
   }
+  /* Windows & Linux Desktop: replace bulky classic Chromium scrollbars with slim non-intrusive bars
+     while keeping [data-v1]'s 6px ::-webkit-scrollbar, iframes, shadow views, and hidden rails intact. */
+  html:is([data-platform="win32"], [data-platform="linux"]) :where(:not(iframe, [data-v1], [data-v1] *, diffs-container, file-tree-container, [data-rail-nav-scroll=""])) {
+    scrollbar-width: thin;
+  }
   /* Pin iframe at auto alongside [data-v1]/shadow hosts so toggling scrollbar-color on an ancestor
      scroller never leaks inherited scrollbar-color changes into embedded frames or subtrees. */
   :where(iframe, [data-v1], [data-v1] *, diffs-container, file-tree-container),
   :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe)) {
     scrollbar-color: auto;
+  }
+  html:is([data-platform="win32"], [data-platform="linux"]) :where([data-goat2-scroll-hover], [data-goat2-scrolling]):where(:not(iframe, [data-v1], [data-v1] *, diffs-container, file-tree-container)) {
+    scrollbar-color: var(--goat2-scrollbar-thumb) transparent;
   }
 }
 /* [data-v1] boundaries themselves (not only their descendants) use GOAT 1's 6px transparent-track WebKit bar so a
@@ -976,7 +1139,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   border: 1px solid var(--goat2-border);
   border-radius: 8px;
   color: var(--goat2-ink);
-  font-family: var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace);
+  font-family: var(--font-mono, var(--goat2-os-font-mono));
   font-size: 11.5px;
   line-height: 17px;
   margin: 0;

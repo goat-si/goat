@@ -158,6 +158,23 @@ describe("OnboardingDiagnosticsBanner", () => {
     expect(copied).not.toContain("supersecret");
     expect(copied).not.toContain("tok12345");
     expect(container.querySelector('[data-onboarding-diag-copy-status="copied"]')).not.toBeNull();
+
+    // Expanding details marks the banner as an active Escape owner for SettingsNav's capture listener.
+    expect(banner?.getAttribute("data-settings-escape-owner")).toBeNull();
+    act(() => toggle?.click());
+    expect(banner?.getAttribute("data-settings-escape-owner")).toBe("true");
+
+    // Changing the error prop resets copyStatus automatically without a useEffect.
+    act(() => {
+      root.render(
+        <OnboardingDiagnosticsBanner
+          error="ECONNREFUSED 127.0.0.1:4444"
+          stage="auth"
+          onRetry={vi.fn()}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-onboarding-diag-copy-status="copied"]')).toBeNull();
   });
 });
 

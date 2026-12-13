@@ -3,6 +3,7 @@ import { useLatestRef } from "./lib/useLatest";
 // Project-scope controls are omitted: GOAT 2 has no per-project cleanup UI yet.
 import { useRef, useState, type ReactNode } from "react";
 import { msg, useGT, useMessages } from "gt-react";
+import { useWebT } from "./i18n/index.ts";
 import { StorageCleanupSettings, type StorageCleanupSettingsPatch } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -28,6 +29,7 @@ const decodeStorageCleanup = Schema.decodeUnknownOption(StorageCleanupSettings);
 function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
   const gt = useGT();
   const m = useMessages();
+  const webT = useWebT();
   const [errors, setErrors] = useState<Partial<Record<keyof StorageCleanupSettings, string>>>({});
   const revision = useRef(0);
   const { client, liveSettings, setLiveSettings, status, scopeGeneration, savePatch } = useHostSettingsFeed({
@@ -51,7 +53,7 @@ function WorktreeRows({ leadingRow }: { readonly leadingRow?: ReactNode }) {
     void savePatch({ storageCleanup: patch }).then((result) => {
       if (currentClient.current !== client || currentScopeGen.current !== startGen) return;
       if (!result.ok) {
-        const message = result.error || "Worktree cleanup settings failed.";
+        const message = result.error || webT("settings.storage.worktreeCleanupFailed");
         setErrors((previous) => ({ ...previous, ...Object.fromEntries(keys.map((key) => [key, message])) }));
         options?.onFailed?.();
         return;

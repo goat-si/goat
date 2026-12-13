@@ -545,6 +545,7 @@ impl ScreenChild {
                     table.phones.clear();
                     table.tabs.clear();
                     table.tab_ids.clear();
+                    table.phone_cursor_cache.clear();
                     std::mem::take(&mut table.cursor_targets)
                 } else {
                     Vec::new()

@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "Nueva sección",
   "orchestration.section.openBoard": "Abrir tablero",
   "orchestration.section.openBoardFor": "Abrir el tablero de {title}",
+  "orchestration.section.openPrCount": "{count} pull requests abiertos",
   "orchestration.section.removeFrom": "Quitar de {title}",
   "orchestration.section.rename": "Renombrar",
   "orchestration.section.untitled": "Sección sin nombre",

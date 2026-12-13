@@ -181,11 +181,11 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
         }}
       >
         <NativeStackScreenOptions
-          options={{ title: "Discussion", unstable_headerSubtitle: `#${params.number}` }}
+          options={{ title: gt("Discussion"), unstable_headerSubtitle: `#${params.number}` }}
         />
         {Platform.OS === "android" ? (
           <AndroidScreenHeader
-            title="Discussion"
+            title={gt("Discussion")}
             subtitle={`#${params.number}`}
             onBack={() => navigation.goBack()}
             actions={
@@ -237,12 +237,12 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
                   </Text>
                 )}
                 <Text className="text-xs text-foreground-muted">
-                  {thread.isResolved ? "Resolved" : "Unresolved"}
-                  {thread.isOutdated ? " · Outdated" : ""}
+                  {thread.isResolved ? gt("Resolved") : gt("Unresolved")}
+                  {thread.isOutdated ? ` · ${gt("Outdated")}` : ""}
                 </Text>
                 {filePath === null ? null : (
                   <Button
-                    label="View file diff"
+                    label={gt("View file diff")}
                     onPress={() =>
                       navigation.navigate("PullRequestFile", { ...params, path: filePath })
                     }
@@ -252,7 +252,9 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
             ) : activityUnavailable ? (
               <Text className="text-foreground-muted">{activityUnavailable}</Text>
             ) : !activity.isPending ? (
-              <Text>This discussion is no longer available.</Text>
+              <Text className="text-sm text-foreground-muted">
+                {gt("This discussion is no longer available.")}
+              </Text>
             ) : null}
             {comments.map((comment) => (
               <View
@@ -277,7 +279,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
                 <View className="flex-row items-center gap-2">
                   <PullRequestAvatar actor={comment.author} size={28} />
                   <Text className="min-w-0 flex-1 text-sm font-goat-medium">
-                    {comment.author?.login ?? "Unknown author"}
+                    {comment.author?.login ?? gt("Unknown author")}
                   </Text>
                   <Text className="text-2xs text-foreground-muted">
                     {relativeTime(comment.createdAt)}
@@ -298,7 +300,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
             ))}
             {nextCursor ? (
               <Button
-                label={busy ? "Loading…" : "Load more replies"}
+                label={busy ? gt("Loading…") : gt("Load more replies")}
                 disabled={busy}
                 onPress={() => void more()}
               />
@@ -323,13 +325,13 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
               className="flex-row items-end gap-1 p-1"
             >
               <TextInput
-                accessibilityLabel="Discussion reply"
+                accessibilityLabel={gt("Discussion reply")}
                 selection={completions.selection}
                 onSelectionChange={completions.onSelectionChange}
                 onBlur={completions.onBlur}
                 multiline
                 maxLength={65536}
-                placeholder="Reply…"
+                placeholder={gt("Reply…")}
                 placeholderTextColorClassName="accent-foreground-muted"
                 value={body}
                 onChangeText={setBody}
@@ -338,7 +340,7 @@ function Discussion({ params }: { params: PullRequestParams & { readonly discuss
               />
               <View>
                 <Button
-                  label={busy ? "Posting…" : "Reply"}
+                  label={busy ? gt("Posting…") : gt("Reply")}
                   tone="contrast"
                   disabled={busy || !body.trim()}
                   onPress={() => void post()}

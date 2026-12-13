@@ -96,7 +96,7 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, onSaveToolOpt
               <div style={{ ...colGap(4), minWidth: 0, flex: "1 1 0%" }}>
                 <div style={text(13, INK, 500)}>{t(tool.title)}</div>
                 <div style={text(12, MUTED)}>{t(tool.description)}</div>
-                <div style={text(11, FAINT)}>{t("settings.slack.tools.scopes", { scopes: scopesOf(tool.key) })}</div>
+                <div style={text(12, FAINT)}>{t("settings.slack.tools.scopes", { scopes: scopesOf(tool.key) })}</div>
               </div>
               <Toggle on={draft[tool.key]} disabled={busy} label={t(tool.title)} onChange={(on) => setDraft({ ...draft, [tool.key]: on })} />
             </div>

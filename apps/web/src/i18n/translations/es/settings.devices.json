@@ -24,6 +24,7 @@
   "settings.devices.lanTimeout": "Este equipo no empezó a aceptar conexiones en esta red a tiempo. Vuelve a intentar vincular un dispositivo.",
   "settings.devices.lastSeenAgo": "Visto por última vez {time}",
   "settings.devices.linkCopied": "Enlace copiado. Ábrelo en tu teléfono antes de que caduque el código.",
+  "settings.devices.loading": "Cargando ajustes de dispositivos…",
   "settings.devices.overviewSubtitle": "Conecta iPhone, iPad, dispositivos Android, simuladores y móviles emparejados.",
   "settings.devices.pairDevice": "Emparejar un dispositivo",
   "settings.devices.pairedAgo": "Emparejado {time}",

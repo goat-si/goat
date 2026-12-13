@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "Manual cleanup is not available on this host yet.",
   "settings.storage.remotePreviewPending": "Worktrees waiting for a confirmation are confirmed on {environment}.",
   "settings.storage.unavailable": "Storage settings are not available on this host.",
+  "settings.storage.worktreeCleanupFailed": "Worktree cleanup settings failed.",
   "settings.storage.worktreeLocationUnavailable": "Worktree location is not available on this host yet.",
   "settings.storage.worktreeRules.description": "GOAT adds these rules to the instructions of every agent working in a GOAT-managed worktree. Threads in the shared checkout do not get them.",
   "settings.storage.worktreeRules.previewLabel": "Preview of the worktree agent rules",

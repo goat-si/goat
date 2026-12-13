@@ -2,6 +2,8 @@ import type { BotProposalCard, ChannelResolveBotProposalInput } from "@goat2/con
 import { useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
+
 export function GoatBotProposalCard({
   card,
   resolve,
@@ -11,6 +13,7 @@ export function GoatBotProposalCard({
     | ((input: ChannelResolveBotProposalInput) => Promise<string | null>)
     | undefined;
 }) {
+  const gt = useSafeGT();
   const [saving, setSaving] = useState(false);
   const [settled, setSettled] = useState<"accepted" | "dismissed">();
   const [now] = useState(Date.now);
@@ -23,7 +26,7 @@ export function GoatBotProposalCard({
       setSaving(false),
     );
     if (failure === null) setSettled(accept ? "accepted" : "dismissed");
-    else Alert.alert("Couldn't resolve proposal", failure);
+    else Alert.alert(gt("Couldn't resolve proposal"), failure);
   }
   return (
     <View className="my-2 gap-3 rounded-xl border border-border bg-card p-4">
@@ -34,7 +37,7 @@ export function GoatBotProposalCard({
       <Text className="text-foreground-muted">{card.fields.why}</Text>
       {card.fields.instructions ? (
         <View>
-          <Text className="font-semibold text-foreground">Instructions</Text>
+          <Text className="font-semibold text-foreground">{gt("Instructions")}</Text>
           <Text className="text-foreground">{card.fields.instructions}</Text>
         </View>
       ) : null}
@@ -46,7 +49,7 @@ export function GoatBotProposalCard({
             onPress={() => void submit(true)}
             className="min-h-[44px] justify-center rounded-lg bg-primary px-4"
           >
-            <Text className="font-semibold text-primary-foreground">Accept</Text>
+            <Text className="font-semibold text-primary-foreground">{gt("Accept")}</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -54,18 +57,18 @@ export function GoatBotProposalCard({
             onPress={() => void submit(false)}
             className="min-h-[44px] justify-center rounded-lg border border-border px-4"
           >
-            <Text className="font-semibold text-foreground">Dismiss</Text>
+            <Text className="font-semibold text-foreground">{gt("Dismiss")}</Text>
           </Pressable>
         </View>
       ) : (
         <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
           {status === "accepted"
-            ? "Accepted"
+            ? gt("Accepted")
             : status === "dismissed"
-              ? "Dismissed"
+              ? gt("Dismissed")
               : expired
-                ? "Expired"
-                : "Awaiting review"}
+                ? gt("Expired")
+                : gt("Awaiting review")}
         </Text>
       )}
     </View>

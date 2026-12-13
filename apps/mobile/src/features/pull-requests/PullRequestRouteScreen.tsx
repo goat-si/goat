@@ -261,14 +261,14 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
       ? action.confirmClose()
       : action.confirm(
           "reopen",
-          pullRequestActionLabel("reopen", terminology),
+          pullRequestActionLabel("reopen", terminology, gt),
           gt("Reopen this {singular}?", { singular: terminology.singular }),
         );
   const confirmDeleteBranch = () =>
     pr &&
     action.confirm(
       "delete-branch",
-      pullRequestActionLabel("delete-branch", terminology),
+      pullRequestActionLabel("delete-branch", terminology, gt),
       gt("Delete {branch} from {repository}? Local branches and worktrees are not changed.", {
         branch: pr.headBranch,
         repository: pr.headRepositoryNameWithOwner ?? pr.repository,
@@ -448,7 +448,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
               ...(identity
                 ? [
                     {
-                      accessibilityLabel: openOnProviderLabel(identity.provider),
+                      accessibilityLabel: openOnProviderLabel(identity.provider, gt),
                       icon: "arrow.up.right" as const,
                       onPress: () => void tryOpenExternalUrl(identity.url),
                     },
@@ -469,7 +469,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
               ...(stateAction
                 ? [
                     {
-                      accessibilityLabel: pullRequestActionLabel(stateAction, terminology),
+                      accessibilityLabel: pullRequestActionLabel(stateAction, terminology, gt),
                       icon: PR_ACTION_ICONS[stateAction],
                       destructive: stateAction === "close",
                       overflowOnly: true,
@@ -480,7 +480,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
               ...(showsDeleteBranch
                 ? [
                     {
-                      accessibilityLabel: pullRequestActionLabel("delete-branch", terminology),
+                      accessibilityLabel: pullRequestActionLabel("delete-branch", terminology, gt),
                       icon: PR_ACTION_ICONS["delete-branch"],
                       disabled: !action.available("delete-branch"),
                       destructive: true,
@@ -556,7 +556,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
                 icon="arrow.up.right"
                 onPress={() => void tryOpenExternalUrl(identity.url)}
               >
-                <Toolbar.Label>{openOnProviderLabel(identity.provider)}</Toolbar.Label>
+                <Toolbar.Label>{openOnProviderLabel(identity.provider, gt)}</Toolbar.Label>
               </Toolbar.MenuAction>
             ) : null}
             {identity ? (
@@ -578,7 +578,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
                 destructive={stateAction === "close"}
                 onPress={runStateAction}
               >
-                <Toolbar.Label>{pullRequestActionLabel(stateAction, terminology)}</Toolbar.Label>
+                <Toolbar.Label>{pullRequestActionLabel(stateAction, terminology, gt)}</Toolbar.Label>
               </Toolbar.MenuAction>
             ) : null}
             {showsDeleteBranch ? (
@@ -596,7 +596,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
                 onPress={confirmDeleteBranch}
               >
                 <Toolbar.Label>
-                  {pullRequestActionLabel("delete-branch", terminology)}
+                  {pullRequestActionLabel("delete-branch", terminology, gt)}
                 </Toolbar.Label>
               </Toolbar.MenuAction>
             ) : null}

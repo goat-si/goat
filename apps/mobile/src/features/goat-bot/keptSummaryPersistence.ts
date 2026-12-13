@@ -13,7 +13,11 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+} from "../../state/foreground-resume-coordinator";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
@@ -211,10 +215,10 @@ export function createMobileKeptSummaryPersistence() {
         }
       };
       void maintain().catch(onFailure);
-      const subscription = AppState.addEventListener("change", (state) => {
-        if (state === "active") void maintain().catch(onFailure);
+      attachForegroundResumeAppState(AppState, Platform.OS);
+      return foregroundResumeCoordinator.subscribeResume("deferred", () => {
+        void maintain().catch(onFailure);
       });
-      return () => subscription.remove();
     },
     async scopes(registry: AtomRegistry.AtomRegistry, id: EnvironmentId, live: boolean) {
       const observed = accountWork;

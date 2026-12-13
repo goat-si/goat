@@ -4,6 +4,7 @@ import { memo, useState } from "react";
 import { Platform, ScrollView, useWindowDimensions, View } from "react-native";
 import type { parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { FilePreviewNotice } from "./FilePreviewFeedback";
 
@@ -37,6 +38,7 @@ const DelimitedRow = memo(function DelimitedRow(props: {
 export function DelimitedFilePreview(props: {
   readonly table: ReturnType<typeof parseDelimitedPreview>;
 }) {
+  const gt = useSafeGT();
   const { width: windowWidth } = useWindowDimensions();
   const [viewportWidth, setViewportWidth] = useState<number | null>(null);
   const visibleWidth = viewportWidth ?? windowWidth;
@@ -66,7 +68,7 @@ export function DelimitedFilePreview(props: {
               // The notice stays as wide as the screen while the table scrolls sideways.
               <View style={{ width: visibleWidth }}>
                 <FilePreviewNotice>
-                  Table limited to the first 100 rows and 30 columns. Source shows the rest.
+                  {gt("Table limited to the first 100 rows and 30 columns. Source shows the rest.")}
                 </FilePreviewNotice>
               </View>
             ) : null
