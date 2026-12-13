@@ -1,6 +1,12 @@
 import * as React from "react";
 import * as ReactNative from "react-native";
 
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+  type CoordinatorAppStateLike,
+} from "../../state/foreground-resume-coordinator";
+
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL = 2;
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING = 1;
 export const MAX_ACTIVE_MOBILE_WEBVIEWS_BACKGROUND = 0;
@@ -86,11 +92,15 @@ export class WidgetWebViewLruPool {
   private touchCounter = 0;
   private memoryWarning = false;
   private backgrounded = false;
+  /** Optional progressive cap while waking from background so WebViews re-create 1 slot per frame. */
+  private resumeCapLimit: number | null = null;
 
   getCap(): number {
     if (this.backgrounded) return MAX_ACTIVE_MOBILE_WEBVIEWS_BACKGROUND;
-    if (this.memoryWarning) return MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING;
-    return MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL;
+    const baseCap = this.memoryWarning
+      ? MAX_ACTIVE_MOBILE_WEBVIEWS_MEMORY_WARNING
+      : MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL;
+    return this.resumeCapLimit === null ? baseCap : Math.min(baseCap, this.resumeCapLimit);
   }
 
   isMemoryWarningActive(): boolean {
@@ -208,10 +218,23 @@ export class WidgetWebViewLruPool {
 
   setAppState(state: ReactNative.AppStateStatus | string): number {
     const nextBackgrounded = state === "background";
-    if (nextBackgrounded === this.backgrounded) {
+    if (nextBackgrounded === this.backgrounded && this.resumeCapLimit === null) {
       return 0;
     }
     this.backgrounded = nextBackgrounded;
+    this.resumeCapLimit = null;
+    return this.reconcile();
+  }
+
+  /**
+   * Steps the foreground WebView cap up incrementally (1 slot per frame/step) after a warm resume
+   * so multiple heavy WKWebView/WebView instances never initialize on the same tick.
+   */
+  stepForegroundRestore(slotBudget: number | null): number {
+    if (this.backgrounded && slotBudget !== null) {
+      this.backgrounded = false;
+    }
+    this.resumeCapLimit = slotBudget;
     return this.reconcile();
   }
 
@@ -251,6 +274,7 @@ export class WidgetWebViewLruPool {
     this.touchCounter = 0;
     this.memoryWarning = false;
     this.backgrounded = false;
+    this.resumeCapLimit = null;
     this.notify();
   }
 
@@ -315,18 +339,63 @@ export function createWidgetWebViewLruPool(): WidgetWebViewLruPool {
 
 export const mobileWidgetWebViewLru = createWidgetWebViewLruPool();
 
-let appStateSubscribed = false;
+let attachedCoordinatorEpoch = -1;
+let cancelStaggeredRestore: (() => void) | null = null;
+
+function cancelWidgetWebViewRestore(): void {
+  if (cancelStaggeredRestore === null) return;
+  const cancel = cancelStaggeredRestore;
+  cancelStaggeredRestore = null;
+  cancel();
+}
+
+function scheduleNextRestoreStep(step: () => void): () => void {
+  if (typeof globalThis.requestAnimationFrame === "function") {
+    const frameId = globalThis.requestAnimationFrame(step);
+    return () => globalThis.cancelAnimationFrame(frameId);
+  }
+  const timerId = setTimeout(step, 16);
+  return () => clearTimeout(timerId);
+}
+
+function startStaggeredForegroundRestore(): void {
+  cancelWidgetWebViewRestore();
+  let slotBudget = 1;
+  mobileWidgetWebViewLru.stepForegroundRestore(slotBudget);
+  const advance = () => {
+    cancelStaggeredRestore = null;
+    if (mobileWidgetWebViewLru.isBackgrounded()) return;
+    slotBudget += 1;
+    if (slotBudget >= MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL) {
+      mobileWidgetWebViewLru.stepForegroundRestore(null);
+      return;
+    }
+    mobileWidgetWebViewLru.stepForegroundRestore(slotBudget);
+    cancelStaggeredRestore = scheduleNextRestoreStep(advance);
+  };
+  if (MAX_ACTIVE_MOBILE_WEBVIEWS_NORMAL > 1) {
+    cancelStaggeredRestore = scheduleNextRestoreStep(advance);
+  } else {
+    mobileWidgetWebViewLru.stepForegroundRestore(null);
+  }
+}
 
 function ensureAppStateSubscription(): void {
-  if (appStateSubscribed) return;
-  const appState = readOptionalExport(ReactNative, "AppState");
+  const currentEpoch = foregroundResumeCoordinator.lifecycleEpoch();
+  if (attachedCoordinatorEpoch === currentEpoch) return;
+  const appState = readOptionalExport(ReactNative, "AppState") as CoordinatorAppStateLike | undefined;
   if (typeof appState?.addEventListener !== "function") return;
-  appStateSubscribed = true;
+  attachedCoordinatorEpoch = currentEpoch;
   if (typeof appState.currentState === "string") {
     mobileWidgetWebViewLru.setAppState(appState.currentState);
   }
-  appState.addEventListener("change", (nextState) => {
-    mobileWidgetWebViewLru.setAppState(nextState);
+  attachForegroundResumeAppState(appState, readOptionalExport(ReactNative, "Platform")?.OS);
+  foregroundResumeCoordinator.subscribeBackground(() => {
+    cancelWidgetWebViewRestore();
+    mobileWidgetWebViewLru.setAppState("background");
+  });
+  foregroundResumeCoordinator.subscribeResume("afterPaint", () => {
+    startStaggeredForegroundRestore();
   });
 }
 

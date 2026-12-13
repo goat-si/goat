@@ -184,26 +184,17 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       snapshot.reloadItems(Array(changedKind))
       structural = true
     } else {
-      if !diff.removed.isEmpty {
-        snapshot.deleteItems(diff.removed)
-        diff.removed.forEach(forgetRow)
+      diff.removed.forEach(forgetRow)
+      diff.reloaded.forEach(forgetRow)
+      if !(diff.removed.isEmpty && diff.inserted.isEmpty && diff.reloaded.isEmpty) {
+        // The list takes the model's order in one O(rows) step and the data source diffs it: inserting row by row
+        // cost O(rows x inserts) on the main thread, which a catch-up batch after a return from the background hit.
+        snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(model.rows.map(\.id))
       }
-      for id in diff.reloaded {
-        snapshot.deleteItems([id])
-        forgetRow(id)
-      }
-      // Ascending new position: the row before each insert is already in the snapshot.
-      for (id, position) in model.listInsertions(diff) {
-        if position > 0 {
-          snapshot.insertItems([id], afterItem: model.rows[position - 1].id)
-        } else if let first = snapshot.itemIdentifiers.first {
-          snapshot.insertItems([id], beforeItem: first)
-        } else {
-          snapshot.appendItems([id], toSection: 0)
-        }
-      }
-      // Delete + insert of one identifier is no change to the diffable source: reload those items so a
-      // fresh cell (of the row's possibly new kind) shows the new row.
+      // A reloaded row (removed and inserted again in the batch) keeps its identifier: reload it so a fresh cell
+      // (of the row's possibly new kind) shows the new row.
       if !diff.reloaded.isEmpty { snapshot.reloadItems(diff.reloaded) }
       if !diff.updated.isEmpty {
         diff.updated.forEach { markdownCaches[$0] = nil; collapsedOverrides[$0] = nil }

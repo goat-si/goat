@@ -37,6 +37,7 @@ import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { useThreadLinkLookup } from "./threadLinkLookup";
 import { useFrameAtomValue } from "./use-frame-atom-value";
+import { useAtomValueWhileVisible } from "./use-visible-atom-value";
 import {
   environmentThreadDetails,
   environmentThreadShells,
@@ -201,8 +202,8 @@ export function waitForProject(
   });
 }
 
-export function useProjects(): ReadonlyArray<EnvironmentProject> {
-  return useAtomValue(environmentProjects.projectsAtom);
+export function useProjects(visible = true): ReadonlyArray<EnvironmentProject> {
+  return useAtomValueWhileVisible(environmentProjects.projectsAtom, visible);
 }
 
 export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
@@ -253,9 +254,13 @@ export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | n
   return useAtomValue(ref === null ? EMPTY_PROJECT_ATOM : environmentProjects.projectAtom(ref));
 }
 
-export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
-  return useAtomValue(
+export function useThreadShell(
+  ref: ScopedThreadRef | null,
+  visible = true,
+): EnvironmentThreadShell | null {
+  return useAtomValueWhileVisible(
     ref === null ? EMPTY_THREAD_SHELL_ATOM : environmentThreadShells.threadShellAtom(ref),
+    visible,
   );
 }
 

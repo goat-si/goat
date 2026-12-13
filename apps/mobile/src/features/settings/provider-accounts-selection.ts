@@ -4,6 +4,7 @@ import {
   type EnvironmentId,
   type ProviderInstanceId,
 } from "@goat2/contracts";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 /** Route params for a `provider.setup` handoff. Omitted fields leave the screen unfiltered. */
 export type ProviderAccountsRouteParams = {
@@ -74,12 +75,18 @@ export function providerSetupLabel(
   return selection?.instanceId ?? null;
 }
 
-export function providerSetupPrompt(input: {
-  readonly foundLabel: string | null;
-  readonly requestedLabel: string | null;
-}): string {
-  if (input.foundLabel) return `Set up ${input.foundLabel}.`;
+export function providerSetupPrompt(
+  input: {
+    readonly foundLabel: string | null;
+    readonly requestedLabel: string | null;
+  },
+  gt: SafeGTFn = fallbackTranslate,
+): string {
+  if (input.foundLabel) return gt("Set up {label}.", { label: input.foundLabel });
   if (input.requestedLabel)
-    return `${input.requestedLabel} isn't on this environment yet. Add it in web or desktop Settings, then sign in here.`;
-  return "The agent asked you to set up a provider on this environment.";
+    return gt(
+      "{label} isn't on this environment yet. Add it in web or desktop Settings, then sign in here.",
+      { label: input.requestedLabel },
+    );
+  return gt("The agent asked you to set up a provider on this environment.");
 }

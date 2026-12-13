@@ -1,6 +1,7 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 
+import { useSafeGT } from "../../../i18n/safeGT";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
 import { SettingsActionRow } from "../components/SettingsActionRow";
 
@@ -26,10 +27,11 @@ export function ComputerUseAdvancedRow({
 }: {
   readonly advanced: ReturnType<typeof useComputerUseAdvanced>;
 }) {
+  const gt = useSafeGT();
   return (
     <SettingsActionRow
       icon={advanced.expanded ? "chevron.down" : "chevron.right"}
-      label={advanced.expanded ? "Hide advanced" : "Advanced"}
+      label={advanced.expanded ? gt("Hide advanced") : gt("Advanced")}
       onPress={advanced.toggle}
     />
   );

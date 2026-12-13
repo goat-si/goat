@@ -8,17 +8,19 @@ import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
 } from "@goat2/contracts";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 export function planClaudeAccount(
   name: string,
   configDir: string,
   existing: Readonly<Record<string, ProviderInstanceConfig>>,
+  gt: SafeGTFn = fallbackTranslate,
 ) {
   const label = name.trim();
   const homePath = configDir.trim();
-  if (!label) return { error: "Enter a name for this account." } as const;
+  if (!label) return { error: gt("Enter a name for this account.") } as const;
   if (!homePath)
-    return { error: "Enter the Claude config folder this account is signed in with." } as const;
+    return { error: gt("Enter the Claude config folder this account is signed in with.") } as const;
   const driver = ProviderDriverKind.make("claudeAgent");
   const instanceId = ProviderInstanceId.make(
     deriveAvailableInstanceId(

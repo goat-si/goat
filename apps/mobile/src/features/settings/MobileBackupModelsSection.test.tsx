@@ -11,10 +11,42 @@ const state = vi.hoisted(() => ({
   alerts: [] as Array<{ title: string; message: string; buttons: Array<{ text: string; onPress?: () => void }> }>,
 }));
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   Text: (p: { children?: ReactNode; accessibilityRole?: string }) => <span role={p.accessibilityRole}>{p.children}</span>,
-  Alert: { alert: (title: string, message: string, buttons: Array<{ text: string; onPress?: () => void }>) => state.alerts.push({ title, message, buttons }) },
 }));
-vi.mock("./components/SettingsSection", () => ({ SettingsSection: (p: { title?: string; children?: ReactNode }) => <section aria-label={p.title}>{p.children}</section> }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (p: { children?: ReactNode; accessibilityRole?: string }) => <span role={p.accessibilityRole}>{p.children}</span>,
+}));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: (title: string, message: string, buttons: Array<{ text: string; onPress?: () => void }>) =>
+    state.alerts.push({ title, message, buttons }),
+}));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: (p: { title?: string; footer?: string; children?: ReactNode }) => (
+    <section aria-label={p.title}>
+      {p.children}
+      {p.footer ? <p>{p.footer}</p> : null}
+    </section>
+  ),
+}));
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsDisclosure: (p: {
+    label?: string;
+    detail?: string;
+    expanded: boolean;
+    disabled?: boolean;
+    onToggle: () => void;
+    children?: ReactNode;
+  }) => (
+    <div>
+      <button data-row={p.label} disabled={p.disabled} onClick={p.onToggle}>
+        {p.label}
+        {p.detail ? " · " + p.detail : ""}
+      </button>
+      {p.expanded ? p.children : null}
+    </div>
+  ),
+}));
 vi.mock("./components/SettingsRow", () => ({
   SettingsRow: (p: { label: string; value?: string; disabled?: boolean; onPress?: () => void }) => (
     <button data-row={p.label} disabled={p.disabled} onClick={p.onPress}>{p.label}{p.value ? " — " + p.value : ""}</button>

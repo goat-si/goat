@@ -205,6 +205,10 @@ import {
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import { retainComposerAttachmentUpload } from "../lib/composerAttachmentFiles";
 import { modelReconciliationHarness } from "../testing/composerDraftModelReconciliation";
+import {
+  installForegroundResumeCoordinator,
+  resetForegroundResumeCoordinatorForTests,
+} from "./foreground-resume-coordinator";
 import { retargetSavedNewTaskDraft } from "./retarget-saved-draft";
 
 const DRAFT: ComposerDraft = {
@@ -2300,6 +2304,120 @@ describe("mobile composer drafts", () => {
       "ios",
     )();
     expect(types).toEqual(["change"]);
+  });
+
+  it("flushes via coordinator across blur->focus->edit->background, inactive->active->edit->background, mid-leave edit, and retry", async () => {
+    function makeManagedAppState() {
+      let currentState = "active";
+      const listeners = new Map<string, Set<(state?: string) => void>>();
+      return {
+        get currentState() {
+          return currentState;
+        },
+        addEventListener(type: "change" | "blur" | "focus", listener: (state?: string) => void) {
+          const set = listeners.get(type) ?? new Set();
+          set.add(listener);
+          listeners.set(type, set);
+          return { remove: () => set.delete(listener) };
+        },
+        emit(type: "change" | "blur" | "focus", nextState?: string) {
+          if (type === "change" && nextState !== undefined) currentState = nextState;
+          for (const listener of [...(listeners.get(type) ?? [])]) listener(nextState);
+        },
+      };
+    }
+
+    vi.useFakeTimers();
+    ensureComposerDraftsLoaded();
+    await waitForComposerDraftsLoaded();
+
+    // 1. Android: blur -> focus -> edit -> direct background must flush (no wedged skip flag).
+    const androidAppState = makeManagedAppState();
+    const stopAndroidCoord = installForegroundResumeCoordinator(androidAppState, "android");
+    const stopAndroidFlush = installComposerDraftBackgroundFlush(androidAppState, "android");
+    onTestFinished(() => {
+      stopAndroidFlush();
+      stopAndroidCoord();
+      resetForegroundResumeCoordinatorForTests();
+    });
+    composerDraftFileMocks.resetWrites();
+    setComposerDraftText("environment-1:thread-1", "before blur");
+    androidAppState.emit("blur");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+
+    androidAppState.emit("focus");
+    setComposerDraftText("environment-1:thread-1", "edited after focus");
+    androidAppState.emit("change", "background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(2);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("edited after focus");
+    stopAndroidFlush();
+    stopAndroidCoord();
+    resetForegroundResumeCoordinatorForTests();
+
+    // 2. iOS: inactive -> active -> edit -> background, mid-leave edit, and retry on write failure.
+    const iosAppState = makeManagedAppState();
+    const stopIosCoord = installForegroundResumeCoordinator(iosAppState, "ios");
+    const stopIosFlush = installComposerDraftBackgroundFlush(iosAppState, "ios");
+    onTestFinished(() => {
+      stopIosFlush();
+      stopIosCoord();
+      resetForegroundResumeCoordinatorForTests();
+    });
+    composerDraftFileMocks.resetWrites();
+    setComposerDraftText("environment-1:thread-1", "before inactive");
+    iosAppState.emit("change", "inactive");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+
+    // No edit between inactive and background -> skips redundant second write.
+    iosAppState.emit("change", "background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(1);
+
+    iosAppState.emit("change", "active");
+    await vi.advanceTimersByTimeAsync(700);
+    // Transient inactive -> active -> edit -> background flushes cleanly.
+    iosAppState.emit("change", "inactive");
+    iosAppState.emit("change", "active");
+    setComposerDraftText("environment-1:thread-1", "edited after transient inactive");
+    iosAppState.emit("change", "background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(2);
+
+    iosAppState.emit("change", "active");
+    await vi.advanceTimersByTimeAsync(700);
+    // Mid-leave edit between inactive and background still flushes on background.
+    setComposerDraftText("environment-1:thread-1", "first leave edit");
+    iosAppState.emit("change", "inactive");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(3);
+    setComposerDraftText("environment-1:thread-1", "mid-leave edit");
+    iosAppState.emit("change", "background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(4);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("mid-leave edit");
+
+    iosAppState.emit("change", "active");
+    await vi.advanceTimersByTimeAsync(700);
+    // Failed inactive flush retries on background via persistRetryNeeded.
+    setComposerDraftText("environment-1:thread-1", "retry after failure");
+    composerDraftFileMocks.setWriteError(new Error("transient io failure"));
+    iosAppState.emit("change", "inactive");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(4);
+    composerDraftFileMocks.setWriteError(null);
+    iosAppState.emit("change", "background");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(composerDraftFileMocks.getWrites()).toHaveLength(5);
+    expect(
+      JSON.parse(composerDraftFileMocks.getDocument()).drafts["environment-1:thread-1"].text,
+    ).toBe("retry after failure");
   });
 
   it("lands a still-debounced draft write when flushed", async () => {

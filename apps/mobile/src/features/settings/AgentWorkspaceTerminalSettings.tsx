@@ -6,6 +6,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { serverEnvironment } from "../../state/server";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
@@ -48,17 +49,18 @@ function AccessSection({
   readonly write: (patch: ServerSettingsPatch) => void;
   readonly writeEach: (writes: ReturnType<typeof planMobileScopedSettingsPatch>) => void;
 }) {
+  const gt = useSafeGT();
   const workspace = setting === "agentWorkspaceAccess";
   const choices = workspace
     ? ([
-        { value: "off", label: "Off" },
-        { value: "read", label: "Read" },
-        { value: "read_write", label: "Read and write" },
+        { value: "off", label: gt("Off") },
+        { value: "read", label: gt("Read") },
+        { value: "read_write", label: gt("Read and write") },
       ] as const)
     : ([
-        { value: "off", label: "Off" },
-        { value: "read", label: "Read" },
-        { value: "operate", label: "Operate" },
+        { value: "off", label: gt("Off") },
+        { value: "read", label: gt("Read") },
+        { value: "operate", label: gt("Operate") },
       ] as const);
   const select = (value: "off" | "read" | "read_write" | "operate") => {
     if (workspace && (value === "off" || value === "read" || value === "read_write"))
@@ -95,21 +97,30 @@ function AccessSection({
     projectSelected &&
     targets.some((target) => target.sources[setting] !== reference?.sources[setting]);
   const valueLabel = mixed
-    ? "Mixed"
-    : (choices.find((choice) => choice.value === reference?.settings[setting])?.label ?? "Off");
+    ? gt("Mixed")
+    : (choices.find((choice) => choice.value === reference?.settings[setting])?.label ?? gt("Off"));
   const reset = () =>
     projectSelected ? writeEach(planMobileScopedSettingsClear(targets, [setting])) : select("off");
+  const sourceSummary = projectSelected
+    ? sourceMixed
+      ? gt("Mixed sources. Effective: {value}.", { value: valueLabel })
+      : inherited
+        ? gt("Inherited. Effective: {value}.", { value: valueLabel })
+        : gt("Project override. Effective: {value}.", { value: valueLabel })
+    : gt("Environment default: {value}. Projects can override it.", { value: valueLabel });
   return (
     <SettingsSection
-      title={workspace ? "Agent workspace access" : "Agent terminal access"}
+      title={workspace ? gt("Agent workspace access") : gt("Agent terminal access")}
       trailing={
-        <Button label="Reset" tone="text" disabled={disabled || !allowed} onPress={reset} />
+        <Button label={gt("Reset")} tone="text" disabled={disabled || !allowed} onPress={reset} />
       }
     >
       {projectSelected ? (
         <SettingsChoiceRow
-          label="Inherit"
-          description={`Follow the environment or project file. Effective: ${valueLabel}.`}
+          label={gt("Inherit")}
+          description={gt("Follow the environment or project file. Effective: {value}.", {
+            value: valueLabel,
+          })}
           selected={inherited}
           disabled={disabled || !allowed}
           onPress={reset}
@@ -128,15 +139,13 @@ function AccessSection({
         />
       ))}
       <View className="gap-2 px-4 py-3">
-        <Text className="text-sm text-foreground-muted">
-          {projectSelected
-            ? `${sourceMixed ? "Mixed sources" : inherited ? "Inherited" : "Project override"}. Effective: ${valueLabel}.`
-            : `Environment default: ${valueLabel}. Projects can override it.`}
-        </Text>
+        <Text className="text-sm text-foreground-muted">{sourceSummary}</Text>
         <Text className="text-sm text-foreground-muted">
           {workspace
-            ? "Explicit agent consent is also required. Off blocks new workspace calls."
-            : "Operate permits shell execution with the server's OS file and network authority. The starting workspace directory is not a sandbox. Off blocks new calls but does not stop running terminals; close them in the terminal view."}
+            ? gt("Explicit agent consent is also required. Off blocks new workspace calls.")
+            : gt(
+                "Operate permits shell execution with the server's OS file and network authority. The starting workspace directory is not a sandbox. Off blocks new calls but does not stop running terminals; close them in the terminal view.",
+              )}
         </Text>
       </View>
     </SettingsSection>

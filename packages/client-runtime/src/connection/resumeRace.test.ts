@@ -7,7 +7,7 @@ import * as Ref from "effect/Ref";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { RESUME_PROBE_GRACE_MS } from "./connectedLease.ts";
+import { RESUME_PROBE_GRACE_MS, RESUME_SILENT_CUTOVER_MS } from "./connectedLease.ts";
 import { Goat2PenConnectionTarget, type ConnectionAttemptError } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import { PREPARED_CONNECTION, awaitState, makeHarness, transient } from "./supervisorTestSupport.ts";
@@ -141,6 +141,83 @@ describe("Pen resume race", () => {
         generation: 1,
       });
       expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  // ResumeFreeze-L2: iOS kills sockets in suspension without a close event. When the replacement dial fails right
+  // after the wake (radio still attaching, socket limit), the race used to wait out the old socket's whole probe
+  // budget (15 s on a relay path) before the lease ended and the supervisor redialed: a 15 s dead screen.
+  it.effect.each(["application-active-probe", "application-active-long", "network-changed"] as const)(
+    "a dead socket whose replacement fails on %s redials within the silent cutover, not the 15 s relay budget",
+    (reason) =>
+      Effect.gen(function* () {
+        const h = yield* connectedPen({
+          probe: (session) => (session === 1 ? Effect.never : Effect.void),
+          replacement: () => Effect.fail(transient("network is not ready yet")),
+        });
+        yield* h.wake(reason);
+        yield* TestClock.adjust(`${RESUME_SILENT_CUTOVER_MS - 1} millis`);
+        expect(yield* Ref.get(h.replacementCount)).toBe(1);
+        expect((yield* SubscriptionRef.get(h.supervisor.state)).generation).toBe(1);
+        yield* TestClock.adjust("1 millis");
+        // The lease ended: the supervisor dials a fresh session at once (the wake reset its retry ladder).
+        yield* TestClock.adjust("1 second");
+        expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
+        expect(yield* openSessions(h)).toBe(1);
+        expect(RESUME_SILENT_CUTOVER_MS).toBeLessThanOrEqual(2_000);
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("a live but slow socket still wins a wake race while the replacement is still dialing", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (a slow socket's answer time)
+        probe: (session) => (session === 1 ? Effect.sleep("2500 millis") : Effect.void),
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (the replacement's connect time)
+        replacement: () => Effect.sleep("5 seconds"),
+      });
+      yield* h.wake("application-active-probe");
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  // ResumeFreeze-L2 review: a roam while the phone slept. The foreground return starts the race and its replacement
+  // dials the path that went away (it hangs); the network change a moment later used to be dropped, so the lease sat on
+  // the dead socket until that dial's 15 s open timeout.
+  it.effect("a network change during a wake race restarts the race on the new path instead of waiting 15 s", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (the replacement's connect time)
+        replacement: (n) => (n === 1 ? Effect.never : Effect.sleep("300 millis")),
+      });
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(h.replacementCount)).toBe(1);
+      yield* h.wake("network-changed");
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(h.replacementCount)).toBe(2);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
+      expect(yield* openSessions(h)).toBe(1);
+      expect(yield* Ref.get(h.maxOpenSessions)).toBeLessThanOrEqual(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("a pending unanswered request keeps the route's full probe budget (no wake cutover)", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (a fake socket's answer time)
+        probe: (session) => (session === 1 ? Effect.sleep("5 seconds") : Effect.void),
+        replacement: () => Effect.fail(transient("Socket limit reached.")),
+        awaitingReply: Effect.succeed(true),
+        inboundFrames: Effect.succeed(0),
+      });
+      yield* TestClock.adjust("20 seconds");
+      // The unanswered request did start a race (its replacement was refused), and the socket kept its full budget.
+      expect(yield* Ref.get(h.replacementCount)).toBeGreaterThanOrEqual(1);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

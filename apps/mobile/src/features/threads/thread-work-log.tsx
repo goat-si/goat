@@ -87,7 +87,8 @@ import type { ScreenCellLiveViewAction } from "./ThreadScreenCellCard";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GoatWordmark } from "../../components/GoatWordmark";
 import { BrowserAppIcon } from "./BrowserAppIcon";
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { cn } from "../../lib/cn";
 import { THREAD_WORK_ROW_MIN_HEIGHT, type deriveThreadWorkLogSizing } from "../../lib/layout";
 import { formatItemFullDetail, type ThreadFeedActivity } from "../../lib/threadActivity";
@@ -309,7 +310,7 @@ export function ShimmeringWorkContent(props: {
 }) {
   const [availableWidth, setAvailableWidth] = useState(0);
   const [textWidth, setTextWidth] = useState(0);
-  const appIsActive = useAppActive();
+  const appIsActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const screenIsFocused = useIsFocused();
   const widgetVisibility = useContext(ThreadWidgetVisibilityContext);

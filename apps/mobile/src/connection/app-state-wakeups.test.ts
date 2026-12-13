@@ -6,6 +6,8 @@ import {
   FOREGROUND_WAKE_WATCH_INTERVAL_MS,
   MOBILE_LONG_BACKGROUND_AFTER_MS,
   QUIET_RESUME_MS,
+  RESUME_DEFERRED_WORK_MS,
+  createResumeDeferredRunner,
   createNetworkPathChangeTracker,
   detectForegroundClockJump,
   mapNetworkStateToAccountRoomState,
@@ -14,6 +16,47 @@ import {
 } from "./app-state-wakeups";
 
 describe("mobileApplicationActiveWakeup", () => {
+  it("defers resume housekeeping, folds rapid active/inactive bounces into one run and cancels on background", () => {
+    const timers = new Map<number, { readonly at: number; readonly callback: () => void }>();
+    let clock = 0;
+    let nextId = 1;
+    const advance = (ms: number) => {
+      clock += ms;
+      for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+        if (timer.at > clock || !timers.has(id)) continue;
+        timers.delete(id);
+        timer.callback();
+      }
+    };
+    let runs = 0;
+    const runner = createResumeDeferredRunner(() => (runs += 1), {
+      setTimer: (callback, delayMs) => {
+        const id = nextId++;
+        timers.set(id, { at: clock + delayMs, callback });
+        return id;
+      },
+      clearTimer: (handle) => timers.delete(handle as number),
+    });
+    runner.onAppStateChange("active");
+    advance(RESUME_DEFERRED_WORK_MS - 1);
+    expect(runs).toBe(0);
+    // Face ID / Control Center bounce before the deferred run: still one run, after the app settles.
+    runner.onAppStateChange("inactive");
+    runner.onAppStateChange("active");
+    runner.onAppStateChange("inactive");
+    runner.onAppStateChange("active");
+    advance(RESUME_DEFERRED_WORK_MS);
+    expect(runs).toBe(1);
+    expect(timers.size).toBe(0);
+    // Leaving again before it runs cancels it.
+    runner.onAppStateChange("active");
+    runner.onAppStateChange("background");
+    advance(60_000);
+    expect(runs).toBe(1);
+    expect(RESUME_DEFERRED_WORK_MS).toBeLessThanOrEqual(2_000);
+    runner.dispose();
+  });
+
   it("re-exports QUIET_RESUME_MS = 5_000 from @goat2/client-runtime/connection", () => {
     expect(QUIET_RESUME_MS).toBe(5_000);
     expect(QUIET_RESUME_MS).toBe(RUNTIME_QUIET_RESUME_MS);

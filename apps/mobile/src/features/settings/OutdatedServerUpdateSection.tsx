@@ -7,6 +7,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   describeOutdatedServer,
   serverEnvironment,
@@ -15,6 +16,7 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import { SERVER_UPDATE_UNKNOWN_MESSAGE } from "./environmentUpdateCheck";
 
 export function OutdatedServerUpdateSection({
@@ -24,6 +26,7 @@ export function OutdatedServerUpdateSection({
   readonly environmentId: EnvironmentId;
   readonly label: string;
 }) {
+  const gt = useSafeGT();
   const describe = useAtomCommand(describeOutdatedServer, { reportFailure: false });
   const update = useAtomCommand(updateOutdatedServer, { reportFailure: false });
   const state = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
@@ -55,7 +58,12 @@ export function OutdatedServerUpdateSection({
     setChecking(false);
     if (AsyncResult.isFailure(result)) {
       const failure = squashAtomCommandFailure(result);
-      setError(failure instanceof Error ? failure.message : "Could not check for updates.");
+      const rawMessage = failure instanceof Error ? failure.message : "";
+      setError(
+        rawMessage === SERVER_UPDATE_UNKNOWN_MESSAGE
+          ? gt("This machine cannot tell the app about its updates. Update GOAT on that machine.")
+          : formatSettingsError(failure, gt("Could not check for updates.")),
+      );
     }
   }
 
@@ -63,12 +71,15 @@ export function OutdatedServerUpdateSection({
     const targetVersion = release?.targetVersion;
     if (busy || !release || !targetVersion) return;
     Dialog.alert(
-      `Update ${label}?`,
-      `Install GOAT ${targetVersion}. GOAT restarts on that machine and reconnects. Running threads may be interrupted.`,
+      gt("Update {label}?", { label }),
+      gt(
+        "Install GOAT {version}. GOAT restarts on that machine and reconnects. Running threads may be interrupted.",
+        { version: targetVersion },
+      ),
       [
-        { text: "Cancel", style: "cancel" },
+        { text: gt("Cancel"), style: "cancel" },
         {
-          text: "Update",
+          text: gt("Update"),
           onPress: () => {
             setError(null);
             void update({
@@ -83,33 +94,38 @@ export function OutdatedServerUpdateSection({
   }
 
   return (
-    <SettingsSection title="GOAT">
+    <SettingsSection title={gt("GOAT")}>
       <View className="gap-1 p-4">
         <Text className="text-base text-foreground">
-          {release ? `Version ${release.fromVersion}` : "Update required"}
+          {release
+            ? gt("Version {version}", { version: release.fromVersion })
+            : gt("Update required")}
         </Text>
         <Text className="text-sm text-foreground-muted">
           {state.status === "running"
             ? state.stage === "resuming"
-              ? "Restarting and reconnecting…"
+              ? gt("Restarting and reconnecting…")
               : state.stage === "installing"
-                ? "Installing update…"
-                : "Downloading update…"
+                ? gt("Installing update…")
+                : gt("Downloading update…")
             : release
               ? release.targetVersion
-                ? `Version ${release.targetVersion} is available.`
-                : "No newer version is available yet."
-              : "This app needs a newer version of GOAT on this machine."}
+                ? gt("Version {version} is available.", { version: release.targetVersion })
+                : gt("No newer version is available yet.")
+              : gt("This app needs a newer version of GOAT on this machine.")}
         </Text>
         {error || state.status === "failed" ? (
           <Text selectable accessibilityRole="alert" className="text-sm text-danger-foreground">
-            {error ?? (state.status === "failed" ? state.message : null)}
+            {error ??
+              (state.status === "failed"
+                ? formatSettingsError(state.message, gt("Could not install update."))
+                : null)}
           </Text>
         ) : null}
       </View>
       <SettingsActionRow
         icon="arrow.clockwise"
-        label="Check for updates"
+        label={gt("Check for updates")}
         disabled={busy}
         loading={checking}
         onPress={() => void check()}
@@ -117,7 +133,11 @@ export function OutdatedServerUpdateSection({
       {release?.targetVersion ? (
         <SettingsActionRow
           icon="arrow.up.circle"
-          label={state.status === "failed" ? "Retry update" : `Update to ${release.targetVersion}`}
+          label={
+            state.status === "failed"
+              ? gt("Retry update")
+              : gt("Update to {version}", { version: release.targetVersion })
+          }
           disabled={busy}
           loading={state.status === "running"}
           onPress={requestUpdate}

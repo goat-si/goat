@@ -9,6 +9,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironments } from "../../state/environments";
 import { environmentSession } from "../../state/session";
 
@@ -38,6 +39,7 @@ export function HubAccessNotice({
   /** Show just this case, for screens where the others would be noise. */
   readonly only?: HubDeviceAccess;
 }) {
+  const gt = useSafeGT();
   const access = useHubDeviceAccess(environmentId);
   const navigation = useNavigation();
   const notice =
@@ -51,7 +53,7 @@ export function HubAccessNotice({
       <Text className="text-sm text-foreground-muted">{notice.body}</Text>
       {notice.repairs ? (
         <Button
-          label="Scan new QR"
+          label={gt("Scan new QR")}
           // Pairs this same environment again (a QR for another address of it is accepted) and
           // uses that pairing first, since older routes keep their session without hub access.
           onPress={() =>

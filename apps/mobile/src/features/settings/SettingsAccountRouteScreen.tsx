@@ -4,7 +4,7 @@ import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection"
 import { CommonActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import { useCallback, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -19,6 +19,12 @@ import { MeshDevicesRevokeSection } from "./MeshDevicesRevokeSection";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import {
+  SettingsEmptySection,
+  SettingsErrorNotice,
+  SettingsSkeletonSection,
+} from "./components/SettingsStates";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import {
   cacheMobileAccountStatus,
   fetchMobileAccountStatus,
@@ -41,6 +47,50 @@ function providerLabel(provider: string, gt: ReturnType<typeof useSafeGT>): stri
       return gt("Apple");
     default:
       return gt("Google");
+  }
+}
+
+function accountWarningStepLabel(step: string, gt: ReturnType<typeof useSafeGT>): string {
+  switch (step) {
+    case "cloud_account":
+    case "delete_cloud_account":
+    case "remote_delete":
+      return gt("Cloud account");
+    case "relay":
+    case "relay_revoke":
+    case "revoke_relay":
+      return gt("Relay access");
+    case "push_tokens":
+    case "revoke_push_tokens":
+      return gt("Push tokens");
+    case "mesh_unbind":
+    case "unbind_mesh":
+      return gt("Mesh binding");
+    case "local_logout":
+    case "sign_out":
+      return gt("Local session");
+    default:
+      return step.replace(/[_-]+/g, " ");
+  }
+}
+
+function accountWarningStatusLabel(status: string, gt: ReturnType<typeof useSafeGT>): string {
+  switch (status) {
+    case "ok":
+    case "done":
+    case "completed":
+    case "succeeded":
+      return gt("Done");
+    case "skipped":
+      return gt("Skipped");
+    case "pending":
+    case "in_progress":
+      return gt("In progress");
+    case "failed":
+    case "error":
+      return gt("Failed");
+    default:
+      return status.replace(/[_-]+/g, " ");
   }
 }
 
@@ -90,7 +140,7 @@ export function SettingsAccountRouteScreen() {
       const next = await fetchMobileAccountStatus(target);
       cacheMobileAccountStatus(primaryEnv.environmentId, next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : gt("Could not load account status."));
+      setError(formatSettingsError(err, gt("Could not load account status.")));
     }
     setLoading(false);
   }, [gt, primaryEnv, target]);
@@ -136,7 +186,7 @@ export function SettingsAccountRouteScreen() {
             cacheMobileAccountStatus(primaryEnv.environmentId, next);
           })
           .catch((err: unknown) => {
-            setError(err instanceof Error ? err.message : gt("Could not sign out."));
+            setError(formatSettingsError(err, gt("Could not sign out.")));
           })
           .finally(() => setBusyAction(null));
       },
@@ -166,7 +216,7 @@ export function SettingsAccountRouteScreen() {
             await runMobileAccountEnvironmentCleanup(primaryEnv.environmentId);
           })
           .catch((err: unknown) => {
-            setError(err instanceof Error ? err.message : gt("Could not unbind mesh."));
+            setError(formatSettingsError(err, gt("Could not unbind mesh.")));
           })
           .finally(() => setBusyAction(null));
       },
@@ -189,41 +239,37 @@ export function SettingsAccountRouteScreen() {
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
-        className="flex-1 bg-screen"
+        className="flex-1"
         contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 24 }}
       >
         {!primaryEnv ? (
-          <View className="gap-2 rounded-2xl border border-border bg-card p-4">
-            <Text className="font-goat-semibold text-base text-foreground">
-              {gt("No paired machine connected")}
-            </Text>
-            <Text className="text-sm text-foreground-muted">
-              {gt("Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.")}
-            </Text>
-          </View>
+          <SettingsEmptySection
+            icon="desktopcomputer"
+            title={gt("No paired machine connected")}
+            detail={gt(
+              "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.",
+            )}
+            actionLabel={gt("Pair a machine")}
+            onAction={() => navigation.dispatch(CommonActions.navigate("SettingsEnvironments"))}
+          />
         ) : (
           <>
             {loading && !status ? (
-              <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card p-4">
-                <ActivityIndicator />
-                <Text className="text-sm text-foreground-muted">{gt("Checking account status…")}</Text>
-              </View>
+              <SettingsSkeletonSection
+                title={gt("Account")}
+                rows={3}
+                label={gt("Checking account status…")}
+              />
             ) : null}
 
             {error ? (
-              <View className="gap-2 rounded-2xl border border-danger-border bg-card p-4">
-                <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-                  {error}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => void loadStatus()}
-                  className="self-start rounded-xl border border-border bg-subtle px-3 py-2 active:opacity-80"
-                >
-                  <Text className="font-goat-medium text-sm text-foreground">{gt("Retry")}</Text>
-                </Pressable>
-              </View>
+              <SettingsErrorNotice
+                message={error}
+                retryLabel={gt("Retry")}
+                disabled={loading}
+                onRetry={() => void loadStatus()}
+              />
             ) : null}
 
             {/* Pending Deletion Recovery Card */}
@@ -245,7 +291,7 @@ export function SettingsAccountRouteScreen() {
                   )}
                 </Text>
                 {status.pendingDeletionEmail || status.pendingDeletionAccountId ? (
-                  <View className="gap-1 rounded-xl border border-border bg-subtle p-3">
+                  <View className="gap-1 border-t border-border-subtle pt-3">
                     {status.pendingDeletionEmail ? (
                       <Text className="font-goat-medium text-sm text-foreground">
                         {status.pendingDeletionEmail}
@@ -261,9 +307,9 @@ export function SettingsAccountRouteScreen() {
                 <Pressable
                   accessibilityRole="button"
                   onPress={openDeleteScreen}
-                  className="items-center rounded-xl bg-danger px-4 py-3 active:opacity-85"
+                  className="min-h-11 items-center justify-center rounded-xl border border-danger-border bg-danger px-4 py-3 active:opacity-85"
                 >
-                  <Text className="font-goat-semibold text-sm text-primary-foreground">
+                  <Text className="font-goat-semibold text-sm text-danger-foreground">
                     {gt("Retry completing deletion")}
                   </Text>
                 </Pressable>
@@ -285,7 +331,8 @@ export function SettingsAccountRouteScreen() {
                   <View className="gap-1 pt-1">
                     {deletedNotice.partialWarnings.map((warn) => (
                       <Text key={warn.step} className="text-xs text-danger-foreground">
-                        {warn.step}: {warn.detail ?? warn.status}
+                        {accountWarningStepLabel(warn.step, gt)}:{" "}
+                        {warn.detail ?? accountWarningStatusLabel(warn.status, gt)}
                       </Text>
                     ))}
                   </View>
@@ -326,7 +373,8 @@ export function SettingsAccountRouteScreen() {
                           accessibilityRole="button"
                           accessibilityLabel={revealId ? gt("Hide account ID") : gt("Show account ID")}
                           onPress={() => setRevealId((prev) => !prev)}
-                          hitSlop={8}
+                          hitSlop={12}
+                          className="min-h-11 min-w-11 items-center justify-center"
                         >
                           <SymbolView name={revealId ? "eye.slash" : "eye"} size={16} tintColorClassName="accent-icon-muted" />
                         </Pressable>
@@ -334,7 +382,8 @@ export function SettingsAccountRouteScreen() {
                           accessibilityRole="button"
                           accessibilityLabel={gt("Copy account ID")}
                           onPress={() => handleCopyAccountId(status.account?.accountId ?? "")}
-                          hitSlop={8}
+                          hitSlop={12}
+                          className="min-h-11 min-w-11 items-center justify-center"
                         >
                           <SymbolView
                             name={copiedId ? "checkmark" : "doc.on.doc"}

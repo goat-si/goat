@@ -1,7 +1,9 @@
 // Mobile Task Folder & Secrets Settings card (P15-PR5).
 // Uses Uniwind semantic tokens only (neutral ink primaries, 44pt touch targets, zero raw colors).
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { useSafeGT } from "../../i18n/safeGT";
 

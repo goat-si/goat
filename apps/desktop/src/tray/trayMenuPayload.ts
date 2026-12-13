@@ -37,6 +37,9 @@ export type TrayAction =
 const MAX_SAFE_COUNT = 2_147_483_647;
 const MAX_TRAY_ITEMS = 20;
 const MAX_TRAY_BOTS = 5;
+const CONTROL_AND_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu;
+
+const sanitizeControlText = (value: string): string => value.replace(CONTROL_AND_BIDI, ' ');
 
 const isSafeCount = (n: unknown): n is number =>
   Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= MAX_SAFE_COUNT;
@@ -61,11 +64,11 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
         !(t.project === null || (typeof t.project === 'string' && t.project.length <= 1000)) ||
         (t.status !== undefined && !isTrayThreadStatus(t.status)) ||
         (t.machine !== undefined && (typeof t.machine !== 'string' || t.machine.length > 200))) return null;
-    const machine = typeof t.machine === 'string' ? t.machine.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : '';
+    const machine = typeof t.machine === 'string' ? sanitizeControlText(t.machine).trim() : '';
     threads.push({
       threadId: t.threadId,
-      title: t.title,
-      project: t.project,
+      title: sanitizeControlText(t.title),
+      project: t.project === null ? null : sanitizeControlText(t.project),
       ...(t.status !== undefined ? { status: t.status } : {}),
       ...(machine ? { machine } : {}),
     });
@@ -80,7 +83,7 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
       if (!isSafeCount(cu.threadCount)) return null;
       if (cu.appCount !== undefined && !isSafeCount(cu.appCount)) return null;
       if (cu.statusText !== undefined && (typeof cu.statusText !== 'string' || cu.statusText.length > 200)) return null;
-      const statusText = typeof cu.statusText === 'string' ? cu.statusText.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : undefined;
+      const statusText = typeof cu.statusText === 'string' ? sanitizeControlText(cu.statusText).trim() : undefined;
       computerUse = {
         threadCount: cu.threadCount,
         ...(cu.appCount !== undefined ? { appCount: cu.appCount } : {}),
@@ -105,11 +108,11 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
           (b.machine !== undefined && (typeof b.machine !== 'string' || b.machine.length > 200))) {
         return null;
       }
-      const machine = typeof b.machine === 'string' ? b.machine.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() : '';
+      const machine = typeof b.machine === 'string' ? sanitizeControlText(b.machine).trim() : '';
       bots.push({
         botId: b.botId,
         threadId: b.threadId,
-        name: b.name,
+        name: sanitizeControlText(b.name),
         role: b.role,
         ...(b.pinned !== undefined ? { pinned: b.pinned } : {}),
         ...(machine ? { machine } : {}),
@@ -120,7 +123,7 @@ export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
   let poolNotice: string | undefined;
   if (v.poolNotice !== undefined) {
     if (typeof v.poolNotice !== 'string' || v.poolNotice.length > 200) return null;
-    poolNotice = v.poolNotice.replace(/[\x00-\x1f\x7f]/gu, ' ').trim() || undefined;
+    poolNotice = sanitizeControlText(v.poolNotice).trim() || undefined;
   }
 
   return {

@@ -1,8 +1,8 @@
-import { RegistryContext } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
-import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Atom } from "effect/reactivity";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 
 /**
  * Fabric never freezes the route below focus; Home must stop its own work beneath Thread.
@@ -46,17 +46,4 @@ export function useHomeRouteVisibility(): {
     onCovered.current = action;
   }, []);
   return { visible, runWhenCovered };
-}
-
-export function useAtomValueWhileVisible<A>(atom: Atom.Atom<A>, visible: boolean): A {
-  const registry = useContext(RegistryContext);
-  const held = useRef<{ readonly value: A } | null>(null);
-  const subscribe = useCallback(
-    (onChange: () => void) => (visible ? registry.subscribe(atom, onChange) : () => undefined),
-    [registry, atom, visible],
-  );
-  return useSyncExternalStore(subscribe, () => {
-    if (visible || held.current === null) held.current = { value: registry.get(atom) };
-    return held.current.value;
-  });
 }

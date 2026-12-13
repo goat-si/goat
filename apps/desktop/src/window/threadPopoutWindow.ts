@@ -14,17 +14,35 @@ import {
 export const MAX_THREAD_POPOUTS = 8;
 /** The web route a popout loads (apps/web/src/popout); the thread id is one encoded path segment. */
 export const THREAD_POPOUT_ROUTE = "/popout/thread/";
+export const POPOUT_PATH_PREFIX = "/popout/";
 export const THREAD_POPOUT_DEFAULT_SIZE = { width: 560, height: 760 } as const;
+export const SURFACE_POPOUT_DEFAULT_SIZES = {
+  file: { width: 920, height: 700 },
+  diff: { width: 920, height: 700 },
+  terminal: { width: 820, height: 560 },
+} as const;
 export const THREAD_POPOUT_MIN_SIZE = { width: 380, height: 440 } as const;
 /** How far each further popout moves down and right of the one before, so they never open exactly on top of each other. */
 export const THREAD_POPOUT_CASCADE = 28;
 /** The longest cards key the main window's deep-link handler takes (apps/web useDesktopBridges.ts): dock back sends one. */
 export const MAX_THREAD_OPEN_KEY_LENGTH = 256;
 
+export type PopoutSurfaceKind = "file" | "diff" | "terminal";
+export type PopoutDiffScope = "branch" | "uncommitted" | "staged" | "unstaged" | "pr" | "turn" | "thread";
+
 export interface ThreadPopoutRef {
   readonly threadId: string;
   /** The machine (mesh node id) the thread lives on; null for a thread on this machine. */
   readonly machineId: string | null;
+  /** Standalone surface kind; omitted for a full thread popout window. */
+  readonly surface?: PopoutSurfaceKind;
+  readonly environmentId?: string;
+  readonly targetPath?: string;
+  readonly terminalId?: string;
+  readonly diffScope?: PopoutDiffScope;
+  readonly baseRef?: string;
+  readonly turnId?: string;
+  readonly cwd?: string;
 }
 export interface ThreadPopoutBounds {
   readonly x?: number;
@@ -49,19 +67,145 @@ interface Rect {
 
 // A thread id or node id travels in a URL path segment or query: printable, no separators, never "." or "..".
 const REF_ID = /^[^\s\u0000-\u001f\u007f/\\?#%]+$/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+const SURFACE_KINDS: ReadonlySet<string> = new Set<PopoutSurfaceKind>(["file", "diff", "terminal"]);
+const DIFF_SCOPES: ReadonlySet<string> = new Set<PopoutDiffScope>([
+  "branch",
+  "uncommitted",
+  "staged",
+  "unstaged",
+  "pr",
+  "turn",
+  "thread",
+]);
 const validId = (value: unknown, max: number): value is string =>
-  typeof value === "string" && value.length <= max && value !== "." && value !== ".." && REF_ID.test(value);
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.length <= max &&
+  value !== "." &&
+  value !== ".." &&
+  !value.startsWith(":remote:") &&
+  REF_ID.test(value);
 
-/** A renderer's thread reference, or null when any field is off. */
+const validTargetPath = (value: unknown): value is string => {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed !== value ||
+    trimmed === "." ||
+    value.length > 2048 ||
+    CONTROL_CHARS.test(value) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.startsWith("~") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith("\\") ||
+    /^[A-Za-z]:/u.test(trimmed)
+  ) {
+    return false;
+  }
+  for (const segment of trimmed.split(/[\\/]/u)) {
+    if (segment === "" || segment === ".") continue;
+    if (/^[. ]+$/u.test(segment) && (segment.match(/\./gu)?.length ?? 0) >= 2) return false;
+  }
+  return true;
+};
+
+const validCwd = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= 2048 && !CONTROL_CHARS.test(value);
+
+const validBaseRef = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= 256 && !CONTROL_CHARS.test(value) && !/\s/u.test(value);
+
+/** A renderer's thread or standalone surface reference, or null when any field is off. */
 export function parseThreadPopoutRef(raw: unknown): ThreadPopoutRef | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const { threadId, machineId } = raw as Record<string, unknown>;
+  const record = raw as Record<string, unknown>;
+  const { threadId, machineId, surface } = record;
   if (!validId(threadId, 256)) return null;
-  if (machineId === undefined || machineId === null) return { threadId, machineId: null };
-  if (!validId(machineId, 128)) return null;
+  let normalizedMachineId: string | null;
+  if (machineId === undefined || machineId === null) {
+    normalizedMachineId = null;
+  } else {
+    if (!validId(machineId, 128)) return null;
+    normalizedMachineId = machineId;
+  }
   // Dock back opens the thread in the main window by its cards key: a reference whose key it could not take is refused.
-  const ref = { threadId, machineId };
-  return threadOpenKey(ref).length <= MAX_THREAD_OPEN_KEY_LENGTH ? ref : null;
+  const base: ThreadPopoutRef = { threadId, machineId: normalizedMachineId };
+  if (threadOpenKey(base).length > MAX_THREAD_OPEN_KEY_LENGTH) return null;
+  if (surface === undefined || surface === null) return base;
+  if (typeof surface !== "string" || !SURFACE_KINDS.has(surface)) return null;
+
+  const envRaw = record["environmentId"];
+  let environmentId: string | undefined;
+  if (envRaw !== undefined && envRaw !== null) {
+    if (!validId(envRaw, 128)) return null;
+    environmentId = envRaw;
+  }
+
+  if (surface === "file") {
+    const targetPath = record["targetPath"];
+    if (!validTargetPath(targetPath)) return null;
+    return {
+      ...base,
+      surface: "file",
+      ...(environmentId !== undefined ? { environmentId } : {}),
+      targetPath,
+    };
+  }
+
+  if (surface === "terminal") {
+    const terminalId = record["terminalId"];
+    if (!validId(terminalId, 256)) return null;
+    const cwdRaw = record["cwd"];
+    let cwd: string | undefined;
+    if (cwdRaw !== undefined && cwdRaw !== null) {
+      if (!validCwd(cwdRaw)) return null;
+      cwd = cwdRaw;
+    }
+    return {
+      ...base,
+      surface: "terminal",
+      ...(environmentId !== undefined ? { environmentId } : {}),
+      terminalId,
+      ...(cwd !== undefined ? { cwd } : {}),
+    };
+  }
+
+  const targetPathRaw = record["targetPath"];
+  let targetPath: string | undefined;
+  if (targetPathRaw !== undefined && targetPathRaw !== null) {
+    if (!validTargetPath(targetPathRaw)) return null;
+    targetPath = targetPathRaw;
+  }
+  const diffScopeRaw = record["diffScope"];
+  let diffScope: PopoutDiffScope | undefined;
+  if (diffScopeRaw !== undefined && diffScopeRaw !== null) {
+    if (typeof diffScopeRaw !== "string" || !DIFF_SCOPES.has(diffScopeRaw)) return null;
+    diffScope = diffScopeRaw as PopoutDiffScope;
+  }
+  const baseRefRaw = record["baseRef"];
+  let baseRef: string | undefined;
+  if (baseRefRaw !== undefined && baseRefRaw !== null) {
+    if (!validBaseRef(baseRefRaw)) return null;
+    baseRef = baseRefRaw;
+  }
+  const turnIdRaw = record["turnId"];
+  let turnId: string | undefined;
+  if (turnIdRaw !== undefined && turnIdRaw !== null) {
+    if (!validId(turnIdRaw, 256)) return null;
+    turnId = turnIdRaw;
+  }
+  return {
+    ...base,
+    surface: "diff",
+    ...(environmentId !== undefined ? { environmentId } : {}),
+    ...(targetPath !== undefined ? { targetPath } : {}),
+    ...(diffScope !== undefined ? { diffScope } : {}),
+    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(turnId !== undefined ? { turnId } : {}),
+  };
 }
 
 const finite = (value: unknown, min: number, max: number): value is number =>
@@ -88,9 +232,19 @@ export function parseThreadPopoutRequest(raw: unknown): ThreadPopoutRequest | nu
   };
 }
 
-/** One popout per thread: the registry key of a thread reference. */
+const DEFAULT_SURFACE_ENVIRONMENT_ID = "goat2-local";
+
+/** One popout per thread or per standalone surface target: the registry key of a popout reference. */
 export function threadPopoutKey(ref: ThreadPopoutRef): string {
-  return JSON.stringify([ref.machineId ?? "", ref.threadId]);
+  if (ref.surface === undefined) return JSON.stringify([ref.machineId ?? "", ref.threadId]);
+  return JSON.stringify([
+    ref.machineId ?? "",
+    ref.threadId,
+    ref.surface,
+    ref.environmentId ?? DEFAULT_SURFACE_ENVIRONMENT_ID,
+    ref.targetPath ?? "",
+    ref.terminalId ?? "",
+  ]);
 }
 
 /**
@@ -101,12 +255,22 @@ export function threadOpenKey(ref: ThreadPopoutRef): string {
   return ref.machineId === null ? ref.threadId : ":remote:" + JSON.stringify([ref.machineId, ref.threadId]);
 }
 
-/** The page a popout loads: the app's own origin at THREAD_POPOUT_ROUTE, the machine as a query parameter. */
+/** The page a popout loads: the app's own origin at THREAD_POPOUT_ROUTE, with machine and optional surface params. */
 export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): string {
   const app = new URL(applicationUrl);
   const url = new URL(THREAD_POPOUT_ROUTE + encodeURIComponent(ref.threadId), app);
   const params = new URLSearchParams();
   if (ref.machineId !== null) params.set("machine", ref.machineId);
+  if (ref.surface !== undefined) {
+    params.set("surface", ref.surface);
+    if (ref.environmentId !== undefined) params.set("env", ref.environmentId);
+    if (ref.targetPath !== undefined) params.set("path", ref.targetPath);
+    if (ref.terminalId !== undefined) params.set("terminalId", ref.terminalId);
+    if (ref.diffScope !== undefined) params.set("scope", ref.diffScope);
+    if (ref.baseRef !== undefined) params.set("baseRef", ref.baseRef);
+    if (ref.turnId !== undefined) params.set("turnId", ref.turnId);
+    if (ref.cwd !== undefined) params.set("cwd", ref.cwd);
+  }
   // A safe-mode launch (window/appearanceSafeMode.ts) keeps custom looks out of its popouts too.
   const safeAppearance = app.searchParams.get("safeAppearance");
   if (safeAppearance !== null) params.set("safeAppearance", safeAppearance);
@@ -115,10 +279,17 @@ export function threadPopoutUrl(applicationUrl: string, ref: ThreadPopoutRef): s
   return url.toString();
 }
 
+function canonicalSearchParams(params: URLSearchParams): string {
+  return [...params.entries()]
+    .sort(([aKey, aVal], [bKey, bVal]) => (aKey < bKey ? -1 : aKey > bKey ? 1 : aVal < bVal ? -1 : aVal > bVal ? 1 : 0))
+    .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value))
+    .join("&");
+}
+
 /**
- * Where a navigation of a popout's page goes: its own page (same thread on the same machine) stays, a reload; another
- * page of the app opens in the main window (a popout never becomes a second full app with its own saved place); another
- * popout's page is refused (it never loads in the main window); anything else goes to the browser.
+ * Where a navigation of a popout's page goes: its own page (exact pathname and canonical query params) stays, a reload;
+ * another page of the app opens in the main window (a popout never becomes a second full app with its own saved place);
+ * another popout's page is refused (it never loads in the main window); anything else goes to the browser.
  */
 export function threadPopoutNavigation(
   url: string,
@@ -129,8 +300,10 @@ export function threadPopoutNavigation(
   try {
     const target = new URL(url);
     const own = new URL(ownUrl);
-    if (target.pathname === own.pathname && target.searchParams.get("machine") === own.searchParams.get("machine")) return "stay";
-    return target.pathname.startsWith(THREAD_POPOUT_ROUTE) ? "refuse" : "main-window";
+    if (target.pathname === own.pathname && canonicalSearchParams(target.searchParams) === canonicalSearchParams(own.searchParams)) {
+      return "stay";
+    }
+    return target.pathname.startsWith(POPOUT_PATH_PREFIX) ? "refuse" : "main-window";
   } catch {
     return "refuse";
   }
@@ -153,9 +326,11 @@ export function threadPopoutBounds(input: {
   readonly index: number;
   readonly anchor?: Rect | undefined;
   readonly workAreas: ReadonlyArray<Rect>;
+  readonly surface?: PopoutSurfaceKind | undefined;
 }): Rect {
   const fallbackArea: Rect = { x: 0, y: 0, width: 1440, height: 900 };
   const requested = input.requested;
+  const defaultSize = input.surface ? SURFACE_POPOUT_DEFAULT_SIZES[input.surface] : THREAD_POPOUT_DEFAULT_SIZE;
   const positioned =
     requested?.x !== undefined && requested.y !== undefined
       ? { x: requested.x, y: requested.y, width: requested.width, height: requested.height }
@@ -165,8 +340,8 @@ export function threadPopoutBounds(input: {
     (input.anchor ? input.workAreas.find((candidate) => centerIn(input.anchor as Rect, candidate)) : undefined) ??
     input.workAreas[0] ??
     fallbackArea;
-  const width = clamp(requested?.width ?? THREAD_POPOUT_DEFAULT_SIZE.width, THREAD_POPOUT_MIN_SIZE.width, area.width);
-  const height = clamp(requested?.height ?? THREAD_POPOUT_DEFAULT_SIZE.height, THREAD_POPOUT_MIN_SIZE.height, area.height);
+  const width = clamp(requested?.width ?? defaultSize.width, THREAD_POPOUT_MIN_SIZE.width, area.width);
+  const height = clamp(requested?.height ?? defaultSize.height, THREAD_POPOUT_MIN_SIZE.height, area.height);
   const base = positioned && centerIn(positioned, area)
     ? { x: positioned.x, y: positioned.y }
     : (() => {
@@ -274,7 +449,8 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
     const entry = entries.get(key);
     if (entry?.win === win) entries.delete(key);
     syncMainHold();
-    if (entry?.win === win) deps.onClosed?.(entry.ref);
+    // Only full thread popouts own a thread message outbox to hand back to the main window.
+    if (entry?.win === win && entry.ref.surface === undefined) deps.onClosed?.(entry.ref);
   };
   const focus = (win: W): void => {
     if (win.isMinimized()) win.restore();
@@ -303,7 +479,8 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
         deps.log?.("thread popout not opened: " + String(error));
         return { ok: false, reason: "unavailable" };
       }
-      entries.set(key, { ref: { threadId: request.threadId, machineId: request.machineId }, win });
+      const { bounds: _bounds, ...storedRef } = request;
+      entries.set(key, { ref: storedRef, win });
       keyOfWindow.set(win, key);
       deps.secretCapture.register(win);
       win.once("closed", () => forget(win));
@@ -318,7 +495,7 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
       return true;
     },
     focusThread(openKey, beforeFocus) {
-      const entry = live().find((candidate) => threadOpenKey(candidate.ref) === openKey);
+      const entry = live().find((candidate) => candidate.ref.surface === undefined && threadOpenKey(candidate.ref) === openKey);
       if (entry === undefined) return false;
       beforeFocus?.(entry.win);
       focus(entry.win);
@@ -329,7 +506,7 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
       const key = keyOfWindow.get(win as W);
       return key === undefined ? null : (entries.get(key)?.ref ?? null);
     },
-    list: () => live().map((entry) => entry.ref),
+    list: () => live().filter((entry) => entry.ref.surface === undefined).map((entry) => entry.ref),
     windows: () => live().map((entry) => entry.win),
     closeAll() {
       for (const entry of [...entries.values()]) {

@@ -19,6 +19,7 @@ import { useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -87,8 +88,9 @@ export function ProjectActionsSettings(props: {
   readonly taskFolderProject?: MobileTaskFolderProject;
   readonly onCheckProjectSecrets?: (projectId: string) => Promise<readonly MobileProjectSecretCheck[]>;
 }) {
+  const gt = useSafeGT();
   return (
-    <SettingsSection title="Actions">
+    <SettingsSection title={gt("Actions")}>
       {props.members.flatMap((member, index) => {
         const environment = props.environments.find(
           (entry) => entry.environmentId === member.environmentId,
@@ -121,6 +123,7 @@ function CheckoutActions(props: {
   readonly taskFolderProject?: MobileTaskFolderProject;
   readonly onCheckProjectSecrets?: (projectId: string) => Promise<readonly MobileProjectSecretCheck[]>;
 }) {
+  const gt = useSafeGT();
   const { member, environment } = props;
   const settings = environment.serverConfig.settings;
   const configuration = resolveProjectScriptConfiguration(settings, member);
@@ -131,10 +134,10 @@ function CheckoutActions(props: {
   const inherited = projectScriptsInheritDefaults(settings, member);
   const sourceLabel =
     effective.source === "project-file"
-      ? `Repository setup from ${file.relativePath}`
+      ? gt("Repository setup from {path}", { path: file.relativePath })
       : inherited
-        ? "Inherited from environment defaults"
-        : "Project";
+        ? gt("Inherited from environment defaults")
+        : gt("Project");
   const canTurnOff =
     !optedOut && effective.scripts.length > 0 && (effective.source === "project-file" || inherited);
 
@@ -143,9 +146,9 @@ function CheckoutActions(props: {
   const supportsOverrides =
     environment.serverConfig.environment.capabilities.projectSettingsOverrides === true;
   const refusal = !supportsOverrides
-    ? "Update this environment's server to change project actions."
+    ? gt("Update this environment's server to change project actions.")
     : !canWrite
-      ? "This connection cannot change environment settings."
+      ? gt("This connection cannot change environment settings.")
       : null;
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -174,14 +177,22 @@ function CheckoutActions(props: {
   const notice =
     configuration.source !== "unconfigured" || effective.scripts.length > 0
       ? null
-      : {
-          unread: null,
-          unreadable: "This connection cannot read this checkout's repository actions.",
-          loading: "Loading repository actions…",
-          missing: "No actions. This checkout has no goat.json or t3.json.",
-          invalid: `${file.relativePath} is invalid, so its actions are ignored. Check the JSON syntax and icon values.`,
-          valid: `No actions. ${file.relativePath} declares no worktree setup action.`,
-        }[file.status];
+      : file.status === "unread"
+        ? null
+        : file.status === "unreadable"
+          ? gt("This connection cannot read this checkout's repository actions.")
+          : file.status === "loading"
+            ? gt("Loading repository actions…")
+            : file.status === "missing"
+              ? gt("No actions. This checkout has no goat.json or t3.json.")
+              : file.status === "invalid"
+                ? gt(
+                    "{path} is invalid, so its actions are ignored. Check the JSON syntax and icon values.",
+                    { path: file.relativePath },
+                  )
+                : gt("No actions. {path} declares no worktree setup action.", {
+                    path: file.relativePath,
+                  });
 
   return (
     <View className={props.divided ? "border-t border-border-subtle" : undefined}>
@@ -195,12 +206,13 @@ function CheckoutActions(props: {
       ) : null}
       {optedOut ? (
         <Text className="px-4 pt-4 text-sm leading-normal text-foreground-muted">
-          Actions are turned off for this project. Repository setup and inherited actions do not run
-          here.
+          {gt(
+            "Actions are turned off for this project. Repository setup and inherited actions do not run here.",
+          )}
         </Text>
       ) : effective.scripts.length === 0 ? (
         <Text className="px-4 pt-4 text-sm leading-normal text-foreground-muted">
-          {notice ?? "No actions."}
+          {notice ?? gt("No actions.")}
         </Text>
       ) : (
         effective.scripts.map((script) => (
@@ -216,9 +228,10 @@ function CheckoutActions(props: {
       <View className="pt-2">
         {optedOut ? (
           <SettingsActionRow
-            label="Use inherited actions"
+            label={gt("Use inherited actions")}
             description={
-              refusal ?? "Removes this project's empty action list so inherited actions run again."
+              refusal ??
+              gt("Removes this project's empty action list so inherited actions run again.")
             }
             disabled={refusal !== null}
             loading={saving}
@@ -226,10 +239,12 @@ function CheckoutActions(props: {
           />
         ) : canTurnOff ? (
           <SettingsActionRow
-            label="Turn off actions for this project"
+            label={gt("Turn off actions for this project")}
             description={
               refusal ??
-              "Saves an empty action list for this project, so repository setup and inherited actions stop running here."
+              gt(
+                "Saves an empty action list for this project, so repository setup and inherited actions stop running here.",
+              )
             }
             disabled={refusal !== null}
             loading={saving}

@@ -195,11 +195,28 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
 }));
 vi.mock("@effect/atom-react", () => {
+  let cachedInboxItems = mocks.inboxItems;
+  let cachedInboxState = { items: mocks.inboxItems };
+  let cachedSummaryCount = mocks.inboxItems.length;
+  let cachedSummary = { count: mocks.inboxItems.length, refs: [] as const };
+  const EMPTY_MOCK_ARRAY: readonly unknown[] = [];
   const resolveMockAtom = (atom: symbol) => {
-    if (atom === mocks.inboxAtom) return { items: mocks.inboxItems };
-    if (atom === mocks.inboxSummaryAtom) return { count: mocks.inboxItems.length, refs: [] };
+    if (atom === mocks.inboxAtom) {
+      if (cachedInboxItems !== mocks.inboxItems) {
+        cachedInboxItems = mocks.inboxItems;
+        cachedInboxState = { items: mocks.inboxItems };
+      }
+      return cachedInboxState;
+    }
+    if (atom === mocks.inboxSummaryAtom) {
+      if (cachedSummaryCount !== mocks.inboxItems.length) {
+        cachedSummaryCount = mocks.inboxItems.length;
+        cachedSummary = { count: mocks.inboxItems.length, refs: [] };
+      }
+      return cachedSummary;
+    }
     if (atom === mocks.threadsAtom || atom === mocks.allThreadShellsAtom) return mocks.threads;
-    return [];
+    return EMPTY_MOCK_ARRAY;
   };
   return {
     useAtomValue: resolveMockAtom,

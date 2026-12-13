@@ -23,6 +23,7 @@ import { readStoredHubEnvironmentIdSync } from "../../connection/catalog-store";
 import { mobileOneHopDemand } from "../../connection/one-hop-demand-instance";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { focusedMachineIdAtom } from "../../state/steadyShells";
+import { storedHubIdAtom } from "../../state/storedHubId";
 import { useWorkspaceState } from "../../state/workspace";
 import { selectHubEnvironmentId } from "../connection/connectHubIntent";
 import {
@@ -90,15 +91,18 @@ const ConnectionStatusContext = createContext<ConnectionStatus | null>(null);
 export function WorkspaceConnectionStatusProvider(props: { readonly children: ReactNode }) {
   const { environments, state } = useWorkspaceState();
   const focusedEnvironmentId = useAtomValue(focusedMachineIdAtom);
+  const storedHubId = useAtomValue(storedHubIdAtom);
   const hubFailover = useSyncExternalStore(
     mobileOneHopDemand.subscribe,
     mobileOneHopDemand.hubFailover,
     mobileOneHopDemand.hubFailover,
   );
   const localEnvironments = environments.filter((environment) => !environment.isRelayManaged);
+  // Prefer the reactive storedHubIdAtom (0 sync JSON.parse per render); fall back once to
+  // catalog-store only when the atom is unset (e.g., mocked tests overriding catalog-store).
   const hubEnvironmentId = selectHubEnvironmentId(
     localEnvironments.length > 0 ? localEnvironments : environments,
-    readStoredHubEnvironmentIdSync(),
+    storedHubId ?? readStoredHubEnvironmentIdSync(),
   );
   const presentation =
     workspaceConnectionStatusPresentation(state, {

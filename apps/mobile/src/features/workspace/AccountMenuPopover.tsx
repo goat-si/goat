@@ -88,22 +88,14 @@ export function AccountMenuPopover(props: {
   readonly openPrCount?: number;
   readonly suppressed?: boolean;
 }) {
-  const gt = useSafeGT();
   const isFocused = useIsFocused();
-  const navigation = useNavigation();
-  const insets = useSafeAreaInsets();
-  const selectTab = useSelectWorkspaceTab();
-  const workspace = useWorkspaceState();
-  const fleetUi = useFleetUiState();
   const demo = useMobilePreviewDemoState();
-  const [pickingMediaMachine, setPickingMediaMachine] = useState(false);
   const { open, onClose, suppressed = false } = props;
 
   const isOpen = open || demo.accountMenuOpen;
   const shouldDismiss = !isFocused || suppressed;
   useEffect(() => {
     if (!shouldDismiss || !isOpen) return;
-    setPickingMediaMachine(false);
     if (demo.accountMenuOpen) {
       setMobilePreviewDemoState({ accountMenuOpen: false });
     }
@@ -112,6 +104,23 @@ export function AccountMenuPopover(props: {
 
   const visible = !shouldDismiss && isOpen;
   if (!visible) return null;
+
+  return <OpenAccountMenuPopover openPrCount={props.openPrCount} onClose={onClose} demo={demo} />;
+}
+
+function OpenAccountMenuPopover(props: {
+  readonly onClose: () => void;
+  readonly openPrCount?: number;
+  readonly demo: ReturnType<typeof useMobilePreviewDemoState>;
+}) {
+  const gt = useSafeGT();
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const selectTab = useSelectWorkspaceTab();
+  const workspace = useWorkspaceState();
+  const fleetUi = useFleetUiState();
+  const [pickingMediaMachine, setPickingMediaMachine] = useState(false);
+  const { onClose, demo } = props;
 
   const machineCount = demo.enabled ? demo.machineCount : workspace.environments.length;
   const onlineCount = demo.enabled
@@ -174,7 +183,7 @@ export function AccountMenuPopover(props: {
   return (
     <Modal
       transparent
-      visible={visible}
+      visible
       animationType="fade"
       statusBarTranslucent
       navigationBarTranslucent

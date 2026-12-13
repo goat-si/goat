@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { View } from "react-native";
 
 import { AppText as Text, AppTextInput } from "../../../components/ui/AppText";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { SettingsSection } from "./SettingsSection";
 
 /** Dispatcher policy put in front of the first message of threads agents launch. */
@@ -12,32 +13,34 @@ export function StandingInstructionsSettings(props: {
   disabled: boolean;
   onChange: (patch: ServerSettingsPatch) => void;
 }) {
+  const gt = useSafeGT();
   const edited = useRef(false);
   return (
     <SettingsSection
-      title="Standing instructions"
+      title={gt("Standing instructions")}
       trailing={
         props.instructions === null ? (
-          <Text className="text-xs text-foreground-muted">Mixed</Text>
+          <Text className="text-xs text-foreground-muted">{gt("Mixed")}</Text>
         ) : null
       }
     >
       <View className="gap-2 px-4 py-3">
         <Text className="text-sm text-foreground-muted">
-          Put in front of the first message of every thread an agent launches here. Projects can
-          replace them.
+          {gt(
+            "Put in front of the first message of every thread an agent launches here. Projects can replace them.",
+          )}
         </Text>
         <AppTextInput
           key={props.instructions}
-          accessibilityLabel="Standing instructions"
+          accessibilityLabel={gt("Standing instructions")}
           onChangeText={() => {
             edited.current = true;
           }}
           defaultValue={props.instructions ?? ""}
           placeholder={
             props.instructions === null
-              ? "Mixed. Enter instructions for all selected targets."
-              : "Use sol for subagents. One topic per PR."
+              ? gt("Mixed. Enter instructions for all selected targets.")
+              : gt("Use sol for subagents. One topic per PR.")
           }
           editable={!props.disabled}
           multiline

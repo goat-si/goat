@@ -6,7 +6,7 @@ import { Platform } from "react-native";
 import { AndroidAnchoredMenu } from "../../../components/ui/AndroidAnchoredMenu";
 import { AndroidHeaderIconButton } from "../../../components/ui/AndroidScreenHeader";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
-import { useSafeGT } from "../../../i18n/safeGT";
+import { useSafeGT, type SafeGTFn } from "../../../i18n/safeGT";
 import { NativeStackScreenOptions } from "../../../native/StackHeader";
 import { withNativeGlassHeaderItem } from "../../layout/native-glass-header-items";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
@@ -14,6 +14,7 @@ import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 export function SettingsEnvironmentFilterHeader(props: {
   readonly trailingItems?: readonly NativeStackHeaderItem[];
 }) {
+  const gt = useSafeGT();
   const {
     availableTargets,
     selectedTargets,
@@ -30,6 +31,15 @@ export function SettingsEnvironmentFilterHeader(props: {
     selectedIds === null && selectedProjectKey === null
       ? "line.3.horizontal.decrease"
       : "line.3.horizontal.decrease.circle.fill";
+  const environmentSummary =
+    selectedIds === null
+      ? gt("All environments")
+      : selectedTargets.length === 1
+        ? gt("1 environment")
+        : gt("{count} environments", { count: selectedTargets.length });
+  const selectedProjectLabel =
+    selectableProjectGroups.find((group) => group.key === selectedProjectKey)?.label ??
+    (selectedProjectKey === null ? gt("All projects") : gt("Unavailable project"));
   const filterVersion = JSON.stringify({
     selection: selectedIds === null ? null : [...selectedIds].sort(),
     targets: availableTargets.map((entry) => [
@@ -39,7 +49,10 @@ export function SettingsEnvironmentFilterHeader(props: {
       resolveEnvironmentMachineKind(entry.serverConfig),
     ]),
     project: selectedProjectKey,
-    projects: selectableProjectGroups.map((group) => [group.key, group.label]),
+    projects: selectableProjectGroups.map((group) => [group.key, group.label, group.archived]),
+    scopeTitle: gt("Settings scope"),
+    environmentSummary,
+    selectedProjectLabel,
     trailingItems: props.trailingItems,
   });
 
@@ -49,23 +62,20 @@ export function SettingsEnvironmentFilterHeader(props: {
       options={{
         unstable_headerRightItems: () => [
           withNativeGlassHeaderItem({
-            accessibilityLabel: "Filter settings environments and projects",
+            accessibilityLabel: gt("Filter settings environments and projects"),
             icon: { name: filterIcon, type: "sfSymbol" },
             label: "",
             type: "menu",
             menu: {
-              title: "Settings scope",
+              title: gt("Settings scope"),
               items: [
                 {
                   type: "submenu",
-                  label:
-                    selectedIds === null
-                      ? "All environments"
-                      : `${selectedTargets.length} ${selectedTargets.length === 1 ? "environment" : "environments"}`,
+                  label: environmentSummary,
                   items: [
                     {
                       type: "action",
-                      label: "All connected environments",
+                      label: gt("All connected environments"),
                       state: selectedIds === null ? "on" : undefined,
                       onPress: selectAll,
                     },
@@ -89,20 +99,17 @@ export function SettingsEnvironmentFilterHeader(props: {
                 },
                 {
                   type: "submenu",
-                  label:
-                    selectableProjectGroups.find((group) => group.key === selectedProjectKey)
-                      ?.label ??
-                    (selectedProjectKey === null ? "All projects" : "Unavailable project"),
+                  label: selectedProjectLabel,
                   items: [
                     {
                       type: "action",
-                      label: "All projects",
+                      label: gt("All projects"),
                       state: selectedProjectKey === null ? "on" : undefined,
                       onPress: () => selectProject(null),
                     },
                     ...selectableProjectGroups.map((group) => ({
                       type: "action" as const,
-                      label: projectMenuLabel(group),
+                      label: projectMenuLabel(group, gt),
                       state: selectedProjectKey === group.key ? ("on" as const) : undefined,
                       onPress: () => selectProject(group.key),
                     })),
@@ -176,7 +183,7 @@ export function AndroidSettingsEnvironmentFilter() {
         },
         ...selectableProjectGroups.map((group) => ({
           id: `project:${group.key}`,
-          title: projectMenuLabel(group),
+          title: projectMenuLabel(group, gt),
           state: selectedProjectKey === group.key ? ("on" as const) : ("off" as const),
         })),
       ],
@@ -216,5 +223,7 @@ export function AndroidSettingsEnvironmentFilter() {
   );
 }
 
-const projectMenuLabel = (group: { readonly label: string; readonly archived: boolean }) =>
-  group.archived ? `${group.label} · Archived` : group.label;
+const projectMenuLabel = (
+  group: { readonly label: string; readonly archived: boolean },
+  gt: SafeGTFn,
+) => (group.archived ? gt("{label} · Archived", { label: group.label }) : group.label);

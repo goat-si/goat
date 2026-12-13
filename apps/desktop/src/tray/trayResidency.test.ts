@@ -191,3 +191,31 @@ it('closes win32 and linux normally without hiding or probing when menuBarReside
     assert.equal(probed, 0);
   }
 });
+
+it('closes the window instead of trapping probing=true when the Linux StatusNotifier probe rejects or throws', async () => {
+  const { attachCloseToTray } = await import('./trayResidency.ts');
+  for (const hostAvailable of [
+    () => Promise.reject(new Error('dbus unavailable')),
+    () => { throw new Error('sync dbus failure'); },
+  ]) {
+    let listener: (event: { preventDefault(): void }) => void = () => {};
+    let closed = 0;
+    const window = {
+      on: (_event: 'close', fn: typeof listener) => { listener = fn; },
+      isDestroyed: () => false,
+      hide: () => { throw new Error('must not hide when probe fails'); },
+      close: () => {
+        let prevented = false;
+        listener({ preventDefault: () => { prevented = true; } });
+        if (!prevented) closed += 1;
+      },
+    };
+    attachCloseToTray(window, {
+      context: () => ({ platform: 'linux', iconShown: true, quitting: false, sessionEnding: false }),
+      hostAvailable,
+    });
+    window.close();
+    await Promise.resolve();
+    assert.equal(closed, 1);
+  }
+});

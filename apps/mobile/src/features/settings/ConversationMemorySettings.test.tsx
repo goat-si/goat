@@ -1,5 +1,25 @@
-import { expect, it } from "vite-plus/test";
+import type { ReactNode } from "react";
+import { expect, it, vi } from "vite-plus/test";
 import { WS_METHODS, type ServerSettings } from "@goat2/contracts";
+
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsSectionEntrance: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
+  SettingsDisclosure: (props: {
+    readonly label?: string;
+    readonly collapsedLabel?: string;
+    readonly expandedLabel?: string;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+    readonly children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" onClick={props.onToggle}>
+        {props.expanded ? (props.expandedLabel ?? props.label) : (props.collapsedLabel ?? props.label)}
+      </button>
+      {props.expanded ? props.children : null}
+    </div>
+  ),
+}));
 import {
   createNativeMemoryHarness,
   nativeEnv,

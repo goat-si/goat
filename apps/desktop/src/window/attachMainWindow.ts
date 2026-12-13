@@ -123,6 +123,13 @@ export function attachPreviewWebviews(
   });
 }
 
+const windowExternalOpeners = new WeakMap<BrowserWindow, (url: unknown) => Promise<boolean>>();
+
+/** Returns the allowlisted external URL opener registered for `win` by attachMainWindowNavigation, if any. */
+export function getWindowExternalOpener(win: BrowserWindow): ((url: unknown) => Promise<boolean>) | undefined {
+  return windowExternalOpeners.get(win);
+}
+
 export function attachMainWindowNavigation(
   win: BrowserWindow,
   deps: {
@@ -132,6 +139,7 @@ export function attachMainWindowNavigation(
   },
 ): void {
   const { isAppUrl, openExternalIfSafe, log } = deps;
+  windowExternalOpeners.set(win, openExternalIfSafe);
   win.on("page-title-updated", (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
     void openExternalIfSafe(url);

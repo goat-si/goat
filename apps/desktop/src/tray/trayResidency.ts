@@ -110,7 +110,7 @@ export function attachCloseToTray(
     }
     if (probing) return;
     probing = true;
-    void options.hostAvailable().then((available) => {
+    const finishProbe = (available: boolean) => {
       probing = false;
       if (window.isDestroyed()) return;
       // A quit that began while the bus answered closes the window itself.
@@ -118,7 +118,12 @@ export function attachCloseToTray(
       if (closeOutcome(latestContext) === "close") return;
       if (available) hideToTray(latestContext);
       else closeForReal();
-    });
+    };
+    try {
+      void options.hostAvailable().then(finishProbe, () => finishProbe(false));
+    } catch {
+      finishProbe(false);
+    }
   });
 }
 

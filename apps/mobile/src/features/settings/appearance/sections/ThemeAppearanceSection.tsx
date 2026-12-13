@@ -291,7 +291,7 @@ function ModeCard(props: {
       <Text
         className={
           props.selected
-            ? "text-center text-base font-goat-bold text-foreground"
+            ? "text-center text-base font-goat-semibold text-foreground"
             : "text-center text-base text-foreground-muted"
         }
       >

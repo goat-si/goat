@@ -110,6 +110,7 @@ import {
   resolveMobileMaxConcurrentConnections,
 } from "./governor-instance";
 import { MAX_ACTIVE_MOBILE_SOCKETS, createMobileSocketGovernor } from "./mobile-socket-governor";
+import { PEN_TUNNEL_EVICTION_WAIT_MS } from "./penHttpTunnel";
 import {
   createMobilePenSocket,
   layerConnectivity,
@@ -486,6 +487,60 @@ describe("mobile connection platform wakeups and network transitions", () => {
       // The last subscriber leaving removes every listener.
       expect(platformHooks.appStateListeners.size).toBe(0);
       expect(platformHooks.networkListeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // ResumeFreeze-L2 (with L1): Pen dials open their stream over the relay's multiplexed tunnels. The wakeup went out in
+  // the same tick as the fire-and-forget tunnel eviction, so a resume-race replacement or a redial could ride a tunnel
+  // that died in the suspension and hang until its open timeout.
+  it("sends a resume wakeup only after the tunnel eviction it started settled, and at most after the wait bound", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-14T08:00:00.000Z"));
+      const received: Array<string> = [];
+      let finishEviction: () => void = () => undefined;
+      native.evictPenTunnelSessions.mockReset().mockImplementation(
+        () => new Promise<number>((resolve) => {
+          finishEviction = () => resolve(0);
+        }),
+      );
+      const fiber = Effect.runFork(
+        Effect.gen(function* () {
+          const wakeups = yield* Wakeups.ConnectionWakeups;
+          yield* Stream.runForEach(wakeups.changes, (event) =>
+            Effect.sync(() => {
+              received.push(event);
+            }),
+          );
+        }).pipe(Effect.provide(layerWakeups)),
+      );
+      try {
+        await vi.waitFor(() => expect(platformHooks.appStateListeners.size).toBeGreaterThan(0));
+        // A long background: the return retires the tunnels and waits for that before the wakeup.
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        vi.setSystemTime(new Date("2026-12-14T08:01:00.000Z"));
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(100);
+        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+        expect(received).toEqual([]);
+        finishEviction();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(received).toEqual(["application-active-long"]);
+
+        // An eviction that never answers holds the wakeup back no longer than the bound.
+        for (const listener of platformHooks.appStateListeners) listener("background");
+        vi.setSystemTime(new Date("2026-12-14T08:02:00.000Z"));
+        for (const listener of platformHooks.appStateListeners) listener("active");
+        await vi.advanceTimersByTimeAsync(PEN_TUNNEL_EVICTION_WAIT_MS - 50);
+        expect(native.evictPenTunnelSessions).toHaveBeenCalledTimes(2);
+        expect(received).toEqual(["application-active-long"]);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(received).toEqual(["application-active-long", "application-active-long"]);
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(fiber));
+      }
     } finally {
       vi.useRealTimers();
     }

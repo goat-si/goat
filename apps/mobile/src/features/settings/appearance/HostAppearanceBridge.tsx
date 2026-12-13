@@ -63,17 +63,17 @@ export function HostAppearanceReviewBanner(props: {
           testID="host-appearance-undo"
           accessibilityRole="button"
           onPress={props.onUndo}
-          className="rounded-lg border border-composer-border px-3 py-1.5"
+          className="min-h-11 items-center justify-center rounded-lg border border-composer-border px-3.5 py-2 active:opacity-75"
         >
-          <Text className="text-xs font-semibold text-foreground">{gt("Undo")}</Text>
+          <Text className="text-xs font-goat-semibold text-foreground">{gt("Undo")}</Text>
         </Pressable>
         <Pressable
           testID="host-appearance-keep"
           accessibilityRole="button"
           onPress={props.onKeep}
-          className="rounded-lg bg-primary px-3 py-1.5"
+          className="min-h-11 items-center justify-center rounded-lg bg-primary px-3.5 py-2 active:opacity-75"
         >
-          <Text className="text-xs font-semibold text-primary-foreground">{gt("Keep")}</Text>
+          <Text className="text-xs font-goat-semibold text-primary-foreground">{gt("Keep")}</Text>
         </Pressable>
       </View>
     </View>

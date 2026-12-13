@@ -1,4 +1,12 @@
-html[data-desktop-client][data-desktop-glass-opaque] {
+/* Solid opaque material guard: forced opaque glass, Windows Fluent/Mica solid neutral, and Linux GTK/Wayland.
+   Prevents broken CSS backdrop-filter glass artifacts on Windows Electron and transparent bleed on X11/Wayland. */
+html[data-desktop-client]:is(
+    [data-desktop-glass-opaque],
+    [data-platform="win32"],
+    [data-platform="linux"],
+    [data-desktop-window-material="windows-mica"],
+    [data-desktop-window-material="linux-solid"]
+  ) {
   :is(.surface-glass, .alert-glass, .dialog-glass, .dialog-backdrop, .dropdown-glass) {
     background: var(--background) !important;
     -webkit-backdrop-filter: none;
@@ -17,9 +25,11 @@ html[data-desktop-client][data-desktop-glass-opaque] {
   }
 }
 
-html[data-desktop-client]:is(
-    [data-desktop-window-material="windows-mica"],
-    [data-desktop-window-material="macos-glass"]
+/* Native translucent window vibrancy is strictly macOS-only (never Windows Electron or Linux X11/Wayland). */
+html[data-desktop-client][data-desktop-window-material="macos-glass"]:not(
+    [data-platform="win32"],
+    [data-platform="linux"],
+    [data-desktop-glass-opaque]
   ) {
   /* useTheme's browser-chrome sync writes inline page colors; they would cover the material. */
   background: transparent !important;

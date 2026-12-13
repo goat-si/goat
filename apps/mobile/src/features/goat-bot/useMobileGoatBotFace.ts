@@ -22,7 +22,8 @@ import { useIsFocused } from "@react-navigation/native";
 import * as DateTime from "effect/DateTime";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
 import { useThreadShell } from "../../state/entities";
 import { useThreadVisibleTurnItems } from "../../state/use-thread-detail";
@@ -123,7 +124,7 @@ export function useMobileGoatBotFaceMotion(
   onScreen: boolean,
   seed?: string | null,
 ): FaceMotion | null {
-  const active = useAppActive();
+  const active = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const focused = useIsFocused();
   const [label] = useState(nextFaceLabel);

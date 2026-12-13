@@ -10,7 +10,7 @@ import {
   type ChannelPlatform,
 } from "@goat2/client/bot-channels";
 
-import type { SafeGTFn } from "../../i18n/safeGT";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 import { constantTimeEqual, parseMobileOAuthCallback } from "../cloud/mobileOAuth";
 
 export const BOT_CHANNEL_PLATFORMS: ReadonlyArray<ChannelPlatform> = [
@@ -50,6 +50,7 @@ export function parseBotChannelOAuthCallback(
   callbackUrl: string,
   expectedRedirectUri: string,
   expectedState: string,
+  gt: SafeGTFn = fallbackTranslate,
 ): ParsedBotChannelOAuthCallback {
   let parsed: URL;
   let expected: URL;
@@ -57,7 +58,7 @@ export function parseBotChannelOAuthCallback(
     parsed = new URL(callbackUrl);
     expected = new URL(expectedRedirectUri);
   } catch {
-    return { ok: false, error: "Malformed OAuth callback URL." };
+    return { ok: false, error: gt("Malformed OAuth callback URL.") };
   }
 
   if (
@@ -69,12 +70,18 @@ export function parseBotChannelOAuthCallback(
     parsed.port ||
     parsed.hash
   ) {
-    return { ok: false, error: "OAuth callback did not match the allowlisted app redirect URI." };
+    return {
+      ok: false,
+      error: gt("OAuth callback did not match the allowlisted app redirect URI."),
+    };
   }
 
   const errParam = parsed.searchParams.get("error");
   if (errParam) {
-    return { ok: false, error: redactBotChannelSecrets(errParam) || "Sign-in was declined." };
+    return {
+      ok: false,
+      error: redactBotChannelSecrets(errParam) || gt("Sign-in was declined."),
+    };
   }
 
   if (
@@ -94,20 +101,20 @@ export function parseBotChannelOAuthCallback(
     ""
   ).trim();
   if (!handoff) {
-    return { ok: false, error: "OAuth callback did not include a handoff code." };
+    return { ok: false, error: gt("OAuth callback did not include a handoff code.") };
   }
 
   const returnedState = parsed.searchParams.get("state") ?? "";
   if (returnedState) {
     if (!constantTimeEqual(returnedState, expectedState)) {
-      return { ok: false, error: "OAuth state mismatch. Please try connecting again." };
+      return { ok: false, error: gt("OAuth state mismatch. Please try connecting again.") };
     }
     return { ok: true, state: returnedState, handoffCode: handoff };
   }
 
   const stateRef = (parsed.searchParams.get("state_ref") ?? "").trim();
   if (!stateRef || expectedState.length < 16) {
-    return { ok: false, error: "OAuth state reference missing. Please try connecting again." };
+    return { ok: false, error: gt("OAuth state reference missing. Please try connecting again.") };
   }
   return { ok: true, state: expectedState, handoffCode: handoff };
 }

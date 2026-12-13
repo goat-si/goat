@@ -1,5 +1,4 @@
-import { CopyIcon } from "~/components/solar";
-import { CheckIcon } from "~/components/solar";
+import { CopyIcon, CheckIcon, ExternalLinkIcon } from "~/components/solar";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectReadFileResult, ScopedThreadRef } from "@goat2/contracts";
 import {
@@ -21,6 +20,12 @@ import { isMacPlatform } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 
+import { useWebT } from "../../i18n/index.ts";
+import {
+  isValidSurfaceTargetPath,
+  popOutSurface,
+  useIsInSurfacePopout,
+} from "../../popout/surfacePopout.ts";
 import { copyFileContents, copyFileNames } from "./fileContentsCopy";
 import { sourceEditorContent } from "./sourceEditorContent";
 import { FileGoToLine } from "./FileGoToLine";
@@ -77,6 +82,9 @@ export function FileViewMenu(props: {
   readResult: ProjectReadFileResult | null;
   onRefresh?: (() => void) | undefined;
 }) {
+  const t = useWebT();
+  const inSurfacePopout = useIsInSurfacePopout();
+  const canPopOutFile = !inSurfacePopout && isValidSurfaceTargetPath(props.filePath);
   const { relativePath, fullPath } = resolveFilePathCopyTargets(props);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const fileContextMenu = useFileContextMenu(props.environmentId);
@@ -214,6 +222,21 @@ export function FileViewMenu(props: {
           onPress={() => copyToClipboard(copyableContents, undefined)}
         >
           {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+        </FileSurfaceAction>
+      ) : null}
+      {canPopOutFile ? (
+        <FileSurfaceAction
+          label={t("popout.surface.openFile")}
+          onPress={() =>
+            void popOutSurface({
+              surface: "file",
+              environmentId: props.environmentId,
+              threadKey: props.threadRef.threadId,
+              targetPath: props.filePath,
+            })
+          }
+        >
+          <ExternalLinkIcon className="size-3.5" />
         </FileSurfaceAction>
       ) : null}
       <Menu>

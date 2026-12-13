@@ -3,6 +3,7 @@ import { TextInput, View } from "react-native";
 import type { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { useProjects } from "../../state/entities";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 
 const PAGE_SIZE = 20;
@@ -23,6 +24,7 @@ export function MemoryProjectPicker({
   disabled?: boolean;
   onSelect: (projectId: ProjectId) => void;
 }) {
+  const gt = useSafeGT();
   const projects = useProjects();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -52,20 +54,23 @@ export function MemoryProjectPicker({
       <Text className="p-3 text-sm text-foreground-muted">{label}</Text>
       <View className="p-3">
         <TextInput
-          accessibilityLabel="Search projects"
-          placeholder="Search projects"
+          accessibilityLabel={gt("Search projects")}
+          placeholder={gt("Search projects")}
           value={query}
           onChangeText={(value) => {
             setQuery(value);
             setPage(0);
           }}
-          className="rounded-lg border border-border p-3 text-foreground"
+          className="min-h-11 rounded-lg border border-border p-3 text-foreground"
         />
       </View>
       <Text className="p-3 text-sm text-foreground-muted">
         {matches.length
-          ? `Page ${currentPage + 1} of ${Math.ceil(matches.length / PAGE_SIZE)}`
-          : "No matching projects"}
+          ? gt("Page {current} of {total}", {
+              current: currentPage + 1,
+              total: Math.ceil(matches.length / PAGE_SIZE),
+            })
+          : gt("No matching projects")}
       </Text>
       {matches.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((project) => (
         <SettingsActionRow
@@ -81,19 +86,19 @@ export function MemoryProjectPicker({
       ))}
       <SettingsActionRow
         icon="brain"
-        label="Previous projects"
+        label={gt("Previous projects")}
         disabled={currentPage === 0}
         onPress={() => setPage(currentPage - 1)}
       />
       <SettingsActionRow
         icon="brain"
-        label="Next projects"
+        label={gt("Next projects")}
         disabled={(currentPage + 1) * PAGE_SIZE >= matches.length}
         onPress={() => setPage(currentPage + 1)}
       />
       <SettingsActionRow
         icon="brain"
-        label="Close project chooser"
+        label={gt("Close project chooser")}
         onPress={() => setOpen(false)}
       />
     </View>

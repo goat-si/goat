@@ -15,6 +15,8 @@ import type {
   Goat2DesktopBridge,
 } from "../env.d.ts";
 import { getWebLocale, webT, type WebLocale } from "../i18n/index.ts";
+import { normalizePlatform } from "../lib/platform.ts";
+import { formatPlatformShortcutLabel } from "../shortcuts/platformShortcuts.ts";
 
 export type SnapShotBridge = Partial<
   Pick<
@@ -278,7 +280,7 @@ export function getDesktopSnapShotPlatformInfo(
   if (!bridge) {
     return { isDesktop: false, isMac: false, supported: false, unsupportedReason: browserSnapShotUnsupportedReason() };
   }
-  const platform = uiState.state?.platform ?? bridge.platform ?? "";
+  const platform = normalizePlatform(uiState.state?.platform ?? bridge.platform ?? "");
   if (platform !== "darwin") {
     return {
       isDesktop: true,
@@ -547,20 +549,7 @@ export function appendSnapShotContextToMessage(
 }
 
 export function formatSnapShotShortcutLabel(accelerator: string, isMac: boolean): string {
-  const parts = accelerator.split("+").map((p) => p.trim()).filter((p) => p.length > 0);
-  if (parts.length === 0) return "";
-  const mapped = parts.map((part) => {
-    const lower = part.toLowerCase();
-    if (lower === "commandorcontrol" || lower === "cmdorctrl") return isMac ? "⌘" : "Ctrl";
-    if (lower === "command" || lower === "cmd" || lower === "meta" || lower === "super") return isMac ? "⌘" : "Super";
-    if (lower === "control" || lower === "ctrl") return isMac ? "⌃" : "Ctrl";
-    if (lower === "shift") return isMac ? "⇧" : "Shift";
-    if (lower === "alt" || lower === "option" || lower === "altgr") return isMac ? "⌥" : "Alt";
-    if (lower === "escape" || lower === "esc") return "Esc";
-    if (lower === "space") return "Space";
-    return part.length === 1 ? part.toUpperCase() : part;
-  });
-  return isMac ? mapped.join("") : mapped.join("+");
+  return formatPlatformShortcutLabel(accelerator, isMac ? "darwin" : "linux");
 }
 
 function deliverToComposer(handler: SnapShotDeliveryHandler, result: SnapShotCaptureSuccess): void {

@@ -37,3 +37,133 @@ it("uses manual sign-in if the host did not advertise authentication", () => { s
 it("shows the CLI guide for the actual missing Antigravity probe", () => { state.entries = [{ ...entry("antigravity"), setup: { canInstall: false, canAuthenticate: true }, probe: { ...entry("antigravity").probe, installed: false, status: "error", auth: { status: "unknown" }, message: "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations." } }]; state.feed = { status: "live", refusal: null }; const host = document.createElement("div"); document.body.append(host); const root = createRoot(host); act(() => root.render(<WelcomeProviders onContinue={() => {}} />)); cleanup = () => { act(() => root.unmount()); host.remove(); }; const row = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Antigravity"))!; expect(row.textContent).toContain("Not installed"); expect(row.querySelector("a")?.getAttribute("href")).toBe("https://antigravity.google/docs/getting-started?tab=cli"); });
 it("opens settings for an installed primary provider with an unknown failed health check", () => { state.entries = [{ ...entry("antigravity"), probe: { ...entry("antigravity").probe, status: "error", auth: { status: "unknown" } } }]; state.feed = { status: "live", refusal: null }; const host = document.createElement("div"); document.body.append(host); const root = createRoot(host); act(() => root.render(<WelcomeProviders onContinue={() => {}} />)); cleanup = () => { act(() => root.unmount()); host.remove(); }; const row = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Antigravity"))!; expect(row.textContent).toContain("Status unknown"); act(() => row.querySelector("button")!.click()); expect(host.querySelector('[data-detail="antigravity"]')).not.toBeNull(); expect(state.call).not.toHaveBeenCalled(); });
 it("names a confirmed missing CLI's guide action Install, while an unknown provider keeps Install guide", () => { state.entries = [{ ...entry("claudeAgent"), setup: { canInstall: false, canAuthenticate: true }, probe: { ...entry("claudeAgent").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } } }]; state.feed = { status: "live", refusal: null }; const host = document.createElement("div"); document.body.append(host); const root = createRoot(host); act(() => root.render(<WelcomeProviders onContinue={() => {}} />)); cleanup = () => { act(() => root.unmount()); host.remove(); }; const row = (name: string) => [...host.querySelectorAll("li")].find(e => e.textContent?.includes(name))!; expect(row("Claude").querySelector("a")?.textContent).toBe("Install"); expect(row("Codex").querySelector("a")?.textContent).toBe("Install guide"); });
+
+it("shows detection badges, 3-CLI summary, and checking skeleton only while connecting", () => {
+  state.entries = [];
+  state.feed = { status: "connecting", refusal: null };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanup = () => { act(() => root.unmount()); host.remove(); };
+  act(() => root.render(<WelcomeProviders onContinue={() => {}} />));
+  expect(host.querySelectorAll("[data-welcome-provider-skeleton]").length).toBe(3);
+
+  state.entries = [
+    { ...entry("claudeAgent"), probe: { ...entry("claudeAgent").probe, version: "2.1.10" } },
+    { ...entry("codex"), setup: { canInstall: true }, probe: { ...entry("codex").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } } },
+    entry("grok"),
+  ];
+  state.feed = { status: "live", refusal: null };
+  act(() => root.render(<WelcomeProviders onContinue={() => {}} />));
+  expect(host.querySelectorAll("[data-welcome-provider-skeleton]").length).toBe(0);
+  expect(host.textContent).toContain("1 of 3 CLIs detected");
+  const claudeRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Claude"))!;
+  expect(claudeRow.querySelector('[data-detection-badge="installed"]')?.textContent).toContain("Installed");
+  expect(claudeRow.querySelector('[data-detection-badge="installed"]')?.textContent).toContain("v2.1.10");
+  const codexRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Codex"))!;
+  expect(codexRow.querySelector('[data-detection-badge="not_installed"]')?.textContent).toContain("Not installed");
+});
+
+it("stays inline on 1-click install, shows progressbar + Cancel, and supports Retry + Copy command on failure", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  state.entries = [
+    {
+      ...entry("codex"),
+      setup: { canInstall: true },
+      install: { driver: "codex", operationId: "op-42", phase: "downloading", downloadedBytes: 40, totalBytes: 100, version: "0.50.0", installedVersion: null, canRemove: false, message: null },
+      probe: { ...entry("codex").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } },
+    },
+    {
+      ...entry("claudeAgent"),
+      setup: { canInstall: true },
+      install: { driver: "claudeAgent", operationId: "op-43", phase: "failed", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: "curl timed out" },
+      probe: { ...entry("claudeAgent").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } },
+    },
+  ];
+  state.feed = { status: "live", refusal: null };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanup = () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); };
+  act(() => root.render(<WelcomeProviders onContinue={() => {}} />));
+
+  // Codex row shows inline progressbar + Cancel button
+  const codexRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Codex"))!;
+  const bar = codexRow.querySelector('[role="progressbar"]');
+  expect(bar?.getAttribute("aria-valuenow")).toBe("40");
+  const cancelBtn = [...codexRow.querySelectorAll("button")].find(b => b.textContent === "Cancel")!;
+  state.call.mockResolvedValue({});
+  await act(async () => cancelBtn.click());
+  expect(state.call).toHaveBeenCalledWith("providerInstall.cancel", { instanceId: "codex", operationId: "op-42" });
+
+  // Claude row shows inline error alert + Retry + Copy command fallback
+  const claudeRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Claude"))!;
+  expect(claudeRow.querySelector('[role="alert"]')?.textContent).toContain("curl timed out");
+  const retryBtn = [...claudeRow.querySelectorAll("button")].find(b => b.textContent === "Retry")!;
+  await act(async () => retryBtn.click());
+  expect(state.call).toHaveBeenCalledWith("providerInstall.start", { instanceId: "claudeAgent" });
+  const copyCmdBtn = [...claudeRow.querySelectorAll("button")].find(b => b.textContent === "Copy command")!;
+  await act(async () => copyCmdBtn.click());
+  expect(writeText).toHaveBeenCalledWith("curl -fsSL https://claude.ai/install.sh | bash");
+});
+
+it("offers copy-command fallback when managed install is unavailable on a missing primary CLI", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  state.entries = [
+    {
+      ...entry("antigravity"),
+      setup: { canInstall: false, canAuthenticate: true },
+      probe: { ...entry("antigravity").probe, installed: false, status: "error", auth: { status: "unknown" } },
+    },
+  ];
+  state.feed = { status: "live", refusal: null };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanup = () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); };
+  act(() => root.render(<WelcomeProviders onContinue={() => {}} />));
+
+  const agyRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Antigravity"))!;
+  const copyCmdBtn = [...agyRow.querySelectorAll("button")].find(b => b.textContent === "Copy command")!;
+  await act(async () => copyCmdBtn.click());
+  expect(writeText).toHaveBeenCalledWith("curl -fsSL https://antigravity.google/cli/install.sh | bash");
+});
+
+it("surfaces cancel failure inline during install and shows fresh Retry RPC errors over stale host failure messages", async () => {
+  state.entries = [
+    {
+      ...entry("codex"),
+      setup: { canInstall: true },
+      install: { driver: "codex", operationId: "op-99", phase: "downloading", downloadedBytes: 10, totalBytes: 100, version: null, installedVersion: null, canRemove: false, message: null },
+      probe: { ...entry("codex").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } },
+    },
+    {
+      ...entry("claudeAgent"),
+      setup: { canInstall: true },
+      install: { driver: "claudeAgent", operationId: "op-100", phase: "failed", downloadedBytes: 0, totalBytes: null, version: null, installedVersion: null, canRemove: false, message: "old timeout" },
+      probe: { ...entry("claudeAgent").probe, installed: false, cli: "missing", status: "error", auth: { status: "unknown" } },
+    },
+  ];
+  state.feed = { status: "live", refusal: null };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  cleanup = () => { act(() => root.unmount()); host.remove(); };
+  act(() => root.render(<WelcomeProviders onContinue={() => {}} />));
+
+  // Cancel rejection surfaces inline inside the installing progress panel
+  state.call.mockRejectedValueOnce(new Error("cancel refused"));
+  const codexRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Codex"))!;
+  const cancelBtn = [...codexRow.querySelectorAll("button")].find(b => b.textContent === "Cancel")!;
+  await act(async () => cancelBtn.click());
+  expect(codexRow.querySelector('[role="alert"]')?.textContent).toContain("cancel refused");
+
+  // Retry rejection replaces stale "old timeout" with the fresh RPC error
+  state.call.mockRejectedValueOnce(new Error("host offline"));
+  const claudeRow = [...host.querySelectorAll("li")].find(e => e.textContent?.includes("Claude"))!;
+  const retryBtn = [...claudeRow.querySelectorAll("button")].find(b => b.textContent === "Retry")!;
+  await act(async () => retryBtn.click());
+  expect(claudeRow.querySelector('[role="alert"]')?.textContent).toContain("host offline");
+});

@@ -1,0 +1,9 @@
+/* Unscoped WCO variables for standalone popout windows (apps/web/src/popout/).
+   apps/web/src/index.css is prefixed to :where([data-v1]) by postcss.config.js, so its .wco block
+   cannot match <html class="wco"> toggled by syncDocumentWindowControlsOverlayClass(). */
+html.wco {
+  --native-titlebar-height: env(titlebar-area-height, 0px);
+  --workspace-native-controls-inset: calc(
+    100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px) + 12px
+  );
+}
