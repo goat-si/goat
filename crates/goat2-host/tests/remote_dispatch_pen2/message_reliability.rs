@@ -57,7 +57,9 @@ async fn ordered_sends_keep_their_message_ids_across_redial() {
             let first = unwrap_ok(mcp.thread_send(&s.coord_caller, args.clone()).await);
             if remote {
                 dialer.unregister("worker");
-                surface_error(mcp.thread_send(&s.coord_caller, args.clone()).await);
+                let offline = surface_error(mcp.thread_send(&s.coord_caller, args.clone()).await);
+                assert_eq!(offline.reason, "peer_unreachable");
+                assert!(offline.retryable);
                 dialer.register("peer-b", "peer-b", s.peer_b.streams.clone());
                 args.host = Some("peer-b".into());
                 dialer.register("worker", "peer-b", s.peer_b.streams.clone());
@@ -132,7 +134,8 @@ async fn pending_origin_report_survives_worker_restart_and_preserves_correlation
             .origin_report(&s.lane_caller, report.clone())
             .await,
     );
-    assert_ne!(failed.reason, "thread_not_found");
+    assert_eq!(failed.reason, "peer_unreachable");
+    assert!(failed.retryable);
     let next = send(&s, "resume", InputMode::Steer);
     let Setup {
         peer_a,
@@ -198,4 +201,81 @@ async fn a_remote_wait_replays_the_terminal_event_after_reconnect() {
     assert_eq!(replay["outcome"], "completed");
     s.peer_a.host.shutdown().await;
     s.peer_b.host.shutdown().await;
+}
+
+/// A mixed-version peer returning a legacy receipt, an empty success, or dropping the reply.
+struct ReceiptPeer(Option<serde_json::Value>);
+
+#[async_trait]
+impl PeerDialer for ReceiptPeer {
+    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use futures_util::{SinkExt, StreamExt};
+        use goat2_contracts::{HostFrame, MeshHello};
+        use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
+        use tokio_tungstenite::tungstenite::Message;
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let value = self.0.clone();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        MESH_CAP_REMOTE_DISPATCH.into(),
+                        MESH_CAP_REMOTE_SEND_MODE.into(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: serde_json::from_value(
+                    serde_json::json!({"nodeId":"peer-b","name":"peer-b"}),
+                )
+                .unwrap(),
+            };
+            ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
+                .await
+                .unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let request: PeerRpcRequest = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert!(matches!(request.body, PeerRpcBody::SendThread { .. }));
+            if let Some(value) = value {
+                let reply = serde_json::json!({"reqId":request.req_id,"ok":true,"value":value});
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            ws.close(None).await.unwrap();
+        });
+        Ok(OpenedPeerStream {
+            stream: peer_io(Vec::new(), client),
+            peer_node_id: "peer-b".into(),
+            peer_name: "peer-b".into(),
+            expect_device: Some("peer-b".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_or_lost_send_receipt_is_not_a_success_or_a_safe_retry() {
+    let s = Setup::new(true, "receipts").await;
+    let mcp = s.peer_a.host.mcp();
+    let legacy = serde_json::json!({"threadId":s.lane_id,"inputId":"old-input"});
+    s.peer_a
+        .host
+        .set_peer_dialer(Arc::new(ReceiptPeer(Some(legacy))));
+    let first = unwrap_ok(
+        mcp.thread_send(&s.coord_caller, send(&s, "old", InputMode::Steer))
+            .await,
+    );
+    assert_eq!(first["messageId"], "old-input");
+    for (key, value) in [("empty", Some(serde_json::json!({}))), ("lost", None)] {
+        s.peer_a.host.set_peer_dialer(Arc::new(ReceiptPeer(value)));
+        let failure = surface_error(
+            mcp.thread_send(&s.coord_caller, send(&s, key, InputMode::Steer))
+                .await,
+        );
+        assert_eq!(failure.code, ErrorCode::UnknownOutcome);
+        assert!(!failure.retryable);
+    }
+    s.shutdown().await;
 }
