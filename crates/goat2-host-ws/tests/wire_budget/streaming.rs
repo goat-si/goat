@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use crate::data;
 use crate::gate::{self, Row, lossless};
-use crate::host::{self, BudgetHost, Frame, Socket, bytes, send, texts};
+use crate::host::{self, BudgetHost, Frame, Socket, bytes, send, texts, wire_bytes};
 
 const THREAD: &str = "live";
 
@@ -113,7 +113,7 @@ async fn subscribed(
         .append(&id, data::short_turn(THREAD, 1))
         .expect("append");
     let (url, server) = host::serve(host.clone(), options).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(
         &mut ws,
         json!({"type": "subscribe_thread", "subId": "thread", "threadId": THREAD, "after": null,
@@ -319,7 +319,7 @@ fn row(
         name,
         bucket: "B4",
         ring: "B",
-        wire: bytes(frames),
+        wire: wire_bytes(frames),
         decoded: bytes(frames),
         frames: frames.len(),
         projected: gate::projected_ws(&texts(frames)),
@@ -502,16 +502,17 @@ fn idle() -> Row {
         let only_pings = frames.iter().all(|f| {
             f.value["type"] == "ping" && f.value.as_object().is_some_and(|o| o.len() == 2 && o["at"].as_str().is_some_and(|a| a.len() == 24))
         });
-        let down = bytes(&frames);
+        let down_wire = wire_bytes(&frames);
+        let down_decoded = bytes(&frames);
         Row {
             id: 21,
             name: "idle-30s-thread-open",
             bucket: "B4",
             ring: "B",
-            wire: down + up,
-            decoded: down + up,
+            wire: down_wire + up,
+            decoded: down_decoded + up,
             frames: frames.len() * 2,
-            projected: down + up,
+            projected: down_wire + up,
             integrity: lossless(only_pings && !frames.is_empty(), &format!("{} heartbeat(s) answered, nothing else sent", frames.len()), || format!("{} frames, only pings: {only_pings}", frames.len())),
             path: "a subscribed thread idle for 30 s at the shipped 30 s heartbeat: pings down, pongs up",
         }

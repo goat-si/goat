@@ -1,8 +1,8 @@
 {
   "schema": 1,
-  "measuredOn": "origin/goat2 9091d282f2 (2026-12-12), before P14-3 client_ws.zstd/1",
+  "measuredOn": "origin/goat2 f5ffafa725 (2026-12-13), post-#5830 with Ring B client_ws.zstd/1 (dict:09b78446ef28d6cc)",
   "headroom": "ceilings = measured + max(2%, 16 B), rounded up to 16 B; only lowered (pnpm report:wire -- --tighten); a raise needs a Wire-Budget-Raise line (scripts/metrics/wire/diff.ts)",
-  "floors": "floorRatio = half the per-message zstd ratio (peer_ws.zstd/1 codec), so it still holds once frames are compressed",
+  "floors": "floorRatio = half the compressed ratio (client_ws.zstd/1 Dict for Ring B, peer_ws.zstd/1 for Ring C #26), catching dropped content or bypassed guards",
   "targets": "targetWire = the post-P14-3 goal, not enforced: per-message zstd of the same frames with the shipped peer codec (+ headroom); HTTP media keep their ceiling except media-svg-zstd (the asset route behind http_wire)",
   "scenarios": [
     {
@@ -10,7 +10,7 @@
       "name": "config-cold-open",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 3200,
+      "ceilingWire": 1504,
       "ceilingDecoded": 3200,
       "floorRatio": 0.233,
       "targetWire": 1504
@@ -20,7 +20,7 @@
       "name": "config-warm-304",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 3200,
+      "ceilingWire": 1504,
       "ceilingDecoded": 3200,
       "floorRatio": 0.233,
       "targetWire": 1504
@@ -50,7 +50,7 @@
       "name": "mcp-catalog-boot",
       "bucket": "B1",
       "ring": "B",
-      "ceilingWire": 5072,
+      "ceilingWire": 1648,
       "ceilingDecoded": 5072,
       "floorRatio": 0.16,
       "targetWire": 1632
@@ -60,9 +60,9 @@
       "name": "shell-snapshot-cold",
       "bucket": "B2",
       "ring": "B",
-      "ceilingWire": 47024,
+      "ceilingWire": 14448,
       "ceilingDecoded": 47024,
-      "floorRatio": 0.434,
+      "floorRatio": 0.153,
       "targetWire": 40864
     },
     {
@@ -70,9 +70,9 @@
       "name": "shell-140cards-11running",
       "bucket": "B2",
       "ring": "B",
-      "ceilingWire": 146112,
+      "ceilingWire": 48384,
       "ceilingDecoded": 146112,
-      "floorRatio": 0.478,
+      "floorRatio": 0.165,
       "targetWire": 139968
     },
     {
@@ -80,9 +80,9 @@
       "name": "shell-excludes-archived",
       "bucket": "B2",
       "ring": "B",
-      "ceilingWire": 207312,
+      "ceilingWire": 69328,
       "ceilingDecoded": 207312,
-      "floorRatio": 0.485,
+      "floorRatio": 0.167,
       "targetWire": 201168
     },
     {
@@ -90,9 +90,9 @@
       "name": "card-delta-burst-60s",
       "bucket": "B2",
       "ring": "B",
-      "ceilingWire": 316064,
+      "ceilingWire": 107776,
       "ceilingDecoded": 316064,
-      "floorRatio": 0.5,
+      "floorRatio": 0.17,
       "targetWire": 316064
     },
     {
@@ -100,7 +100,7 @@
       "name": "fleet-10-machines",
       "bucket": "B2",
       "ring": "B",
-      "ceilingWire": 5936,
+      "ceilingWire": 272,
       "ceilingDecoded": 5936,
       "floorRatio": 0.042,
       "targetWire": 528
@@ -110,7 +110,7 @@
       "name": "thread-folded-cold-open",
       "bucket": "B3",
       "ring": "B",
-      "ceilingWire": 61376,
+      "ceilingWire": 3904,
       "ceilingDecoded": 61376,
       "floorRatio": 0.045,
       "targetWire": 5568
@@ -140,7 +140,7 @@
       "name": "folded-turn-expand",
       "bucket": "B3",
       "ring": "B",
-      "ceilingWire": 25312,
+      "ceilingWire": 1136,
       "ceilingDecoded": 25312,
       "floorRatio": 0.028,
       "targetWire": 1424
@@ -150,9 +150,9 @@
       "name": "thread-resume-cursor-30s",
       "bucket": "B3",
       "ring": "B",
-      "ceilingWire": 8544,
+      "ceilingWire": 976,
       "ceilingDecoded": 8544,
-      "floorRatio": 0.123,
+      "floorRatio": 0.056,
       "targetWire": 2112
     },
     {
@@ -160,7 +160,7 @@
       "name": "long-thread-500turns-open",
       "bucket": "B3",
       "ring": "B",
-      "ceilingWire": 27968,
+      "ceilingWire": 2320,
       "ceilingDecoded": 27968,
       "floorRatio": 0.069,
       "targetWire": 3888
@@ -170,9 +170,9 @@
       "name": "turn-streaming-chunks",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 15776,
+      "ceilingWire": 6240,
       "ceilingDecoded": 15776,
-      "floorRatio": 0.5,
+      "floorRatio": 0.197,
       "targetWire": 15776
     },
     {
@@ -180,7 +180,7 @@
       "name": "live-text-delta-600x5B",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 30784,
+      "ceilingWire": 15904,
       "ceilingDecoded": 30784,
       "floorRatio": 0.452,
       "targetWire": 27840
@@ -190,7 +190,7 @@
       "name": "reasoning-stream-28k-chars",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 130304,
+      "ceilingWire": 58464,
       "ceilingDecoded": 130304,
       "floorRatio": 0.389,
       "targetWire": 101600
@@ -200,7 +200,7 @@
       "name": "28k-line-command-transcript",
       "bucket": "B4",
       "ring": "B",
-      "ceilingWire": 1751408,
+      "ceilingWire": 146608,
       "ceilingDecoded": 1751408,
       "floorRatio": 0.032,
       "targetWire": 113136
@@ -220,9 +220,9 @@
       "name": "fanout-47-spawn",
       "bucket": "B5",
       "ring": "B",
-      "ceilingWire": 35232,
+      "ceilingWire": 10784,
       "ceilingDecoded": 35232,
-      "floorRatio": 0.5,
+      "floorRatio": 0.152,
       "targetWire": 35232
     },
     {
@@ -230,9 +230,9 @@
       "name": "fanout-47-progress-60s",
       "bucket": "B5",
       "ring": "B",
-      "ceilingWire": 550832,
+      "ceilingWire": 186976,
       "ceilingDecoded": 550832,
-      "floorRatio": 0.5,
+      "floorRatio": 0.169,
       "targetWire": 550832
     },
     {
@@ -310,8 +310,8 @@
       "name": "thread-groups-progress-60s-panel-closed",
       "bucket": "B5",
       "ring": "B",
-      "ceilingWire": 3000,
-      "ceilingDecoded": 3000,
+      "ceilingWire": 672,
+      "ceilingDecoded": 672,
       "floorRatio": 0.5,
       "targetWire": 3000
     }
