@@ -9,8 +9,7 @@ pub(super) async fn cards(
     after: Option<CardCursor>,
     // Some: the subscription asked for remote cards; the first caught_up's longest wait for them
     include_remote: Option<Duration>,
-    // Some: this host serves push/1 (the connection's policy and the subscription's options)
-    push: Option<CardsPush>,
+    options: Option<FeedOptions>,
 ) {
     let full = tx.unbounded();
     let mut rx = host.watch_cards();
@@ -20,14 +19,19 @@ pub(super) async fn cards(
         host.remote_cards()
             .map(|hub| RemoteSide::new(hub, after.is_some(), wait))
     });
-    let push = push.map(|CardsPush { policy, options }| (policy, options));
+    let FeedOptions {
+        pages,
+        policy,
+        options,
+    } = options.unwrap_or_default();
     let mut client = CardsClient {
         cursor: after,
         bots: HashSet::new(),
-        policy: push.as_ref().map(|(p, _)| p.clone()),
+        policy,
+        pages,
         held: push::HeldCards::default(),
         local_sent: None,
-        known: push.and_then(|(_, o)| o.known),
+        known: options.known,
         whole_next: true,
     };
     let mut seen = cards_answer(&host, &full, &sub_id, &mut client, remote.as_mut()).await;
@@ -82,6 +86,9 @@ pub(super) async fn cards(
             match local {
                 None => {}
                 Some(Ok(CardUpdate::Changed(card))) if seen.fresh(&card.id, card.card_seq) => {
+                    if let Some(pages) = &client.pages {
+                        pages.hidden.reveal(&card.id);
+                    }
                     client.local_live(card.card_seq);
                     client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
                 }
@@ -89,12 +96,22 @@ pub(super) async fn cards(
                 // after a failed log write): re-sent once the subscriber has this version, never
                 // ahead of it.
                 Some(Ok(CardUpdate::Refreshed(card))) if seen.has(&card.id, card.card_seq) => {
-                    client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
+                    let served = host.serve_card((*card).clone());
+                    if client
+                        .pages
+                        .as_ref()
+                        .is_none_or(|pages| pages.hidden.refresh(&served))
+                    {
+                        client.card_frame(&tx, &sub_id, served, &card);
+                    }
                 }
                 Some(Ok(CardUpdate::Removed {
                     thread_id,
                     card_seq,
                 })) if seen.fresh(&thread_id, card_seq) => {
+                    if let Some(pages) = &client.pages {
+                        pages.hidden.reveal(&thread_id);
+                    }
                     client.local_live(card_seq);
                     client.held.forget(&(None, thread_id.clone()));
                     client.flush_held(&tx, &sub_id);
@@ -197,7 +214,7 @@ pub(super) async fn cards(
                     cursor.remotes = r.delivered();
                     cursor
                 });
-            r.answer(&full, &sub_id, after.as_ref(), None);
+            r.answer(&full, &sub_id, after.as_ref(), None, client.pages.as_mut());
             if r.waiting.as_ref().is_none_or(|w| w.is_empty()) {
                 r.caught_up(&full, &sub_id, &mut client);
             }

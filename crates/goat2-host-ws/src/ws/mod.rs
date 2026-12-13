@@ -32,6 +32,7 @@ mod peer_open;
 pub mod pen_delivery;
 pub mod phone;
 mod preview;
+mod project_pages;
 mod push;
 pub mod remote_app;
 mod remote_artifacts;
@@ -346,6 +347,7 @@ impl Drop for PreviewSubGuard {
 }
 
 struct Sub {
+    hidden: Option<project_pages::Hidden>,
     handle: JoinHandle<()>,
     resync: Option<mpsc::UnboundedSender<ItemId>>,
     live: Option<Arc<AtomicBool>>,
@@ -365,6 +367,7 @@ impl Sub {
             handle,
             resync,
             live,
+            hidden: None,
             _focus: None,
             _preview_guard: None,
         }

@@ -35,15 +35,40 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 _ => error(&tx,None,None,"not_authorized","this connection is not the attached screen relay"),
             }
         }
-        ClientFrame::SubscribeCards { include_remote, sub_id, after, options } => {
+        ClientFrame::SubscribeCards { include_remote, sub_id, after, options, project_page } => {
+            if project_page.is_some() && (after.is_some() || options.as_ref().is_some_and(|o| o.known.is_some())) {
+                error(tx,Some(sub_id),None,"bad_frame","projectPage cannot be combined with after or known");
+                return;
+            }
             // A host without push/1 ignores options, as an older host does.
             let options = options.filter(|_| app.options.push);
             if let Some(Err(reason)) = options.as_ref().map(|o| o.check(after.is_some())) { error(&tx,Some(sub_id),None,"bad_frame",reason); return; }
+            let pages = match project_page {
+                None => None,
+                Some(goat2_contracts::ProjectCardRequest::Initial { sort }) => {
+                    match project_pages::ProjectFeed::new(sort.as_deref()) {
+                        Ok(pages) => Some(pages),
+                        Err(reason) => { error(tx,Some(sub_id),None,"bad_frame",reason); return; }
+                    }
+                }
+                Some(request) => {
+                    if subs.contains_key(&sub_id) {
+                        error(tx,Some(sub_id),None,"bad_frame","project read requires a fresh subId");
+                    } else if let Err(reason) = project_pages::terminal(&*app.host, tx, &sub_id, request, include_remote == Some(true), subs) {
+                        error(tx,Some(sub_id),None,"bad_frame",reason);
+                    }
+                    return;
+                }
+            };
             subs.remove(&sub_id);
             let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let remote=(include_remote==Some(true)).then_some(app.options.first_remote_wait);
             if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx.dropped); }
-            let push = app.options.push.then(|| CardsPush { policy: push_policy.clone(), options: options.unwrap_or_default() });
-            let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,push).await }); subs.insert(sub_id,Sub::new(handle,None,live));
+            let hidden = pages.as_ref().map(|feed| feed.hidden.clone());
+            let feed = FeedOptions { pages, policy: app.options.push.then(|| push_policy.clone()), options: options.unwrap_or_default() };
+            let handle=tokio::spawn(async move { cards(host,tx,id,after,remote,Some(feed)).await });
+            let mut sub = Sub::new(handle,None,live);
+            sub.hidden = hidden;
+            subs.insert(sub_id,sub);
         }
         ClientFrame::SetPush { coalesce_ms } => {
             if !app.options.push { error(&tx,None,None,"not_available","this host does not serve push/1"); }

@@ -19,7 +19,7 @@ pub(super) async fn cards_answer(
     mut remote: Option<&mut RemoteSide>,
 ) -> CardsSeen {
     let resuming = client.cursor.is_some();
-    let read = host.store().cards_after(client.cursor.as_ref());
+    let mut read = host.store().cards_after(client.cursor.as_ref());
     client.whole_next = true;
     let mut seen = CardsSeen::from_cursor(match (&read.reset, &client.cursor) {
         (None, Some(cursor)) => cursor.card_seq,
@@ -70,15 +70,40 @@ pub(super) async fn cards_answer(
     let stream_local = remote.is_none() && read.cards.len() >= 32;
     let mut sent = 0usize;
     let mut deferred = Vec::new();
+    // Unread, wake and fence overlays can promote an otherwise ordinary root.
+    // Resolve unknown histories on the normal background scanner, hidden cards included.
+    let bootstrap = client.pages.is_some() && (!resuming || read.reset.is_some());
+    if bootstrap && let Some(pages) = &mut client.pages {
+        read.cards = read
+            .cards
+            .into_iter()
+            .map(|card| {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                card
+            })
+            .collect();
+        pages.local(&mut read.cards);
+    }
     for card in read.cards {
         if !known_local.is_empty() {
             present.insert(card.id.clone());
         }
         if seen.fresh(&card.id, card.card_seq) {
-            let (card, unknown) = host.serve_snapshot_card(card);
-            if unknown {
-                deferred.push(card.id.clone());
-            }
+            let card = if bootstrap {
+                card
+            } else {
+                let (card, unknown) = host.serve_snapshot_card(card);
+                if unknown {
+                    deferred.push(card.id.clone());
+                }
+                if let Some(pages) = &client.pages {
+                    pages.hidden.reveal(&card.id);
+                }
+                card
+            };
             if known_local.get(&card.id) == Some(&card.card_seq) && !refreshed.contains(&card.id) {
                 continue;
             }
@@ -124,26 +149,54 @@ pub(super) async fn cards_answer(
     }
     overlaid.sort();
     overlaid.dedup();
+    // Paged snapshots already applied every overlay. For a delta use the same
+    // memory-only index as the reader, avoiding verification of cold thread logs.
+    if bootstrap {
+        overlaid.clear();
+    }
+    let mut indexed = (client.pages.is_some() && !overlaid.is_empty()).then(|| {
+        store
+            .cards()
+            .into_iter()
+            .filter(|card| overlaid.binary_search(&card.id).is_ok())
+            .map(|card| (card.id.clone(), card))
+            .collect::<HashMap<_, _>>()
+    });
     for id in overlaid {
         if !seen.by_thread.contains_key(&id)
-            && let Some(card) = store.card(&id)
+            && let Some(card) = match &mut indexed {
+                Some(cards) => cards.remove(&id),
+                None => store.card(&id),
+            }
             && seen.has(&card.id, card.card_seq)
         {
             let (card, unknown) = host.serve_snapshot_card(card);
             if unknown {
                 deferred.push(card.id.clone());
             }
-            send(
-                tx,
-                HostFrame::CardChanged {
-                    sub_id: sub_id.to_owned(),
-                    card: Box::new(card),
-                },
-            );
+            if client
+                .pages
+                .as_ref()
+                .is_none_or(|pages| pages.hidden.refresh(&card))
+            {
+                send(
+                    tx,
+                    HostFrame::CardChanged {
+                        sub_id: sub_id.to_owned(),
+                        card: Box::new(card),
+                    },
+                );
+            }
         }
     }
     if let Some(r) = remote.as_deref_mut() {
-        r.answer(tx, sub_id, client.cursor.as_ref(), known.as_ref());
+        // A full reset also evicts remote cards on the client.
+        let after = if bootstrap {
+            None
+        } else {
+            client.cursor.as_ref()
+        };
+        r.answer(tx, sub_id, after, known.as_ref(), client.pages.as_mut());
     }
     // P4-B: the cards above go out at once; the bots are loaded by restart recovery, so they (and
     // the caught-up marker after this answer) wait for it.
@@ -160,6 +213,9 @@ pub(super) async fn cards_answer(
                 let (card, unknown) = host.serve_snapshot_card(card);
                 if unknown {
                     deferred.push(card.id.clone());
+                }
+                if let Some(pages) = &client.pages {
+                    pages.hidden.reveal(&card.id);
                 }
                 if known_local.get(&card.id) == Some(&card.card_seq)
                     && !refreshed.contains(&card.id)
@@ -224,6 +280,9 @@ pub(super) async fn cards_answer(
     client.bots = current;
     match remote {
         None => {
+            if let Some(pages) = &mut client.pages {
+                pages.flush(tx, sub_id);
+            }
             send(
                 tx,
                 HostFrame::CardsCaughtUp {
@@ -244,7 +303,7 @@ pub(super) async fn cards_answer(
     }
     // A resumed client can already hold cards that are absent from this delta. After a host
     // restart their historical unread cache is cold too, so arrange a refresh for those cards.
-    if resuming {
+    if resuming && !bootstrap {
         for card in host.store().cards_after(None).cards {
             let (card, unknown) = host.serve_snapshot_card(card);
             if unknown {

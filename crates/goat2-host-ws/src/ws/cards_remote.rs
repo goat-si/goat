@@ -61,11 +61,15 @@ impl RemoteSide {
         sub_id: &str,
         after: Option<&CardCursor>,
         known: Option<&goat2_contracts::KnownCards>,
+        mut pages: Option<&mut project_pages::ProjectFeed>,
     ) {
         let answer = self.hub.answer(after.map(|c| c.remotes.as_slice()));
         let had_entry =
             |node: &str| after.is_some_and(|c| c.remotes.iter().any(|r| r.node_id == node));
         for (machine, epoch) in answer.gone {
+            if let Some(pages) = pages.as_mut() {
+                pages.forget(&machine.node_id);
+            }
             if self.may_reset {
                 send_machine_reset(tx, sub_id, &machine, ResetReason::ThreadMissing, epoch);
             } else {
@@ -75,8 +79,34 @@ impl RemoteSide {
         if let Some(waiting) = self.waiting.as_mut() {
             waiting.clear();
         }
-        self.machines.clear();
-        for m in answer.machines {
+        let previous = std::mem::take(&mut self.machines);
+        for mut m in answer.machines {
+            // A partial first sync cannot be resumed as a live delta: the rest
+            // may be the entire peer history. Reproject that machine alone.
+            let cold = pages.is_some()
+                && after.is_some()
+                && m.reset.is_none()
+                && previous
+                    .get(&m.cursor.node_id)
+                    .is_some_and(|peer| !peer.synced);
+            if cold && let Some(snapshot) = self.hub.answer_one(&m.cursor.node_id) {
+                m = snapshot;
+                if self.may_reset {
+                    m.reset = Some(ResetReason::TooFarBehind);
+                }
+            }
+            if let Some(pages) = pages.as_mut()
+                && (after.is_none() || cold || m.reset.is_some() && self.may_reset)
+            {
+                if !m.synced && self.waiting.is_some() && m.reachable {
+                    // The initial marker waits for this machine. Sending an
+                    // intermediate top ten now could double the final budget.
+                    m.changes.clear();
+                    m.cursor.card_seq = 0;
+                } else {
+                    pages.remote(&m.cursor.node_id, &mut m.changes);
+                }
+            }
             match m.reset {
                 Some(reason) if self.may_reset => {
                     send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
@@ -204,9 +234,44 @@ impl RemoteSide {
                         })
                     }
                 };
-                for change in changes.iter() {
-                    if change_seq(change) > m.delivered {
-                        client.remote_change(tx, sub_id, &machine, change);
+                // A cold peer may arrive one card at a time. Project its first
+                // complete snapshot once, through the same window as a warm hub.
+                if !m.synced
+                    && let Some(pages) = &mut client.pages
+                {
+                    if !synced {
+                        if new_to_client {
+                            self.caught_up_soon();
+                        }
+                        return true;
+                    }
+                    let Some(mut answer) = self.hub.answer_one(&node) else {
+                        return false;
+                    };
+                    if answer.cursor.epoch != m.generation {
+                        return false;
+                    }
+                    if may_reset && !new_to_client && m.delivered > 0 {
+                        client.held.flush(tx, sub_id);
+                        client.whole_next = true;
+                        send_machine_reset(
+                            tx,
+                            sub_id,
+                            &machine,
+                            ResetReason::EpochChanged,
+                            m.generation.clone(),
+                        );
+                    }
+                    pages.remote(&node, &mut answer.changes);
+                    for change in &answer.changes {
+                        send_remote_change(tx, sub_id, &machine, change);
+                    }
+                    m.delivered = answer.cursor.card_seq;
+                } else {
+                    for change in changes.iter() {
+                        if change_seq(change) > m.delivered {
+                            client.remote_change(tx, sub_id, &machine, change);
+                        }
                     }
                 }
                 m.delivered = m.delivered.max(seq);
@@ -237,6 +302,9 @@ impl RemoteSide {
                     // dropped from what this subscription holds, so a rejoin under a new generation starts from
                     // nothing (lane E condition 7)
                     self.machines.remove(&machine.node_id);
+                    if let Some(pages) = &mut client.pages {
+                        pages.forget(&machine.node_id);
+                    }
                     let node = machine.node_id.clone();
                     if self.may_reset {
                         // then a caught_up without its entry (lane C (a), 2026-11-30)
@@ -343,6 +411,27 @@ impl RemoteSide {
             return;
         };
         client.advance_local(&mut cursor);
+        // The initial deadline (or a disconnect) may precede a peer's first
+        // sync. Include what is available now, bounded just like a warm hub.
+        if self.waiting.is_some()
+            && let Some(pages) = &mut client.pages
+        {
+            for (node, machine) in &mut self.machines {
+                if !machine.synced
+                    && machine.delivered == 0
+                    && let Some(mut answer) = self.hub.answer_one(node)
+                    && answer.cursor.epoch == machine.generation
+                {
+                    pages.remote(node, &mut answer.changes);
+                    for change in &answer.changes {
+                        send_remote_change(tx, sub_id, &answer.machine, change);
+                    }
+                    machine.delivered = answer.cursor.card_seq;
+                    machine.synced = answer.synced;
+                    machine.omitted = answer.omitted;
+                }
+            }
+        }
         // machines that left before the first caught_up and have rejoined under a new generation since: the old
         // generation's cards must go too (review of e13fc1e2575, P2 3), so they start over below
         let left_early = std::mem::take(&mut self.left_early);
@@ -363,6 +452,9 @@ impl RemoteSide {
         let wire = client.delta_from(&cursor, first, from_flush);
         let sends = !matches!(wire, Some(None));
         if sends {
+            if let Some(pages) = &mut client.pages {
+                pages.flush(tx, sub_id);
+            }
             let (wire_cursor, delta) = match wire {
                 Some(Some(moved)) => (moved, true),
                 _ => (cursor.clone(), false),
@@ -408,11 +500,14 @@ impl RemoteSide {
         for (node, reason) in std::mem::take(&mut self.restart_after_first) {
             // a machine that left again in between: its Left event reaches this subscription next (resets may go
             // out now) and drops it
-            let Some(m) = self.hub.answer_one(&node) else {
+            let Some(mut m) = self.hub.answer_one(&node) else {
                 continue;
             };
             client.machine_reset(tx, sub_id);
             send_machine_reset(tx, sub_id, &m.machine, reason, m.cursor.epoch.clone());
+            if let Some(pages) = &mut client.pages {
+                pages.remote(&node, &mut m.changes);
+            }
             for change in &m.changes {
                 send_remote_change(tx, sub_id, &m.machine, change);
             }

@@ -453,3 +453,7 @@ fn push_is_on_unless_opted_out() {
         assert!(!push_from_env(Some(off)), "{off:?}");
     }
 }
+
+mod project_pages {
+    include!("project_pages_tests.rs");
+}
