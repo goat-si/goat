@@ -130,7 +130,7 @@ export function CustomSnoozeDialog() {
               <div className="flex flex-col gap-4">
                 {mode === "date" ? (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="flex min-w-0 flex-col gap-1.5">
+                    <div className="flex min-w-0 flex-col gap-2">
                       <Label htmlFor={`${id}-date`}>{gt("Date")}</Label>
                       <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
                         <PopoverTrigger
@@ -229,7 +229,7 @@ export function CustomSnoozeDialog() {
               </div>
             </div>
             {error && (
-              <p role="alert" className="text-destructive">
+              <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">
                 {error}
               </p>
             )}
@@ -238,19 +238,20 @@ export function CustomSnoozeDialog() {
             <Button
               type="button"
               variant="ghost-muted"
+              size="sm"
               className="sm:mr-auto"
               onClick={() => {
                 finish(null);
                 void navigate({ to: "/settings/general", hash: "snooze-options" });
               }}
             >
-              <Settings2Icon />
+              <Settings2Icon aria-hidden="true" />
               {gt("Edit snooze options")}
             </Button>
-            <Button type="button" variant="outline" onClick={() => finish(null)}>
+            <Button type="button" variant="outline" size="sm" onClick={() => finish(null)}>
               {gt("Cancel")}
             </Button>
-            <Button type="submit">{gt("Snooze")}</Button>
+            <Button type="submit" size="sm">{gt("Snooze")}</Button>
           </DialogFooter>
         </form>
       </DialogPopup>

@@ -42,7 +42,7 @@ import {
 } from "../../components/ComposerToolbar";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { LoadingScreen } from "../../components/LoadingScreen";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
@@ -181,7 +181,11 @@ export function ThreadTerminalRouteScreen(props: ThreadTerminalRouteScreenProps)
 
   if (!selectedThread) {
     if (!connectionsReady) {
-      return <LoadingScreen message={gt("Opening terminal…")} />;
+      return (
+        <View className="flex-1 justify-center bg-screen px-2">
+          <PerceivedLatencySkeleton variant="terminal" label={gt("Opening terminal…")} />
+        </View>
+      );
     }
 
     return (
@@ -701,7 +705,11 @@ function ThreadTerminal(props: {
   }
 
   if (!environment.isReady && environment.presentation === null) {
-    return <LoadingScreen message={gt("Opening terminal…")} />;
+    return (
+      <View className="flex-1 justify-center bg-screen px-2">
+        <PerceivedLatencySkeleton variant="terminal" label={gt("Opening terminal…")} />
+      </View>
+    );
   }
 
   return (

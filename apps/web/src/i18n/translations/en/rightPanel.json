@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "No linked pull requests are available for this thread.",
   "rightPanel.unmuteTitle": "Unmute {title}",
   "rightPanel.watchDevice": "Watch an iOS Simulator or Android Emulator.",
-  "rightPanel.whenProject": "Available when a project is open."
+  "rightPanel.whenProject": "Available when a project is open.",
+  "rightPanel.workspacePanel": "Workspace panel"
 }

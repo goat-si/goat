@@ -7,12 +7,13 @@ import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
 import { EnvironmentId } from "@goat2/contracts";
 import { AppBar } from "../../components/ui/AppBar";
-import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { Notice } from "../../components/ui/Notice";
 import { localizeNoteStatus } from "../../components/ui/statusLabels";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
+import { ScreenContentReveal } from "../../components/motion/ScreenContentReveal";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { Button } from "../../components/ui/Button";
@@ -151,59 +152,62 @@ function EnvironmentNotes({ environmentId }: { readonly environmentId: Environme
           {gt("The hub returned a partial list.")}
         </Text>
       ) : null}
-      {rows.length === 0 ? (
-        value ? (
-          <EmptyState
-            title={gt("No notes yet.")}
-            detail={gt("Create a note above to save it on this phone and sync with your hub.")}
-          />
-        ) : (
-          <View className="flex-row items-center gap-3 rounded-card border border-border bg-card px-4 py-4">
-            <AppActivityIndicator size="small" />
-            <Text className="text-sm text-foreground-muted">{gt("Connecting to the hub…")}</Text>
+      <ScreenContentReveal
+        loading={rows.length === 0 && !value}
+        skeleton={
+          <View className="gap-2">
+            <Text className="text-foreground-muted">{gt("Connecting to the hub…")}</Text>
+            <PerceivedLatencySkeleton variant="notes" label={gt("Connecting to the hub…")} />
           </View>
-        )
-      ) : null}
-      {rows.map((row, index) => {
-        const groupLabel = row.pinned
-          ? gt("Pinned")
-          : (row.folder ?? gt("Notes"));
-        const syncLabel = noteSyncLabel(row.sync, gt);
-        return (
-          <View key={row.path} className="gap-2">
-            {index === 0 || rows[index - 1]?.group !== row.group ? (
-              <Text className="font-goat-bold text-lg text-foreground">{groupLabel}</Text>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
-              className="gap-1 rounded-xl border border-border bg-card p-4"
-            >
-              <Text className="font-goat-bold text-foreground">{row.title}</Text>
-              {row.preview ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {row.preview}
-                </Text>
-              ) : null}
-              <Text className="text-sm text-foreground-muted">
-                {localizeNoteStatus(row.status, gt)} · {row.path}
-              </Text>
-              {syncLabel ? (
-                <View className="flex-row items-center gap-2">
-                  <View
-                    className={
-                      row.sync === "conflict"
-                        ? "size-1.5 rounded-full bg-warning-foreground"
-                        : "size-1.5 rounded-full bg-foreground-muted"
-                    }
-                  />
-                  <Text className="text-xs text-foreground-muted">{syncLabel}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-          </View>
-        );
-      })}
+        }
+      >
+        <View className="gap-4">
+          {rows.length === 0 && value ? (
+            <EmptyState
+              title={gt("No notes yet.")}
+              detail={gt("Create a note above to save it on this phone and sync with your hub.")}
+            />
+          ) : null}
+          {rows.map((row, index) => {
+            const groupLabel = row.pinned ? gt("Pinned") : (row.folder ?? gt("Notes"));
+            const syncLabel = noteSyncLabel(row.sync, gt);
+            return (
+              <View key={row.path} className="gap-2">
+                {index === 0 || rows[index - 1]?.group !== row.group ? (
+                  <Text className="font-goat-bold text-lg text-foreground">{groupLabel}</Text>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
+                  className="gap-1 rounded-xl border border-border bg-card p-4"
+                >
+                  <Text className="font-goat-bold text-foreground">{row.title}</Text>
+                  {row.preview ? (
+                    <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                      {row.preview}
+                    </Text>
+                  ) : null}
+                  <Text className="text-sm text-foreground-muted">
+                    {localizeNoteStatus(row.status, gt)} · {row.path}
+                  </Text>
+                  {syncLabel ? (
+                    <View className="flex-row items-center gap-2">
+                      <View
+                        className={
+                          row.sync === "conflict"
+                            ? "size-1.5 rounded-full bg-warning-foreground"
+                            : "size-1.5 rounded-full bg-foreground-muted"
+                        }
+                      />
+                      <Text className="text-xs text-foreground-muted">{syncLabel}</Text>
+                    </View>
+                  ) : null}
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      </ScreenContentReveal>
     </View>
   );
 }

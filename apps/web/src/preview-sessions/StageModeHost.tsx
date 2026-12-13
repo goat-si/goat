@@ -453,7 +453,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
             <PreviewSessionPicture
               card={card}
               stopped={stopped && !card.machine}
-              agentCursor={card.kind === "desktop" && card.threadId !== undefined}
+              agentCursor={(card.kind === "desktop" || card.kind === "browser") && card.threadId !== undefined}
               allowUnscopedCursor={desktopCount <= 1}
               interactiveLiveView={appLock}
               liveControlToggle={false}

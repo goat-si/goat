@@ -47,6 +47,10 @@ const armed = (frame: HTMLElement) => frame.hasAttribute("data-row-laid-out");
 // content-visibility skips what is inside a frame, so ask about the frame's content.
 const skipped = (frame: HTMLElement) =>
   !(frame.firstElementChild as HTMLElement).checkVisibility({ contentVisibilityAuto: true });
+// Chromium decides whether a content-visibility: auto row is near the viewport in the next rendering update; read in
+// between, every newly armed row reports skipped. The second rAF callback runs after that update.
+const afterRenderedFrame = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 describe("timeline row skipping", () => {
   it("skips a far row only after it was laid out, at its real height, while nearby rows stay rendered", async () => {
@@ -60,6 +64,7 @@ describe("timeline row skipping", () => {
 
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
     expect(getComputedStyle(far).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(far)).toBe(true));
     // Visible and near-viewport rows remain rendered; the skipped far row keeps its 640px height.
     expect(skipped(visible)).toBe(false);
@@ -76,6 +81,7 @@ describe("timeline row skipping", () => {
 
     // Find closes: the row may skip now, and still measures what it rendered at.
     root.setAttribute("data-timeline-row-skip", "");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(far)).toBe(true));
     expect(far.getBoundingClientRect().height).toBe(520);
   });
@@ -103,6 +109,7 @@ describe("timeline row skipping", () => {
 
     await vi.waitFor(() => expect(armed(frame)).toBe(true));
     expect(getComputedStyle(frame).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
 
     const laneRect = lane.getBoundingClientRect();
     const tableRect = table.getBoundingClientRect();
@@ -124,6 +131,7 @@ describe("timeline row skipping", () => {
     const plain = rows[10] as HTMLElement;
 
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(plain)).toBe(true));
     expect(getComputedStyle(live).contentVisibility).toBe("visible");
     expect(getComputedStyle(appRow).contentVisibility).toBe("visible");
@@ -132,6 +140,7 @@ describe("timeline row skipping", () => {
     // Exiting full-screen lets the far row skip again.
     mcpApp.setAttribute("data-fullscreen", "false");
     expect(getComputedStyle(appRow).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(appRow)).toBe(true));
 
     // Thread find (and citation positioning) turn skipping off for the whole timeline.

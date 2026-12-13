@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId } from "../host/agentCursor.ts";
+import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "../host/agentCursor.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { deriveThread, emptyState, type HostState } from "../host/store.ts";
 import { changedCardKeys, isPublishedReplacement } from "../host/cardRevisions.ts";
@@ -508,6 +508,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     // enrich an already identified browser card or update live status; never resolve a running call from it.
     for (const cursor of cursors) {
       if (cursor.threadId !== key || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
+      if (isPhoneCursorTargetId(cursor.targetId)) continue;
       if (!isBrowserTabCursorTargetId(cursor.targetId)) {
         const nextStatus: PreviewCard["status"] =
           openHandoff || cursor.needsYou ? "waiting" : "working";
@@ -578,6 +579,7 @@ function hasActiveScreenControl(state: SessionState, cursors: readonly Cursor[],
       !card.fenced &&
       !card.machine &&
       !cursor.needsYou &&
+      !isPhoneCursorTargetId(cursor.targetId) &&
       isBrowserTabCursorTargetId(cursor.targetId) === (kind === "tab") &&
       (cursor.phase === "moving" || cursor.phase === "acting" || cursor.phase === "thinking")
     ) {

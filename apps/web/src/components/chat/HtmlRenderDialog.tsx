@@ -193,9 +193,9 @@ export function HtmlRenderDialog(props: {
             className="absolute right-0 -top-10 z-20"
             onClick={props.onClose}
           >
-            <XIcon />
+            <XIcon aria-hidden="true" />
           </Button>
-          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
+          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]">
             <div ref={measureBox}>
               <div style={{ zoom, height }}>
                 {props.liveHtml !== undefined ? (
@@ -217,7 +217,7 @@ export function HtmlRenderDialog(props: {
             </div>
           </div>
           <div className="mt-2 flex min-w-0 items-center justify-center">
-            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-lg border border-border/70 bg-popover/95 px-3 py-1 text-xs text-popover-foreground">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-[10px] border border-[var(--goat2-overlay-border)] bg-[var(--goat2-overlay-surface-solid)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
               <span className="truncate">{props.htmlRender.title}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
@@ -227,12 +227,13 @@ export function HtmlRenderDialog(props: {
                   disabled={zoom === 0.5}
                   onClick={() => setZoom((value) => value - 0.25)}
                 >
-                  <MinusIcon />
+                  <MinusIcon aria-hidden="true" />
                 </Button>
                 <Button
                   aria-label={t("browser.preview.resetZoom")}
                   size="sm"
                   variant="ghost"
+                  className="tabular-nums"
                   onClick={() => setZoom(1)}
                 >
                   {Math.round(zoom * 100)}%
@@ -244,7 +245,7 @@ export function HtmlRenderDialog(props: {
                   disabled={zoom === 2}
                   onClick={() => setZoom((value) => value + 0.25)}
                 >
-                  <PlusIcon />
+                  <PlusIcon aria-hidden="true" />
                 </Button>
                 <SaveAsArtifactButton
                   threadRef={props.threadRef}

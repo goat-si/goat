@@ -389,11 +389,18 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         Ok(tid)
     }
     fn subscribe_thread_updates(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<ThreadId>> {
+        use goat2_host_channels::unified_runtime::unified_wake_ids as wake;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cards = self.0.upgrade()?.cards_tx.subscribe();
+        let inner = self.0.upgrade()?;
+        let (mut cards, store) = (inner.cards_tx.subscribe(), Arc::downgrade(&inner.store));
+        let all = move || store.upgrade().map_or_else(Vec::new, |s| wake(&s.cards()));
         tokio::spawn(async move {
+            let mut ids = all();
             loop {
-                tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) if c.kind == ThreadKind::Bot && goat2_host_channels::unified_runtime::is_unified_channel_thread(c.id.as_str()) => if tx.send(c.id.clone()).is_err() { break; }, Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} Err(_) => break } }
+                if ids.into_iter().any(|id| tx.send(id).is_err()) {
+                    break;
+                }
+                ids = tokio::select! { biased; () = tx.closed() => break, r = cards.recv() => match r { Ok(CardUpdate::Changed(c)) => wake([&*c]), Ok(CardUpdate::Reset(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => all(), Ok(_) => Vec::new(), Err(_) => break } };
             }
         });
         Some(rx)
@@ -403,17 +410,10 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         tid: &ThreadId,
         after: u64,
     ) -> Result<(Vec<(u64, String)>, u64), String> {
-        let (st, id) = (
-            self.0.upgrade().ok_or("host closed")?.store.clone(),
-            tid.clone(),
-        );
-        let lines = tokio::task::spawn_blocking(move || st.read_after(&id, after))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        Ok(goat2_host_channels::unified_runtime::extract_reply_texts(
-            &lines, after,
-        ))
+        let st = self.0.upgrade().ok_or("host closed")?.store.clone();
+        let id = tid.clone();
+        let read = goat2_host_channels::unified_runtime::read_replies;
+        read(move || st.read_after(&id, after), after).await
     }
 }
 
@@ -481,6 +481,183 @@ mod bot_channel_sink_tests {
         assert!(
             accepted.contains("check attached spec")
                 && accepted.contains("Attachment unavailable: spec.png")
+        );
+        host.shutdown().await;
+    }
+    async fn open_host(dir: &std::path::Path) -> Host {
+        let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+        let engine = Arc::new(crate::engine::fake::FakeEngine::new(Default::default()));
+        let host = Host::open(
+            HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            engine,
+            crate::stall::StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host
+    }
+
+    fn inbound(platform: ChannelPlatform, tid: &str, text: &str) -> UnifiedInboundMessage {
+        UnifiedInboundMessage {
+            platform,
+            connection_id: "conn-1".into(),
+            conversation_key: tid.into(),
+            existing_thread_id: None,
+            suggested_thread_id: tid.into(),
+            // The wake and the reply read depend only on the thread id.
+            input_source: InputSource::Discord {
+                connection_id: "conn-1".into(),
+                guild_id: None,
+                channel_id: "C1".into(),
+                thread_id: None,
+                user_id: "U1".into(),
+                message_id: tid.into(),
+            },
+            sender_id: "U1".into(),
+            linked: true,
+            text: text.into(),
+            effective_runtime_mode: RuntimeMode::ApprovalRequired,
+            target_bot_id: None,
+            client_request_id: format!("req:{tid}"),
+            attachments: Vec::new(),
+            auth_header_value: None,
+        }
+    }
+
+    async fn wait_idle_with_answer(host: &Host, tid: &ThreadId) -> String {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(c) = host.inner.store.card(tid)
+                && c.active_run_id.is_none()
+                && !c.latest_answer_excerpt.is_empty()
+            {
+                return c.latest_answer_excerpt;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{tid} never finished its run"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Wakes for `tid` within `within` (other threads' wakes are skipped).
+    async fn woke_for(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<ThreadId>,
+        tid: &ThreadId,
+        within: std::time::Duration,
+    ) -> bool {
+        tokio::time::timeout(within, async {
+            while let Some(id) = rx.recv().await {
+                if &id == tid {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Live 20261213.4 race: the run's answer sets the card excerpt, `run.finished` wakes the
+    /// outbound (no reply line yet: nothing is enqueued), and the `user.notified` line repeating
+    /// the answer 29 ms later changed nothing on the card, so no wake followed and the reply was
+    /// never posted. Every channel's outbound now wakes after that line and reads the reply.
+    #[tokio::test]
+    async fn user_notified_after_run_finished_wakes_every_channel_outbound() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(dir.path()).await;
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let mut wakes = sink.subscribe_thread_updates().expect("subscribed");
+        for (platform, raw) in [
+            (ChannelPlatform::Slack, "thr_slack_race_dm"),
+            (ChannelPlatform::Discord, "thr_discord_conv_race"),
+            (ChannelPlatform::Telegram, "thr_telegram_conv_race"),
+        ] {
+            let tid = sink
+                .deliver_inbound(inbound(platform, raw, "hi"))
+                .await
+                .unwrap();
+            let answer = wait_idle_with_answer(&host, &tid).await;
+            // What the outbound saw on the run's own wakes: no reply yet.
+            assert_eq!(sink.read_thread_replies(&tid, 0).await.unwrap().0, vec![]);
+            while let Ok(Some(_)) =
+                tokio::time::timeout(std::time::Duration::from_millis(100), wakes.recv()).await
+            {
+            }
+            let appended = host
+                .append(
+                    &tid,
+                    vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                        stall: None,
+                        run_id: None,
+                        kind: goat2_contracts::NotifyKind::Result,
+                        text: answer.clone(),
+                        source: Some(goat2_contracts::NotificationSource::Session),
+                    })],
+                )
+                .unwrap();
+            let seq = appended.lines.last().unwrap().seq;
+            assert!(
+                woke_for(&mut wakes, &tid, std::time::Duration::from_secs(2)).await,
+                "{platform:?}: no outbound wake after user.notified"
+            );
+            let (replies, last) = sink.read_thread_replies(&tid, 0).await.unwrap();
+            assert_eq!((replies, last), (vec![(seq, answer)], seq), "{platform:?}");
+        }
+        host.shutdown().await;
+    }
+
+    /// A subscriber reads every channel thread once when it starts (a reply written before it,
+    /// or before a restart, is posted), and again whenever its card feed lagged or reset.
+    #[tokio::test]
+    async fn start_and_reset_card_feed_wake_every_channel_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(dir.path()).await;
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let (a, b) = ("thr_slack_reset_a", "thr_telegram_conv_reset_b");
+        let a = sink
+            .deliver_inbound(inbound(ChannelPlatform::Slack, a, "x"))
+            .await
+            .unwrap();
+        let b = sink
+            .deliver_inbound(inbound(ChannelPlatform::Telegram, b, "y"))
+            .await
+            .unwrap();
+        wait_idle_with_answer(&host, &a).await;
+        wait_idle_with_answer(&host, &b).await;
+        let within = std::time::Duration::from_secs(2);
+        let mut wakes = sink.subscribe_thread_updates().expect("subscribed");
+        let mut first = Vec::new();
+        while let Ok(Some(id)) = tokio::time::timeout(within, wakes.recv()).await {
+            first.push(id);
+            if first.contains(&a) && first.contains(&b) {
+                break;
+            }
+        }
+        assert!(
+            first.contains(&a) && first.contains(&b),
+            "start sweep: {first:?}"
+        );
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_millis(100), wakes.recv()).await
+        {
+        }
+        let _ = host.inner.cards_tx.send(CardUpdate::Reset(
+            goat2_contracts::ResetReason::EpochChanged,
+        ));
+        let mut swept = Vec::new();
+        while let Ok(Some(id)) = tokio::time::timeout(within, wakes.recv()).await {
+            swept.push(id);
+            if swept.contains(&a) && swept.contains(&b) {
+                break;
+            }
+        }
+        assert!(
+            swept.contains(&a) && swept.contains(&b),
+            "reset sweep: {swept:?}"
         );
         host.shutdown().await;
     }

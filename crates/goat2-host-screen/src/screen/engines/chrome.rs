@@ -555,6 +555,12 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         BrowserEngine::Chrome
     }
 
+    fn chrome_bridge_broker(
+        &self,
+    ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        self.broker.clone()
+    }
+
     async fn diagnose(&self) -> EngineDiagnosis {
         self.diagnose_for_profile(None).await
     }

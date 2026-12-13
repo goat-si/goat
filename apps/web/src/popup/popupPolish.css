@@ -24,6 +24,9 @@
   --goat2-overlay-radius-dialog: 14px;
   --goat2-overlay-radius-tooltip: 8px;
   --goat2-overlay-radius-item: 7px;
+  --goat2-overlay-duration: 160ms;
+  --goat2-overlay-backdrop-duration: 150ms;
+  --goat2-overlay-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.dark {
@@ -78,24 +81,264 @@ html.dark[data-high-contrast="true"] {
   }
 }
 
+@keyframes goat2-modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* Harmonize AnchoredPopup-hosted GOAT 2 surfaces (ModelPicker, EffortLayer, ContextUsageRing) via scoped tokens
    so inline styles pick up the crisp elevated carbon surface and optical shadow without fighting specificity. */
 [data-goat2-popup] {
   --goat2-popover: var(--goat2-overlay-surface-solid);
   --goat2-shadow-popover: var(--goat2-overlay-shadow);
-  animation: goat2-popup-fade 110ms ease-out;
+  animation: goat2-popup-fade 150ms ease-out;
 }
 
 [data-goat2-popup] [data-model-panel],
 [data-goat2-popup] [data-effort-layer],
 [data-goat2-popup] [data-context-usage-popover],
 [data-rail-more-popover] {
-  animation: goat2-popup-enter 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: goat2-popup-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
+}
+
+/* Eliminate backdrop-filter transition jank on lifted Base UI backdrops (animate opacity only). */
+[data-v1] :is(
+  [data-slot="dialog-backdrop"],
+  [data-slot="alert-dialog-backdrop"],
+  [data-slot="command-dialog-backdrop"],
+  [data-slot="sheet-backdrop"]
+) {
+  transition-property: opacity;
+  transition-duration: var(--goat2-overlay-backdrop-duration);
+  transition-timing-function: ease-out;
+}
+
+/* Unified GOAT 2 standalone modal grammar (Recessed Precision / Layered Neutral) for non-Base-UI overlays. */
+.goat2-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  background-color: var(--goat2-overlay-scrim);
+  animation: goat2-popup-fade var(--goat2-overlay-backdrop-duration) ease-out;
+}
+
+.goat2-modal-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: min(86dvh, 760px);
+  overflow: hidden;
+  box-sizing: border-box;
+  background-color: var(--goat2-overlay-dialog-surface);
+  color: var(--fg-primary, var(--goat2-ink));
+  border: 1px solid var(--goat2-overlay-border-dialog);
+  border-radius: var(--goat2-overlay-radius-dialog);
+  box-shadow: var(--goat2-overlay-shadow-dialog);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Inter", system-ui, sans-serif);
+  animation: goat2-modal-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
+}
+
+.goat2-modal-dialog:focus {
+  outline: none;
+}
+
+.goat2-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--goat2-overlay-divider);
+  flex-shrink: 0;
+}
+
+.goat2-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: var(--fg-primary, var(--goat2-ink));
+}
+
+.goat2-modal-description {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-muted, var(--goat2-muted));
+}
+
+.goat2-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+}
+
+.goat2-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--goat2-overlay-divider);
+  background-color: var(--goat2-overlay-footer-bg);
+  flex-shrink: 0;
+}
+
+.goat2-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--goat2-overlay-radius-item);
+  background: transparent;
+  color: var(--fg-muted, var(--goat2-muted));
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat2-modal-close:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+  color: var(--fg-primary, var(--goat2-ink));
+}
+
+.goat2-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--goat2-overlay-border);
+  background-color: transparent;
+  color: var(--fg-primary, var(--goat2-ink));
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out, opacity 90ms ease-out;
+}
+
+.goat2-modal-btn:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+}
+
+.goat2-modal-btn[data-variant="primary"] {
+  border-color: transparent;
+  background-color: var(--fg-primary, var(--goat2-ink));
+  color: var(--fg-on-primary, var(--goat2-primary-ink));
+}
+
+.goat2-modal-btn[data-variant="primary"]:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--fg-primary, var(--goat2-ink));
+  opacity: 0.9;
+}
+
+.goat2-modal-btn[data-variant="danger"] {
+  border-color: var(--goat2-danger-border);
+  background-color: transparent;
+  color: var(--goat2-danger-text);
+}
+
+.goat2-modal-btn[data-variant="danger"]:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: color-mix(in srgb, var(--goat2-danger) 10%, transparent);
+}
+
+.goat2-modal-btn[data-variant="ghost"] {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--fg-muted, var(--goat2-muted));
+}
+
+.goat2-modal-btn[data-variant="ghost"]:hover:not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+  color: var(--fg-primary, var(--goat2-ink));
+}
+
+.goat2-modal-btn:disabled,
+.goat2-modal-close:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.goat2-modal-row {
+  border-radius: var(--goat2-overlay-radius-item);
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.goat2-modal-row:hover:not(:disabled):not([aria-disabled="true"]) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+}
+
+.goat2-modal-input,
+.goat2-modal-select,
+.goat2-modal-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--goat2-input-border, var(--goat2-overlay-border));
+  background-color: var(--surface-code-well, var(--goat2-input-bg));
+  color: var(--fg-primary, var(--goat2-ink));
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 7px 10px;
+}
+
+.goat2-modal-input:focus-visible,
+.goat2-modal-select:focus-visible,
+.goat2-modal-textarea:focus-visible,
+.goat2-modal-btn:focus-visible,
+.goat2-modal-close:focus-visible,
+.goat2-modal-row:focus-visible,
+.goat2-modal-dialog :is(a, button, input, select, textarea, [role="radio"], [role="switch"]):focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Harmonize WelcomePopup overlay shell with GOAT 2 dialog border/shadow/motion grammar. */
+[data-goat2-welcome-popup] .welcome-backdrop {
+  background-color: var(--goat2-overlay-scrim);
+  animation: goat2-popup-fade var(--goat2-overlay-backdrop-duration) ease-out;
+}
+
+[data-goat2-welcome-popup] .welcome-shell {
+  background-color: var(--goat2-overlay-dialog-surface);
+  border: 1px solid var(--goat2-overlay-border-dialog);
+  border-radius: var(--goat2-overlay-radius-dialog);
+  box-shadow: var(--goat2-overlay-shadow-dialog);
+  animation: goat2-modal-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
 }
 
 /* Pure CSS snappy hover for RailMorePopover rows and icon controls (MOTION-HOVER-01). */
 [data-rail-more-popover] [data-rail-more-item],
 [data-rail-more-popover] [data-rail-more-icon-btn] {
+  background-color: transparent;
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
@@ -113,17 +356,60 @@ html.dark[data-high-contrast="true"] {
   outline-offset: 1px;
 }
 
+[data-rail-more-popover] [data-rail-search-wrap]:focus-within {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Harmonize AddMachineDialog backdrop & panel with GOAT 2 overlay tokens while preserving its layout. */
+[data-add-machine-backdrop].add-machine-backdrop {
+  background-color: var(--goat2-overlay-scrim);
+  animation: goat2-popup-fade var(--goat2-overlay-backdrop-duration) ease-out;
+}
+
+[data-add-machine-dialog].add-machine-dialog {
+  background-color: var(--goat2-overlay-dialog-surface);
+  border: 1px solid var(--goat2-overlay-border-dialog);
+  border-radius: var(--goat2-overlay-radius-dialog);
+  box-shadow: var(--goat2-overlay-shadow-dialog);
+  animation: goat2-modal-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
+}
+
+[data-add-machine-dialog] .add-machine-tab {
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+[data-add-machine-dialog] .add-machine-tab:hover:not(:disabled) {
+  transition-duration: 0ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-goat2-popup],
   [data-goat2-popup] [data-model-panel],
   [data-goat2-popup] [data-effort-layer],
   [data-goat2-popup] [data-context-usage-popover],
-  [data-rail-more-popover] {
+  [data-rail-more-popover],
+  .goat2-modal-backdrop,
+  .goat2-modal-dialog,
+  [data-goat2-welcome-popup] .welcome-backdrop,
+  [data-goat2-welcome-popup] .welcome-shell,
+  [data-add-machine-backdrop],
+  [data-add-machine-dialog].add-machine-dialog {
     animation: none;
   }
 
   [data-rail-more-popover] [data-rail-more-item],
-  [data-rail-more-popover] [data-rail-more-icon-btn] {
+  [data-rail-more-popover] [data-rail-more-icon-btn],
+  .goat2-modal-close,
+  .goat2-modal-btn,
+  .goat2-modal-row,
+  [data-add-machine-dialog] .add-machine-tab,
+  [data-v1] :is(
+    [data-slot="dialog-backdrop"],
+    [data-slot="alert-dialog-backdrop"],
+    [data-slot="command-dialog-backdrop"],
+    [data-slot="sheet-backdrop"]
+  ) {
     transition: none;
   }
 }

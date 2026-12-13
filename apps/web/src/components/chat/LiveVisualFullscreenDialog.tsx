@@ -271,9 +271,9 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
             className="absolute right-0 -top-10 z-20"
             onClick={props.onClose}
           >
-            <XIcon />
+            <XIcon aria-hidden="true" />
           </Button>
-          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
+          <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] p-4 shadow-[var(--goat2-overlay-shadow-dialog)]">
             <div ref={measureBox}>
               <div style={{ zoom, height }}>
                 <iframe
@@ -328,12 +328,12 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
             </div>
             {runtimeError !== null && !errorDismissed ? (
               <div
-                role="status"
+                role="alert"
                 data-visual-error-banner="true"
-                className="mt-2 flex items-center justify-between gap-2 rounded-[var(--radius)] border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
+                className="mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <TriangleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+                  <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--goat2-danger-text)]" />
                   <span className="truncate text-muted-foreground">
                     {t("chat.visualError", { error: runtimeError.message })}
                   </span>
@@ -341,7 +341,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                 <div className="flex shrink-0 items-center gap-1">
                   {props.onFixVisual ? (
                     <Button type="button" size="xs" variant="outline" onClick={triggerFixVisual}>
-                      <WrenchIcon className="size-3" />
+                      <WrenchIcon aria-hidden="true" className="size-3" />
                       <span>{t("chat.visualFix")}</span>
                     </Button>
                   ) : null}
@@ -352,41 +352,44 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                     aria-label={t("chat.visualDismiss")}
                     onClick={() => setErrorDismissed(true)}
                   >
-                    <XIcon className="size-3" />
+                    <XIcon aria-hidden="true" className="size-3" />
                   </Button>
                 </div>
               </div>
             ) : null}
           </div>
-          <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
-            <span className="truncate">{props.htmlRender.title}</span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label={t("browser.preview.zoomOut")}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 0.5}
-                onClick={() => setZoom((value) => value - 0.25)}
-              >
-                <MinusIcon />
-              </Button>
-              <Button
-                aria-label={t("browser.preview.resetZoom")}
-                size="sm"
-                variant="overlay"
-                onClick={() => setZoom(1)}
-              >
-                {Math.round(zoom * 100)}%
-              </Button>
-              <Button
-                aria-label={t("browser.preview.zoomIn")}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 2}
-                onClick={() => setZoom((value) => value + 0.25)}
-              >
-                <PlusIcon />
-              </Button>
+          <div className="mt-2 flex min-w-0 items-center justify-center">
+            <div className="inline-flex min-w-0 max-w-full items-center gap-3 rounded-[10px] border border-[var(--goat2-overlay-border)] bg-[var(--goat2-overlay-surface-solid)] px-3 py-1 text-xs text-popover-foreground shadow-[var(--goat2-overlay-shadow)]">
+              <span className="truncate">{props.htmlRender.title}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  aria-label={t("browser.preview.zoomOut")}
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={zoom === 0.5}
+                  onClick={() => setZoom((value) => value - 0.25)}
+                >
+                  <MinusIcon aria-hidden="true" />
+                </Button>
+                <Button
+                  aria-label={t("browser.preview.resetZoom")}
+                  size="sm"
+                  variant="ghost"
+                  className="tabular-nums"
+                  onClick={() => setZoom(1)}
+                >
+                  {Math.round(zoom * 100)}%
+                </Button>
+                <Button
+                  aria-label={t("browser.preview.zoomIn")}
+                  size="icon-sm"
+                  variant="ghost"
+                  disabled={zoom === 2}
+                  onClick={() => setZoom((value) => value + 0.25)}
+                >
+                  <PlusIcon aria-hidden="true" />
+                </Button>
+              </div>
             </div>
           </div>
         </div>

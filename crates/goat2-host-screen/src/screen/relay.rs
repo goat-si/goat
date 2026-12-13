@@ -150,6 +150,12 @@ pub trait TabPort: Send + Sync {
     /// Notifies connected external browser engines (such as Chrome MV3) that an agent turn ended
     /// so idle debugger attachments can release cleanly.
     async fn notify_turn_ended(&self, _thread: &ThreadId) {}
+    /// Returns the host's Chrome MV3 Native Messaging broker handle, when configured.
+    fn chrome_bridge_broker(
+        &self,
+    ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        None
+    }
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.

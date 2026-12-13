@@ -359,11 +359,15 @@ async fn terminal_output_waits_for_s2_credit_while_control_frames_go_through() {
                 let FrameKind::Data(text) = &frame.kind else {
                     panic!("data frame")
                 };
-                assert!(
-                    text.contains("terminal_output"),
-                    "{}",
-                    &text[..text.len().min(80)]
-                );
+                // The subscription's frames share S2 so they stay in order: its lifecycle
+                // (`terminal_status`, `terminal_resume`) first, then output.
+                let value: serde_json::Value = serde_json::from_str(text).unwrap();
+                let expected = match frame.seq {
+                    0 => "terminal_status",
+                    1 => "terminal_resume",
+                    _ => "terminal_output",
+                };
+                assert_eq!(value["type"], expected, "{}", &text[..text.len().min(80)]);
                 in_flight += text.len();
                 last_seq = Some(frame.seq);
             }

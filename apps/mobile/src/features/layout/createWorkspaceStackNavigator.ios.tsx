@@ -156,6 +156,14 @@ function ColumnScreen(props: {
           />
           <ColumnContent
             primary={props.primary}
+            backgroundColor={
+              props.primary
+                ? undefined
+                : typeof StyleSheet.flatten === "function"
+                  ? StyleSheet.flatten(options.contentStyle)?.backgroundColor
+                  : (options.contentStyle as { readonly backgroundColor?: string } | undefined)
+                      ?.backgroundColor
+            }
             insetHorizontally={
               (options as AppNativeStackNavigationOptions).nativeContentInsetHorizontally
             }

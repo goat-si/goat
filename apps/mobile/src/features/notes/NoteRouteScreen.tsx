@@ -18,6 +18,7 @@ import { useNoteImageSource, useOpenNoteLink } from "./useNoteFiles";
 import { playableMediaLabel } from "./live-editor/note-editor-links";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import { Button } from "../../components/ui/Button";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { applyNoteCheckboxEvent, type NoteCheckboxEvent } from "./note-markdown";
 import { NoteLinkedThread } from "./NoteLinkedThread";
 import {
@@ -700,6 +701,8 @@ function NoteContent(props: NoteParams) {
             )}
             {footer}
           </>
+        ) : connected && error === null ? (
+          <PerceivedLatencySkeleton variant="notes" label={syncText ?? undefined} />
         ) : (
           <Text className="text-foreground-muted">
             {gt("Connect to the hub to open this note.")}

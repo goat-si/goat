@@ -12,8 +12,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    AgentCursorOwner, AgentCursorPhase, AgentCursorPoint, AgentCursorSnapshot, RunId,
+    AgentCursorAction, AgentCursorBounds, AgentCursorOwner, AgentCursorPhase, AgentCursorPoint,
+    AgentCursorSnapshot, AgentCursorTrail, RunId,
 };
+
+/// Optional live-mirroring metadata attached to a cursor pointer update.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CursorPointMeta {
+    pub action: Option<AgentCursorAction>,
+    pub target_bounds: Option<AgentCursorBounds>,
+    pub swipe_trail: Option<AgentCursorTrail>,
+}
 
 /// v1 `ScreenTargetRef.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,6 +120,13 @@ struct State {
     /// Every event carries it, so a surface that dropped the cursor (a hide) draws it again where it
     /// was on the next show.
     point: Option<AgentCursorPoint>,
+    /// Active semantic verb (`Looking`, `Clicking`, `Typing`, `Scrolling`, `Swiping`, `Navigating`)
+    /// cleared when the cursor settles to `Resting` or hides.
+    action: Option<AgentCursorAction>,
+    /// Normalized target element bounding box highlighted while acting; cleared on `Resting`/hide.
+    target_bounds: Option<AgentCursorBounds>,
+    /// Normalized drag/swipe vector; cleared on `Resting`/hide.
+    swipe_trail: Option<AgentCursorTrail>,
 }
 
 /// v1 `key(ref)`: environment, run, turn, target id.
@@ -156,7 +172,16 @@ fn fresh(r: &ScreenTargetRef, ended: bool) -> State {
         ended,
         last_phase: None,
         point: None,
+        action: None,
+        target_bounds: None,
+        swipe_trail: None,
     }
+}
+
+fn clear_live_meta(state: &mut State) {
+    state.action = None;
+    state.target_bounds = None;
+    state.swipe_trail = None;
 }
 
 /// v1 `HelperCursor.view` (ComputerUseCursorTools.ts:16-21): what `screen.cursor.state()` answers.
@@ -244,6 +269,9 @@ fn next_event(
             point: state.point,
             label: None,
             needs_you: None,
+            action: state.action.clone(),
+            target_bounds: state.target_bounds,
+            swipe_trail: state.swipe_trail,
         },
         hide_reason,
         overlay_enabled: true,
@@ -303,8 +331,14 @@ impl PhaseState {
         }
     }
 
-    /// v1 `hostCallStarted` (`ScreenCursorPhases.ts:79-98`).
-    fn started(&mut self, r: &ScreenTargetRef, call: CallKey) -> Option<CursorPhaseEvent> {
+    /// v1 `hostCallStarted` (`ScreenCursorPhases.ts:79-98`), optionally attaching a live-mirroring
+    /// action verb (`Looking`, `Navigating`, `Typing`, ...) without inventing a fake point.
+    fn started(
+        &mut self,
+        r: &ScreenTargetRef,
+        call: CallKey,
+        action: Option<AgentCursorAction>,
+    ) -> Option<CursorPhaseEvent> {
         let tkey = turn_key(r);
         let active = self.turn_generations.get(&tkey).cloned();
         let state = self.state(r)?;
@@ -328,6 +362,9 @@ impl PhaseState {
         self.turn_generations
             .insert(tkey, (r.id.clone(), turn_generation));
         let state = self.targets.get_mut(&target_key(r))?;
+        state.action = action;
+        state.target_bounds = None;
+        state.swipe_trail = None;
         Some(next_event(state, AgentCursorPhase::Thinking, None))
     }
 
@@ -345,6 +382,7 @@ impl PhaseState {
         {
             return None;
         }
+        clear_live_meta(state);
         // v1 keeps "resting" as the shipped six-phase wire name.
         Some(next_event(state, AgentCursorPhase::Resting, None))
     }
@@ -374,6 +412,7 @@ impl PhaseState {
         if !removed_current || state.pending.values().any(|g| *g == current) {
             return None;
         }
+        clear_live_meta(state);
         Some(next_event(state, AgentCursorPhase::Resting, None))
     }
 
@@ -408,6 +447,7 @@ impl PhaseState {
         let mut state = self.targets.remove(&key)?;
         state.ended = true;
         state.pending.clear();
+        clear_live_meta(&mut state);
         self.call_tokens.retain(|(k, _), _| *k != key);
         self.published_floor
             .insert(key.clone(), state.owner.generation);
@@ -471,6 +511,9 @@ impl PhaseState {
                         point: state.point,
                         label: None,
                         needs_you: None,
+                        action: state.action.clone(),
+                        target_bounds: state.target_bounds,
+                        swipe_trail: state.swipe_trail,
                     },
                     hide_reason: None,
                     overlay_enabled: effective_overlay_enabled,
@@ -502,12 +545,16 @@ impl PhaseState {
         r: &ScreenTargetRef,
         point: AgentCursorPoint,
         acting: bool,
+        meta: CursorPointMeta,
     ) -> Option<CursorPhaseEvent> {
         let state = self.targets.get_mut(&target_key(r))?;
         if state.ended || state.ref_generation != r.generation {
             return None;
         }
         state.point = Some(point);
+        state.action = meta.action;
+        state.target_bounds = meta.target_bounds;
+        state.swipe_trail = meta.swipe_trail;
         let phase = if acting {
             AgentCursorPhase::Acting
         } else {
@@ -525,6 +572,7 @@ impl PhaseState {
             if state.owner.run_id == run_id && !state.ended && visible(state.last_phase.as_ref()) {
                 state.ended = true;
                 state.pending.clear();
+                clear_live_meta(state);
                 hides.push(next_event(
                     state,
                     AgentCursorPhase::Hidden,
@@ -613,7 +661,7 @@ impl ScreenCursorPhases {
 
     /// v1 `hostCallStarted`: show `thinking` for this call.
     pub fn host_call_started(&self, r: &ScreenTargetRef, call: CallKey) {
-        self.apply(|s| s.started(r, call));
+        self.apply(|s| s.started(r, call, None));
     }
 
     /// v1 `hostCallSettled`: `resting` once the current generation has no call in flight.
@@ -654,7 +702,18 @@ impl ScreenCursorPhases {
     /// The agent acted at `point` (a fraction of the target) on a live target: delivered as `moving`,
     /// or `acting` for a press, with the point. The surfaces glide there (P3-S / P3-U call this).
     pub fn pointed(&self, r: &ScreenTargetRef, point: AgentCursorPoint, acting: bool) {
-        self.apply(|s| s.pointed(r, point, acting));
+        self.pointed_with_meta(r, point, acting, CursorPointMeta::default());
+    }
+
+    /// Like [`Self::pointed`], attaching optional live-mirroring action, target bounds, and swipe trail.
+    pub fn pointed_with_meta(
+        &self,
+        r: &ScreenTargetRef,
+        point: AgentCursorPoint,
+        acting: bool,
+        meta: CursorPointMeta,
+    ) {
+        self.apply(|s| s.pointed(r, point, acting, meta));
     }
 
     /// The run ended: hide every cursor it still shows, then drop its cursor-off flag and state.
@@ -689,9 +748,20 @@ impl ScreenCursorPhases {
     /// ref, or the same call already in flight) gets an inert guard, so dropping it never settles
     /// another guard's call.
     pub fn track(&self, r: &ScreenTargetRef, call: CallKey) -> HostCallGuard {
+        self.track_with_action(r, call, None)
+    }
+
+    /// Like [`Self::track`], carrying a live-mirroring action verb (`Looking`, `Navigating`,
+    /// `Typing`, ...) on the initial `Thinking` snapshot without inventing a fake cursor point.
+    pub fn track_with_action(
+        &self,
+        r: &ScreenTargetRef,
+        call: CallKey,
+        action: Option<AgentCursorAction>,
+    ) -> HostCallGuard {
         let token = {
             let mut state = self.state();
-            state.started(r, call.clone()).map(|event| {
+            state.started(r, call.clone(), action).map(|event| {
                 let event = state.stamp(event);
                 self.inner.dispatch.push(event);
                 state.call_tokens[&(target_key(r), call.clone())]

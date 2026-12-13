@@ -62,6 +62,12 @@ pub trait ExternalTabEngine: Send + Sync {
     async fn apply_browser_policy(&self, _policy: ScreenBrowserPolicy) {}
     /// Notifies the external engine that an agent turn ended (e.g. Chrome MV3 idle detach).
     async fn notify_turn_ended(&self, _thread_key: &ScreenRelayThreadKey) {}
+    /// Returns the Chrome Native Messaging broker handle when this engine is Chrome MV3.
+    fn chrome_bridge_broker(
+        &self,
+    ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -572,6 +578,14 @@ impl TabPort for RoutingTabPort {
 
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {
         self.builtin.thread_key(thread)
+    }
+
+    fn chrome_bridge_broker(
+        &self,
+    ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        self.externals
+            .iter()
+            .find_map(|engine| engine.chrome_bridge_broker())
     }
 
     async fn send(

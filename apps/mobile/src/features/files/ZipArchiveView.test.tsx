@@ -21,6 +21,14 @@ vi.mock("../../state/assets", () => ({
   useFreshAssetUrl: () => AsyncResult.success({ url: "file:///first.zip", authorizedAt: 0 }),
 }));
 
+vi.mock("react-native-reanimated", () => ({
+  default: { View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div> },
+  useReducedMotion: () => true,
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  cancelAnimation: () => {},
+}));
+
 vi.mock("react-native", () => {
   const Slot = (props: { readonly children?: ReactNode }) => <div>{props.children}</div>;
   return {

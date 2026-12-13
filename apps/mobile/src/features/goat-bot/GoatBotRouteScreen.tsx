@@ -5,6 +5,7 @@ import { decodeBotAttentionRequest, goatBotName } from "@goat2/client-runtime/go
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect } from "react";
 import { Text, View } from "react-native";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { useAppActive, useAppForeground } from "../../lib/appState";
 import { useThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -147,7 +148,8 @@ export function GoatBotRouteScreen({
   // A named member never falls back to the main bot's conversation.
   if (botId !== undefined && member === null)
     return (
-      <View className="flex-1 items-center justify-center bg-screen px-6">
+      <View className="flex-1 items-center justify-center gap-3 bg-screen px-6">
+        {!missing ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
         <Text className="text-center text-foreground-muted">
           {missing ? "This bot isn't available." : "Loading…"}
         </Text>

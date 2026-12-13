@@ -24,6 +24,7 @@ import {
 } from "../components/ui/dialog";
 import { Spinner } from "../components/ui/spinner";
 import { cn } from "../lib/utils";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   AppServerRow,
   HubFirstGuardBanner,
@@ -591,10 +592,7 @@ export function UpdateEverythingDialog({
         className="max-w-xl"
         data-fleet-update-dialog=""
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            handleOpenChange(false);
-          }
+          if (event.key === "Escape" && !isImeComposingEvent(event)) { event.stopPropagation(); handleOpenChange(false); }
         }}
       >
         <DialogHeader className="gap-3 pb-3">
@@ -642,10 +640,10 @@ export function UpdateEverythingDialog({
                   onClick={() => handleSelectTab(tab)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
                   className={cn(
-                    "inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                    "inline-flex cursor-pointer items-center justify-center gap-2 rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none",
                     "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                     selected
-                      ? "bg-background text-foreground shadow-xs"
+                      ? "bg-[var(--surface-bevel-inner)] text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -653,10 +651,10 @@ export function UpdateEverythingDialog({
                   <span
                     data-fleet-tab-count={tab}
                     className={cn(
-                      "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.25 text-[11px] font-medium tabular-nums",
+                      "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.25 text-xs font-medium tabular-nums",
                       selected
-                        ? "bg-muted text-foreground"
-                        : "bg-background/60 text-muted-foreground",
+                        ? "bg-[var(--goat2-overlay-kbd-bg)] text-foreground"
+                        : "bg-[var(--goat2-overlay-item-hover)] text-muted-foreground",
                     )}
                   >
                     {count}
@@ -693,7 +691,7 @@ export function UpdateEverythingDialog({
           {unsupported ? (
             <div
               data-fleet-unsupported=""
-              className="rounded-lg border border-border/75 bg-muted/30 px-4 py-6 text-center text-xs text-muted-foreground"
+              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center text-xs text-muted-foreground"
             >
               {t("fleetUpdates.dialog.unsupported")}
             </div>
@@ -725,7 +723,7 @@ export function UpdateEverythingDialog({
               {shownAppAndServers.length === 0 ? (
                 <div
                   data-fleet-empty="app_and_servers"
-                  className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
+                  className="flex flex-col items-center gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
                 >
                   <p className="text-xs text-muted-foreground">
                     {t("fleetUpdates.dialog.emptyAppAndServers")}
@@ -756,7 +754,7 @@ export function UpdateEverythingDialog({
                       onToggle={() => handleToggleMany(allAppServerIds, allAppServersState !== "checked")}
                     />
                   ) : null}
-                  <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
+                  <div className="divide-y divide-[var(--goat2-overlay-divider)] overflow-hidden rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)]">
                     {shownAppAndServers.map((item) => isDesktopManagedAppItem(item) ? (
                       <DesktopAppRow
                         key={item.id}
@@ -793,7 +791,7 @@ export function UpdateEverythingDialog({
               {runtimeMachines.listed.length === 0 ? (
                 <div
                   data-fleet-empty="runtimes"
-                  className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
+                  className="flex flex-col items-center gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-4 py-6 text-center"
                 >
                   <p className="text-xs text-muted-foreground">
                     {runtimeMachines.outOfReach.length > 0
@@ -898,7 +896,7 @@ export function UpdateEverythingDialog({
             <div
               role="alert"
               data-fleet-check-warning=""
-              className="flex items-center justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs text-muted-foreground"
+              className="flex items-center justify-between gap-3 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3 py-2 text-xs text-muted-foreground"
             >
               <span>{checkError}</span>
               <Button

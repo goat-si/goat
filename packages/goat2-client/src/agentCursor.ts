@@ -81,8 +81,42 @@ export function isBrowserTabCursorTargetId(targetId: string | null | undefined):
 }
 
 /**
+ * Extracts the underlying device id from a phone/device cursor targetId
+ * (`phone:<id>`, `phone_<id>`, `phone-<id>`, or `device:<id>`).
+ */
+export function extractPhoneDeviceIdFromCursorTargetId(targetId: string | null | undefined): string | null {
+  if (typeof targetId !== "string") return null;
+  const trimmed = targetId.trim();
+  if (/^(?:phone|device)[:_-]/i.test(trimmed)) {
+    const stripped = trimmed.replace(/^(?:phone|device)[:_-]/i, "").trim();
+    return stripped.length > 0 ? stripped : null;
+  }
+  return null;
+}
+
+/**
+ * Returns true when an agent_cursor targetId identifies a phone/device surface
+ * rather than a desktop Computer Use app target or browser tab.
+ */
+export function isPhoneCursorTargetId(targetId: string | null | undefined): boolean {
+  if (typeof targetId !== "string") return false;
+  const normalized = targetId.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  return (
+    normalized === "phone" ||
+    normalized === "device" ||
+    normalized.startsWith("phone:") ||
+    normalized.startsWith("phone_") ||
+    normalized.startsWith("phone-") ||
+    normalized.startsWith("device:") ||
+    normalized.startsWith("device_") ||
+    normalized.startsWith("device-")
+  );
+}
+
+/**
  * Returns true only for an active desktop Computer Use cursor snapshot.
- * Browser tab cursors and hidden/resting phases never count as active desktop control.
+ * Browser tab cursors, phone cursors, and hidden/resting phases never count as active desktop control.
  */
 export function isDesktopComputerUseCursor(
   cursor:
@@ -96,7 +130,7 @@ export function isDesktopComputerUseCursor(
   if (!cursor) return false;
   const targetId = cursor.identity?.targetId;
   if (typeof targetId !== "string" || targetId.trim().length === 0) return false;
-  if (isBrowserTabCursorTargetId(targetId)) return false;
+  if (isBrowserTabCursorTargetId(targetId) || isPhoneCursorTargetId(targetId)) return false;
   if (cursor.phase === "hidden" || cursor.phase === "resting") return false;
   return true;
 }

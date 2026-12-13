@@ -6,7 +6,11 @@ import { acceptsCursorState, sameOwner } from "@goat2/agent-cursor";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { isBrowserTabCursorTargetId } from "../host/agentCursor";
+import {
+  extractBrowserTabIdFromCursorTargetId,
+  isBrowserTabCursorTargetId,
+  isPhoneCursorTargetId,
+} from "../host/agentCursor";
 import type { HostClient } from "../host/client";
 
 const hostCursorSubscriptions = new WeakMap<
@@ -251,9 +255,90 @@ export function useAgentCursorForTab(
   );
 }
 
-/** An app window's cursor target: anything but a browser tab (a runtime tab id is a JSON array, previewRuntimeTabId.ts). */
+/** An app window's cursor target: neither a browser tab nor a phone/device target. */
 export function isDesktopAppCursorTargetId(targetId: string): boolean {
-  return !targetId.trimStart().startsWith("[") && !isBrowserTabCursorTargetId(targetId);
+  return (
+    !targetId.trimStart().startsWith("[") &&
+    !isBrowserTabCursorTargetId(targetId) &&
+    !isPhoneCursorTargetId(targetId)
+  );
+}
+
+/**
+ * Selects the single authoritative visible cursor snapshot for a live browser mirroring view
+ * (`PreviewSessionPicture` browser live frames or `RemoteBrowserLiveView`).
+ * Matches exact `runtimeTabId` first, then any browser target whose extracted tab id equals `tabId`,
+ * or when `tabId` is null (watching the thread's active tab) chooses the primary visible browser
+ * target by `needsYou`, then highest `(generation, sequence)`.
+ */
+export function selectBrowserCardAgentCursor(
+  byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
+  threadId: string,
+  tabId: string | null,
+  runtimeTabId: string | null = null,
+): TabAgentCursorSelection {
+  const targets = byThreadId[threadId];
+  if (!targets) return { snapshot: null, activeAgentCount: 0 };
+
+  const activeOwners = new Set<string>();
+  let exactBest: AgentCursorSnapshot | null = null;
+  let tabBest: AgentCursorSnapshot | null = null;
+  let unscopedBest: AgentCursorSnapshot | null = null;
+  const pickBetter = (
+    current: AgentCursorSnapshot | null,
+    candidate: AgentCursorSnapshot,
+  ): AgentCursorSnapshot => {
+    const waiting = candidate.needsYou === true;
+    const bestWaiting = current?.needsYou === true;
+    if (
+      current === null ||
+      (waiting && !bestWaiting) ||
+      (waiting === bestWaiting &&
+        (candidate.identity.generation > current.identity.generation ||
+          (candidate.identity.generation === current.identity.generation &&
+            candidate.identity.sequence > current.identity.sequence)))
+    ) {
+      return candidate;
+    }
+    return current;
+  };
+
+  for (const entry of Object.values(targets)) {
+    if (isGone(entry)) continue;
+    const targetId = entry.identity.targetId;
+    const isExactRuntime = runtimeTabId !== null && targetId === runtimeTabId;
+    const isExactTab = tabId !== null && targetId === tabId;
+    const isBrowserTarget = isBrowserTabCursorTargetId(targetId);
+    if (!isExactRuntime && !isExactTab && !isBrowserTarget) continue;
+    activeOwners.add(ownerKey(entry));
+    if (isExactRuntime) {
+      exactBest = pickBetter(exactBest, entry);
+      continue;
+    }
+    if (
+      tabId !== null &&
+      (isExactTab || extractBrowserTabIdFromCursorTargetId(targetId) === tabId)
+    ) {
+      tabBest = pickBetter(tabBest, entry);
+      continue;
+    }
+    if (runtimeTabId === null && tabId === null && isBrowserTarget) {
+      unscopedBest = pickBetter(unscopedBest, entry);
+    }
+  }
+
+  const best = exactBest ?? tabBest ?? unscopedBest;
+  return { snapshot: best, activeAgentCount: activeOwners.size };
+}
+
+export function useBrowserCardAgentCursor(
+  threadId: string,
+  tabId: string | null,
+  runtimeTabId: string | null = null,
+): TabAgentCursorSelection {
+  return useAgentCursorStore(
+    useShallow((state) => selectBrowserCardAgentCursor(state.byThreadId, threadId, tabId, runtimeTabId)),
+  );
 }
 
 /**

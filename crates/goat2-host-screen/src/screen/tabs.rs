@@ -125,6 +125,8 @@ struct StoredTabObservation {
 }
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
+pub(super) type ElementRect = (f64, f64, f64, f64);
+
 pub(super) struct StoredTab {
     minted: Value,
     tab: ScreenTabRef,
@@ -134,6 +136,7 @@ pub(super) struct StoredTab {
     viewport: Option<(f64, f64)>,
     screenshot_viewport: Option<(u64, f64, f64)>,
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
+    element_bounds: HashMap<(Option<String>, u64), ElementRect>,
     last_point: Option<AgentCursorPoint>,
     last_observation: Option<StoredTabObservation>,
     staged_uploads: Vec<super::upload_guard::StagedUploadDir>,
@@ -329,6 +332,17 @@ async fn call_impl(
         }) {
             return (blocked_host::blocked(), false);
         }
+        let _secret_cursor_guard = ctx.cursor_phases.map(|phases| {
+            let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
+            tabs.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .record_cursor_target(cursor_ref.clone());
+            phases.track_with_action(
+                &cursor_ref,
+                tab_call_key(ctx),
+                Some(goat2_contracts::AgentCursorAction::Typing),
+            )
+        });
         return handle_secret_fill(port, ctx, &thread, method, &args, tab_ref).await;
     }
 
@@ -759,7 +773,8 @@ async fn call_impl(
             tabs.lock()
                 .unwrap()
                 .record_cursor_target(cursor_ref.clone());
-            let guard = phases.track(cursor_ref, tab_call_key(ctx));
+            let guard =
+                phases.track_with_action(cursor_ref, tab_call_key(ctx), tab_call_action(method));
             emit_tab_action_cursor(
                 phases,
                 cursor_ref,
@@ -858,7 +873,16 @@ async fn call_impl(
             {
                 stored.last_point = Some(reply_point);
             }
-            phases.pointed(cursor_ref, reply_point, method != TabMethod::Hover);
+            phases.pointed_with_meta(
+                cursor_ref,
+                reply_point,
+                method != TabMethod::Hover,
+                crate::cursor::CursorPointMeta {
+                    action: tab_call_action(method),
+                    target_bounds: None,
+                    swipe_trail: None,
+                },
+            );
         }
     }
 
@@ -956,7 +980,11 @@ async fn call_impl(
                         tabs.lock()
                             .unwrap()
                             .record_cursor_target(cursor_ref.clone());
-                        let _open_guard = phases.track(&cursor_ref, tab_call_key(ctx));
+                        let _open_guard = phases.track_with_action(
+                            &cursor_ref,
+                            tab_call_key(ctx),
+                            tab_call_action(method),
+                        );
                     }
                     if let (Some(verification), Some(obj)) =
                         (open_verification, bound.as_object_mut())

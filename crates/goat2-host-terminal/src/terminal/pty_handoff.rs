@@ -4,11 +4,12 @@
 //! both close a descriptor that was not taken.
 
 use std::io;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
+use std::sync::Mutex;
 
 #[derive(Debug)]
 pub enum HandoffError {

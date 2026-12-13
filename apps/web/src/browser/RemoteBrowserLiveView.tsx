@@ -50,6 +50,7 @@ import {
   useLiveViewControl,
 } from "../preview-sessions/livePictureSource";
 import { BrowserEnginePill } from "./BrowserEnginePill";
+import { BrowserLiveMirrorCursor } from "../preview-sessions/BrowserLiveMirrorCursor";
 import { RemoteBrowserImeSink } from "./RemoteBrowserImeSink";
 import { latestBrowserEngineForTab } from "./browserEngineChoice";
 import { useLocalMachineName } from "./localMachineName";
@@ -928,6 +929,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
               draggable={false}
               className="h-full w-full select-none object-contain"
             />
+            <BrowserLiveMirrorCursor threadId={controlStoreThreadId} tabId={tabId} humanInput={inControl} fit="contain" frameWidth={frameWidth} frameHeight={frameHeight} />
           </div>
         ) : (
           <div className="flex max-w-md flex-col items-center gap-3 px-6 text-center">

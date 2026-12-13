@@ -212,8 +212,10 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         );
         let avatar_writes = crate::bot_avatar_http::peer_write_router(data_dir.clone())
             .merge(crate::media_gen_http::peer_bot_avatar_router(
-                host, data_dir,
+                host.clone(),
+                data_dir.clone(),
             ))
+            .merge(crate::chrome_bridge_http::peer_router(host, data_dir))
             .layer(middleware::from_fn_with_state(
                 (access, PeerCapability::ManageSettings),
                 require_peer_capability,
