@@ -75,8 +75,14 @@ export function MobileBotBindingsSection(props: {
       } else {
         setFeedback({ text: redactBotChannelSecrets(res.message), error: true });
       }
-    } finally {
       setSaving(false);
+    } catch (error) {
+      setFeedback({
+        text: redactBotChannelSecrets(error instanceof Error ? error.message : String(error)),
+        error: true,
+      });
+      setSaving(false);
+      throw error;
     }
   };
 
@@ -263,8 +269,14 @@ export function MobileByobConfigPanel(props: {
       } else {
         setFeedback({ text: redactBotChannelSecrets(res.message), error: true });
       }
-    } finally {
       setSaving(false);
+    } catch (error) {
+      setFeedback({
+        text: redactBotChannelSecrets(error instanceof Error ? error.message : String(error)),
+        error: true,
+      });
+      setSaving(false);
+      throw error;
     }
   };
 
