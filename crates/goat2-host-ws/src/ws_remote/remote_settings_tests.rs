@@ -9,7 +9,7 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use crate::core::HostOptions;
+use goat2_host_core::core::HostOptions;
 use crate::engine::EngineFactory;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
@@ -27,6 +27,7 @@ async fn open_test_host_with(plan_mode_enabled: bool) -> (Host, FakeEngine, temp
         grant_wait: Duration::ZERO,
         plan_mode_enabled,
         ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+            .with_ws_remote(Arc::new(crate::WsRemoteDispatch))
     };
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
@@ -216,7 +217,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     .unwrap();
 
     // 1. Concurrent rename + enable while command_lock is held.
-    let lock = host.inner.command_lock.lock("test-interleave").await;
+    let lock = host.command_lock_for_test().lock("test-interleave").await;
     let host_bg = host.clone();
     let patch_task = tokio::spawn(async move {
         execute_peer_patch_provider_instance(
@@ -231,8 +232,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
-    host.inner
-        .providers
+    host.provider_registry()
         .set_instance(
             &host,
             crate::providers::ProviderInstance {
@@ -254,7 +254,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
         "must preserve concurrent enable"
     );
     assert_eq!(patch_res["codeMode"], "off");
-    let after = host.inner.providers.instance("codex-race").unwrap();
+    let after = host.provider_registry().instance("codex-race").unwrap();
     assert_eq!(
         after.display_name.as_deref(),
         Some("Renamed By Person"),
@@ -278,8 +278,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     .await
     .unwrap();
     assert_eq!(first_disable["enabled"], false);
-    host.inner
-        .providers
+    host.provider_registry()
         .set_instance(
             &host,
             crate::providers::ProviderInstance {
@@ -305,7 +304,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     .unwrap();
     assert_eq!(replay["enabled"], false);
     assert!(
-        host.inner.providers.instance("codex-race").unwrap().enabled,
+        host.provider_registry().instance("codex-race").unwrap().enabled,
         "replayed client_request_id must not re-apply old disable over person's later enable"
     );
     let conflict = execute_peer_patch_provider_instance(
@@ -321,7 +320,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
 
     // 3. Concurrent delete while command_lock is held -> MUST return provider_not_found and
     // NEVER recreate the deleted instance.
-    let lock = host.inner.command_lock.lock("test-interleave-del").await;
+    let lock = host.command_lock_for_test().lock("test-interleave-del").await;
     let host_bg = host.clone();
     let del_patch_task = tokio::spawn(async move {
         execute_peer_patch_provider_instance(
@@ -336,8 +335,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     for _ in 0..8 {
         tokio::task::yield_now().await;
     }
-    host.inner
-        .providers
+    host.provider_registry()
         .delete_instance(&host, "codex-race")
         .unwrap();
     drop(lock);
@@ -347,7 +345,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
         .expect_err("patch against concurrently deleted provider must fail");
     assert_eq!(del_err.reason, "provider_not_found", "{del_err:?}");
     assert!(
-        host.inner.providers.instance("codex-race").is_none(),
+        host.provider_registry().instance("codex-race").is_none(),
         "deleted provider must NEVER be recreated by concurrent patch"
     );
 }
@@ -390,8 +388,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     // Person re-enables codex-dur and changes codeMode back to auto.
     let mut auto_cfg = ProviderConfigPatch::default();
     auto_cfg.0.insert("codeMode".into(), Some("auto".into()));
-    host.inner
-        .providers
+    host.provider_registry()
         .set_instance(
             &host,
             crate::providers::ProviderInstance {
@@ -409,8 +406,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
 
     // 2. Evict in-memory dedupe (simulating LRU eviction) WITHOUT restarting.
     {
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        *dedupe = crate::core::commands::DedupeCache::new();
+        host.clear_dedupe_for_test();
     }
     let after_evict = execute_peer_patch_provider_instance(
         &host,
@@ -429,7 +425,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
         after_evict["codeMode"], "off",
         "LRU-evicted replay must return original codeMode=off"
     );
-    let current = host.inner.providers.instance("codex-dur").unwrap();
+    let current = host.provider_registry().instance("codex-dur").unwrap();
     assert!(
         current.enabled,
         "LRU-evicted replay must NOT undo person's later enable"
@@ -440,8 +436,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
         "LRU-evicted replay must NOT undo person's later codeMode=auto"
     );
     {
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        *dedupe = crate::core::commands::DedupeCache::new();
+        host.clear_dedupe_for_test();
     }
     let conflict_evict = execute_peer_patch_provider_instance(
         &host,
@@ -493,7 +488,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
         after_restart["codeMode"], "off",
         "post-restart replay must return original codeMode=off"
     );
-    let after_restart_inst = host2.inner.providers.instance("codex-dur").unwrap();
+    let after_restart_inst = host2.provider_registry().instance("codex-dur").unwrap();
     assert!(
         after_restart_inst.enabled,
         "post-restart replay must NOT undo person's later enable"
@@ -547,7 +542,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     .expect_err("retry against pending unfinalized receipt must return unknown_outcome");
     assert_eq!(pending_err.reason, "unknown_outcome", "{pending_err:?}");
     assert!(
-        host2.inner.providers.instance("codex-dur").unwrap().enabled,
+        host2.provider_registry().instance("codex-dur").unwrap().enabled,
         "pending receipt retry must NOT mutate provider state"
     );
     host2.shutdown().await;
@@ -671,7 +666,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
         command,
         args,
         env,
-    } = host.inner.settings.get().mcp_servers["db"].clone()
+    } = host.settings_store().get().mcp_servers["db"].clone()
     else {
         panic!("stdio")
     };
@@ -706,7 +701,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
         .await
         .unwrap();
     let McpServerConfig::Stdio { enabled, env, .. } =
-        host.inner.settings.get().mcp_servers["db"].clone()
+        host.settings_store().get().mcp_servers["db"].clone()
     else {
         panic!("stdio")
     };
@@ -732,7 +727,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
     .await
     .unwrap_err();
     assert_eq!(missing.reason, "mcp_server_not_found", "{missing:?}");
-    assert!(!host.inner.settings.get().mcp_servers.contains_key("fresh"));
+    assert!(!host.settings_store().get().mcp_servers.contains_key("fresh"));
 }
 
 #[tokio::test]
@@ -840,7 +835,7 @@ async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret
     );
     let McpServerConfig::Stdio {
         command, args, env, ..
-    } = host.inner.settings.get().mcp_servers["db"].clone()
+    } = host.settings_store().get().mcp_servers["db"].clone()
     else {
         panic!("stdio")
     };
@@ -866,7 +861,7 @@ async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret
         .await
         .unwrap_err();
     assert_eq!(refused.reason, "invalid_request", "{refused:?}");
-    let McpServerConfig::Stdio { args, .. } = host.inner.settings.get().mcp_servers["db"].clone()
+    let McpServerConfig::Stdio { args, .. } = host.settings_store().get().mcp_servers["db"].clone()
     else {
         panic!("stdio")
     };
@@ -929,12 +924,12 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         }))
         .unwrap()
     };
-    host.inner.forge.storage_cleanup().publish_run(run(
+    host.forge_state().storage_cleanup().publish_run(run(
         "run-1",
         1,
         Some(format!("failed: {LONG_SECRET}")),
     ));
-    host.inner.forge.storage_cleanup().publish(report("run-1"));
+    host.forge_state().storage_cleanup().publish(report("run-1"));
 
     let snapshot = execute_peer_settings_frame(
         &host,
@@ -968,8 +963,7 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
             v
         },
     ] {
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .publish_run(serde_json::from_value(odd).unwrap());
         let refused = execute_peer_settings_frame(
@@ -984,8 +978,7 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         .unwrap_err();
         assert_eq!(refused.reason, "internal", "{refused:?}");
         assert!(!refused.message.contains(LONG_SECRET));
-        host.inner
-            .forge
+        host.forge_state()
             .storage_cleanup()
             .publish_run(run("run-9", 9, None));
     }
@@ -1011,15 +1004,15 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         .unwrap()
         .to_owned();
     // Let the run end so a second run could start: wait on the run feed, bounded.
-    let mut runs = host.inner.forge.storage_cleanup().watch_run();
+    let mut runs = host.forge_state().storage_cleanup().watch_run();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while host.inner.forge.storage_cleanup().active_run().is_some() {
+        while host.forge_state().storage_cleanup().active_run().is_some() {
             runs.changed().await.expect("run feed open");
         }
     })
     .await
     .expect("the cleanup run ends");
-    let started = host.inner.forge.storage_cleanup().runs_started();
+    let started = host.forge_state().storage_cleanup().runs_started();
     // Same key again: the same run, now in its current state; nothing new starts.
     let again = execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
         .await
@@ -1029,7 +1022,7 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         run_id.as_str(),
         "{again}"
     );
-    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), started);
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), started);
 
     // After a restart the receipt survives: the run is gone from the new feed, so the key answers
     // "already ran" and still starts nothing.
@@ -1053,12 +1046,12 @@ async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice()
         .await
         .unwrap_err();
     assert_eq!(after.reason, "cleanup_already_ran", "{after:?}");
-    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), 0);
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), 0);
     // A new key is a new run.
     execute_peer_settings_frame(&host, run_frame("k2"), "node-a")
         .await
         .unwrap();
-    assert_eq!(host.inner.forge.storage_cleanup().runs_started(), 1);
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), 1);
     host.shutdown().await;
 }
 
@@ -1103,7 +1096,7 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
                 },
                 brain_fence: None,
             };
-            let handled = crate::mcp::remote_dispatch::handle_peer_rpc_with_access(
+            let handled = goat2_host_core::mcp::remote_dispatch::handle_peer_rpc_with_access(
                 &host,
                 &peer,
                 request,
@@ -1189,7 +1182,7 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
     WsHost::command(&host, refresh).await.unwrap();
     let start = std::time::Instant::now();
     loop {
-        let errored = host.inner.providers.current().is_some_and(|list| {
+        let errored = host.provider_registry().current().is_some_and(|list| {
             list.iter().any(|e| {
                 e.instance_id.as_str() == "codex-sec"
                     && e.probe.status == goat2_contracts::ServerProviderState::Error
@@ -1201,7 +1194,7 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "codex-sec never reported its probe error: {:?}",
-            host.inner.providers.current().map(|list| list
+            host.provider_registry().current().map(|list| list
                 .iter()
                 .map(|e| (
                     e.instance_id.to_string(),

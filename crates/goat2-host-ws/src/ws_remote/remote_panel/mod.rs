@@ -21,7 +21,7 @@ use tokio::sync::Semaphore;
 
 use crate::api::WsHost;
 use crate::api::{Reason, command_error};
-use crate::core::Host;
+use goat2_host_core::core::Host;
 
 pub(crate) use validate::{
     WorkspaceAccess, validate_peer_git_repo_boundary, validate_peer_terminal_owner,
@@ -44,9 +44,7 @@ pub(crate) use goat2_host_peer::remote_panel::{panel_machine, panel_thread_id};
 
 // `clear_panel_machine` and `is_mutating_panel_frame` live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the MCP
 // remote dispatch and the host functions below both use them.
-pub(crate) use goat2_host_ports::ws::remote_panel::{
-    clear_panel_machine, is_forge_write_panel_frame, is_mutating_panel_frame, requires_pr_templates,
-};
+pub(crate) use goat2_host_ports::ws::remote_panel::clear_panel_machine;
 
 fn frame_read_args(frame: &ClientFrame) -> Value {
     let mut args = serde_json::to_value(frame).unwrap_or(Value::Null);
@@ -233,7 +231,7 @@ pub(crate) async fn mint_peer_workspace_asset(
         .await?
         .ok_or_else(|| command_error(Reason::NotAvailable, "Thread has no workspace folder."))?;
     let canonical = ws.canonical_cwd;
-    let assets = host.inner.files.assets().clone();
+    let assets = host.asset_service().clone();
     let thread_id = thread_id.clone();
     tokio::task::spawn_blocking(move || {
         assets

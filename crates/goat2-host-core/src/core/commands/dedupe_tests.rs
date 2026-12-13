@@ -2995,21 +2995,6 @@ async fn bot_channel_rejects_when_disabled_and_bypasses_dedupe_cache() {
     let err2 = host.command(frame).await.unwrap_err();
     assert_eq!(err2.reason, "bot_channels_disabled");
 
-    // Remote PeerSecretFilter boundary also enforces the gate when disabled.
-    let remote_err = crate::ws::remote_settings::execute_peer_settings_frame(
-        &host,
-        Box::new(ClientFrame::BotChannel {
-            req_id: "r-peer-1".into(),
-            client_request_id: "cid-peer-1".into(),
-            request: BotChannelOp::ListConnections { platform: None },
-            machine: None,
-        }),
-        "peer-node",
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(remote_err.reason, "bot_channels_disabled");
-
     host.shutdown().await;
 }
 

@@ -27,7 +27,7 @@ fn relay_error(err: DeviceError) -> CommandError {
 }
 
 /// The refusal of a remote live request this machine's live access does not (or no longer) allow.
-pub(crate) fn live_access_error(
+pub fn live_access_error(
     denied: goat2_host_kit::live_access::LiveAccessDenied,
 ) -> CommandError {
     let mut error = command_error(Reason::NotAllowed, denied.message());

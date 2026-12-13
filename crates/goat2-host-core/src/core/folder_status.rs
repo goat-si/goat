@@ -25,7 +25,7 @@ impl Host {
     /// (fs_gate): at once when a probe times out or a stuck one returns, and within 5 s otherwise
     /// (a backoff that runs out, or a probe whose request was cancelled turning stuck, wakes nobody
     /// by itself; the recheck is one scan of the gate's small map).
-    pub(crate) fn spawn_folder_status_watch(&self) {
+    pub fn spawn_folder_status_watch(&self) {
         let weak = Arc::downgrade(&self.inner);
         let mut changes = goat2_host_worktree::fs_gate::watch_changes();
         let mut volume_changes = crate::engine::codex::watch_codex_volume_issues();

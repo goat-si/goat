@@ -99,7 +99,7 @@ async fn node_with_clock(node_id: &str, clock: Option<Arc<AtomicU64>>) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch));
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch)).with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     if let Some(clock) = clock {
         opts.upload_clock = Some(Arc::new(move || clock.load(Ordering::SeqCst)));
     }

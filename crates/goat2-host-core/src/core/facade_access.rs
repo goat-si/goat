@@ -215,4 +215,17 @@ impl Host {
     pub fn card_sender(&self) -> &broadcast::Sender<CardUpdate> {
         &self.inner.cards_tx
     }
+
+    /// The host's per-key command lock in tests (interleaving tests in `goat2-host-ws`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn command_lock_for_test(&self) -> &goat2_host_ports::core::command_lock::CommandLock {
+        &self.inner.command_lock
+    }
+
+    /// Clears the in-memory command dedupe cache in tests (durable-receipt replay tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_dedupe_for_test(&self) {
+        let mut dedupe = self.inner.dedupe.lock().expect("dedupe");
+        *dedupe = commands::DedupeCache::new();
+    }
 }

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::remote_settings::{PeerSecretFilter, RUN_TEXT, filtered, filtered_cleanup_answer};
 use crate::api::{Reason, WsHost, command_error};
-use crate::core::Host;
+use goat2_host_core::core::Host;
 
 /// Receipt keys of peer cleanup runs, apart from every other command's keys.
 const KEY_PREFIX: &str = "peer-storage-cleanup:";

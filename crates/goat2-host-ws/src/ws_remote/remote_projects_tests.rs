@@ -4,7 +4,7 @@ use super::*;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::core::HostOptions;
+use goat2_host_core::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;

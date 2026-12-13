@@ -19,12 +19,10 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 
 use crate::api::{Reason, WsHost, command_error};
-use crate::core::Host;
-use crate::secrets::redact::redact_text_with_sorted;
+use goat2_host_core::core::Host;
+use goat2_host_secrets::redact::redact_text_with_sorted;
 
-pub(crate) use goat2_host_peer::remote_settings::{
-    clear_settings_machine, is_mutating_settings_frame, settings_machine,
-};
+pub(crate) use goat2_host_peer::remote_settings::{clear_settings_machine, settings_machine};
 
 /// Target-host redaction filter applied before settings, provider snapshots, or command
 /// replies cross the `/mesh/rpc` peer boundary. Redacts with the target host's OWN stored
@@ -39,8 +37,7 @@ pub(super) struct PeerSecretFilter<'a> {
 impl<'a> PeerSecretFilter<'a> {
     pub(super) fn new(host: &'a Host) -> Self {
         let (mut long_secrets, short_secrets): (Vec<_>, Vec<_>) = host
-            .inner
-            .providers
+            .provider_registry()
             .redaction_values()
             .into_iter()
             .partition(|v| v.chars().count() >= crate::providers::MIN_SECRET_CHARS);
@@ -66,7 +63,7 @@ impl<'a> PeerSecretFilter<'a> {
         let refs: Vec<&str> = self.long_secrets.iter().map(String::as_str).collect();
         redact_text_with_sorted(
             value,
-            Some(self.host.inner.secrets.approval_values().as_ref()),
+            Some(self.host.secrets_state().approval_values().as_ref()),
             &refs,
         )
     }
@@ -635,7 +632,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 "clientRequestId is required",
             ));
         }
-        let salt = peer_key_salt(&host.inner.opts.data_dir).map_err(|e| *e)?;
+        let salt = peer_key_salt(&host.options().data_dir).map_err(|e| *e)?;
         *client_request_id =
             peer_scoped_provider_request_id(&salt, peer_node_id, client_request_id);
     }
@@ -643,8 +640,7 @@ pub(crate) async fn execute_peer_settings_frame(
     let filter = PeerSecretFilter::new(host);
     if let ClientFrame::UpsertMcpServer { name, server, .. } = &mut *frame {
         let stored = host
-            .inner
-            .settings
+            .settings_store()
             .get()
             .mcp_servers
             .get(name.as_str())
@@ -655,7 +651,7 @@ pub(crate) async fn execute_peer_settings_frame(
     let result: Result<Value, CommandError> = async {
         match *frame {
             ClientFrame::SubscribeSettings { .. } => {
-                let mut settings = host.inner.settings.get();
+                let mut settings = host.settings_store().get();
                 filter.sanitize_settings(&mut settings);
                 Ok(json!({
                     "settings": settings,
@@ -673,7 +669,7 @@ pub(crate) async fn execute_peer_settings_frame(
                         reason: "providers_unavailable".into(),
                         message: goat2_host_ports::mcp::remote_dispatch::format_providers_loading_message(
                             "Provider checks are still running; call again in a minute.",
-                            &host.inner.providers.pending_instances(),
+                            &host.provider_registry().pending_instances(),
                         ),
                         retryable: true,
                         details: None,
@@ -681,8 +677,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 };
                 filter.sanitize_providers(&mut providers);
                 let addable_drivers: Vec<String> = host
-                    .inner
-                    .providers
+                    .provider_registry()
                     .addable_drivers()
                     .into_iter()
                     .filter(|d| filter.is_identifier_safe(d))
@@ -695,11 +690,10 @@ pub(crate) async fn execute_peer_settings_frame(
             }
             ClientFrame::RefreshProviders { .. } => {
                 let value = boxed_command(host, *frame).await?;
-                let mut providers = host.inner.providers.current().unwrap_or_default();
+                let mut providers = host.provider_registry().current().unwrap_or_default();
                 filter.sanitize_providers(&mut providers);
                 let addable_drivers: Vec<String> = host
-                    .inner
-                    .providers
+                    .provider_registry()
                     .addable_drivers()
                     .into_iter()
                     .filter(|d| filter.is_identifier_safe(d))
@@ -832,7 +826,7 @@ pub(crate) async fn execute_peer_settings_frame(
                     .settings_store()
                     .live_access()
                     .admit(goat2_contracts::LiveAccessSurface::Devices, need)
-                    .map_err(crate::core::commands::live_access_error)?;
+                    .map_err(goat2_host_core::core::commands::live_access_error)?;
                 goat2_host_kit::live_access::REMOTE_LIVE_TICKET
                     .scope(ticket, peer_device_relay(host, &filter, own))
                     .await
@@ -852,7 +846,7 @@ pub(crate) async fn execute_peer_settings_frame(
             // Settings > Memory (MESH_CAP_UI_REMOTE_MEMORY): this machine's memory status as one
             // filtered snapshot (the asking host reads it again), and its memory commands.
             ClientFrame::SubscribeMemory { .. } => {
-                let status = host.inner.secrets.memory().watch_status().borrow().clone();
+                let status = host.secrets_state().memory().watch_status().borrow().clone();
                 let mut value = serde_json::to_value(status)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value);
@@ -887,7 +881,7 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::BotChannel { .. } => {
                 if !host.bot_channels_enabled() {
-                    return Err(crate::core::commands::bot_channels_disabled_error());
+                    return Err(goat2_host_core::core::commands::bot_channels_disabled_error());
                 }
                 run_filtered(host, &filter, own).await
             }
@@ -1031,7 +1025,7 @@ pub(crate) async fn execute_peer_provider_flow_frame(
                 "clientRequestId is required",
             ));
         }
-        let salt = peer_key_salt(&host.inner.opts.data_dir).map_err(|e| *e)?;
+        let salt = peer_key_salt(&host.options().data_dir).map_err(|e| *e)?;
         *client_request_id =
             peer_scoped_provider_request_id(&salt, peer_node_id, client_request_id);
     }
@@ -1045,8 +1039,7 @@ pub(crate) async fn execute_peer_provider_flow_frame(
     } = &mut *frame
     {
         let driver = host
-            .inner
-            .providers
+            .provider_registry()
             .current()
             .unwrap_or_default()
             .into_iter()
@@ -1282,8 +1275,7 @@ async fn refuse_hidden_memory_overwrite(
         return Ok(());
     };
     let Ok(current) = host
-        .inner
-        .secrets
+        .secrets_state()
         .memory()
         .read_file(path.clone(), false)
         .await
@@ -1325,8 +1317,7 @@ fn refuse_hidden_bot_overwrite(
         return Ok(());
     };
     let Some(current) = host
-        .inner
-        .bot
+        .bot_state()
         .lock_bots()
         .expect("bots")
         .iter()
@@ -1395,7 +1386,7 @@ async fn peer_fleet_routing(
                     cli_proxy_enabled,
                     cli_proxy_endpoint: cli_proxy_endpoint.map(Some),
                 };
-                apply_routing_update(&host.inner.settings, patch, &tailscale).map_err(|err| {
+                apply_routing_update(host.settings_store(), patch, &tailscale).map_err(|err| {
                     let reason = if err.status == 409 {
                         Reason::NotAvailable
                     } else {
@@ -1404,7 +1395,7 @@ async fn peer_fleet_routing(
                     command_error(reason, err.message)
                 })?
             }
-            _ => host.inner.settings.get(),
+            _ => host.settings_store().get(),
         };
         return serde_json::to_value(build_runtime_status(&codex, &settings, &tailscale))
             .map_err(|e| command_error(Reason::Internal, e.to_string()));
@@ -1533,7 +1524,7 @@ pub(crate) async fn execute_peer_patch_provider_instance(
     let id = instance_id.as_str().to_owned();
     let result: Result<Value, CommandError> = async {
         let (next_enabled, effective_code_mode) =
-            crate::core::commands::patch_existing_provider_instance_idempotent(
+            goat2_host_core::core::commands::patch_existing_provider_instance_idempotent(
                 host,
                 client_request_id,
                 id.clone(),

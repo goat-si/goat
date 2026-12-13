@@ -11,12 +11,10 @@ use goat2_contracts::{ClientFrame, CommandError, CommandValue, Project};
 use serde_json::Value;
 
 use crate::api::{Reason, WsHost, command_error};
-use crate::core::Host;
-use crate::ws::remote_settings::PeerSecretFilter;
+use goat2_host_core::core::Host;
+use super::remote_settings::PeerSecretFilter;
 
-pub(crate) use goat2_host_peer::remote_projects::{
-    clear_projects_machine, is_mutating_projects_frame, projects_machine,
-};
+pub(crate) use goat2_host_peer::remote_projects::projects_machine;
 
 /// Executes one authenticated peer `UiProjects` frame on this host.
 pub(crate) async fn execute_peer_projects_frame(

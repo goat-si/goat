@@ -35,7 +35,7 @@ mod computer_use;
 mod create;
 mod dedupe;
 mod device_settings;
-pub(crate) use device_settings::live_access_error;
+pub use device_settings::live_access_error;
 mod execute_0_1;
 mod execute_10_16;
 mod execute_11_13;
@@ -70,6 +70,7 @@ use self::execute_8_9_14::*;
 use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
+pub use self::providers::patch_existing_provider_instance_idempotent;
 pub(crate) use self::providers::*;
 #[cfg(not(any(test, feature = "test-support")))]
 use self::refresh::*;
