@@ -78,6 +78,7 @@ public final class GoatLiveAudioModule: Module {
                  AVAudioSession.mediaServicesWereResetNotification].map { name in
       NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         guard let self, self.owner == id else { return }
+        self.playback?.interrupt()
         self.close()
         self.sendEvent("onLiveAudio", ["id": id, "failed": true])
       }
@@ -111,9 +112,15 @@ private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate {
     synth.speak(utterance)
   }
 
+  func interrupt() {
+    let pending = completion
+    completion = nil
+    pending?.reject("ERR_LIVE_INTERRUPTED", "Voice playback interrupted")
+  }
+
   func stop() {
-    synth.stopSpeaking(at: .immediate)
     finish()
+    synth.stopSpeaking(at: .immediate)
   }
 
   private func finish() {
@@ -126,6 +133,6 @@ private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate {
     finish()
   }
   func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-    finish()
+    interrupt()
   }
 }

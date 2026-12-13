@@ -41,7 +41,9 @@ async function start() {
   if (stopped) return stop();
   stream.getAudioTracks().forEach(t => { t.onended = failed; peer.addTrack(t,stream); });
   const offer = await peer.createOffer();
+  if (stopped) return;
   await peer.setLocalDescription(offer);
+  if (stopped) return;
   notify({offer:offer.sdp});
   context = new AudioContext();
   const analyser = context.createAnalyser();
@@ -69,7 +71,7 @@ export function LiveRtcMedia({ peer }: { readonly peer: RtcBridge }) {
       <WebView
         source={source}
         ref={(view) => {
-          peer.send = view ? (data) => view.postMessage(data) : null;
+          peer.attach(view ? (data) => view.postMessage(data) : null);
         }}
         incognito
         allowFileAccess={false}

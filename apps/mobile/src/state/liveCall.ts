@@ -49,7 +49,7 @@ export function openLiveCall(target: LiveTarget) {
 }
 // Focus can change in the middle of an utterance. Revoke the old session synchronously.
 // A bot call stays with that bot, including when browsing an unrelated coding thread.
-export function viewLiveThread(target: LiveTarget) {
+export function viewLiveThread(target: LiveTarget, eligible = true) {
   if (
     !call ||
     call.target.botId ||
@@ -57,7 +57,8 @@ export function viewLiveThread(target: LiveTarget) {
     (call.target.threadId === target.threadId && call.target.environmentId === target.environmentId)
   )
     return;
-  publish({ ...call, target, confirmed: false });
+  const sameHost = call.target.environmentId === target.environmentId;
+  publish({ ...call, target, confirmed: call.confirmed && sameHost && eligible });
 }
 export function endLiveCall() {
   publish(null);

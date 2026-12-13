@@ -143,7 +143,7 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
   const { expanded, muted, confirmed, target, speaker } = call;
   const [rtc, setRtc] = useState<RtcBridge | null>(null);
   const [phase, setPhase] = useState<CallPhase>("connecting");
-  const [caption, setCaption] = useState("");
+  const [caption, setCaption] = useState({ target, text: "" });
   const level = useSharedValue(0);
   const x = useSharedValue(1);
   const y = useSharedValue(0);
@@ -200,7 +200,7 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
 
   // oxlint-disable-next-line goat/react-effect-budget -- Own native resources only for a confirmed, unmuted destination.
   useEffect(() => {
-    setCaption("");
+    setCaption({ target, text: "" });
     if (!confirmed || muted) return;
     return runLiveConversation(
       target,
@@ -209,7 +209,7 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
           setPhase(next);
           if (next === "error") changeLiveCall({ confirmed: false, expanded: true });
         },
-        caption: setCaption,
+        caption: (text) => setCaption({ target, text }),
         level: (rms) => level.set(Math.min(1, Math.sqrt(rms * 6))),
       },
       setRtc,
@@ -273,15 +273,21 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
             {label}
           </Text>
           <Text
-            numberOfLines={4}
+            numberOfLines={confirmed ? 4 : undefined}
             ellipsizeMode="head"
             className="text-center text-base text-foreground-muted"
           >
             {confirmed
-              ? caption
-              : gt(
-                  "Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.",
-                )}
+              ? caption.target === target
+                ? caption.text
+                : ""
+              : !target.botId
+                ? gt(
+                    "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages.",
+                  )
+                : gt(
+                    "Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.",
+                  )}
           </Text>
         </View>
         <View className="flex-row items-center justify-center gap-5">

@@ -164,7 +164,7 @@ it("keeps the orb across navigation, freezes the pulse through resume and releas
     expect(state.dispose).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain("Spoken only");
     expect(container.textContent).toContain("Second");
-    await tap("Start call");
+    expect(currentLiveCall()?.confirmed).toBe(true);
     expect(state.start).toHaveBeenLastCalledWith(second);
     await act(async () => state.background("background"));
     expect(container.textContent).toContain("Muted");
@@ -190,4 +190,12 @@ it("reserves the microphone and keeps a bot call pinned when browsing", () => {
     expanded: false,
     target: { botId: "grok", threadId: "one" },
   });
+});
+
+
+it("does not reuse a microphone authorization across paired computers", () => {
+  openLiveCall(first);
+  changeLiveCall({ confirmed: true, expanded: false });
+  viewLiveThread({ ...second, environmentId: EnvironmentId.make("other") });
+  expect(currentLiveCall()).toMatchObject({ confirmed: false, expanded: false });
 });

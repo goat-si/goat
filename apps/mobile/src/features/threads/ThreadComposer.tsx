@@ -633,7 +633,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   }, [navigation, settingsSheetPresentation.isVisible]);
 
   useFocusEffect(() => {
-    if (!props.hidden && !props.isDraft) viewLiveThread(liveTarget);
+    if (!props.hidden && !props.isDraft) {
+      viewLiveThread(liveTarget, props.canOperateThread && props.connectionState === "connected" &&
+        !isRemoteMachineThread(props.selectedThread) && !modelUnavailable && !props.interactionLocked);
+    }
     if (!settingsRoutePresentedRef.current) {
       return;
     }

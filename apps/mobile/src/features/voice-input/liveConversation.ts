@@ -85,7 +85,7 @@ export function runLiveConversation(
     registry.subscribe(voiceGrantAtom, verify),
     subscribeLiveCall(() => {
       if (!ownsCall()) stop();
-      else if (rtc) rtc.send?.(JSON.stringify({ speaker: currentLiveCall()?.speaker }));
+      else if (rtc) rtc.send(JSON.stringify({ speaker: currentLiveCall()?.speaker }));
       else if (playback && !currentLiveCall()?.speaker) void audio?.stop(playback).catch(fail);
     }),
   ];
@@ -161,7 +161,7 @@ export function runLiveConversation(
       if (!utterance.text) continue;
       feedback.caption(utterance.text.slice(-500));
       feedback.phase("thinking");
-      const answer = await sendUtterance(io, utterance.text);
+      const answer = await sendUtterance(io, utterance.text, paired.nodeId);
       checkCall(io);
       if (currentLiveCall()?.speaker) {
         feedback.phase("speaking");

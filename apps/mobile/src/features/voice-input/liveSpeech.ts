@@ -53,6 +53,7 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
   let socket: SpeechSocket | undefined;
   const subscriptions: { remove(): void }[] = [];
   let listening = false;
+  let stoppingCapture: Promise<void> | undefined;
   try {
     if (!legacy) {
       const response = await io.post(sessions, {
@@ -94,7 +95,7 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
       let turn = 0;
       let partial = "";
       let talking = false;
-      const timeout = setTimeout(() => fail(), 15_000);
+      let timeout = setTimeout(() => fail(), 15_000);
       const finish = (result?: string) => {
         if (settled) return;
         settled = true;
@@ -106,7 +107,7 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
       signal.addEventListener("abort", fail, { once: true });
       subscriptions.push({ remove: () => signal.removeEventListener("abort", fail) });
       const onAudio = (frame: SpeechFrame) => {
-        if (settled || frame.id !== id) return;
+        if (settled || stoppingCapture || frame.id !== id) return;
         if (!listening || frame.failed || !io.valid() || outstanding >= 12) return fail();
         io.level(frame.rms);
         outstanding++;
@@ -123,6 +124,10 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
         } catch {
           return fail();
         }
+        // The legacy host queues end_of_speech before rejecting any PCM already
+        // in flight with session_ending. The final text follows asynchronously.
+        if (legacy && stoppingCapture && event?.type === "error" && event.code === "session_ending")
+          return;
         if (
           !event ||
           event.type === "error" ||
@@ -150,6 +155,14 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
         if (event.type === "turn_started" || event.type === "barge_in_ack") {
           turn = event.activeTurnId ?? event.turnId;
           partial = "";
+        }
+        if (event.type === "vad" && event.event === "end_of_speech" && !stoppingCapture) {
+          stoppingCapture = audio.stop(id);
+          void stoppingCapture.catch(fail);
+          io.level(0);
+          io.phase("thinking");
+          timeout = setTimeout(fail, 30_000);
+          return;
         }
         if (event.type === "vad" && event.event === "speech_start") {
           talking = true;
@@ -196,7 +209,7 @@ export async function listenOnce(io: SpeechIO, id: string, legacy: boolean) {
   } finally {
     for (const sub of subscriptions) sub.remove();
     io.level(0);
-    const stopping = listening ? audio.stop(id) : undefined;
+    const stopping = stoppingCapture ?? (listening ? audio.stop(id) : undefined);
     // Closing the socket terminates the host session. Explicitly stop unattached/late starts too.
     const closing = socket?.close();
     const detached =

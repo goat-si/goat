@@ -1,7 +1,7 @@
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
-import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
+import { observePenInput } from "../../connection/penSocket";
 import { CommandId, MessageId } from "@goat2/contracts";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -29,14 +29,13 @@ export function recentContext(target: LiveTarget) {
 }
 
 // Voice turns never enter the editor, command parser, draft recovery or outbox.
-export async function sendUtterance(io: SpeechIO, text: string) {
+export async function sendUtterance(io: SpeechIO, text: string, nodeId: string) {
   const { environmentId, threadId, botId } = io.target;
   const atom = liveThread(io.target);
   const before = appAtomRegistry.get(atom)?.projection;
   if (!before || before.thread.id !== threadId) throw new Error("Conversation unavailable");
-  const known = new Set(before.messages.slice(-64).map((m) => m.id));
   const key = uuidv4();
-  let inputId: string | undefined;
+  let inputId: string;
   checkCall(io);
   if (botId) {
     const result = await runAtomCommand(appAtomRegistry, channelEnvironment.ingest, {
@@ -52,20 +51,43 @@ export async function sendUtterance(io: SpeechIO, text: string) {
       throw new Error("Bot refused voice");
     inputId = result.value.inputId;
   } else {
-    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
-      environmentId,
-      input: {
-        commandId: CommandId.make(key),
-        threadId,
-        creationSource: "mobile",
-        message: { messageId: MessageId.make(key), role: "user", text, attachments: [] },
-        runtimeMode: before.thread.runtimeMode,
-        interactionMode: before.thread.interactionMode,
-        dispatchMode: "queue",
-        resendAfterSocketLoss: false,
-      },
+    // The mobile startTurn adapter drops the host input id. Register before
+    // dispatch so a fast echo cannot race the RPC receipt.
+    let accepted: ((value: string | null) => void) | undefined;
+    const echo = new Promise<string | null>((resolve) => {
+      accepted = resolve;
     });
-    if (result._tag === "Failure") throw new Error("Thread refused voice");
+    const unwatch = observePenInput(nodeId, threadId, key, (id) => accepted?.(id));
+    const cancel = () => {
+      clearTimeout(deadline);
+      unwatch();
+      accepted?.(null);
+    };
+    const deadline = setTimeout(cancel, 30_000);
+    io.signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+        environmentId,
+        input: {
+          commandId: CommandId.make(key),
+          threadId,
+          creationSource: "mobile",
+          message: { messageId: MessageId.make(key), role: "user", text, attachments: [] },
+          runtimeMode: before.thread.runtimeMode,
+          interactionMode: before.thread.interactionMode,
+          dispatchMode: "queue",
+          resendAfterSocketLoss: false,
+        },
+      });
+      if (result._tag === "Failure") throw new Error("Thread refused voice");
+      const id = await echo;
+      if (!id) throw new Error("Voice input not confirmed");
+      inputId = id;
+    } finally {
+      clearTimeout(deadline);
+      io.signal.removeEventListener("abort", cancel);
+      unwatch();
+    }
   }
   checkCall(io);
   return new Promise<string>((resolve, reject) => {
@@ -86,24 +108,6 @@ export async function sendUtterance(io: SpeechIO, text: string) {
       const projection = appAtomRegistry.get(atom)?.projection;
       if (!projection) return;
       const messages = projection.messages.slice(-64);
-      // startTurn acknowledges a sequence. Wait for this exact command's echo before
-      // binding its new user input to a run. Never speak an unrelated typed reply.
-      if (!inputId) {
-        if (
-          !hasGoat2ConfirmedClientRequestId({
-            environmentId,
-            threadId,
-            projection,
-            clientRequestId: key,
-          })
-        )
-          return;
-        const candidates = messages.filter(
-          (m) => m.role === "user" && !known.has(m.id) && m.text === text,
-        );
-        if (candidates.length > 1) return abort();
-        inputId = candidates[0]?.id;
-      }
       const sent = messages.find((m) => m.id === inputId && m.role === "user");
       if (!sent?.runId) return;
       const run = projection.runs.find((r) => r.id === sent.runId);

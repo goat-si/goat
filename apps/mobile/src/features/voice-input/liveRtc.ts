@@ -21,7 +21,8 @@ export function advertisesRtc(snapshot: unknown) {
 export interface RtcBridge {
   receive(raw: string): void;
   fail(): void;
-  send: ((value: string) => void) | null;
+  attach(send: ((value: string) => void) | null): void;
+  send(value: string): void;
 }
 
 // Signalling and captions use the paired connection. Media stays on the peer.
@@ -48,7 +49,7 @@ export function runRtc(
       clearTimeout(timer);
       io.signal.removeEventListener("abort", finish);
       for (const sub of subscriptions) sub.remove();
-      peer.send?.('{"stop":true}');
+      peer.send('{"stop":true}');
       mount(null);
       const closing = socket?.close() ?? (hostSession ? stopHost(hostSession) : Promise.resolve());
       void closing.then(() => {
@@ -112,7 +113,7 @@ export function runRtc(
         if (event.type === "closed" || event.type === "error") return finish();
         if (event.type === "ready") {
           if (event.transport !== "codex_webrtc_v3_byos") return finish();
-          peer.send?.(JSON.stringify({ answer: reply.sdpAnswer, speaker: speaker() }));
+          peer.send(JSON.stringify({ answer: reply.sdpAnswer, speaker: speaker() }));
         }
         if ((event.turnId ?? turn) < turn) return;
         turn = event.activeTurnId ?? event.turnId ?? turn;
@@ -137,8 +138,14 @@ export function runRtc(
       if (closed) onClose.remove();
       else subscriptions.push(onClose);
     };
+    let post: ((value: string) => void) | null = null;
     const peer: RtcBridge = {
-      send: null,
+      attach(send) {
+        post = send;
+      },
+      send(value) {
+        post?.(value);
+      },
       fail: finish,
       receive(raw) {
         if (closed) return;

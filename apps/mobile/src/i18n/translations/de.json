@@ -4625,5 +4625,6 @@
   "cb785ee9291b63fe": "Der Sprachdienst erhält den letzten Chatverlauf. Gesprochenes kann direkt an diesen Chat gesendet werden.",
   "f09eef7d73da2dca": "Antwort wird vorgelesen",
   "f433bbf4425b5f10": "Vorlesen ausschalten",
-  "f8a31591a7f50ead": "Du sprichst"
+  "f8a31591a7f50ead": "Du sprichst",
+  "23a273ce9ed33e2c": "Der Sprachchat folgt dem geöffneten Thread auf diesem Computer. Der Sprachdienst erhält die letzten Nachrichten. Gesprochenes kann als Nachricht gesendet werden."
 }

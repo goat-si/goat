@@ -123,8 +123,12 @@ it("uses the old paired start, ready, PCM, VAD final sequence on a missing route
   h.mic();
   h.event({ type: "partial", text: "I" });
   expect(h.io.caption).toHaveBeenCalledWith("I");
+  h.event({ type: "vad", event: "end_of_speech" });
+  h.mic();
+  h.event({ type: "error", code: "session_ending" });
   h.event({ type: "final", text: "I spoke" });
   await expect(turn).resolves.toEqual({ text: "I spoke", legacy: true });
+  expect(h.socket.send).toHaveBeenCalledOnce();
   expect(h.io.audio.stop).toHaveBeenCalledOnce();
 });
 
@@ -217,7 +221,7 @@ it("negotiates an official paired SDP answer, keeps captions out of chat and clo
     (bridge) => {
       mount(bridge);
       peer.current = bridge;
-      if (bridge) bridge.send = send;
+      bridge?.attach(send);
     },
     () => true,
   );

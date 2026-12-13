@@ -46,7 +46,7 @@ const mock = vi.hoisted(() => {
     open: vi.fn(),
     uuid: vi.fn(),
     permitted: true,
-    confirmed: true,
+    receipt: vi.fn(),
   };
 });
 vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
@@ -73,8 +73,16 @@ vi.mock("../../state/threads", () => ({
   threadEnvironment: { startTurn: "turn" },
 }));
 vi.mock("@goat2/client-runtime/state/runtime", () => ({ runAtomCommand: mock.send }));
-vi.mock("@goat2/client/thread-confirmation", () => ({
-  hasGoat2ConfirmedClientRequestId: () => mock.confirmed,
+vi.mock("../../connection/penSocket", () => ({
+  observePenInput: (
+    _node: string,
+    _thread: string,
+    _key: string,
+    accepted: (id: string) => void,
+  ) => {
+    mock.receipt.mockImplementation(accepted);
+    return vi.fn();
+  },
 }));
 vi.mock("../../connection/penHttpTunnel", () => ({
   isPenTarget: () => true,
@@ -154,6 +162,14 @@ it.each([false, true])(
       { id: "other", text: "Unrelated", role: "assistant", runId: "typed", streaming: false },
     );
     mock.send.mockImplementationOnce(async () => {
+      if (!bot) mock.receipt("speech-id");
+      mock.messages.push({
+        id: "also-typed",
+        text: "Spoken",
+        role: "user",
+        runId: "typed",
+        streaming: false,
+      });
       mock.messages.push(
         { id: "speech-id", text: "Spoken", role: "user", runId: "speech", streaming: false },
         {

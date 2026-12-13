@@ -4625,5 +4625,6 @@
   "cb785ee9291b63fe": "El proveedor de voz recibe el contexto reciente. Lo que digas puede enviarse directamente a este chat.",
   "f09eef7d73da2dca": "Leyendo la respuesta",
   "f433bbf4425b5f10": "Silenciar respuestas",
-  "f8a31591a7f50ead": "Estás hablando"
+  "f8a31591a7f50ead": "Estás hablando",
+  "23a273ce9ed33e2c": "La voz sigue al hilo abierto en este equipo. El proveedor recibe los mensajes recientes y lo que digas puede enviarse al chat."
 }

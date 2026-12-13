@@ -4625,5 +4625,6 @@
   "cb785ee9291b63fe": "Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.",
   "f09eef7d73da2dca": "Speaking",
   "f433bbf4425b5f10": "Silence replies",
-  "f8a31591a7f50ead": "You’re speaking"
+  "f8a31591a7f50ead": "You’re speaking",
+  "23a273ce9ed33e2c": "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages."
 }

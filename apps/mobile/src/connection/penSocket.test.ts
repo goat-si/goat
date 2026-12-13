@@ -12,6 +12,7 @@ import { RECONNECT_HEALTHY_RESET_MS } from "@goat2/client";
 import { createMobileSocketGovernor } from "./mobile-socket-governor";
 import {
   PenSocket,
+  observePenInput,
   MAX_UNGOVERNED_PEN_SOCKET_NODES,
   forgetPenSocketNodeState,
   getPenSocketBackoff,
@@ -711,4 +712,25 @@ describe("PenSocket resume race", () => {
     expect(backoffAfter.getAttempt()).toBe(0);
     forgetPenSocketNodeState(trackedNode);
   });
+});
+
+it("binds an accepted input to its machine, thread and command and removes the observer", async () => {
+  const t = setup();
+  await t.started;
+  t.dial.resolve("speech-receipt");
+  await t.opened;
+  const accept = vi.fn();
+  const dispose = observePenInput("node", "owned", "voice-key", accept);
+  const line = { type: "input.accepted", inputId: "input", clientRequestId: "voice-key" };
+  const emit = (frame: object) => t.messages[0]!({ socketId: "speech-receipt", text: JSON.stringify(frame) });
+  emit({ type: "thread_event", threadId: "other", line });
+  emit({ type: "thread_event", threadId: "owned", machine: { nodeId: "elsewhere" }, line });
+  emit({ type: "thread_event", threadId: "owned", line: { ...line, clientRequestId: "typed" } });
+  expect(accept).not.toHaveBeenCalled();
+  emit({ type: "thread_event_batch", threadId: "owned", lines: [line] });
+  expect(accept).toHaveBeenCalledWith("input");
+  dispose();
+  emit({ type: "thread_event", threadId: "owned", line });
+  expect(accept).toHaveBeenCalledOnce();
+  t.socket.close(1000, "");
 });
