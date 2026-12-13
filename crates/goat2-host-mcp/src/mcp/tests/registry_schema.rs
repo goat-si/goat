@@ -1,0 +1,653 @@
+#[test]
+fn surface_schemas_reject_wrong_types_and_unknown_fields() {
+    for (path, cases) in [
+        (
+            "surface.describe",
+            vec![json!({"query": 3}), json!({"unknown": true})],
+        ),
+        (
+            "surface.call",
+            vec![
+                json!({"path": 3}),
+                json!({"path":"thread.list", "unknown":true}),
+                json!({}),
+            ],
+        ),
+    ] {
+        let schema = &entry(path).unwrap()["inputSchema"];
+        let validator = jsonschema::validator_for(schema).unwrap();
+        for args in cases {
+            assert!(!validator.is_valid(&args), "{path}: {args}");
+        }
+    }
+}
+
+#[test]
+fn registry_schema_fields_match_structs() {
+    /// Property names and required keys match the contract's generated schema (the catalog schema adds
+    /// hand-written bounds and descriptions, so the two are not equal as values).
+    fn contract_fields(e: &Value, generated: Value) {
+        let keys = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(keys(&e["inputSchema"]), keys(&generated), "{}", e["path"]);
+        // A keyRequired entry requires clientRequestId on the agent surface even where the shared contract input
+        // leaves it optional (thread_group.*, thread.force_stop).
+        let required = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["required"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|k| k.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut expected = required(&generated);
+        if e["keyRequired"] == true {
+            expected.insert("clientRequestId".to_owned());
+        }
+        assert_eq!(required(&e["inputSchema"]), expected, "{}", e["path"]);
+    }
+    fn fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
+        fields_of::<T>(e, e["examples"][0]["args"].clone());
+    }
+    /// Like [fields] with host set (a path that reaches another machine; an absent host is skipped).
+    fn fields_host<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
+        let mut args = e["examples"][0]["args"].clone();
+        args["host"] = json!("m-b");
+        fields_of::<T>(e, args);
+    }
+    /// Like [fields] for args that set every optional field a struct skips when absent.
+    fn fields_of<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value, args: Value) {
+        let value: T = serde_json::from_value(args).unwrap();
+        let serialized = serde_json::to_value(value).unwrap();
+        let actual: std::collections::BTreeSet<_> =
+            serialized.as_object().unwrap().keys().cloned().collect();
+        let expected: std::collections::BTreeSet<_> = e["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(actual, expected, "{}", e["path"]);
+    }
+    for e in registry() {
+        match e["path"].as_str().unwrap() {
+            "thread.fork" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                fields::<api::ThreadForkArgs>(&full);
+            }
+            "thread.merge_back" => fields::<api::ThreadMergeBackArgs>(e),
+            "thread.organize" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("peer-b");
+                fields_of::<goat2_contracts::ThreadOrganizeInput>(e, args);
+            }
+            "thread.start" => {
+                // Absent-only optional fields are omitted on the wire when None (C5-41).
+                let mut full = e.clone();
+                let args = full["examples"][0]["args"].as_object_mut().unwrap();
+                args.insert("runtimeMode".into(), json!("auto"));
+                args.insert("role".into(), json!("review"));
+                args.insert("continueFrom".into(), json!("thr_prev"));
+                args.insert("isolation".into(), json!("worktree"));
+                args.insert("botWorkKind".into(), json!("coding"));
+                args.insert("attachments".into(), json!(["/work/shot.png"]));
+                args.insert(
+                    "capabilities".into(),
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES),
+                );
+                args.insert(
+                    "machine".into(),
+                    json!({"nodeId": "peer-a", "name": "Peer A"}),
+                );
+                fields::<api::ThreadStartMcpInput>(&full);
+            }
+            // Absent-only fields (interactionMode; botWorkKind, S1b): add them so the round trip
+            // lists them.
+            "thread.launch" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                fields::<api::ThreadLaunchArgs>(&full);
+            }
+            "task.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["interactionMode"] = json!("plan");
+                full["examples"][0]["args"]["botWorkKind"] = json!("general");
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                full["examples"][0]["args"]["capabilities"] =
+                    json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
+                fields::<api::TaskCreateArgs>(&full);
+            }
+            "thread.status" => fields::<api::ThreadStatusArgs>(e),
+            // Absent-only attachments (lane AT 3/4): add them so the round trip lists them.
+            "origin.report" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["attachments"] = json!(["/work/shot.png"]);
+                fields::<api::OriginReportArgs>(&full);
+            }
+            "artifact.pull" => fields::<api::ArtifactPullArgs>(e),
+            "artifact.push" => fields::<api::ArtifactPushArgs>(e),
+            // The second example sets the reply wait fields, which are omitted when absent.
+            "thread.send" => fields_of::<api::ThreadSendArgs>(
+                e,
+                json!({
+                    "threadId": "<threadId>",
+                    "text": "What did the last test run show?",
+                    "waitForReply": true,
+                    "waitTimeoutMs": 30000,
+                    "replyTo": "ext:tok1:0123456789abcdef",
+                    "attachments": ["/work/shot.png"]
+                }),
+            ),
+            "worktree.list" => fields::<api::WorktreeListArgs>(e),
+            "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
+            "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
+            "attachment.pending_list" => fields::<api::AttachmentPendingListArgs>(e),
+            "attachment.discard" => fields::<api::AttachmentDiscardArgs>(e),
+            "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
+            "worktree.cleanup" => fields::<api::WorktreeCleanupArgs>(e),
+            "worktree.remove" => fields::<api::WorktreeRemoveArgs>(e),
+            "workspace.list" => fields_host::<api::WorkspaceListArgs>(e),
+            "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
+            "workspace.read" => fields_host::<api::WorkspaceReadArgs>(e),
+            "workspace.search" => fields_host::<api::WorkspaceSearchArgs>(e),
+            "project.list" => fields_host::<api::ProjectListArgs>(e),
+            "provider.list" => fields::<api::ProviderListArgs>(e),
+            "provider.diagnose" => fields::<api::ProviderDiagnoseArgs>(e),
+            "provider.addable_list" => fields::<api::ProviderAddableListArgs>(e),
+            "terminal.list" => fields::<api::TerminalListArgs>(e),
+            "terminal.read" => fields::<api::TerminalReadArgs>(e),
+            "terminal.open" => fields::<api::TerminalOpenArgs>(e),
+            "terminal.write" => fields::<api::TerminalWriteArgs>(e),
+            "terminal.clear" | "terminal.restart" | "terminal.close" => {
+                fields::<api::TerminalHandleKeyedArgs>(e)
+            }
+            "project.read" => fields_host::<goat2_contracts::ProjectReadInput>(e),
+            "project.secrets_check" => {
+                fields_of::<ProjectSecretsCheckArgs>(
+                    e,
+                    json!({"projectId": "example", "memberId": "m1", "host": "peer-a"}),
+                );
+            }
+            "project.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["defaultModelSelection"] =
+                    json!({"instanceId":"codex", "model":"example"});
+                fields::<api::ProjectCreateArgs>(&full);
+            }
+            "project.update" => {
+                let mut full = e.clone();
+                let args = full["examples"][0]["args"].as_object_mut().unwrap();
+                args.extend(json!({"workspaceRoot":"/tmp/example", "defaultModelSelection":null, "autoPull":true, "projectIcon":null, "faviconPath":null, "defaultThreadEnvMode":null, "scripts":[], "pinned":true, "archived":true}).as_object().unwrap().clone());
+                fields::<api::ProjectUpdateArgs>(&full);
+            }
+            "thread.read" => fields_of::<api::ThreadReadArgs>(
+                e,
+                json!({"threadId": "t", "view": "messages", "tail": 1, "afterPosition": 1,
+                    "runLimit": 1, "maxCharsPerItem": 1}),
+            ),
+            "thread.turn_diff" => fields_host::<api::ThreadTurnDiffArgs>(e),
+            "thread.list" => fields::<api::ThreadListArgs>(e),
+            "thread.replies_inbox" => fields::<api::ThreadRepliesInboxArgs>(e),
+            "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
+            "mailbox.send" => fields_of::<api::MailboxSendArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "text": "Done",
+                    "kind": "reply",
+                    "inReplyToInputId": "in_1",
+                    "clientRequestId": "reply-1"
+                }),
+            ),
+            "mailbox.read" => fields::<api::MailboxReadArgs>(e),
+            "mailbox.wait" => fields_of::<api::MailboxWaitArgs>(
+                e,
+                json!({
+                    "peerId": "ext:tok1:0123456789abcdef",
+                    "mailboxToken": "tok",
+                    "afterSeq": 3,
+                    "timeoutMs": 20000,
+                    "limit": 20
+                }),
+            ),
+            "mailbox.close" => fields::<api::MailboxCloseArgs>(e),
+            "thread.wait" => fields_of::<api::ThreadWaitArgs>(
+                e,
+                json!({"threadId": "<threadId>", "timeoutMs": 60000, "host": "peer-a",
+                    "afterSeq": 41, "inputId": "<inputId>", "returnReply": true}),
+            ),
+            // The second example names a host, so every optional field is set.
+            "thread.stop" => fields_of::<api::ThreadStopArgs>(e, e["examples"][1]["args"].clone()),
+            "thread.interrupt" => {
+                fields_of::<api::ThreadInterruptArgs>(e, e["examples"][1]["args"].clone())
+            }
+            // The second example names a host, so every field is set.
+            "thread.resend" => {
+                fields_of::<api::ThreadResendArgs>(e, e["examples"][1]["args"].clone())
+            }
+            "queued_run.start" => fields_host::<api::QueuedRunStartArgs>(e),
+            "host.status" => fields::<api::HostStatusArgs>(e),
+            "host.diagnostics" => fields::<api::HostDiagnosticsArgs>(e),
+            "environment.settings_read" => fields::<api::EnvironmentSettingsReadArgs>(e),
+            "environment.settings_update" => fields::<api::EnvironmentSettingsUpdateArgs>(e),
+            "environment.usage" => fields::<api::EnvironmentUsageArgs>(e),
+            "provider.set_enabled" => fields::<api::ProviderSetEnabledArgs>(e),
+            "provider.update" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["enabled"] = json!(true);
+                fields::<api::ProviderUpdateArgs>(&full);
+            }
+            "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
+            "provider.check" => fields::<api::ProviderCheckArgs>(e),
+            "provider.add" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAddArgs>(e)
+            }
+            "provider.remove" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderRemoveArgs>(e)
+            }
+            "provider.install" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderInstallArgs>(e)
+            }
+            "provider.login" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLoginArgs>(e)
+            }
+            "provider.auth_respond" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderAuthRespondArgs>(e)
+            }
+            "provider.logout" => {
+                fields::<goat2_host_ports::mcp::provider_lifecycle::ProviderLogoutArgs>(e)
+            }
+            "machine.status" => fields::<api::MachineStatusArgs>(e),
+            "machine.connect" => fields::<api::MachineConnectArgs>(e),
+            "machine.trust" => fields::<api::MachineTrustArgs>(e),
+            "machine.forget" => fields::<api::MachineForgetArgs>(e),
+            "machine.cordon" => fields::<api::MachineCordonArgs>(e),
+            "machine.uncordon" => fields::<api::MachineUncordonArgs>(e),
+            "machine.drain" => fields::<api::MachineDrainArgs>(e),
+            "machine.complete_drain" => fields::<api::MachineCompleteDrainArgs>(e),
+            "machine.hide" | "machine.unhide" => fields::<api::MachineHideArgs>(e),
+            "machine.decommission" => fields::<api::MachineDecommissionArgs>(e),
+            "machine.decommission_status" => fields::<api::MachineDecommissionStatusArgs>(e),
+            "machine.placement" => fields::<api::MachinePlacementArgs>(e),
+            "thread.report_result" => fields::<api::ReportResultArgs>(e),
+            "user.send" => fields::<api::UserSendArgs>(e),
+            "request.ask" => fields::<api::RequestAskArgs>(e),
+            "html.render" => fields::<api::HtmlRenderArgs>(e),
+            "html.list" => fields::<api::HtmlListArgs>(e),
+            "html.preview" => fields::<crate::html_render::preview::PreviewArgs>(e),
+            "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
+            "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
+            "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
+            "decision.answer" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["answers"] = json!({"question": "answer"});
+                full["examples"][0]["args"]["decision"] = json!("accept");
+                full["examples"][0]["args"]["text"] = json!("In my own words");
+                full["examples"][0]["args"]["host"] = json!("cc-13");
+                fields::<goat2_contracts::DecisionAnswerInput>(&full);
+            }
+            "decision.escalate" => fields::<goat2_contracts::DecisionEscalateInput>(e),
+            "handoff.create" => {
+                let full = json!({
+                    "kind": "login",
+                    "label": "GitHub",
+                    "reason": "Sign in",
+                    "placeholder": "ghp_...",
+                    "delivery": "secretRef",
+                    "origin": "https://github.com",
+                    "timeoutMs": 60000,
+                    "clientRequestId": "k1",
+                    "wait": false
+                });
+                let value: goat2_contracts::RequestSecretInput =
+                    serde_json::from_value(full).unwrap();
+                let serialized = serde_json::to_value(value).unwrap();
+                let actual: std::collections::BTreeSet<_> =
+                    serialized.as_object().unwrap().keys().cloned().collect();
+                let expected: std::collections::BTreeSet<_> = e["inputSchema"]["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                assert_eq!(actual, expected, "handoff.create");
+            }
+            "bot.notes_read" => fields::<api::BotNotesReadArgs>(e),
+            "bot.wait_until" => fields::<api::BotWaitUntilArgs>(e),
+            "bot.list_waits" => fields::<api::BotListWaitsArgs>(e),
+            "bot.cancel_wait" => fields::<api::BotCancelWaitArgs>(e),
+            "bot.propose" => fields::<api::BotProposeArgs>(e),
+            "bot.notes_change" => fields::<api::BotNotesChangeArgs>(e),
+            "memory.search" => fields::<api::MemorySearchArgs>(e),
+            "memory.read" => fields::<api::MemoryReadArgs>(e),
+            "memory.edit" => fields::<api::MemoryEditArgs>(e),
+            "memory.remember" => fields::<api::MemoryRememberArgs>(e),
+            "memory.forget" => fields::<api::MemoryForgetArgs>(e),
+            "memory.source" => fields::<api::MemorySourceArgs>(e),
+            "memory.status" => fields::<api::MemoryStatusArgs>(e),
+            "operation.read" => fields::<operations::ReadArgs>(e),
+            "operation.wait" => fields::<operations::WaitArgs>(e),
+            "operation.cancel" => fields::<operations::CancelArgs>(e),
+            "schedule.create" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "projectId": "p1",
+                    "prompt": "Check CI",
+                    "schedule": { "type": "interval", "everyMs": 60000 },
+                    "notificationPolicy": "all_runs",
+                    "title": "CI Check",
+                    "enabled": true,
+                    "bindToCurrentThread": true,
+                    "freshSession": false,
+                    "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
+                    "host": "m-b"
+                });
+                fields::<schedule::ScheduleCreateArgs>(&full);
+            }
+            "schedule.list" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({ "projectId": "p1", "host": "m-b" });
+                fields::<schedule::ScheduleListArgs>(&full);
+            }
+            "schedule.update" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "scheduledTaskId": "sched-1",
+                    "prompt": "Check CI",
+                    "title": "CI Check",
+                    "schedule": { "type": "interval", "everyMs": 60000 },
+                    "notificationPolicy": "all_runs",
+                    "enabled": true,
+                    "bindToCurrentThread": true,
+                    "freshSession": false,
+                    "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
+                    "host": "m-b"
+                });
+                fields::<schedule::ScheduleUpdateArgs>(&full);
+            }
+            "schedule.delete" => fields_host::<schedule::ScheduleDeleteArgs>(e),
+            "schedule.run" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "taskId": "sched-1",
+                    "clientRequestId": "k1"
+                });
+                fields::<schedule::ScheduleRunArgs>(&full);
+            }
+            "schedule.delivery_list" => fields_host::<schedule::ScheduleDeliveryListArgs>(e),
+            "scheduler.status" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({ "local": true, "host": "m-b" });
+                fields::<schedule::SchedulerStatusArgs>(&full);
+            }
+            "decision.request" => fields::<api::DecisionRequestArgs>(e),
+            "task.read" => fields::<api::TaskReadArgs>(e),
+            "task.cancel" => fields::<api::TaskCancelArgs>(e),
+            "thread.search" => fields::<api::ThreadSearchArgs>(e),
+            "thread.unwatch" => fields::<api::ThreadUnwatchArgs>(e),
+            "pull_request.link" => fields::<extra_dispatch::PullRequestLinkArgs>(e),
+            "pull_request.list" => {
+                // The machine is `machine` here: `host` is the forge host of scope search.
+                let mut args = e["examples"][0]["args"].clone();
+                args["machine"] = json!("m-b");
+                fields_of::<extra_dispatch::PullRequestListArgs>(e, args);
+            }
+            "pull_request.watch" => fields::<extra_dispatch::PullRequestWatchArgs>(e),
+            "pull_request.unwatch" => fields::<extra_dispatch::PullRequestUnwatchArgs>(e),
+            "pull_request.read" => fields_host::<extra_dispatch::PullRequestReadArgs>(e),
+            // Generated from the contract; every optional field set so none is skipped.
+            "pull_request.action" => fields_of::<goat2_contracts::PullRequestActionMcpInput>(
+                e,
+                json!({"threadId":"t","url":"u","repository":"r","number":1,"action":"merge",
+                    "headSha":"h","mergeMethod":"squash","body":"b","labels":["l"],
+                    "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
+            ),
+            "pull_request.checks" => fields_host::<extra_dispatch::PullRequestChecksArgs>(e),
+            "pull_request.activity" => fields_host::<extra_dispatch::PullRequestActivityArgs>(e),
+            "review_findings.record" => fields::<goat2_contracts::ReviewFindingsRecordMcpInput>(e),
+            "review_findings.export" => fields::<extra_dispatch::ReviewFindingsExportArgs>(e),
+            "computer_use.request" => fields::<extra_dispatch::ComputerUseRequestArgs>(e),
+            "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
+            "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
+            "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
+            "queue.hold" => fields_host::<extra_dispatch::QueueHoldArgs>(e),
+            "queue.edit" => fields_host::<extra_dispatch::QueueEditArgs>(e),
+            "queue.cancel" => fields_host::<extra_dispatch::QueueCancelArgs>(e),
+            "queue.reorder" => fields_host::<extra_dispatch::QueueReorderArgs>(e),
+            "queue.resume" => fields_host::<extra_dispatch::QueueResumeArgs>(e),
+            "goal.pause" => fields::<extra_dispatch::GoalPauseArgs>(e),
+            "goal.resume" => fields::<extra_dispatch::GoalResumeArgs>(e),
+            "thread.side_chat.create" => fields::<extra_dispatch::ThreadSideChatCreateArgs>(e),
+            "thread.pre_compact_fork" => fields::<extra_dispatch::ThreadPreCompactForkArgs>(e),
+            "ssh.thread_launch" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"]["botWorkKind"] = json!("coding");
+                fields::<extra_dispatch::SshThreadLaunchArgs>(&full);
+            }
+            "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
+            "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "ssh.host_add" => fields::<extra_dispatch::SshHostAddArgs>(e),
+            "ssh.host_forget" => fields::<extra_dispatch::SshHostForgetArgs>(e),
+            "ssh.host_prepare" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "host": "build-linux-1",
+                    "archive": "/tmp/goat2-host.tar.gz",
+                    "binary": "/tmp/goat2-host",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "baseUrl": "https://releases.example.com",
+                    "version": "1.2.0",
+                    "dataDir": "~/.goat2",
+                    "joinCode": "join-example",
+                    "port": 3773,
+                    "forceUpgrade": true,
+                    "clientRequestId": "ssh-prepare-1"
+                });
+                fields::<extra_dispatch::SshHostPrepareArgs>(&full);
+            }
+            "repo.map" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "projectId": "project:example",
+                    "threadId": "thread:example",
+                    "path": "src",
+                    "budgetTokens": 2048,
+                    "focusFiles": ["src/main.rs"],
+                    "focusIdents": ["Engine"],
+                    "excludeUnranked": true,
+                    "maxFiles": 10
+                });
+                fields_host::<goat2_host_ports::mcp::repo_map::RepoMapArgs>(&full);
+            }
+            "docs.search" => fields::<docs::DocsSearchArgs>(e),
+            "docs.read" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "path": "bundled/worktrees.md",
+                    "page": "bundled/worktrees.md",
+                    "section": "goat.json Fields",
+                    "cursor": "line:1",
+                    "startLine": 1,
+                    "maxLines": 100,
+                    "maxBytes": 4096
+                });
+                fields::<docs::DocsReadArgs>(&full);
+            }
+            "environment.read" => fields::<environment::EnvironmentReadArgs>(e),
+            "appearance.theme_read" => fields::<api::AppearanceThemeReadArgs>(e),
+            // Optional fields are skipped when serialized, so these compare with the contract's generated schema.
+            "appearance.theme_set" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::AppearanceThemeSetInput>(
+                ),
+            ),
+            "machine.color_set" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::MachineColorSetInput>(),
+            ),
+            "environment.settings_schema" => {
+                fields::<control_extended::EnvironmentSettingsSchemaArgs>(e)
+            }
+            "bot.list" => fields::<control_extended::BotListArgs>(e),
+            "bot.read" => fields::<control_extended::BotReadArgs>(e),
+            "bot.create" => fields::<control_extended::BotCreateArgs>(e),
+            "bot.update" => fields::<control_extended::BotUpdateArgs>(e),
+            "mcp_server.list" => fields::<control_extended::McpServerListArgs>(e),
+            "mcp_server.status" => fields::<control_extended::McpServerStatusArgs>(e),
+            "mcp.events" => fields::<control_extended::McpEventsArgs>(e),
+            "workflow.run" => fields::<control_extended::WorkflowRunArgs>(e),
+            "skill.list" => fields::<control_extended::SkillListArgs>(e),
+            "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
+            "secret.list" => fields::<control_extended::SecretListArgs>(e),
+            "channel.list" => fields::<control_extended::ChannelListArgs>(e),
+            "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
+            "worktree.status" => fields_host::<part5_ops::WorktreeStatusArgs>(e),
+            "worktree.handoff" => fields::<part5_ops::WorktreeHandoffArgs>(e),
+            "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
+            "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
+            "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
+            "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
+            "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
+            "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
+            "device.open" => fields::<device_dispatch::DeviceOpenArgs>(e),
+            "device.screenshot" => fields::<device_dispatch::DeviceScreenshotArgs>(e),
+            "device.close" => fields::<device_dispatch::DeviceCloseArgs>(e),
+            "artifact.create" => fields::<artifacts::ArtifactCreateArgs>(e),
+            "artifact.update" => fields::<artifacts::ArtifactUpdateArgs>(e),
+            "artifact.read" => fields::<artifacts::ArtifactReadArgs>(e),
+            "artifact.list" => fields::<artifacts::ArtifactListArgs>(e),
+            "artifact.delete" => fields::<artifacts::ArtifactDeleteArgs>(e),
+            "artifact.rename" => fields::<artifacts::ArtifactRenameArgs>(e),
+            "artifact.promote" => fields::<artifacts::ArtifactPromoteArgs>(e),
+            "storage.usage" => fields::<api::StorageUsageArgs>(e),
+            // The second example names items and dryRun, so every field is set.
+            "storage.clean" => {
+                fields_of::<api::StorageCleanArgs>(e, e["examples"][1]["args"].clone())
+            }
+            // Every field set: the examples omit the optional ones.
+            "pending_request.list" => fields_of::<pending_request::PendingRequestListArgs>(
+                e,
+                json!({"threadId": "thr_1", "host": "m-b", "scope": "thread"}),
+            ),
+            "pending_request.read" => fields_host::<pending_request::PendingRequestReadArgs>(e),
+            "pending_request.respond" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["host"] = json!("m-b");
+                args["decision"] = json!("decline");
+                fields_of::<pending_request::PendingRequestRespondArgs>(e, args);
+            }
+            // Generated from the contract struct itself, in its compact listed form; examples omit
+            // optional fields.
+            "screen.run" => assert_eq!(
+                e["inputSchema"],
+                goat2_host_mcp_catalog::listed_contract_schema(
+                    goat2_contracts::codegen::schema_value::<goat2_contracts::ScreenRunRequest>()
+                )
+            ),
+            "code.run" => assert_eq!(
+                e["inputSchema"],
+                goat2_host_mcp_catalog::listed_contract_schema(
+                    goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>()
+                )
+            ),
+            "media.generate_image" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["model"] = json!("gemini-nano-banana-3");
+                args["referenceImages"] = json!(["assets/ref.png"]);
+                args["resolution"] = json!("2K");
+                args["outputFormat"] = json!("png");
+                fields_of::<goat2_contracts::MediaGenerateImageArgs>(e, args);
+            }
+            "media.edit_image" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["provider"] = json!("google");
+                args["model"] = json!("gemini-nano-banana-3");
+                args["aspectRatio"] = json!("1:1");
+                args["resolution"] = json!("2K");
+                args["transparentBackground"] = json!(true);
+                args["outputFormat"] = json!("png");
+                fields_of::<goat2_contracts::MediaEditImageArgs>(e, args);
+            }
+            "media.generate_video" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["lastFramePath"] = json!("assets/end.png");
+                args["keyframes"] =
+                    json!([{"timestampSeconds": 2.0, "imagePath": "assets/kf.png"}]);
+                args["referenceImages"] = json!(["assets/ref.png"]);
+                args["aspectRatio"] = json!("16:9");
+                args["sourceVideoPath"] = json!("assets/src.mp4");
+                fields_of::<goat2_contracts::MediaGenerateVideoArgs>(e, args);
+            }
+            "bot.proposals" => fields::<api::BotProposalsArgs>(e),
+            "thread.set_model" => fields_host::<api::ThreadSetModelArgs>(e),
+            "process.run" => {
+                let mut args = e["examples"][1]["args"].clone();
+                args["cwd"] = json!("/example");
+                args["waitMs"] = json!(5000);
+                args["wakeMode"] = json!("steer");
+                fields_of::<extra_dispatch::ProcessRunArgs>(e, args);
+            }
+            "process.read" => {
+                let mut args = e["examples"][0]["args"].clone();
+                args["tailBytes"] = json!(4096);
+                fields_of::<extra_dispatch::ProcessReadArgs>(e, args);
+            }
+            "process.list" => {
+                fields_of::<extra_dispatch::ProcessListArgs>(e, json!({ "includeEnded": true }));
+            }
+            "process.stop" => fields::<extra_dispatch::ProcessStopArgs>(e),
+            "thread_group.create" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupCreateInput>(),
+            ),
+            "thread_group.list" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupListInput>(),
+            ),
+            "thread_group.read" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupReadInput>(),
+            ),
+            "thread_group.update" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupUpdateInput>(),
+            ),
+            "thread_group.delete" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupDeleteInput>(),
+            ),
+            "thread_group.spawn" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupSpawnInput>(),
+            ),
+            "thread.force_stop" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadForceStopInput>(),
+            ),
+            // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
+            // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
+            "surface.describe" | "surface.call" => (),
+            p if goat2_contracts::SlackToolTier::of_path(p).is_some()
+                || goat2_contracts::is_discord_tool_path(p) => {}
+            path => panic!("no schema comparison for {path}"),
+        }
+    }
+}
