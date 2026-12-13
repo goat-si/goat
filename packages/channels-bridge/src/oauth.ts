@@ -89,7 +89,7 @@ export async function handleSlackOAuthInit(
   authUrl.searchParams.set("client_id", clientId);
   authUrl.searchParams.set(
     "scope",
-    "app_mentions:read,channels:history,channels:read,chat:write,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read",
+    "app_mentions:read,channels:history,channels:read,chat:write,commands,files:read,files:write,groups:history,groups:read,im:history,im:read,im:write,mpim:history,mpim:read,reactions:write,users:read",
   );
   authUrl.searchParams.set("redirect_uri", redirectUri);
   authUrl.searchParams.set("state", outerState);
@@ -170,6 +170,8 @@ export async function handleSlackOAuthCallback(
   const botToken = readStringField(tokenJson, "access_token")?.trim() ?? "";
   const refreshToken = readStringField(tokenJson, "refresh_token")?.trim();
   const botUserId = readStringField(tokenJson, "bot_user_id")?.trim() ?? "";
+  const authedUserObj = isRecord(tokenJson["authed_user"]) ? tokenJson["authed_user"] : null;
+  const authedUserId = authedUserObj !== null ? readStringField(authedUserObj, "id")?.trim() : undefined;
   const scope = readStringField(tokenJson, "scope")?.trim() ?? "";
 
   if (teamId.length === 0 || botToken.length === 0) {
@@ -194,6 +196,7 @@ export async function handleSlackOAuthCallback(
     teamId,
     teamName,
     botUserId,
+    ...(authedUserId !== undefined && authedUserId.length > 0 ? { authedUserId } : {}),
     scope,
     botToken,
     ...(refreshToken !== undefined && refreshToken.length > 0 ? { refreshToken } : {}),

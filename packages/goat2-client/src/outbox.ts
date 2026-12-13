@@ -38,6 +38,8 @@ export interface OutboxEntry {
   reqIds: string[];
   status: OutboxStatus;
   error: string | null;
+  /** False when the host rejected the payload permanently (e.g. payload_too_large); Retry is withheld. */
+  retryable?: boolean;
   createdAt: string;
 }
 
@@ -210,13 +212,15 @@ export class Outbox {
       this.update(e.clientRequestId, (x) => ({ ...x, status: "confirmed", error: null }));
     } else {
       const unavailable = parseModelUnavailable(result.error?.details);
+      const nonRetryable = result.error?.reason === "payload_too_large";
       this.update(e.clientRequestId, (x) => {
-        const { modelUnavailable: _previous, ...rest } = x;
+        const { modelUnavailable: _previous, retryable: _previousRetryable, ...rest } = x;
         return {
           ...rest,
           status: "failed",
           error: result.error?.message ?? "The host refused this message.",
           ...(unavailable ? { modelUnavailable: unavailable } : {}),
+          ...(nonRetryable ? { retryable: false } : {}),
         };
       });
     }
@@ -265,7 +269,7 @@ export class Outbox {
     beforeSend?: (entry: OutboxEntry) => "defer" | string | null,
   ) {
     const e = this.entries.find((x) => x.clientRequestId === id);
-    if (!e || (e.status !== "unconfirmed" && e.status !== "failed")) return;
+    if (!e || (e.status !== "unconfirmed" && e.status !== "failed") || e.retryable === false) return;
     const threadId = resolveThread(e.target, e.clientRequestId);
     if (!connected || !threadId) {
       this.update(id, (x) => ({ ...x, status: "queued", error: null }));

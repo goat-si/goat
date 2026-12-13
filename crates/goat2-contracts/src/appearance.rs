@@ -980,6 +980,7 @@ mod client_settings_version {
     }
 }
 
+#[rustfmt::skip]
 mod keybindings_version {
     use serde::{Deserialize, Deserializer, Serializer, de, ser};
 
@@ -989,13 +990,10 @@ mod keybindings_version {
         }
         s.serialize_u32(*v)
     }
-
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
         let v = u32::deserialize(d)?;
         if v != super::APPEARANCE_KEYBINDINGS_VERSION {
-            return Err(de::Error::custom(format!(
-                "unsupported keybindings.json version {v}"
-            )));
+            return Err(de::Error::custom(format!("unsupported keybindings.json version {v}")));
         }
         Ok(v)
     }

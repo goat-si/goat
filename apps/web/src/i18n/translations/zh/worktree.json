@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "取消",
+  "worktree.continueOnMachine.description": "通过 Pen 2 将未推送的提交和未提交的更改作为 SHA-256 校验的 git 包传输。",
+  "worktree.continueOnMachine.done": "已在 {machine} 上恢复工作树。",
+  "worktree.continueOnMachine.failed": "无法传输工作树包。",
+  "worktree.continueOnMachine.machineLabel": "目标机器",
+  "worktree.continueOnMachine.noMachines": "没有可用的在线对等机器。",
+  "worktree.continueOnMachine.startCta": "传输并继续",
+  "worktree.continueOnMachine.title": "在另一台机器上继续",
+  "worktree.continueOnMachine.transferring": "正在传输包...",
   "worktree.setupApproval.approve": "批准并运行",
   "worktree.setupApproval.approveUpdated": "批准更新后的脚本",
   "worktree.setupApproval.approving": "正在批准…",

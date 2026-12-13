@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { MENU_ACTION_CHANNEL } from "./preview/channels.ts";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 function loadPreload(options: {
   readonly build: { commit: string; branch: string; builtAt: string | null; dirty: boolean } | null;
@@ -29,7 +30,7 @@ function loadPreload(options: {
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: {
         exposeInMainWorld: (name: string, value: unknown) => {
@@ -38,7 +39,7 @@ function loadPreload(options: {
       },
       webFrame,
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

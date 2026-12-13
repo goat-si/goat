@@ -257,10 +257,13 @@ export async function signMacApplication(
       // The computer use helper (Contents/Helpers) comes signed by scripts/build-computer-use-helper.sh
       // and must keep that signature: re-signing it would make macOS treat it as a new app and drop its
       // Accessibility and Screen Recording grants. Contents/Resources/bin/* are signed explicitly above
-      // without unnecessary Electron entitlements. The app's own seal still covers both as nested code.
+      // without unnecessary Electron entitlements. Contents/Resources/node-compile-cache/* holds pure V8
+      // bytecode data files (not Mach-O binaries), so skipping individual codesign avoids extra timestamp
+      // calls while the outer .app signature still seals every byte into _CodeSignature/CodeResources.
       ignore: (file: string) =>
         file.startsWith(`${normalizedApp}/Contents/Helpers/`) ||
-        file.startsWith(`${normalizedApp}/Contents/Resources/bin/`),
+        file.startsWith(`${normalizedApp}/Contents/Resources/bin/`) ||
+        file.startsWith(`${normalizedApp}/Contents/Resources/node-compile-cache/`),
     });
   };
 

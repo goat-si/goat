@@ -50,6 +50,9 @@ pub(super) async fn post_login(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if let Some(resp) = super::manage::remote_self_lockout_response() {
+        return resp;
+    }
     let mut resp = if !auth_ok(&headers, &state.ui_token) {
         let mut unauth = StatusCode::UNAUTHORIZED.into_response();
         attach_no_store_headers(&mut unauth);
@@ -246,6 +249,9 @@ pub(super) async fn post_login_complete(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    if let Some(resp) = super::manage::remote_self_lockout_response() {
+        return resp;
+    }
     let mut resp = if !auth_ok(&headers, &state.ui_token) {
         let mut unauth = StatusCode::UNAUTHORIZED.into_response();
         attach_no_store_headers(&mut unauth);

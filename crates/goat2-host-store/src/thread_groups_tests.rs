@@ -485,3 +485,40 @@ fn the_force_stop_audit_appends_and_rotates() {
     assert_eq!(read.len(), 1);
     assert_eq!(read[0].audit_id, "fs_2");
 }
+
+#[test]
+fn open_sweeps_crash_torn_temp_files_without_touching_live_pid_or_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThreadGroupStore::open(dir.path()).unwrap();
+    let created = store
+        .create(
+            "local",
+            "person",
+            ThreadGroupCreateInput {
+                title: Some("Durable Group".into()),
+                ..Default::default()
+            },
+            false,
+            NOW,
+            None,
+        )
+        .unwrap();
+    drop(store);
+
+    let groups_dir = dir.path().join(THREAD_GROUPS_DIR);
+    let stale_tmp = groups_dir.join(".groups.json.99999991.deadbeef.tmp");
+    let active_tmp = groups_dir.join(format!(".groups.json.{}.inflight.tmp", std::process::id()));
+    std::fs::write(&stale_tmp, b"partial-crash").unwrap();
+    std::fs::write(&active_tmp, b"in-flight").unwrap();
+
+    let reopened = ThreadGroupStore::open(dir.path()).unwrap();
+    assert!(
+        !stale_tmp.exists(),
+        "dead-PID crash-torn temp must be swept"
+    );
+    assert!(active_tmp.exists(), "live-PID temp must not be unlinked");
+    assert_eq!(
+        reopened.get(&created.group_id).unwrap().title.as_deref(),
+        Some("Durable Group")
+    );
+}

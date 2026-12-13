@@ -56,6 +56,16 @@ pub enum NetworkPolicy {
     Deny,
     /// Permit loopback communication only.
     LoopbackOnly,
+    /// Permit outbound connections exclusively through a local enforcing proxy
+    /// (loopback TCP `proxy_port` and/or Unix domain `proxy_socket`).
+    ProxyOnly {
+        /// Loopback proxy TCP port (`1..=65535`), when routing via local TCP proxy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy_port: Option<u16>,
+        /// Absolute path to a Unix domain socket served by an enforcing egress proxy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy_socket: Option<PathBuf>,
+    },
     /// Permit outbound connections restricted to specific hosts and ports.
     Allowlist {
         /// Allowed hostnames or IP literals (must be non-empty).
@@ -76,27 +86,58 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
             mode: String,
             hosts: Option<Vec<String>>,
             ports: Option<Vec<u16>>,
+            proxy_port: Option<u16>,
+            proxy_socket: Option<PathBuf>,
         }
 
         let raw = RawNetworkPolicy::deserialize(deserializer)?;
         match raw.mode.as_str() {
             "deny" => {
-                if raw.hosts.is_some() || raw.ports.is_some() {
+                if raw.hosts.is_some()
+                    || raw.ports.is_some()
+                    || raw.proxy_port.is_some()
+                    || raw.proxy_socket.is_some()
+                {
                     return Err(serde::de::Error::custom(
-                        "network mode `deny` does not accept `hosts` or `ports`",
+                        "network mode `deny` does not accept `hosts`, `ports`, `proxy_port`, or `proxy_socket`",
                     ));
                 }
                 Ok(Self::Deny)
             }
             "loopback_only" => {
-                if raw.hosts.is_some() || raw.ports.is_some() {
+                if raw.hosts.is_some()
+                    || raw.ports.is_some()
+                    || raw.proxy_port.is_some()
+                    || raw.proxy_socket.is_some()
+                {
                     return Err(serde::de::Error::custom(
-                        "network mode `loopback_only` does not accept `hosts` or `ports`",
+                        "network mode `loopback_only` does not accept `hosts`, `ports`, `proxy_port`, or `proxy_socket`",
                     ));
                 }
                 Ok(Self::LoopbackOnly)
             }
+            "proxy_only" => {
+                if raw.hosts.is_some() || raw.ports.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "network mode `proxy_only` does not accept `hosts` or `ports`",
+                    ));
+                }
+                if raw.proxy_port.is_none() && raw.proxy_socket.is_none() {
+                    return Err(serde::de::Error::custom(
+                        "network mode `proxy_only` requires `proxy_port` and/or `proxy_socket`",
+                    ));
+                }
+                Ok(Self::ProxyOnly {
+                    proxy_port: raw.proxy_port,
+                    proxy_socket: raw.proxy_socket,
+                })
+            }
             "allowlist" => {
+                if raw.proxy_port.is_some() || raw.proxy_socket.is_some() {
+                    return Err(serde::de::Error::custom(
+                        "network mode `allowlist` does not accept `proxy_port` or `proxy_socket`",
+                    ));
+                }
                 let hosts = raw
                     .hosts
                     .ok_or_else(|| serde::de::Error::missing_field("hosts"))?;
@@ -107,7 +148,7 @@ impl<'de> Deserialize<'de> for NetworkPolicy {
             }
             other => Err(serde::de::Error::unknown_variant(
                 other,
-                &["deny", "loopback_only", "allowlist"],
+                &["deny", "loopback_only", "proxy_only", "allowlist"],
             )),
         }
     }
@@ -207,6 +248,15 @@ pub struct SandboxPolicy {
     /// Optional absolute working directory set prior to executing the target.
     #[serde(default)]
     pub working_dir: Option<PathBuf>,
+    /// Mask known host credential files and directories inside the sandbox (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub mask_credentials: bool,
+    /// Additional absolute paths explicitly masked from sandbox read/write access.
+    #[serde(default)]
+    pub masked_paths: Vec<PathBuf>,
+    /// Enforce POSIX exec hijacking protection (`PATH` & relative exec checks; defaults to `true`).
+    #[serde(default = "default_true")]
+    pub block_exec_hijacking: bool,
 }
 
 impl Default for SandboxPolicy {
@@ -221,6 +271,9 @@ impl Default for SandboxPolicy {
             allow_exec: true,
             allow_fork: false,
             working_dir: None,
+            mask_credentials: true,
+            masked_paths: Vec::new(),
+            block_exec_hijacking: true,
         }
     }
 }
@@ -260,6 +313,9 @@ impl SandboxPolicy {
         }
         if let Some(dir) = &self.working_dir {
             validate_policy_path("working_dir", dir, false)?;
+        }
+        for path in &self.masked_paths {
+            validate_policy_path("masked_paths", path, false)?;
         }
 
         validate_network_policy(&self.network)?;
@@ -307,6 +363,9 @@ impl SandboxPolicy {
 pub fn is_dangerous_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     if FORBIDDEN_ENV_KEYS.contains(&upper.as_str()) {
+        return true;
+    }
+    if crate::safety_gate::is_prohibited_bypass_env_key(key) {
         return true;
     }
     FORBIDDEN_ENV_PREFIXES
@@ -395,6 +454,25 @@ fn validate_resource_limits(limits: &ResourceLimits, allow_fork: bool) -> Result
 fn validate_network_policy(network: &NetworkPolicy) -> Result<(), SandboxError> {
     match network {
         NetworkPolicy::Deny | NetworkPolicy::LoopbackOnly => Ok(()),
+        NetworkPolicy::ProxyOnly {
+            proxy_port,
+            proxy_socket,
+        } => {
+            if proxy_port.is_none() && proxy_socket.is_none() {
+                return Err(SandboxError::InvalidNetworkPolicy(
+                    "proxy_only must specify `proxy_port` and/or `proxy_socket`".to_string(),
+                ));
+            }
+            if *proxy_port == Some(0) {
+                return Err(SandboxError::InvalidNetworkPolicy(
+                    "proxy_only `proxy_port` must not be 0".to_string(),
+                ));
+            }
+            if let Some(sock) = proxy_socket {
+                validate_policy_path("network.proxy_socket", sock, false)?;
+            }
+            Ok(())
+        }
         NetworkPolicy::Allowlist { hosts, ports } => {
             if hosts.is_empty() {
                 return Err(SandboxError::InvalidNetworkPolicy(
@@ -627,6 +705,10 @@ mod tests {
         for network in [
             NetworkPolicy::Deny,
             NetworkPolicy::LoopbackOnly,
+            NetworkPolicy::ProxyOnly {
+                proxy_port: Some(8080),
+                proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+            },
             NetworkPolicy::Allowlist {
                 hosts: vec!["api.example.com".to_string()],
                 ports: vec![443],
@@ -640,6 +722,21 @@ mod tests {
             let json = serde_json::to_vec(&policy).unwrap();
             let decoded = SandboxPolicy::from_json_slice(&json).unwrap();
             assert_eq!(decoded, policy);
+        }
+
+        // Cross-variant & invalid proxy_only JSON payloads fail closed.
+        for bad in [
+            &br#"{"version": 1, "network": {"mode": "proxy_only"}}"#[..],
+            &br#"{"version": 1, "network": {"mode": "proxy_only", "proxy_port": 0}}"#[..],
+            &br#"{"version": 1, "network": {"mode": "proxy_only", "proxy_port": 8080, "hosts": ["a.com"]}}"#[..],
+            &br#"{"version": 1, "network": {"mode": "proxy_only", "proxy_socket": "relative.sock"}}"#[..],
+            &br#"{"version": 1, "network": {"mode": "deny", "proxy_port": 8080}}"#[..],
+            &br#"{"version": 1, "network": {"mode": "allowlist", "hosts": ["a.com"], "ports": [443], "proxy_port": 8080}}"#[..],
+        ] {
+            assert!(
+                SandboxPolicy::from_json_slice(bad).is_err(),
+                "expected invalid network payload to fail closed"
+            );
         }
 
         let bad_wd = SandboxPolicy {

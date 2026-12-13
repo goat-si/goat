@@ -382,6 +382,118 @@ impl TelegramChannelManager {
         self.build_public_config(&stored)
     }
 
+    /// Bot API 9.6 Managed Bots flow: retrieves the newly created managed bot's token via
+    /// `getManagedBotToken` using the manager bot token, validates it with `getMe`, and persists
+    /// it as an independent BYOB connection (never logging or exposing either token on error).
+    pub async fn provision_managed_bot(
+        &self,
+        manager_bot_token: &str,
+        managed_bot_user_id: i64,
+        connection_id: Option<String>,
+    ) -> Result<ChannelConnectionConfig, TelegramManagerError> {
+        self.provision_managed_bot_for_owner(
+            manager_bot_token,
+            managed_bot_user_id,
+            connection_id,
+            None,
+            0,
+        )
+        .await
+    }
+
+    /// Bot API 9.6 Managed Bots flow with optional automatic owner-user linking so the creator can
+    /// Provisions a Telegram Bot API 9.6 Managed Bot (token fetched via `getManagedBotToken`),
+    /// saves it as an enabled BYOB connection, and links the verified parent-connection user
+    /// preserving their `account_id` and `runtime_mode_ceiling` (never escalating privileges).
+    pub async fn provision_managed_bot_for_owner(
+        &self,
+        manager_bot_token: &str,
+        managed_bot_user_id: i64,
+        connection_id: Option<String>,
+        verified_link: Option<(&str, &str, RuntimeMode)>,
+        now_ms: u64,
+    ) -> Result<ChannelConnectionConfig, TelegramManagerError> {
+        let managed_token = self
+            .api
+            .get_managed_bot_token(manager_bot_token, managed_bot_user_id)
+            .await
+            .map_err(|err| {
+                TelegramManagerError::InvalidToken(redact_telegram_error(
+                    &err.to_string(),
+                    &[manager_bot_token],
+                ))
+            })?;
+        let cfg = self
+            .configure_byob(TelegramConfigureByobRequest {
+                connection_id,
+                enabled: true,
+                auth_mode: None,
+                unlinked_runtime_mode_ceiling: None,
+                channel_scope: None,
+                allowed_scope_ids: None,
+                bot_bindings: None,
+                credentials: Some(goat2_contracts::ChannelCredentialsInput {
+                    app_token: None,
+                    bot_token: Some(goat2_contracts::SecretPlaintext::new(managed_token)),
+                    signing_secret: None,
+                    user_token: None,
+                    public_key: None,
+                    clear_credentials: false,
+                }),
+            })
+            .await?;
+        if let Some((uid, account_id, ceiling)) = verified_link {
+            let uid = uid.trim();
+            if !uid.is_empty() {
+                self.auto_link_verified_user(&cfg.connection_id, uid, account_id, ceiling, now_ms)?;
+            }
+        }
+        Ok(cfg)
+    }
+
+    /// Links a verified Telegram user on `connection_id` with an explicit `account_id` and
+    /// `runtime_mode_ceiling` copied from a verified parent-connection link.
+    pub fn auto_link_verified_user(
+        &self,
+        connection_id: &str,
+        external_user_id: &str,
+        account_id: &str,
+        runtime_mode_ceiling: RuntimeMode,
+        now_ms: u64,
+    ) -> Result<(), TelegramManagerError> {
+        self.ensure_exists(connection_id)?;
+        self.store.link_user(
+            connection_id,
+            external_user_id,
+            account_id,
+            runtime_mode_ceiling,
+            None,
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    /// Marks a connection as `Error` with a redacted `last_error` (e.g., 409 polling conflict).
+    pub fn record_runtime_error(
+        &self,
+        connection_id: &str,
+        raw_error: &str,
+        extra_secrets: &[&str],
+    ) -> Result<(), TelegramManagerError> {
+        let redacted = redact_telegram_error(raw_error, extra_secrets);
+        let updated = {
+            let mut map = self.connections.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = map.get_mut(connection_id).ok_or_else(|| {
+                TelegramManagerError::ConnectionNotFound(connection_id.to_owned())
+            })?;
+            entry.status = ChannelConnectionStatus::Error;
+            entry.persisted.last_error = Some(redacted);
+            entry.persisted.clone()
+        };
+        self.store.upsert_connection(&updated)?;
+        Ok(())
+    }
+
     /// Completes 1-Click Deep-Link Managed onboarding (`mode = OAuthManaged`, 0 local bot token).
     pub fn complete_deeplink_managed(
         &self,
@@ -414,11 +526,17 @@ impl TelegramChannelManager {
             validate_bot_bindings(&bot_bindings)?;
         }
 
+        let numeric_bot_id = req
+            .bot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.parse::<i64>().is_ok_and(|id| id > 0))
+            .map(str::to_owned);
         let persisted = PersistedTelegramConnection {
             connection_id: connection_id.clone(),
             mode: ChannelConnectionMode::OAuthManaged,
             enabled: true,
-            bot_id: req.bot_id.or_else(|| prev.and_then(|p| p.bot_id.clone())),
+            bot_id: numeric_bot_id.or_else(|| prev.and_then(|p| p.bot_id.clone())),
             bot_username: req
                 .bot_username
                 .or_else(|| prev.and_then(|p| p.bot_username.clone())),

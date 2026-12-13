@@ -87,6 +87,8 @@ pub fn require_local_thread_for_command(
         | Command::VcsDiffFileContents { thread_id, .. }
         | Command::RestoreThreadWorkspace { thread_id, .. }
         | Command::RevertCheckpoint { thread_id, .. }
+        | Command::CheckpointRestore { thread_id, .. }
+        | Command::CheckpointRedo { thread_id, .. }
         | Command::ChangeThreadWorkspace { thread_id, .. }
         | Command::HandoffWorktree { thread_id, .. }
         | Command::ThreadPullRequest { thread_id, .. }

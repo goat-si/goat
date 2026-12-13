@@ -42,11 +42,10 @@ export type Goat2BotChannelOpResult =
 
 /**
  * Operations permitted over a paired phone socket (phone_policy.rs bot_channel_policy).
- * BYOB credential config, disconnect, and remove_connection remain LocalUiOnly on desktop.
+ * Destructive disconnect and remove_connection remain LocalUiOnly on desktop.
  */
 export type MobileBotChannelPhoneOp = Exclude<
   BotChannelOp,
-  | { readonly op: "configure_byob" }
   | { readonly op: "disconnect" }
   | { readonly op: "remove_connection" }
 >;
@@ -57,6 +56,7 @@ const PHONE_BOT_CHANNEL_OPS: ReadonlySet<BotChannelOp["op"]> = new Set<MobileBot
   "list_scopes",
   "start_oauth",
   "complete_oauth",
+  "configure_byob",
   "test_ping",
   "reconnect",
   "issue_link_code",

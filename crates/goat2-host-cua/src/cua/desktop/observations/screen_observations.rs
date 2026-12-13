@@ -6,6 +6,7 @@ impl ScreenObservations {
         Self {
             index: ObservationIndex::default(),
             previous: HashMap::new(),
+            snapshots: super::snapshot_delta::SnapshotStore::from_env(),
             next_id: Box::new(next_id),
         }
     }

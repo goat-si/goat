@@ -803,6 +803,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     });
     if (swapTarget) await sweepSwapSiblings(swapTarget, updatesDir);
     const prunedCache = await adapter.pruneCache();
+    const { sweepUpdateStateTempFiles } = await import("./writeFileAtomic.ts");
+    await sweepUpdateStateTempFiles(updatesDir, ["pending-desktop-update.json", "desktop-update-channel.json", "desktop-update-install-policy.json", "desktop-update-install.json", "handed-off-update.json"], platform).catch(() => undefined);
     if (swept.ejected.length > 0 || swept.stuck.length > 0 || swept.removedStaging.length > 0 || prunedCache.length > 0) {
       options.log?.(
         `updates: cleaned update leftovers: ${swept.ejected.length} disk image(s) ejected, ${swept.stuck.length} would not eject, ${swept.removedStaging.length} staging folder(s) and ${prunedCache.length} cached download(s) removed`,

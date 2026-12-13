@@ -91,12 +91,6 @@ export function agentToolListingLabel(listing: AgentToolListing, locale?: WebLoc
   return webT(AGENT_TOOL_LISTING_LABEL_KEYS[listing], undefined, locale);
 }
 
-export const AGENT_TOOL_LISTING_LABELS: Readonly<Record<AgentToolListing, string>> = {
-  core: webT("settings.skillsMcp.listing.core", undefined, "en"),
-  full: webT("settings.skillsMcp.listing.full", undefined, "en"),
-  core_eval: webT("settings.skillsMcp.listing.core_eval", undefined, "en"),
-};
-
 export interface BuiltInSkillMeta {
   readonly name: BuiltInSkillName;
   readonly labelKey: WebTranslationKey;

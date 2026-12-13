@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { LabsAvailability } from "./labsFeatures";
 
-// What the build links: the GoatThreadFeed module, its view, and the conversation cache module.
-const build = vi.hoisted(() => ({ module: true, view: true, cache: true }));
+// What the build links: the GoatThreadFeed module, its view, the conversation cache module, and GoatPenRs.
+const build = vi.hoisted(() => ({ module: true, view: true, cache: true, clientCore: true }));
 
 vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) => (build.module && name === "GoatThreadFeed" ? {} : null),
 }));
 vi.mock("../../../connection/conversation-cache", () => ({ conversationCacheInBuild: async () => build.cache }));
+vi.mock("../../../connection/client-core", () => ({ clientCoreInBuild: async () => build.clientCore }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,7 +36,7 @@ async function ask(): Promise<{ readonly labs: LabsAvailability; readonly thread
 }
 
 beforeEach(() => {
-  Object.assign(build, { module: true, view: true, cache: true });
+  Object.assign(build, { module: true, view: true, cache: true, clientCore: true });
   vi.stubGlobal("expo", {
     getViewConfig: (name: string) => (build.view && name === "GoatThreadFeed" ? { validAttributes: {} } : null),
   });
@@ -71,9 +72,10 @@ describe("Labs availability", () => {
     expect((await ask()).labs).toMatchObject({ threadFeed: false, botFeed: true });
   });
 
-  it("asks the build for the conversation cache and never offers the Rust client core", async () => {
-    expect((await ask()).labs).toMatchObject({ conversationCache: true, clientCoreReader: false });
+  it("asks the build for the conversation cache and the Rust client core", async () => {
+    expect((await ask()).labs).toMatchObject({ conversationCache: true, clientCore: true });
     build.cache = false;
-    expect((await ask()).labs).toMatchObject({ conversationCache: false, clientCoreReader: false });
+    build.clientCore = false;
+    expect((await ask()).labs).toMatchObject({ conversationCache: false, clientCore: false });
   });
 });

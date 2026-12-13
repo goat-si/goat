@@ -386,13 +386,6 @@ export function getGlobalSkillsFeedSnapshot(client: HostClient | null): GlobalSk
   return client ? getStore(client).getSnapshot() : EMPTY_SNAPSHOT;
 }
 
-export function subscribeGlobalSkillsFeed(
-  client: HostClient | null,
-  listener: () => void,
-): () => void {
-  return client ? getStore(client).subscribe(listener) : EMPTY_STORE.subscribe(listener);
-}
-
 export function rescanGlobalSkillsFeed(
   client: HostClient | null,
   options?: { readonly force?: boolean },
@@ -419,11 +412,6 @@ export function removeGlobalSkillFromFeed(
     return Promise.resolve({ ok: false, error: "Not connected to the GOAT host." });
   }
   return getStore(client).remove(name);
-}
-
-export function invalidateGlobalSkillsFeed(client: HostClient | null): void {
-  if (!client) return;
-  getStore(client).invalidate();
 }
 
 export function notifyGlobalSkillsSettingsChanged(

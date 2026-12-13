@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::bot_api::{
-    SendMediaRequest, SendMessageOutcome, SendMessageRequest, TelegramApiError,
-    TelegramBotApiClient,
+    KeyboardButtonRequestManagedBot, SendMediaRequest, SendMessageOutcome, SendMessageRequest,
+    TelegramApiError, TelegramBotApiClient, TelegramUpdate,
 };
 use super::config_store::{
     PersistedTelegramConnection, TelegramConfigStore, TelegramOutboxConfig,
@@ -218,7 +218,7 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
     assert_eq!(*seen_offsets.lock().unwrap(), vec![0, 502]);
     assert_eq!(
         seen_allowed.lock().unwrap()[0],
-        json!(["message", "callback_query"])
+        json!(["message", "callback_query", "managed_bot"])
     );
     assert_eq!(
         store
@@ -481,4 +481,157 @@ async fn byob_get_file_and_multipart_send_document_work_end_to_end() {
         telegram_bot_token_secret_name("tg-1"),
         "telegram-tg-1-bot-token"
     );
+}
+
+#[tokio::test]
+async fn managed_bot_api_96_request_token_and_provision_flow() {
+    let seen_request_markup = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let markup_clone = seen_request_markup.clone();
+    let seen_user_id = Arc::new(Mutex::new(None::<i64>));
+    let uid_clone = seen_user_id.clone();
+
+    let manager_token = "111111:MANAGER_SECRET_TOKEN_XYZ";
+    let child_token = "999999:MANAGED_CHILD_TOKEN_ABC";
+    let child_token_resp = child_token.to_owned();
+
+    let app = Router::new()
+        .route(
+            "/bot{token}/sendMessage",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let markup_clone = markup_clone.clone();
+                async move {
+                    *markup_clone.lock().unwrap() = body.get("reply_markup").cloned();
+                    Json(json!({ "ok": true, "result": { "message_id": 701 } }))
+                }
+            }),
+        )
+        .route(
+            "/bot{token}/getManagedBotToken",
+            post(move |Json(body): Json<serde_json::Value>| {
+                let uid_clone = uid_clone.clone();
+                let child_token_resp = child_token_resp.clone();
+                async move {
+                    let uid = body.get("user_id").and_then(serde_json::Value::as_i64);
+                    *uid_clone.lock().unwrap() = uid;
+                    if uid == Some(999999) {
+                        Json(json!({ "ok": true, "result": child_token_resp }))
+                    } else {
+                        Json(json!({
+                            "ok": false,
+                            "error_code": 400,
+                            "description": "Bad Request: managed bot not found for token 111111:MANAGER_SECRET_TOKEN_XYZ"
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/bot{token}/getMe",
+            get(|| async {
+                Json(json!({
+                    "ok": true,
+                    "result": {
+                        "id": 999999,
+                        "username": "my_managed_goat_bot",
+                        "first_name": "My Managed GOAT Bot",
+                        "can_join_groups": true,
+                        "can_read_all_group_messages": true
+                    }
+                }))
+            }),
+        );
+
+    let base = spawn_mock_telegram(app).await;
+    let client = TelegramBotApiClient::new(&base);
+
+    // 1. Send KeyboardButtonRequestManagedBot reply keyboard
+    let req_outcome = client
+        .send_managed_bot_request(
+            manager_token,
+            7001001,
+            "Tap below to create a dedicated GOAT bot:",
+            "Create GOAT Bot",
+            &KeyboardButtonRequestManagedBot {
+                request_id: 42,
+                suggested_name: Some("My GOAT Bot".into()),
+                suggested_username: Some("my_managed_goat_bot".into()),
+            },
+        )
+        .await;
+    assert_eq!(
+        req_outcome,
+        SendMessageOutcome::Delivered {
+            message_id: 701,
+            fell_back_to_plain_text: false,
+        }
+    );
+    let markup = seen_request_markup.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        markup["keyboard"][0][0]["request_managed_bot"]["request_id"],
+        json!(42)
+    );
+    assert_eq!(
+        markup["keyboard"][0][0]["request_managed_bot"]["suggested_username"],
+        json!("my_managed_goat_bot")
+    );
+
+    // 2. Deserialize Bot API 9.6 `managed_bot` update & `managed_bot_created` service message
+    let update: TelegramUpdate = serde_json::from_value(json!({
+        "update_id": 5001,
+        "managed_bot": {
+            "user": { "id": 551122, "is_bot": false, "first_name": "Jun", "username": "jun" },
+            "bot": { "id": 999999, "is_bot": true, "first_name": "My Managed GOAT Bot", "username": "my_managed_goat_bot" }
+        },
+        "message": {
+            "message_id": 702,
+            "chat": { "id": 7001001, "type": "private" },
+            "date": 1765600000,
+            "managed_bot_created": {
+                "bot": { "id": 999999, "is_bot": true, "first_name": "My Managed GOAT Bot", "username": "my_managed_goat_bot" }
+            }
+        }
+    }))
+    .expect("deserialize Bot API 9.6 managed_bot update");
+    assert_eq!(update.managed_bot.as_ref().unwrap().bot.id, 999999);
+    assert_eq!(
+        update
+            .message
+            .as_ref()
+            .unwrap()
+            .managed_bot_created
+            .as_ref()
+            .unwrap()
+            .bot
+            .username
+            .as_deref(),
+        Some("my_managed_goat_bot")
+    );
+
+    // 3. Error path redacts manager token
+    let err = client
+        .get_managed_bot_token(manager_token, 12345)
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().contains("MANAGER_SECRET_TOKEN_XYZ"));
+
+    // 4. End-to-end provision_managed_bot fetches token, verifies getMe, persists independent BYOB conn
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::new(&base),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+    let provisioned = mgr
+        .provision_managed_bot(manager_token, 999999, None)
+        .await
+        .expect("provision managed bot");
+    assert_eq!(*seen_user_id.lock().unwrap(), Some(999999));
+    assert_eq!(provisioned.mode, ChannelConnectionMode::Byob);
+    assert!(provisioned.has_bot_token);
+    assert_eq!(
+        provisioned.bot_handle.as_deref(),
+        Some("my_managed_goat_bot")
+    );
+    assert!(provisioned.connection_id.starts_with("telegram-"));
 }

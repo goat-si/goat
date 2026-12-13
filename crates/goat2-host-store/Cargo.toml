@@ -13,6 +13,7 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 1
+same_layer_deps = ["goat2-host-kit"]
 
 [features]
 # Test-only openers (LaneAStore::open_with_options, open_unsynced) for goat2-host's unit tests.
@@ -20,6 +21,7 @@ test-support = []
 
 [dependencies]
 goat2-contracts.workspace = true
+goat2-host-kit.workspace = true
 goat2-thread-store.workspace = true
 chrono.workspace = true
 rusqlite.workspace = true

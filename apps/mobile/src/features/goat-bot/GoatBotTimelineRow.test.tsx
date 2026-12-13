@@ -275,6 +275,30 @@ it("offers retry only for a recoverable failure", async () => {
   expect(view.container.textContent).toContain("Retry");
 });
 
+it("explains the 64 KB limit without Retry and wires Edit and Discard for permanent size rejection (#5823)", async () => {
+  h = createNativeMemoryHarness();
+  const onEdit = vi.fn();
+  const onDiscard = vi.fn();
+  const row = {
+    ...user({ state: "failed", clientKey: "big", rejectionReason: "message is larger than 64 KB" }, true),
+    text: "Very long prompt text",
+  };
+  view = renderNative(
+    h,
+    <GoatBotTimelineRow {...props} row={row} onEdit={onEdit} onDiscard={onDiscard} />,
+  );
+  await view.render();
+  expect(view.container.textContent).toContain("64 KB");
+  expect(view.container.textContent).not.toContain("Not Delivered");
+  expect(view.container.textContent).not.toContain("Retry");
+  expect(view.container.textContent).toContain("Edit");
+  expect(view.container.textContent).toContain("Discard");
+  await view.click("Edit");
+  expect(onEdit).toHaveBeenCalledWith("big", "Very long prompt text");
+  await view.click("Discard");
+  expect(onDiscard).toHaveBeenCalledWith("big");
+});
+
 it("labels the first of the bot's unprompted updates and leaves its replies unheaded", async () => {
   h = createNativeMemoryHarness();
   view = renderNative(h, <GoatBotTimelineRow {...props} row={bot({ proactive: true })} />);

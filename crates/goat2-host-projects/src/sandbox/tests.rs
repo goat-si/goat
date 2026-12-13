@@ -20,6 +20,18 @@ fn execution_mode_parsing_accepts_known_values_and_fails_closed_on_unknown() {
             SandboxExecutionMode::EnforceLoopback
         );
     }
+    assert_eq!(
+        SandboxExecutionMode::parse("proxy_only:8899").unwrap(),
+        SandboxExecutionMode::EnforceProxyOnly { proxy_port: 8899 }
+    );
+    assert_eq!(
+        SandboxExecutionMode::parse("job_env").unwrap(),
+        SandboxExecutionMode::WindowsJobEnv
+    );
+    assert!(matches!(
+        SandboxExecutionMode::parse("proxy_only:0"),
+        Err(HostSandboxError::InvalidMode(_))
+    ));
     assert!(matches!(
         SandboxExecutionMode::parse("permissive"),
         Err(HostSandboxError::InvalidMode(val)) if val == "permissive"
@@ -60,6 +72,33 @@ fn build_workspace_policy_constructs_valid_policies_and_rejects_invalid_config()
                 _
             )))
         ));
+        let proxy_cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::EnforceProxyOnly { proxy_port: 8899 },
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_workspace_policy(&workspace, &[], &[], &proxy_cfg),
+            Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                _
+            )))
+        ));
+        // Explicit WindowsJobEnv succeeds with scrubbed env + credential masking + Deny network.
+        let job_env_cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::WindowsJobEnv,
+            allow_fork: false,
+            ..Default::default()
+        };
+        let win_policy = build_workspace_policy(
+            &workspace,
+            std::slice::from_ref(&extra_read),
+            &[],
+            &job_env_cfg,
+        )
+        .unwrap();
+        assert_eq!(win_policy.network, NetworkPolicy::Deny);
+        assert!(win_policy.env.scrub_all);
+        assert!(win_policy.mask_credentials);
+        assert!(win_policy.block_exec_hijacking);
     }
 
     #[cfg(not(windows))]

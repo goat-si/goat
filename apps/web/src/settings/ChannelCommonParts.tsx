@@ -683,3 +683,138 @@ export function ChannelConnectionCard({
     </article>
   );
 }
+
+export interface ChannelByobConnectionsListProps {
+  readonly platform: ChannelPlatform;
+  readonly connections: readonly ChannelConnectionConfig[];
+  readonly selectedConnectionId: string | null;
+  readonly disabled?: boolean | undefined;
+  readonly onSelectEdit: (connectionId: string) => void;
+  readonly onAddAnother: () => void;
+  readonly onRemove: (connectionId: string) => Promise<void>;
+}
+
+export function ChannelByobConnectionsList({
+  platform,
+  connections,
+  selectedConnectionId,
+  disabled = false,
+  onSelectEdit,
+  onAddAnother,
+  onRemove,
+}: ChannelByobConnectionsListProps): ReactNode {
+  const t = useWebT();
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+
+  if (connections.length === 0) return null;
+
+  const handleConfirmRemove = async (connectionId: string) => {
+    setRemovingId(connectionId);
+    try {
+      await onRemove(connectionId);
+      setConfirmRemoveId(null);
+    } catch {
+      // Errors are surfaced by the parent page.
+    }
+    setRemovingId(null);
+  };
+
+  return (
+    <div data-byob-connections-list={platform} style={colGap(8)}>
+      <div style={rowBetween}>
+        <span style={text(13, INK, 500)}>{t("settings.channels.byob.listHeading")}</span>
+        <button
+          type="button"
+          data-byob-add-another={platform}
+          disabled={disabled || removingId !== null}
+          onClick={onAddAnother}
+          style={SECONDARY_BUTTON}
+        >
+          {t("settings.channels.byob.addAnother")}
+        </button>
+      </div>
+      <div
+        role="list"
+        style={{
+          border: `1px solid ${BORDER}`,
+          borderRadius: 8,
+          backgroundColor: SURFACE,
+          overflow: "hidden",
+        }}
+      >
+        {connections.map((conn, idx) => {
+          const isEditing = selectedConnectionId === conn.connectionId;
+          const label = conn.displayName || conn.botHandle || conn.connectionId;
+          const isConfirming = confirmRemoveId === conn.connectionId;
+          const rowBusy = disabled || removingId === conn.connectionId;
+          return (
+            <div
+              key={conn.connectionId}
+              role="listitem"
+              data-byob-connection-row={conn.connectionId}
+              style={{
+                ...colGap(8),
+                padding: "9px 12px",
+                borderBottom: idx < connections.length - 1 ? `1px solid ${LINE}` : undefined,
+                backgroundColor: isEditing ? SURFACE_MUTED : SURFACE,
+              }}
+            >
+              <div style={rowBetween}>
+                <div style={{ ...rowCenter, minWidth: 0 }}>
+                  <span style={text(13, INK, 500)}>{label}</span>
+                  {conn.botHandle && conn.botHandle !== label ? (
+                    <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{conn.botHandle}</span>
+                  ) : null}
+                  <ChannelStatusPill status={conn.status} />
+                </div>
+                <div style={rowCenter}>
+                  <button
+                    type="button"
+                    data-byob-edit={conn.connectionId}
+                    disabled={rowBusy}
+                    onClick={() => onSelectEdit(conn.connectionId)}
+                    style={SECONDARY_BUTTON}
+                  >
+                    {t("settings.channels.byob.edit")}
+                  </button>
+                  <Button
+                    danger
+                    disabled={rowBusy}
+                    onClick={() => setConfirmRemoveId(conn.connectionId)}
+                    label={t("settings.channels.byob.remove")}
+                  >
+                    {t("settings.channels.byob.remove")}
+                  </Button>
+                </div>
+              </div>
+              {isConfirming ? (
+                <div style={{ ...rowBetween, ...boxStyle(DANGER_BORDER) }}>
+                  <span style={text(12, INK)}>{t("settings.channels.byob.removeConfirm")}</span>
+                  <div style={rowCenter}>
+                    <button
+                      type="button"
+                      disabled={rowBusy}
+                      onClick={() => setConfirmRemoveId(null)}
+                      style={SECONDARY_BUTTON}
+                    >
+                      {t("settings.channels.actions.cancel")}
+                    </button>
+                    <Button
+                      danger
+                      disabled={rowBusy}
+                      onClick={() => void handleConfirmRemove(conn.connectionId)}
+                      label={t("settings.channels.byob.remove")}
+                    >
+                      {t("settings.channels.byob.remove")}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

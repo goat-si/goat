@@ -88,15 +88,3 @@ export function browserDefaultTabState(
 ): DesktopPreviewTabDefaults {
   return { zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance };
 }
-
-export function browserDefaultOpenViewport(
-  defaults: BrowserDefaults = getBrowserDefaults(),
-): PreviewViewportSetting {
-  return defaults.viewport;
-}
-
-export function browserDefaultOpenProfileId(
-  defaults: BrowserDefaults = getBrowserDefaults(),
-): string {
-  return defaults.profileId;
-}

@@ -8,7 +8,7 @@ export interface PendingOutboxActionMeta {
   readonly status: OutboxStatus;
   readonly error: string | null;
   readonly connected: boolean;
-  readonly onRetry: () => void;
+  readonly onRetry?: (() => void) | undefined;
   readonly onCopyToComposer: () => void;
   readonly onDiscard: () => void;
 }
@@ -74,7 +74,7 @@ export function buildPendingTimelineMessages(params: {
           status: o.status,
           error: o.error,
           connected: params.connection === "open",
-          onRetry: () => params.onRetry(o.clientRequestId),
+          ...(o.retryable === false ? {} : { onRetry: () => params.onRetry(o.clientRequestId) }),
           onCopyToComposer: () => params.onCopyToComposer(o),
           onDiscard: () => params.onDiscard(o.clientRequestId),
         },

@@ -7,6 +7,7 @@ import {
   deduplicateAttachmentBatch,
   isMacOsEphemeralDragTempPath,
   isOnlyMacOsEphemeralTempPaths,
+  isSensitiveLocalFilePath,
   isUncOrNetworkPath,
   summarizeComposerContextBudget,
 } from "./composerAttachmentPolicy.ts";
@@ -145,6 +146,109 @@ describe("classifyLocalDropPath (zero-copy workspace vs drag-temp / UNC / remote
         isDirectory: true,
       }),
     ).toEqual({ kind: "blocked_remote_folder", reason: "remote_folder_unsupported" });
+  });
+
+  it("blocks mixed-slash UNC paths, sensitive credential/OS paths, and symlinks while allowing safe large local direct-path passthrough", () => {
+    const fiftyMb = 50 * 1024 * 1024;
+    const sixtyMb = 60 * 1024 * 1024;
+
+    expect(isUncOrNetworkPath("\\/fileserver/share/huge.bin")).toBe(true);
+    expect(isUncOrNetworkPath("/\\fileserver\\share\\huge.bin")).toBe(true);
+
+    // Sensitive path denylist (including NTFS ADS `:stream`, trailing dots, coding & OS vaults).
+    for (const secret of [
+      "/Users/dev/.ssh/id_rsa",
+      "/Users/dev/repo/.env",
+      "/Users/dev/repo/.env.",
+      "/Users/dev/repo/.env:ads",
+      "/Users/dev/.codex/auth.json",
+      "/Users/dev/.claude/.credentials.json",
+      "/Users/dev/.gemini/oauth_creds.json",
+      "/etc/shadow",
+      "/dev/fd/3",
+      "/proc/self/environ",
+      "/Users/dev/.goat2/threads/t1/goat.jsonl",
+    ]) {
+      expect(isSensitiveLocalFilePath(secret), secret).toBe(true);
+    }
+    expect(isSensitiveLocalFilePath("/Users/dev/repo/.env.example")).toBe(false);
+    expect(isSensitiveLocalFilePath("/Users/dev/.goat2/worktrees/proj/big.csv")).toBe(false);
+
+    // Large local file outside workspace -> direct_path_passthrough with absolute path.
+    expect(
+      classifyLocalDropPath({
+        filePath: "/Users/dev/Downloads/dataset.parquet",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: false,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({
+      kind: "direct_path_passthrough",
+      filePath: "/Users/dev/Downloads/dataset.parquet",
+      relativePath: "/Users/dev/Downloads/dataset.parquet",
+      insideWorkspace: false,
+      reason: "exceeds_upload_limit",
+    });
+
+    // Large local file inside workspace -> direct_path_passthrough with relative path.
+    expect(
+      classifyLocalDropPath({
+        filePath: "/Users/dev/repo/data/huge.csv",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: false,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({
+      kind: "direct_path_passthrough",
+      filePath: "/Users/dev/repo/data/huge.csv",
+      relativePath: "data/huge.csv",
+      insideWorkspace: true,
+      reason: "exceeds_upload_limit",
+    });
+
+    // Remote thread, symlink, sensitive path, mixed-slash UNC, and NSIRD temp NEVER passthrough.
+    expect(
+      classifyLocalDropPath({
+        filePath: "/Users/dev/Downloads/dataset.parquet",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: true,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({ kind: "remote_draft_upload", reason: "remote_thread" });
+
+    expect(
+      classifyLocalDropPath({
+        filePath: "/Users/dev/Downloads/symlink.bin",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: false,
+        isSymlink: true,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({ kind: "copy_upload", reason: "symlink_path" });
+
+    expect(
+      classifyLocalDropPath({
+        filePath: "/Users/dev/repo/.env",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: false,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({ kind: "copy_upload", reason: "sensitive_path" });
+
+    expect(
+      classifyLocalDropPath({
+        filePath: "\\/fileserver/share/huge.bin",
+        workspaceCwd: "/Users/dev/repo",
+        isRemoteThread: false,
+        fileSizeBytes: sixtyMb,
+        maxUploadBytes: fiftyMb,
+      }),
+    ).toEqual({ kind: "copy_upload", reason: "network_path" });
   });
 });
 

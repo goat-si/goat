@@ -572,6 +572,20 @@ impl TelegramConfigStore {
         )?;
         Ok(())
     }
+
+    pub fn delete_conversation_by_key(
+        &self,
+        connection_id: &str,
+        conversation_key: &str,
+    ) -> Result<bool, TelegramConfigStoreError> {
+        let conn = self.lock();
+        let removed = conn.execute(
+            "DELETE FROM telegram_conversations WHERE connection_id = ?1 AND conversation_key = ?2",
+            params![connection_id, conversation_key],
+        )?;
+        self.maybe_maintain_locked(&conn);
+        Ok(removed > 0)
+    }
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {

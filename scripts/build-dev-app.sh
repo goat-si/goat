@@ -1133,7 +1133,7 @@ elif [[ $RELEASE_KEY_REQUIRED == 1 ]]; then
   exit 1
 fi
 
-echo "==> macOS signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 4-plist minimal entitlements)"
+echo "==> Stage 1: macOS pre-signing (@electron/osx-sign + goat2-host, ${SIGN_IDENTITY_ARG:-release Developer ID auto}, 4-plist minimal entitlements)"
 SIGN_APP_ARGS=("$APP")
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   SIGN_APP_ARGS+=(--ad-hoc)
@@ -1141,6 +1141,54 @@ elif [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
   SIGN_APP_ARGS+=(--identity "$SIGN_IDENTITY_ARG")
 fi
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
+codesign --verify --deep --strict "$APP"
+
+# Stage 2 (P14-7): run the Stage 1 signed, fused app once with GOAT2_WARM_COMPILE_CACHE=prepare
+# (normal Electron main process; RunAsNode stays off, never ELECTRON_RUN_AS_NODE) to build
+# Contents/Resources/node-compile-cache/ before Stage 3 seals it into _CodeSignature/CodeResources.
+# The run needs no window server: it also works from SSH (Background session), as on the remote build Mac.
+PREPARED_COMPILE_CACHE=0
+if [[ -f apps/desktop/scripts/prepare-compile-cache.ts ]] && grep -q -- 'isMainModule' apps/desktop/scripts/prepare-compile-cache.ts; then
+  echo "==> Stage 2: preparing main-process compile cache (GOAT2_WARM_COMPILE_CACHE=prepare)"
+  if [[ -f "$ELECTRON_PKG/dist/version" ]]; then
+    ELECTRON_VERSION="$(tr -d '[:space:]' < "$ELECTRON_PKG/dist/version")"
+  else
+    ELECTRON_VERSION="$(node -p 'require(process.argv[1]).version' "$ELECTRON_PKG/package.json")"
+  fi
+  PREPARE_RC=0
+  PREPARE_OUT="$(node apps/desktop/scripts/prepare-compile-cache.ts \
+    --platform darwin --arch arm64 \
+    --app "$APP" --exe "$APP_NAME" \
+    --version "$APP_VERSION" --commit "$COMMIT" \
+    --electron-version "$ELECTRON_VERSION")" || PREPARE_RC=$?
+  # Unregister the staged build bundle even on failure so LaunchServices never routes deep links to build/goat2-<channel>.
+  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+  fi
+  [[ -n "$PREPARE_OUT" ]] && printf '%s\n' "$PREPARE_OUT"
+  if [[ $PREPARE_RC -ne 0 ]]; then
+    exit "$PREPARE_RC"
+  fi
+  if [[ "$PREPARE_OUT" == *"prepared compile cache: "*" entries"* ]]; then
+    PREPARED_COMPILE_CACHE=1
+  elif [[ "$PREPARE_OUT" == *"prepared compile cache skipped:"* ]]; then
+    if [[ "$CHANNEL" != "dev" ]]; then
+      echo "Stage 2 compile cache prepare was skipped for $APP_NAME ($CHANNEL): release builds require a native arm64 prepared cache" >&2
+      exit 1
+    fi
+  else
+    echo "Stage 2 compile cache prepare produced unexpected output: $PREPARE_OUT" >&2
+    exit 1
+  fi
+else
+  echo "==> Stage 2: $COMMIT predates the macOS prepare-compile-cache CLI: skipping"
+fi
+
+if [[ $PREPARED_COMPILE_CACHE == 1 ]]; then
+  echo "==> Stage 3: macOS final re-signing (sealing Contents/Resources/node-compile-cache into _CodeSignature/CodeResources)"
+  node apps/desktop/scripts/sign-macos-ad-hoc.ts "${SIGN_APP_ARGS[@]}"
+fi
 codesign --verify --deep --strict "$APP"
 codesign --verify --strict "$RES/bin/goat2-host"
 codesign --verify --strict "$HOST_APP"
@@ -1198,6 +1246,17 @@ echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlem
 VERIFY_FUSES_ARGS=(--app "$APP")
 [[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
 node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
+if [[ "$GOAT2_DEV_INSPECT" != "1" ]]; then
+  if [[ -f scripts/release/audit-electron-fuses.ts ]]; then
+    AUDIT_FUSES_ARGS=(--platform mac --app "$APP")
+    if [[ "$CHANNEL" == "nightly" || "$CHANNEL" == "stable" ]]; then
+      AUDIT_FUSES_ARGS+=(--require-signed --team "$RELEASE_TEAM")
+    fi
+    node scripts/release/audit-electron-fuses.ts "${AUDIT_FUSES_ARGS[@]}"
+  else
+    echo "==> checks: $COMMIT predates scripts/release/audit-electron-fuses.ts: skipping post-sign fuse audit"
+  fi
+fi
 
 echo "==> checks: speech worker loads the signed native engine"
 SPEECH_CHECK="$(printf '%s\n' '{"id":1,"kind":"probe"}' | \
@@ -1258,9 +1317,11 @@ cu_helper_check "$APP" || exit 1
 # shellcheck disable=SC2015 # the message must run when either the file check or the verify fails
 [[ -x "$RES/bin/goat2-screen-cell" ]] && codesign --verify --strict "$RES/bin/goat2-screen-cell" \
   || { echo "the bundled goat2-screen-cell is missing or unsigned: not installing $APP_NAME" >&2; exit 1; }
-# The bundle must carry no .dSYM (AGENTS.md disk hygiene).
+# The bundle must carry no .dSYM or AppleDouble ._* files (AGENTS.md disk & release hygiene).
 [[ -z "$(find "$APP" -name '*.dSYM' -print -quit)" ]] \
   || { echo "the app bundle contains a .dSYM: not installing $APP_NAME" >&2; exit 1; }
+[[ -z "$(find "$APP" -name '._*' -print -quit)" ]] \
+  || { echo "the app bundle contains an AppleDouble ._* file: not installing $APP_NAME" >&2; exit 1; }
 
 if [[ -n "$BUILD_SHA" && -n "$OUT_TAG" ]]; then
   HANDOVER="$HOME/$OUT_ROOT/$OUT_TAG"

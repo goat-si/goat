@@ -1,24 +1,29 @@
-const UNTRUSTED_SANDBOX_SHELL_PATHS = new Set(["/live-visual-shell.html"]);
+const UNTRUSTED_SANDBOX_SHELL_PATHS = new Set(["/live-visual-shell.html", "/doc-viewer-shell.html"]);
 
 function normalizePathname(pathname: string): string {
   const collapsed = pathname.replace(/\/+/g, "/");
   return collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
 }
 
-/**
- * True when `pathname` targets an untrusted sandboxed widget shell (such as `/live-visual-shell.html`).
- * These routes must never load as a privileged top-level app window with preload IPC bridges,
- * and must always receive the isolated zero-egress sandbox CSP.
- */
-export function isUntrustedSandboxShellPathname(pathname: string): boolean {
+/** The untrusted sandboxed shell a pathname names (normalized, decoded), or null for any other app path. */
+export function untrustedSandboxShellPath(pathname: string): string | null {
   const rawNormalized = normalizePathname(pathname).toLowerCase();
-  if (UNTRUSTED_SANDBOX_SHELL_PATHS.has(rawNormalized)) return true;
+  if (UNTRUSTED_SANDBOX_SHELL_PATHS.has(rawNormalized)) return rawNormalized;
   try {
     const decodedNormalized = normalizePathname(decodeURIComponent(pathname)).toLowerCase();
-    return UNTRUSTED_SANDBOX_SHELL_PATHS.has(decodedNormalized);
+    return UNTRUSTED_SANDBOX_SHELL_PATHS.has(decodedNormalized) ? decodedNormalized : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * True when `pathname` targets an untrusted sandboxed shell (`/live-visual-shell.html`, `/doc-viewer-shell.html`).
+ * These routes must never load as a privileged top-level app window with preload IPC bridges,
+ * and must always receive their isolated zero-egress sandbox CSP.
+ */
+export function isUntrustedSandboxShellPathname(pathname: string): boolean {
+  return untrustedSandboxShellPath(pathname) !== null;
 }
 
 export function isSameOriginRendererNavigation(input: {

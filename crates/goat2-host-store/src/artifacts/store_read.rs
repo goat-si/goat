@@ -27,14 +27,25 @@ impl ArtifactStore {
         lock_store(&lock_file, config.lock_wait)?;
         let db_path = root.join(sqlite::DB_FILE);
         let mut writer = sqlite::open_raw(&db_path, true)?;
-        if sqlite::user_version(&writer)? > ARTIFACT_SCHEMA_VERSION {
+        let current_version = sqlite::user_version(&writer)?;
+        if current_version > ARTIFACT_SCHEMA_VERSION {
             return Err(err(
                 Code::SchemaTooNew,
                 "the artifact database is from a newer build",
             ));
         }
+        // Only touch the store folder after `lock_store` and after confirming this build owns
+        // the schema version, so a newer store is refused completely untouched.
+        let _ = goat2_host_kit::durable_fs::sweep_stale_temps(
+            &root,
+            &format!(".{}.", sqlite::DB_FILE),
+            ".tmp",
+        );
         sqlite::configure_auto_vacuum(&writer)?;
         sqlite::configure(&writer)?;
+        if current_version > 0 && current_version < ARTIFACT_SCHEMA_VERSION {
+            backup_artifact_db_before_migration(&writer, &root, &db_path)?;
+        }
         sqlite::backup_if_migrating(&writer, &db_path);
         sqlite::migrate(&mut writer)?;
         sqlite::ensure_list_indexes(&writer)?;
@@ -356,4 +367,54 @@ impl ArtifactStore {
         }
         self.create_keyed(req, Some(promote_payload(args_sha256)))
     }
+}
+
+/// Captures a pre-migration copy-on-write (APFS `fclonefileat`) or durable copy backup of
+/// `artifacts.sqlite` after verifying a full `TRUNCATE` WAL checkpoint.
+///
+/// Preserves an existing regular `artifacts.sqlite.pre-v{ARTIFACT_SCHEMA_VERSION}.bak` so a retry
+/// after a mid-migration crash never overwrites the original pre-migration snapshot with a
+/// half-migrated database. Refuses symlinks fail-closed.
+fn backup_artifact_db_before_migration(
+    writer: &Connection,
+    root: &Path,
+    db_path: &Path,
+) -> Result<(), ArtifactStoreError> {
+    let backup_path = root.join(format!(
+        "{}.pre-v{ARTIFACT_SCHEMA_VERSION}.bak",
+        sqlite::DB_FILE
+    ));
+    match std::fs::symlink_metadata(&backup_path) {
+        Ok(meta) if meta.file_type().is_file() => return Ok(()),
+        Ok(_) => {
+            return Err(err(
+                Code::IoError,
+                "artifact pre-migration backup path is a symlink or not a file",
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(err(
+                Code::IoError,
+                "could not inspect the artifact pre-migration backup path",
+            ));
+        }
+    }
+
+    let (busy, log, checkpointed): (i64, i64, i64) = writer
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(sql)?;
+    if busy != 0 || (log >= 0 && checkpointed < log) {
+        return Err(err(
+            Code::Busy,
+            "could not checkpoint the artifact WAL before migration backup",
+        ));
+    }
+
+    goat2_host_kit::durable_fs::clone_file_backup(db_path, &backup_path).map_err(io_err(
+        "could not create pre-migration artifact database backup",
+    ))?;
+    Ok(())
 }

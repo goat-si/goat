@@ -2996,3 +2996,889 @@ async fn start_oauth_refuses_a_browser_callback_the_bridge_gave_no_reference_for
     );
     assert_eq!(mgr.pending_oauth.len(), 1);
 }
+
+#[tokio::test]
+async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e2e() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Value>();
+    let html_400_once = Arc::new(AtomicBool::new(false));
+    let bridge_url = spawn_router(
+        Router::new()
+            .route(
+                "/v1/host/connect",
+                get(move |ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(move |mut s| async move {
+                        let frames = [
+                            json!({"type":"connected","expiresAt":1_900_000_000u64}),
+                            // botId: "main" (GOAT target bot) must NOT overwrite telegram_connections.bot_id
+                            json!({"type":"telegram_deeplink_bound","deliveryId":"del-b1","connectionId":"tg-managed-e2e","chatId":"555001","nonce":"tg-nonce-e2e","chatTitle":"Jun","botId":"main","botUsername":"trygoat_ai_bot","telegramUserId":"555001"}),
+                            // 1. Unlinked user in DM -> AccountNotLinked notice (once; 2nd within 60s throttled)
+                            json!({"type":"inbound_event","deliveryId":"del-u1","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"1","senderId":"888888","senderName":"stranger","text":"hi","dedupKey":"telegram:update:7101"}}),
+                            json!({"type":"inbound_event","deliveryId":"del-u1b","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"101","senderId":"888888","senderName":"stranger","text":"spam","dedupKey":"telegram:update:71011"}}),
+                            // 1b. Unlinked user in group -> silent (NEVER spam groups!)
+                            json!({"type":"inbound_event","deliveryId":"del-ug1","event":{"platform":"telegram","kind":"message","externalScopeId":"-100777","connectionId":"tg-managed-e2e","channelId":"-100777","messageId":"102","senderId":"777777","senderName":"groupstranger","text":"hello group","dedupKey":"telegram:update:71012"}}),
+                            // 1c. Unlinked user sending managed_bot_created -> REJECTED (never calls getManagedBotToken!)
+                            json!({"type":"inbound_event","deliveryId":"del-mb-unauth","event":{"platform":"telegram","kind":"managed_bot_created","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","senderId":"888888","managedBotId":"999999","dedupKey":"telegram:update:71013"}}),
+                            // 1d. Linked FullAccess owner sending managed_bot_created -> calls getManagedBotToken with x-goat-node-id == "node-e2e"
+                            json!({"type":"inbound_event","deliveryId":"del-mb-auth","event":{"platform":"telegram","kind":"managed_bot_created","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","senderId":"555001","managedBotId":"888001","dedupKey":"telegram:update:71014"}}),
+                            // 2. Unlinked user sends bad link code -> LinkCodeRejected notice
+                            json!({"type":"inbound_event","deliveryId":"del-u2","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"2","senderId":"888888","senderName":"stranger","text":"link BADCODE123","dedupKey":"telegram:update:7102"}}),
+                            // 3. Linked owner sends first message -> creates thread T1
+                            json!({"type":"inbound_event","deliveryId":"del-m1","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"3","senderId":"555001","senderName":"jun","text":"first msg","dedupKey":"telegram:update:7103"}}),
+                            // 4. Linked owner sends /new -> resets conversation & replies confirmation
+                            json!({"type":"inbound_event","deliveryId":"del-m2","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"4","senderId":"555001","senderName":"jun","text":"/new","dedupKey":"telegram:update:7104"}}),
+                            // 5. Linked owner sends next message -> creates brand-new thread T2 != T1
+                            json!({"type":"inbound_event","deliveryId":"del-m3","event":{"platform":"telegram","kind":"message","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","messageId":"5","senderId":"555001","senderName":"jun","text":"second fresh msg","dedupKey":"telegram:update:7105"}}),
+                            // 6. Callback query -> answers callback query via bridge
+                            json!({"type":"inbound_event","deliveryId":"del-cb1","event":{"platform":"telegram","kind":"interaction","externalScopeId":"555001","connectionId":"tg-managed-e2e","channelId":"555001","callbackQueryId":"cbq-42","senderId":"555001","senderName":"jun","text":"approve:1","dedupKey":"telegram:update:7106"}}),
+                        ];
+                        for f in frames {
+                            let _ = s.send(AxumMsg::Text(f.to_string().into())).await;
+                        }
+                        while let Some(Ok(_)) = s.next().await {}
+                    })
+                }),
+            )
+            .fallback(post(move |uri: Uri, headers: axum::http::HeaderMap, Json(b): Json<Value>| {
+                let (stx, html_400_once) = (sent_tx.clone(), html_400_once.clone());
+                async move {
+                    match uri.path() {
+                        "/v1/channels/telegram/deeplink/start" => (
+                            StatusCode::OK,
+                            Json(json!({"deepLinkUrl":"https://t.me/trygoat_ai_bot?start=tg-nonce-e2e","nonce":"tg-nonce-e2e","expiresAt":1_900_000_000u64})),
+                        ),
+                        "/v1/channels/telegram/send" => {
+                            let node_hdr = headers
+                                .get("x-goat-node-id")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("");
+                            if node_hdr != "node-e2e" {
+                                return (
+                                    StatusCode::FORBIDDEN,
+                                    Json(json!({"error":"node_id_mismatch","detail":format!("got {node_hdr}")})),
+                                );
+                            }
+                            let _ = stx.send(b.clone());
+                            if b["method"] == "getManagedBotToken" {
+                                return (StatusCode::BAD_REQUEST, Json(json!({"error":"telegram_upstream_error","detail":"mock stop after node-id check"})));
+                            }
+                            if b["method"] == "sendMessage"
+                                && b["payload"]["parse_mode"] == "HTML"
+                                && b["payload"]["text"]
+                                    .as_str()
+                                    .is_some_and(|t| t.contains("TRIGGER_HTML_400"))
+                                && !html_400_once.swap(true, Ordering::SeqCst)
+                            {
+                                return (
+                                    StatusCode::BAD_REQUEST,
+                                    Json(json!({"error":"telegram_upstream_error","detail":"Bad Request: can't parse entities: unsupported tag"})),
+                                );
+                            }
+                            (StatusCode::OK, Json(json!({"ok":true,"messageId":"9001"})))
+                        }
+                        _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
+                    }
+                }
+            })),
+    )
+    .await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url)
+        .with_outbox_flush_interval(Duration::from_millis(20));
+    let ctx = test_ctx();
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-e2e".into(), "node-e2e".into())));
+    mgr.start(sink.clone());
+
+    let _ = start_oauth(
+        &mgr,
+        ChannelPlatform::Telegram,
+        Some("tg-managed-e2e"),
+        None,
+        None,
+        &ctx,
+    )
+    .await;
+
+    let mut received = Vec::new();
+    for _ in 0..3 {
+        received.push(
+            tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(received[0].text, "first msg");
+    assert_eq!(received[1].text, "second fresh msg");
+    assert_ne!(
+        received[0].suggested_thread_id, received[1].suggested_thread_id,
+        "/new must create a new GOAT thread"
+    );
+    assert_eq!(received[2].text, "approve:1");
+
+    // Non-numeric GOAT botId "main" must NOT be stored as telegram_connections.bot_id
+    let persisted = mgr
+        .telegram()
+        .store()
+        .get_connection("tg-managed-e2e")
+        .unwrap()
+        .unwrap();
+    assert_eq!(persisted.bot_id, None);
+
+    // Emit an assistant reply that triggers HTTP 400 "can't parse entities" -> falls back to plain text
+    sink.emit_bot_reply(
+        &ThreadId::new(received[1].suggested_thread_id.clone()),
+        9,
+        "TRIGGER_HTML_400 **bold**",
+    );
+
+    let mut unlinked_dm_count = 0usize;
+    let mut saw_group_unlinked = false;
+    let mut saw_unauth_managed_bot = false;
+    let mut saw_auth_managed_bot_token_call = false;
+    let mut saw_link_rejected = false;
+    let mut saw_new_reset = false;
+    let mut saw_answer_cb = false;
+    let mut saw_plain_fallback = false;
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while tokio::time::Instant::now() < deadline
+        && !(unlinked_dm_count >= 1
+            && saw_auth_managed_bot_token_call
+            && saw_link_rejected
+            && saw_new_reset
+            && saw_answer_cb
+            && saw_plain_fallback)
+    {
+        if let Ok(Some(req)) =
+            tokio::time::timeout(Duration::from_millis(250), sent_rx.recv()).await
+        {
+            let method = req["method"].as_str().unwrap_or("");
+            let text = req["payload"]["text"].as_str().unwrap_or("");
+            if method == "getManagedBotToken" {
+                if req["payload"]["user_id"] == 999999 {
+                    saw_unauth_managed_bot = true;
+                }
+                if req["payload"]["user_id"] == 888001 {
+                    saw_auth_managed_bot_token_call = true;
+                }
+            }
+            if method == "answerCallbackQuery" && req["payload"]["callback_query_id"] == "cbq-42" {
+                saw_answer_cb = true;
+            }
+            if text.contains("Link your Telegram account to GOAT first") {
+                if req["chatId"] == "-100777" {
+                    saw_group_unlinked = true;
+                } else {
+                    unlinked_dm_count += 1;
+                }
+            }
+            if text.contains("Invalid or expired link code") {
+                saw_link_rejected = true;
+            }
+            if text.contains("Started a new GOAT conversation") {
+                saw_new_reset = true;
+            }
+            if text == "TRIGGER_HTML_400 **bold**" && req["payload"].get("parse_mode").is_none() {
+                saw_plain_fallback = true;
+            }
+        }
+    }
+    assert_eq!(
+        unlinked_dm_count, 1,
+        "expected exactly 1 AccountNotLinked DM notice (2nd throttled)"
+    );
+    assert!(
+        !saw_group_unlinked,
+        "group chats must NEVER receive AccountNotLinked notice spam"
+    );
+    assert!(
+        !saw_unauth_managed_bot,
+        "unlinked user must NEVER trigger getManagedBotToken"
+    );
+    assert!(
+        saw_auth_managed_bot_token_call,
+        "linked FullAccess owner must trigger getManagedBotToken with valid x-goat-node-id"
+    );
+    assert!(saw_link_rejected, "expected LinkCodeRejected notice");
+    assert!(saw_new_reset, "expected /new reset confirmation notice");
+    assert!(saw_answer_cb, "expected answerCallbackQuery call");
+    assert!(
+        saw_plain_fallback,
+        "expected plain-text fallback retry on Managed 400 entity parse error"
+    );
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn telegram_byob_chunking_audio_voice_409_error_and_managed_bot_autostart_e2e() {
+    let dir = tempfile::tempdir().unwrap();
+    let poll_step = Arc::new(AtomicUsize::new(0));
+    let child_polled = Arc::new(AtomicBool::new(false));
+    let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<Value>();
+    let tg_url = spawn_router(Router::new().fallback(any({
+        let (poll_step, child_polled, sent_tx) =
+            (poll_step.clone(), child_polled.clone(), sent_tx.clone());
+        move |uri: Uri, body: String| {
+            let (poll_step, child_polled, sent_tx) =
+                (poll_step.clone(), child_polled.clone(), sent_tx.clone());
+            async move {
+                let p = uri.path();
+                if p.contains("MANAGED_CHILD_TOKEN") {
+                    if p.ends_with("/getMe") {
+                        return (
+                            StatusCode::OK,
+                            Json(json!({"ok":true,"result":{"id":99001,"is_bot":true,"first_name":"Child","username":"my_child_bot"}})),
+                        );
+                    }
+                    if p.ends_with("/getUpdates") {
+                        child_polled.store(true, Ordering::SeqCst);
+                        return (StatusCode::OK, Json(json!({"ok":true,"result":[]})));
+                    }
+                    return (StatusCode::OK, Json(json!({"ok":true,"result":true})));
+                }
+                if p.ends_with("/getMe") {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ok":true,"result":{"id":777,"is_bot":true,"first_name":"Mgr","username":"MgrBot"}})),
+                    )
+                } else if p.ends_with("/getFile") {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ok":true,"result":{"file_id":"voice-1","file_path":"voice/clip.ogg","file_size":42}})),
+                    )
+                } else if p.ends_with("/getManagedBotToken") {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ok":true,"result":"99001:MANAGED_CHILD_TOKEN"})),
+                    )
+                } else if p.ends_with("/getUpdates") {
+                    let step = poll_step.fetch_add(1, Ordering::SeqCst);
+                    if step == 0 {
+                        (
+                            StatusCode::OK,
+                            Json(json!({"ok":true,"result":[
+                                {"update_id":801,"message":{"message_id":11,"chat":{"id":6060,"type":"private"},"from":{"id":6060,"is_bot":false,"first_name":"Jun"},"date":1700000000,"caption":"hear this","voice":{"file_id":"voice-1","mime_type":"audio/ogg","file_size":42}}},
+                                {"update_id":802,"managed_bot":{"user":{"id":6060,"is_bot":false,"first_name":"Jun"},"bot":{"id":99001,"is_bot":true,"first_name":"Child","username":"my_child_bot"}}}
+                            ]})),
+                        )
+                    } else if step == 2 {
+                        (
+                            StatusCode::CONFLICT,
+                            Json(json!({"ok":false,"error_code":409,"description":"Conflict: terminated by other getUpdates request"})),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(json!({"ok":true,"result":[]})))
+                    }
+                } else if p.ends_with("/sendMessage") {
+                    let _ = sent_tx.send(serde_json::from_str(&body).unwrap_or(Value::Null));
+                    (
+                        StatusCode::OK,
+                        Json(json!({"ok":true,"result":{"message_id":555}})),
+                    )
+                } else {
+                    (StatusCode::OK, Json(json!({"ok":true,"result":true})))
+                }
+            }
+        }
+    })))
+    .await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, Some(tg_url), "http://127.0.0.1:1")
+        .with_outbox_flush_interval(Duration::from_millis(20))
+        .with_telegram_poll_timeout_secs(Some(1));
+    mgr.handle_op(
+        BotChannelOp::ConfigureByob {
+            platform: ChannelPlatform::Telegram,
+            connection_id: Some("tg-mgr-byob".into()),
+            enabled: true,
+            auth_mode: Some(ChannelAuthMode::Workspace),
+            unlinked_runtime_mode_ceiling: Some(RuntimeMode::FullAccess),
+            channel_scope: Some(ChannelScope::All),
+            allowed_scope_ids: None,
+            bot_bindings: None,
+            credentials: Some(ChannelCredentialsInput {
+                bot_token: Some(SecretPlaintext::new("777:MGR_SECRET_TOKEN")),
+                ..Default::default()
+            }),
+        },
+        test_ctx(),
+    )
+    .await
+    .unwrap();
+    // Link verified FullAccess owner "6060" on the parent BYOB manager bot so managed_bot
+    // provisioning is authorized (unlinked users must NOT be able to provision FullAccess bots).
+    mgr.telegram()
+        .store()
+        .link_user(
+            "tg-mgr-byob",
+            "6060",
+            "owner",
+            RuntimeMode::FullAccess,
+            None,
+            1_000,
+        )
+        .unwrap();
+
+    let (sink, mut inbound_rx) = MockSink::new(None);
+    mgr.start(sink.clone());
+
+    // 1. Voice attachment extracted in BYOB polling
+    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(msg.attachments.len(), 1);
+    assert_eq!(msg.attachments[0].filename.as_deref(), Some("voice.ogg"));
+
+    // 2. Managed bot auto-provisioned, owner auto-linked, and BYOB polling worker started immediately!
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while tokio::time::Instant::now() < deadline && !child_polled.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval waiting for async child poller
+    }
+    assert!(
+        child_polled.load(Ordering::SeqCst),
+        "newly provisioned managed bot must start polling immediately without host restart"
+    );
+    let (_, child_links) = mgr
+        .telegram()
+        .get_connection("telegram-managed-bot-99001")
+        .unwrap()
+        .expect("managed bot connection exists");
+    assert_eq!(child_links.len(), 1);
+    assert_eq!(child_links[0].external_user_id, "6060");
+
+    // 3. Long BYOB reply (> 4,096 chars when HTML-escaped) is chunked cleanly into >= 2 sendMessage calls
+    let long_reply = format!("```xml\n{}\n```", "<".repeat(2_000));
+    sink.emit_bot_reply(&ThreadId::new(msg.suggested_thread_id), 21, &long_reply);
+    let mut chunk_count = 0usize;
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while tokio::time::Instant::now() < deadline && chunk_count < 2 {
+        if let Ok(Some(sent)) =
+            tokio::time::timeout(Duration::from_millis(200), sent_rx.recv()).await
+        {
+            let text = sent["text"].as_str().unwrap_or("");
+            assert!(
+                text.chars().count() <= 4_096,
+                "every BYOB Telegram chunk must fit <= 4096 chars"
+            );
+            if text.contains("&lt;") {
+                chunk_count += 1;
+            }
+        }
+    }
+    assert!(
+        chunk_count >= 2,
+        "long BYOB reply must be split into multiple chunks"
+    );
+
+    // 4. 409 Conflict marks connection status as Error with redacted last_error
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    let mut saw_error = false;
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some((cfg, _))) = mgr.telegram().get_connection("tg-mgr-byob")
+            && cfg.status == ChannelConnectionStatus::Error
+        {
+            let err = cfg.last_error.as_deref().unwrap_or("");
+            assert!(err.contains("409"));
+            assert!(!err.contains("MGR_SECRET_TOKEN"));
+            saw_error = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval waiting for async 409 error status
+    }
+    assert!(
+        saw_error,
+        "409 Conflict must transition BYOB connection to Error"
+    );
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn bridge_ws_respawns_after_dead_worker_on_sync_bridge_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let connects = Arc::new(AtomicUsize::new(0));
+    let bridge_url = spawn_router(Router::new().route(
+        "/v1/host/connect",
+        get({
+            let connects = connects.clone();
+            move |ws: WebSocketUpgrade| {
+                let n = connects.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        return axum::response::IntoResponse::into_response((
+                            StatusCode::UNAUTHORIZED,
+                            "expired jwt",
+                        ));
+                    }
+                    axum::response::IntoResponse::into_response(ws.on_upgrade(
+                        move |mut s| async move {
+                            let _ = s
+                                .send(AxumMsg::Text(
+                                    json!({"type":"connected","expiresAt":1_900_000_000u64})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            while let Some(Ok(_)) = s.next().await {}
+                        },
+                    ))
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url);
+    mgr.telegram()
+        .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+            connection_id: Some("tg-respawn".into()),
+            chat_id: "7070".into(),
+            chat_title: Some("Respawn".into()),
+            bot_id: None,
+            bot_username: Some("trygoat_ai_bot".into()),
+            target_bot_id: None,
+            linked_external_user_id: Some("7070".into()),
+            linked_goat_account_id: Some("owner".into()),
+            now_ms: 1_000,
+        })
+        .unwrap();
+    let (sink, _rx) = MockSink::new(Some(("jwt-1".into(), "node-1".into())));
+    mgr.start(sink);
+
+    // Wait for first WS attempt (401 -> worker finishes), then call sync_bridge_runner() until it
+    // detects the finished bridge_worker handle and respawns a second connection.
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while tokio::time::Instant::now() < deadline && connects.load(Ordering::SeqCst) < 1 {
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval waiting for initial WS handshake
+    }
+    assert_eq!(connects.load(Ordering::SeqCst), 1);
+
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    while tokio::time::Instant::now() < deadline && connects.load(Ordering::SeqCst) < 2 {
+        mgr.supervisor().sync_bridge_runner();
+        tokio::time::sleep(Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep bounded poll interval waiting for bridge_worker exit and respawn
+    }
+    assert!(
+        connects.load(Ordering::SeqCst) >= 2,
+        "sync_bridge_runner must respawn finished bridge_worker"
+    );
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_slack_oauth_auto_links_installer_and_strips_app_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws_frames = vec![
+        json!({"type":"connected","expiresAt":1_900_000_000u64}),
+        json!({"type":"inbound_event","deliveryId":"m-1","event":{"platform":"slack","kind":"message","eventType":"app_mention","externalScopeId":"T1AUTO01","connectionId":"slack-T1AUTO01","channelId":"C1GEN001","messageId":"1700.10","senderId":"U1OWNER01","text":"<@U1BOT001> summarize status","dedupKey":"slack:event:EvAuto1"}}),
+    ];
+    let bridge_url = spawn_router(
+        Router::new()
+            .route(
+                "/v1/host/connect",
+                get(move |ws: WebSocketUpgrade| {
+                    let frames = ws_frames.clone();
+                    async move {
+                        ws.on_upgrade(move |mut s| async move {
+                            for f in frames {
+                                let _ = s.send(AxumMsg::Text(f.to_string().into())).await;
+                            }
+                            while let Some(Ok(_)) = s.next().await {}
+                        })
+                    }
+                }),
+            )
+            .fallback(post(|uri: Uri, Json(b): Json<Value>| async move {
+                match uri.path() {
+                    "/v1/channels/slack/oauth/init" => (
+                        StatusCode::OK,
+                        Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","stateJti":"jti-auto","expiresAt":1_900_000_000u64})),
+                    ),
+                    "/v1/channels/oauth/redeem" if b["handoffCode"] == "code-owner" => (
+                        StatusCode::OK,
+                        Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1AUTO01","teamId":"T1AUTO01","teamName":"Auto","botUserId":"U1BOT001","authedUserId":"U1OWNER01","botToken":"xoxb-AUTO-1","expiresIn":3600,"scope":"chat:write,commands"}})),
+                    ),
+                    "/v1/channels/oauth/redeem" if b["handoffCode"] == "code-bot-self" => (
+                        StatusCode::OK,
+                        Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T2SELF02","teamId":"T2SELF02","teamName":"Self","botUserId":"U2BOT002","authedUserId":"U2BOT002","botToken":"xoxb-AUTO-2","expiresIn":3600,"scope":"chat:write"}})),
+                    ),
+                    "/v1/channels/oauth/redeem" if b["handoffCode"] == "code-generic-uid" => (
+                        StatusCode::OK,
+                        Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T3GEN03","teamId":"T3GEN03","teamName":"Gen","botUserId":"U3BOT003","userId":"U3WRONG03","botToken":"xoxb-AUTO-3","expiresIn":3600,"scope":"chat:write"}})),
+                    ),
+                    "/v1/channels/oauth/ack" => (StatusCode::OK, Json(json!({"ok":true,"acked":true}))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
+                }
+            })),
+    )
+    .await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url)
+        .with_outbox_flush_interval(Duration::from_millis(20));
+    let ctx = test_ctx();
+
+    // 1. Valid authedUserId auto-links installer to "owner" with FullAccess.
+    let s1 = start_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        Some("slack-T1AUTO01"),
+        None,
+        None,
+        &ctx,
+    )
+    .await;
+    let BotChannelResult::Connection { linked_users, .. } = mgr
+        .handle_op(
+            BotChannelOp::CompleteOAuth {
+                platform: ChannelPlatform::Slack,
+                state: s1,
+                handoff_code: SecretPlaintext::new("code-owner"),
+            },
+            ctx.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Connection result");
+    };
+    assert_eq!(linked_users.len(), 1);
+    assert_eq!(linked_users[0].external_user_id, "U1OWNER01");
+    assert_eq!(linked_users[0].goat_account_id, "owner");
+    let stored_links = mgr.slack().list_linked_users("slack-T1AUTO01").unwrap();
+    assert_eq!(stored_links.len(), 1);
+    assert_eq!(
+        stored_links[0].runtime_mode_ceiling,
+        RuntimeMode::FullAccess
+    );
+
+    // 2. authedUserId matching botUserId must NOT auto-link the bot itself.
+    let s2 = start_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        Some("slack-T2SELF02"),
+        None,
+        None,
+        &ctx,
+    )
+    .await;
+    let BotChannelResult::Connection {
+        linked_users: l2, ..
+    } = mgr
+        .handle_op(
+            BotChannelOp::CompleteOAuth {
+                platform: ChannelPlatform::Slack,
+                state: s2,
+                handoff_code: SecretPlaintext::new("code-bot-self"),
+            },
+            ctx.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Connection result");
+    };
+    assert!(l2.is_empty(), "botUserId must never be auto-linked");
+
+    // 3. Generic userId field must NOT be trusted for Slack OAuth auto-link.
+    let s3 = start_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        Some("slack-T3GEN03"),
+        None,
+        None,
+        &ctx,
+    )
+    .await;
+    let BotChannelResult::Connection {
+        linked_users: l3, ..
+    } = mgr
+        .handle_op(
+            BotChannelOp::CompleteOAuth {
+                platform: ChannelPlatform::Slack,
+                state: s3,
+                handoff_code: SecretPlaintext::new("code-generic-uid"),
+            },
+            ctx.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Connection result");
+    };
+    assert!(
+        l3.is_empty(),
+        "generic userId must not auto-link Slack owner"
+    );
+
+    // 4. Immediately after OAuth (default Linked mode), installer @mention is admitted with <@U1BOT001> stripped.
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
+    mgr.start(sink);
+    let msg = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(msg.platform, ChannelPlatform::Slack);
+    assert!(msg.linked);
+    assert_eq!(msg.effective_runtime_mode, RuntimeMode::FullAccess);
+    assert_eq!(msg.text, "summarize status");
+    mgr.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let (frame_tx, frame_rx) = mpsc::unbounded_channel::<Value>();
+    let frame_rx = Arc::new(tokio::sync::Mutex::new(Some(frame_rx)));
+    let (post_tx, mut post_rx) = mpsc::unbounded_channel::<Value>();
+
+    let bridge_url = spawn_router(
+        Router::new()
+            .route(
+                "/v1/host/connect",
+                get(move |ws: WebSocketUpgrade| {
+                    let frame_rx = frame_rx.clone();
+                    async move {
+                        ws.on_upgrade(move |mut s| async move {
+                            let _ = s
+                                .send(AxumMsg::Text(
+                                    json!({"type":"connected","expiresAt":1_900_000_000u64})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            let mut rx = frame_rx.lock().await.take().unwrap();
+                            while let Some(f) = rx.recv().await {
+                                if s.send(AxumMsg::Text(f.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            while let Some(Ok(_)) = s.next().await {}
+                        })
+                    }
+                }),
+            )
+            .fallback(post(|uri: Uri, Json(_b): Json<Value>| async move {
+                match uri.path() {
+                    "/v1/channels/slack/oauth/init" => (
+                        StatusCode::OK,
+                        Json(json!({"authorizeUrl":"https://slack.com/oauth/v2/authorize","stateJti":"jti-reply","expiresAt":1_900_000_000u64})),
+                    ),
+                    "/v1/channels/oauth/redeem" => (
+                        StatusCode::OK,
+                        Json(json!({"handoff":{"platform":"slack","connectionId":"slack-T1RPLY01","teamId":"T1RPLY01","teamName":"Reply","botUserId":"U1BOT001","botToken":"xoxb-RPLY-1","expiresIn":3600,"scope":"chat:write,commands"}})),
+                    ),
+                    "/v1/channels/oauth/ack" => (StatusCode::OK, Json(json!({"ok":true,"acked":true}))),
+                    _ => (StatusCode::NOT_FOUND, Json(json!({"error":"not_found"}))),
+                }
+            })),
+    )
+    .await;
+
+    let slack_url = spawn_router(Router::new().route(
+        "/chat.postMessage",
+        post(move |Json(b): Json<Value>| {
+            let post_tx = post_tx.clone();
+            async move {
+                let _ = post_tx.send(b);
+                (StatusCode::OK, Json(json!({"ok":true,"ts":"1700.999"})))
+            }
+        }),
+    ))
+    .await;
+
+    let (d_api, _) = RecordingDiscordApi::new("ws://127.0.0.1:1");
+    let mgr = build_mgr(dir.path(), d_api, None, &bridge_url)
+        .with_slack_api_base(slack_url)
+        .with_outbox_flush_interval(Duration::from_millis(20));
+    let ctx = test_ctx();
+
+    let s0 = start_oauth(
+        &mgr,
+        ChannelPlatform::Slack,
+        Some("slack-T1RPLY01"),
+        None,
+        None,
+        &ctx,
+    )
+    .await;
+    mgr.handle_op(
+        BotChannelOp::CompleteOAuth {
+            platform: ChannelPlatform::Slack,
+            state: s0,
+            handoff_code: SecretPlaintext::new("code-no-installer"),
+        },
+        ctx.clone(),
+    )
+    .await
+    .unwrap();
+
+    let (sink, mut inbound_rx) = MockSink::new(Some(("jwt-live".into(), "node-live".into())));
+    mgr.start(sink.clone());
+
+    // 1. Unlinked user mentions @GOAT in #general -> receives guidance reply in thread; ZERO inbound delivery.
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-1","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.100","senderId":"U2ALICE01","text":"<@U1BOT001> hello","dedupKey":"slack:event:EvU1"}}))
+        .unwrap();
+    let p1 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p1["channel"].as_str(), Some("C1GEN001"));
+    assert_eq!(p1["thread_ts"].as_str(), Some("1700.100"));
+    assert!(
+        p1["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Settings > Channels > Slack"),
+        "expected unlinked guidance reply, got: {p1}"
+    );
+    assert!(inbound_rx.try_recv().is_err());
+
+    // 2. Immediately within 60s, unlinked user DMs invalid link code -> receives invalid-code reply (separate cooldown).
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-2","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.101","senderId":"U2ALICE01","text":"link BADCODE1","dedupKey":"slack:event:EvU2"}}))
+        .unwrap();
+    let p2 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p2["channel"].as_str(), Some("D1ALICE01"));
+    assert!(
+        p2["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("invalid or expired"),
+        "expected invalid link code reply, got: {p2}"
+    );
+
+    // 3. Issue a real link code, user DMs `link <CODE>` -> receives confirmation reply!
+    let BotChannelResult::LinkCode { link_code } = mgr
+        .handle_op(
+            BotChannelOp::IssueLinkCode {
+                platform: ChannelPlatform::Slack,
+                connection_id: "slack-T1RPLY01".into(),
+            },
+            ctx.clone(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected LinkCode");
+    };
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-3","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.102","senderId":"U2ALICE01","text":format!("link {}", link_code.code),"dedupKey":"slack:event:EvU3"}}))
+        .unwrap();
+    let p3 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p3["channel"].as_str(), Some("D1ALICE01"));
+    assert!(
+        p3["text"].as_str().unwrap_or("").contains("linked to GOAT"),
+        "expected link confirmation reply, got: {p3}"
+    );
+
+    // 4. Linked user sends DM -> tid1; runs slash command `/new` -> confirmation with NO thread_ts; next DM -> fresh tid2 != tid1!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-4","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.103","senderId":"U2ALICE01","text":"first dm","dedupKey":"slack:event:EvU4"}}))
+        .unwrap();
+    let m1 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m1.text, "first dm");
+
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-5","event":{"platform":"slack","kind":"slash_command","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"trig-dm-new","interactionId":"trig-dm-new","senderId":"U2ALICE01","text":"/new","dedupKey":"slack:command:T1RPLY01:trig-dm-new"}}))
+        .unwrap();
+    let p4 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p4["channel"].as_str(), Some("D1ALICE01"));
+    assert!(p4.get("thread_ts").is_none());
+
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-6","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D1ALICE01","messageId":"1700.104","senderId":"U2ALICE01","text":"second dm","dedupKey":"slack:event:EvU5"}}))
+        .unwrap();
+    let m2 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m2.text, "second dm");
+    assert_ne!(
+        m2.suggested_thread_id, m1.suggested_thread_id,
+        "/new in DM must route subsequent DMs to a fresh thread"
+    );
+
+    // 5. Slash command `/new fresh topic` in channel starts fresh thread with stripped prompt and posts reply without thread_ts!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-7","event":{"platform":"slack","kind":"slash_command","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"trig-ch-new","interactionId":"trig-ch-new","senderId":"U2ALICE01","text":"/new fresh topic","dedupKey":"slack:command:T1RPLY01:trig-ch-new"}}))
+        .unwrap();
+    let m3 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m3.text, "fresh topic");
+    assert_ne!(m3.suggested_thread_id, m2.suggested_thread_id);
+    sink.emit_bot_reply(
+        &ThreadId::new(m3.suggested_thread_id.clone()),
+        1,
+        "fresh answer",
+    );
+    let p5 = tokio::time::timeout(TEST_TIMEOUT, post_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p5["channel"].as_str(), Some("C1GEN001"));
+    assert_eq!(p5["text"].as_str(), Some("fresh answer"));
+    assert!(
+        p5.get("thread_ts").is_none(),
+        "slash command reply must NOT send fake trigger_id as thread_ts: {p5}"
+    );
+
+    // 6. Ignored frames (interaction, bot echo, unmentioned channel chatter, duplicate message+app_mention pair) produce zero spam.
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-8","event":{"platform":"slack","kind":"interaction","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","senderId":"U9OTHER01","dedupKey":"slack:interaction:T1RPLY01:i1"}}))
+        .unwrap();
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-9","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.105","senderId":"U2ALICE01","botId":"B999BOT","text":"bot echo","dedupKey":"slack:event:EvBot1"}}))
+        .unwrap();
+    // Unsupported eventType (e.g. app_home_opened / reaction_added) must be ignored without spamming NEED_LINK!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-9a","event":{"platform":"slack","kind":"message","eventType":"app_home_opened","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D9HOME01","senderId":"U9HOME01","dedupKey":"slack:event:EvHome1"}}))
+        .unwrap();
+    // Unlinked coworker chatting in #general without mentioning the bot -> MUST NOT spam NEED_LINK or deliver!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-9b","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.1055","senderId":"U8COWORKER","text":"anyone want lunch?","dedupKey":"slack:event:EvChatter1"}}))
+        .unwrap();
+    // Duplicate Slack Events API pair: `message` with <@U1BOT001> + `app_mention` with <@U1BOT001> -> delivered ONCE!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-9c","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> 안녕하세요","dedupKey":"slack:event:EvSentMsg1"}}))
+        .unwrap();
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-10","event":{"platform":"slack","kind":"message","eventType":"app_mention","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> 안녕하세요","dedupKey":"slack:event:EvSentMention1"}}))
+        .unwrap();
+    let m4 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m4.text, "안녕하세요");
+    // Follow-up in the tracked thread (without re-mentioning) IS delivered to the same thread!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-11","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","threadId":"1700.106","messageId":"1700.107","senderId":"U2ALICE01","text":"follow up in thread","dedupKey":"slack:event:EvFollow1"}}))
+        .unwrap();
+    let m5 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(m5.text, "follow up in thread");
+    assert_eq!(m5.suggested_thread_id, m4.suggested_thread_id);
+    assert!(post_rx.try_recv().is_err());
+
+    mgr.shutdown().await;
+}

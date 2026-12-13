@@ -369,7 +369,7 @@ pub(super) fn strip_peer_review_hunks(value: &mut Value) {
 /// Route a machine-scoped settings or provider frame (`update_settings`, `set_provider_instance`,
 /// `delete_provider_instance`, `refresh_providers`, or unary `subscribe_settings` /
 /// `subscribe_providers` snapshot) to the bound peer. Never logs secret values.
-pub(crate) async fn ui_remote_settings(
+pub async fn ui_remote_settings(
     host: &Host,
     machine: &MachineRef,
     mut frame: goat2_contracts::ClientFrame,
@@ -580,7 +580,7 @@ pub(crate) async fn ui_remote_projects(
 
 /// Route a target-side partial provider instance patch (`enabled` and/or `code_mode`) to the bound
 /// peer so target-authoritative `driver`, `acpAgentId`, `displayName`, and secrets are preserved.
-pub(crate) async fn ui_remote_patch_provider_instance(
+pub async fn ui_remote_patch_provider_instance(
     host: &Host,
     machine: &MachineRef,
     client_request_id: String,

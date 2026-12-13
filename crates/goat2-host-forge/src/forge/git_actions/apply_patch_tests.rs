@@ -288,3 +288,364 @@ fn patch_paths_lists_new_side_then_deleted_old_side() {
         vec!["a.txt".to_owned(), "gone.txt".to_owned()]
     );
 }
+
+#[tokio::test]
+async fn three_tier_section_and_hunk_actions_stage_unstage_and_revert_precisely() {
+    let (_dir, work) = repo();
+    // Create 3 distinct hunks in notes.txt (lines 2, 10, 18).
+    std::fs::write(
+        work.join("notes.txt"),
+        lines(&[(2, "HUNK_A"), (10, "HUNK_B"), (18, "HUNK_C")]),
+    )
+    .unwrap();
+    let full_diff = git(&work, &["diff", "--", "notes.txt"]);
+    let parsed = parse_file_diff(&full_diff).expect("parse 3-hunk diff");
+    assert_eq!(parsed.hunks.len(), 3);
+
+    // Tier 2 (Section): stage hunks 0 and 2, leaving hunk 1 unstaged.
+    apply_section_action(
+        &Git::default(),
+        &work,
+        &full_diff,
+        &[0, 2],
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage section [0, 2]");
+    let staged = git(&work, &["diff", "--cached"]);
+    assert!(
+        staged.contains("+HUNK_A") && staged.contains("+HUNK_C") && !staged.contains("+HUNK_B"),
+        "{staged}"
+    );
+
+    // Tier 3 (Hunk): unstage only hunk 2; hunk 0 stays staged.
+    let staged_diff = git(&work, &["diff", "--cached", "--", "notes.txt"]);
+    apply_hunk_action(
+        &Git::default(),
+        &work,
+        &staged_diff,
+        1,
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("unstage second staged hunk");
+    let staged_after = git(&work, &["diff", "--cached"]);
+    assert!(
+        staged_after.contains("+HUNK_A") && !staged_after.contains("+HUNK_C"),
+        "{staged_after}"
+    );
+
+    // Tier 3 (Hunk): revert hunk 1 (HUNK_B) in working tree.
+    let unstaged_diff = git(&work, &["diff", "--", "notes.txt"]);
+    apply_hunk_action(
+        &Git::default(),
+        &work,
+        &unstaged_diff,
+        0,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert first unstaged hunk");
+    let wt = std::fs::read_to_string(work.join("notes.txt")).unwrap();
+    assert!(wt.contains("HUNK_A") && !wt.contains("HUNK_B") && wt.contains("HUNK_C"));
+}
+
+#[test]
+fn section_slicing_preserves_no_newline_marker_and_rejects_partial_new_or_deleted_file() {
+    let no_eof = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n line1\n-end\n\\ No newline at end of file\n+END\n\\ No newline at end of file\n";
+    let parsed = parse_file_diff(no_eof).expect("parse no-newline hunk");
+    let rebuilt = build_hunk_patch(&parsed, 0, GitApplyPatchAction::Stage).expect("rebuild hunk");
+    assert!(rebuilt.contains("\\ No newline at end of file"));
+
+    let new_file_two_hunks = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,1 @@\n+a\n@@ -0,0 +2,1 @@\n+b\n";
+    let parsed_new = parse_file_diff(new_file_two_hunks).expect("parse new file");
+    assert!(matches!(
+        build_hunk_patch(&parsed_new, 0, GitApplyPatchAction::Stage),
+        Err(ApplyPatchError::InvalidRequest(_))
+    ));
+    assert!(build_section_patch(&parsed_new, &[0, 1], GitApplyPatchAction::Stage).is_ok());
+
+    // Partial slicing on renamed files must also be refused.
+    let renamed_two_hunks = "diff --git a/old.txt b/new.txt\nsimilarity index 80%\nrename from old.txt\nrename to new.txt\n--- a/old.txt\n+++ b/new.txt\n@@ -1,2 +1,2 @@\n-a\n+A\n ctx\n@@ -10,2 +10,2 @@\n-b\n+B\n ctx\n";
+    let parsed_ren = parse_file_diff(renamed_two_hunks).expect("parse renamed file");
+    assert!(parsed_ren.is_rename_or_copy);
+    assert!(matches!(
+        build_hunk_patch(&parsed_ren, 0, GitApplyPatchAction::Unstage),
+        Err(ApplyPatchError::InvalidRequest(_))
+    ));
+    assert!(build_section_patch(&parsed_ren, &[0, 1], GitApplyPatchAction::Unstage).is_ok());
+}
+
+#[tokio::test]
+async fn tier1_file_actions_stage_unstage_revert_and_preserve_unborn_and_untracked() {
+    let (_dir, work) = repo();
+    std::fs::write(work.join("other.txt"), "keep staged\n").unwrap();
+    git(&work, &["add", "other.txt"]);
+    std::fs::write(work.join("untracked.txt"), "do not delete\n").unwrap();
+
+    // File-tier Revert must refuse untracked files without deleting them.
+    let err = apply_file_action(
+        &Git::default(),
+        &work,
+        "untracked.txt",
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, ApplyPatchError::DoesNotApply(_)), "{err:?}");
+    assert!(work.join("untracked.txt").is_file());
+
+    // File-tier Stage stages whole file without dropping other.txt.
+    apply_file_action(
+        &Git::default(),
+        &work,
+        "notes.txt",
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage file");
+    let staged_files = git(&work, &["diff", "--cached", "--name-only"]);
+    assert!(staged_files.contains("notes.txt") && staged_files.contains("other.txt"));
+
+    // File-tier Unstage removes only notes.txt from index, preserving other.txt.
+    apply_file_action(
+        &Git::default(),
+        &work,
+        "notes.txt",
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("unstage file");
+    let staged_files_after = git(&work, &["diff", "--cached", "--name-only"]);
+    assert!(!staged_files_after.contains("notes.txt") && staged_files_after.contains("other.txt"));
+
+    // File-tier Revert restores tracked notes.txt cleanly.
+    apply_file_action(
+        &Git::default(),
+        &work,
+        "notes.txt",
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert tracked file");
+    assert_eq!(git(&work, &["diff", "--", "notes.txt"]), "");
+
+    // Unborn-HEAD File-tier Stage & Unstage (uses git rm --cached).
+    let unborn_dir = tempfile::tempdir().unwrap();
+    git(unborn_dir.path(), &["init", "--initial-branch=main"]);
+    std::fs::write(unborn_dir.path().join("first.txt"), "hello\n").unwrap();
+    apply_file_action(
+        &Git::default(),
+        unborn_dir.path(),
+        "first.txt",
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage on unborn HEAD");
+    assert_eq!(
+        git(unborn_dir.path(), &["diff", "--cached", "--name-only"]).trim(),
+        "first.txt"
+    );
+    apply_file_action(
+        &Git::default(),
+        unborn_dir.path(),
+        "first.txt",
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("unstage on unborn HEAD");
+    assert_eq!(
+        git(unborn_dir.path(), &["diff", "--cached", "--name-only"]).trim(),
+        ""
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_file_stage_locked_file_preserves_prestaged_index_and_returns_locked_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, work) = repo();
+    std::fs::write(work.join("kept.txt"), "staged hunk\n").unwrap();
+    git(&work, &["add", "kept.txt"]);
+    let index_tree = git(&work, &["write-tree"]).trim().to_owned();
+
+    let real_git = String::from_utf8(
+        std::process::Command::new("which")
+            .arg("git")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let real_git = real_git.trim();
+    let wrapper = dir.path().join("fake-git-ebusy.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"add\" ]; then\n    echo 'error: open(\"notes.txt\"): EBUSY (Resource busy)' >&2\n    exit 128\n  fi\ndone\nexec '{real_git}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perms).unwrap();
+
+    let err = apply_file_action(
+        &Git::new(&wrapper),
+        &work,
+        "notes.txt",
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ApplyPatchError::Git(GitActionError::LockedFile(ref locked))
+                if locked.locked_path.as_deref() == Some("notes.txt")
+                    && locked.preserved_index_tree.as_deref() == Some(index_tree.as_str())
+        ),
+        "expected LockedFile error, got {err:?}"
+    );
+    assert_eq!(git(&work, &["write-tree"]).trim(), index_tree);
+    assert_eq!(git(&work, &["show", ":kept.txt"]), "staged hunk\n");
+}
+
+#[tokio::test]
+async fn hunk_slicing_recomputes_line_starts_on_repeated_blocks_and_preserves_crlf_and_mode() {
+    let (_dir, work) = repo();
+
+    // 1. Repeated blocks where Hunk 0 adds 8 lines before Hunk 1 edits block 10.
+    //    Staging or reverting Hunk 1 alone must target block 10, never drifting onto block 12/8.
+    let mut blocks = String::new();
+    for i in 1..=15 {
+        blocks.push_str(&format!("start\nbody\nitem\nend_{i:02}\n"));
+    }
+    std::fs::write(work.join("repeat.txt"), &blocks).unwrap();
+    git(&work, &["add", "repeat.txt"]);
+    git(&work, &["commit", "-qm", "add repeat"]);
+
+    let mut edited = String::new();
+    for i in 1..=15 {
+        if i == 1 {
+            edited.push_str("start\nbody\nitem\n+a\n+b\n+c\n+d\n+e\n+f\n+g\n+h\nend_01\n");
+        } else if i == 10 {
+            edited.push_str("start\nbody\nCHANGED_BLOCK_10\nend_10\n");
+        } else {
+            edited.push_str(&format!("start\nbody\nitem\nend_{i:02}\n"));
+        }
+    }
+    std::fs::write(work.join("repeat.txt"), &edited).unwrap();
+    let full_diff = git(&work, &["diff", "--", "repeat.txt"]);
+
+    // Forward (Stage): only block 10 is staged.
+    apply_hunk_action(
+        &Git::default(),
+        &work,
+        &full_diff,
+        1,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage hunk 1");
+    let staged_content = git(&work, &["show", ":repeat.txt"]);
+    assert!(staged_content.contains("CHANGED_BLOCK_10\nend_10\n"));
+    assert!(!staged_content.contains("+a\n"));
+
+    // Reverse (Revert): revert hunk 1 in working tree; block 10 reverts cleanly, block 8 untouched.
+    apply_hunk_action(
+        &Git::default(),
+        &work,
+        &full_diff,
+        1,
+        GitApplyPatchAction::Revert,
+    )
+    .await
+    .expect("revert hunk 1");
+    let wt = std::fs::read_to_string(work.join("repeat.txt")).unwrap();
+    assert!(wt.contains("item\nend_10\n"));
+    assert!(wt.contains("item\nend_08\n"));
+    assert!(wt.contains("+a\n+b\n"));
+
+    // 2. CRLF preservation: hunk stage succeeds and preserves exact \r\n bytes.
+    let crlf_base = (1..=12).map(|i| format!("line{i}\r\n")).collect::<String>();
+    std::fs::write(work.join("crlf.txt"), &crlf_base).unwrap();
+    git(&work, &["add", "crlf.txt"]);
+    git(&work, &["commit", "-qm", "add crlf"]);
+    let crlf_edited = crlf_base
+        .replace("line2\r\n", "TWO\r\n")
+        .replace("line11\r\n", "ELEVEN\r\n");
+    std::fs::write(work.join("crlf.txt"), &crlf_edited).unwrap();
+    let crlf_diff = git(&work, &["diff", "--", "crlf.txt"]);
+    apply_hunk_action(
+        &Git::default(),
+        &work,
+        &crlf_diff,
+        1,
+        GitApplyPatchAction::Stage,
+    )
+    .await
+    .expect("stage CRLF hunk 1");
+    let staged_crlf = git(&work, &["show", ":crlf.txt"]);
+    assert!(
+        staged_crlf.contains("ELEVEN\r\n") && staged_crlf.contains("line2\r\n"),
+        "CRLF must be preserved verbatim: {staged_crlf:?}"
+    );
+
+    // 3. Mode-change file: partial slice strips old/new mode so reverting 1 of 2 hunks keeps mode.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base_script = (1..=14).map(|i| format!("echo {i}\n")).collect::<String>();
+        std::fs::write(work.join("run.sh"), &base_script).unwrap();
+        git(&work, &["add", "run.sh"]);
+        git(&work, &["commit", "-qm", "add run.sh"]);
+
+        let edited_script = base_script
+            .replace("echo 2\n", "echo TWO\n")
+            .replace("echo 13\n", "echo THIRTEEN\n");
+        std::fs::write(work.join("run.sh"), &edited_script).unwrap();
+        let mut perms = std::fs::metadata(work.join("run.sh"))
+            .unwrap()
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(work.join("run.sh"), perms).unwrap();
+
+        let mode_diff = git(&work, &["diff", "--", "run.sh"]);
+        apply_hunk_action(
+            &Git::default(),
+            &work,
+            &mode_diff,
+            0,
+            GitApplyPatchAction::Revert,
+        )
+        .await
+        .expect("revert hunk 0 on mode-changed file");
+        let mode_after = std::fs::metadata(work.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode_after & 0o111,
+            0o111,
+            "partial hunk revert must not drop executable mode bit"
+        );
+    }
+
+    // 4. Unborn repo no-op Unstage (no .git/index exists at all) succeeds cleanly.
+    let fresh = tempfile::tempdir().unwrap();
+    git(fresh.path(), &["init", "--initial-branch=main"]);
+    std::fs::write(fresh.path().join("only.txt"), "hi\n").unwrap();
+    assert!(!fresh.path().join(".git/index").exists());
+    apply_file_action(
+        &Git::default(),
+        fresh.path(),
+        "only.txt",
+        GitApplyPatchAction::Unstage,
+    )
+    .await
+    .expect("no-op unstage on fresh unborn repo without .git/index must succeed");
+    assert!(!fresh.path().join(".git/index.lock").exists());
+}
