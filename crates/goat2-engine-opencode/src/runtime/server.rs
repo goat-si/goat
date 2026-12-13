@@ -270,6 +270,19 @@ fn command(options: &OwnedLaunch, port: u16) -> Launch {
     launch.cwd = Some(options.cwd.clone());
     launch.memory_limit = options.memory_limit.clone();
     let mut launch = launch.without_host_identity();
+    launch.env_remove.extend(
+        [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+            "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            "CURSOR_API_KEY",
+            "CURSOR_AUTH_TOKEN",
+            "MUSE_API_KEY",
+            "META_API_KEY",
+        ]
+        .map(Into::into),
+    );
     launch
         .env_remove
         .extend(options.env_remove.iter().map(Into::into));

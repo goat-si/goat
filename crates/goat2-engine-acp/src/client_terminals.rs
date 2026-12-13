@@ -274,23 +274,11 @@ fn text<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
     request.get(field).and_then(Value::as_str)
 }
 
-/// GOAT's own MCP endpoint, thread identity, and host runtime wiring stay out of agent commands
-/// (v1 :259-271; GOAT 2 removes the whole host identity, as for the agent itself,
-/// [Launch::without_host_identity]).
+/// GOAT's own MCP endpoint, thread identity, host runtime wiring/secrets, provider auth keys,
+/// cloud/VCS tokens, and MCP auth headers stay out of agent terminal commands (v1 :259-271;
+/// Part 9 §3.1).
 fn is_host_identity(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.starts_with("GOAT_")
-        || upper.starts_with("T3CODE_")
-        || upper.starts_with("T3_ACP_MCP_")
-        || goat2_engine_api::process::is_host_runtime_env_key(&upper)
-        || matches!(
-            upper.as_str(),
-            "ELECTRON_RUN_AS_NODE"
-                | "CODEX_THREAD_ID"
-                | "CODEX_SESSION_ID"
-                | "CODEX_TOOL_CALL_ID"
-                | "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
-        )
+    goat2_engine_api::process::is_child_tool_scrubbed_env_key(name)
 }
 
 #[cfg(unix)]
@@ -446,7 +434,14 @@ impl ClientTerminals {
             launch
         };
         launch.cwd = Some(cwd.into());
-        launch = launch.without_host_identity();
+        launch = launch
+            .without_host_identity()
+            .without_unrelated_provider_credentials(&[]);
+        launch.env_remove.extend(
+            goat2_engine_api::process::CHILD_TOOL_SECRET_ENV_KEYS
+                .iter()
+                .map(Into::into),
+        );
         launch.remove_env(self.environment.removed.iter().cloned());
         launch
             .env_remove_prefixes

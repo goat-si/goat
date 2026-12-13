@@ -351,7 +351,9 @@ pub(crate) fn base_launch(
     cwd: PathBuf,
     layout: Option<&HomeLayout>,
 ) -> Launch {
-    let mut launch = Launch::new(program).without_host_identity();
+    let mut launch = Launch::new(program)
+        .without_host_identity()
+        .without_unrelated_provider_credentials(&["OPENAI_API_KEY", "CODEX_API_KEY"]);
     for arg in ["app-server", "-c", "thread_unload_delay_secs=0"] {
         launch = launch.arg(arg);
     }
