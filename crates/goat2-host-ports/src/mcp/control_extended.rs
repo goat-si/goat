@@ -847,7 +847,7 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 54] = [
     SettingSchemaSpec {
         key: "memoryDreamAuthorizedProviders",
         value_type: "array",
-        description: "Provider instance ids a person authorized for Tier 1/2 LLM memory dreaming consolidation ([] = Tier 0 deterministic only).",
+        description: "Dreaming provider authorization rules ([] = connected providers enabled by default; !<id> opts out a provider; !* opts out all unless explicitly listed).",
         writable_by: "person_only",
         readable_by_agent: false,
         allowed_values: None,

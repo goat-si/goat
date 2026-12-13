@@ -228,7 +228,7 @@ impl MemoryService {
                     .or_else(|| Some("model_failure:dream_failed".to_owned()));
             }
             let reason = r.fallback_reason.as_deref()?;
-            if r.executed_tier.as_deref() == Some("deterministic")
+            if r.executed_tier.as_deref() != Some("agentic")
                 && !matches!(
                     reason,
                     "policy_deterministic_only"

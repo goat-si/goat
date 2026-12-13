@@ -521,7 +521,7 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 54] = [
         key: "memoryDreamAuthorizedProviders",
         value_type: "array",
         agent_writable: false,
-        description: "Provider instance ids explicitly authorized by a person for Tier 1/2 LLM dreaming consolidation ([] = Tier 0 deterministic only).",
+        description: "Dreaming provider authorization rules ([] = connected providers enabled by default; !<id> opts out a provider; !* opts out all unless explicitly listed).",
     },
     SettingDescriptor {
         key: "memorySemanticEnabled",

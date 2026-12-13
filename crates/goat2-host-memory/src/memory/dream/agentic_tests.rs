@@ -1512,3 +1512,107 @@ async fn issue5_status_detail_surfaces_last_run_fallback_and_failed_tier_but_ign
         Some("agentic_session_error")
     );
 }
+
+#[tokio::test]
+async fn c_gate_p1_stage4_rejection_on_user_md_preserves_existing_valid_memory_md_pending_approval()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let root = svc.memory_root();
+    fs::write(root.join("MEMORY.md"), "# Memory\n\n- Keep CI green.\n").unwrap();
+    fs::write(root.join("USER.md"), "# User\n\n- Name: Jun\n").unwrap();
+
+    let mem_base = fs::read_to_string(root.join("MEMORY.md")).unwrap();
+    let valid_mem = PendingL1Approval {
+        run_id: "dream-valid-mem".to_owned(),
+        at: "2026-12-13T09:00:00Z".to_owned(),
+        path: Some("MEMORY.md".to_owned()),
+        base_sha256: goat2_memory::io::sha256_hex(mem_base.as_bytes()),
+        proposed_content: format!("{mem_base}\n- Always run cargo clippy.\n"),
+        unified_diff: "+1".to_owned(),
+    };
+    svc.dream_engine()
+        .write_pending_l1_approvals(&[valid_mem], false)
+        .unwrap();
+
+    // Seed an episodic shard so the agentic run executes.
+    let ep = root.join("episodic/2026-12-13/home-mac.md");
+    fs::create_dir_all(ep.parent().unwrap()).unwrap();
+    fs::write(
+        &ep,
+        "# Episodic Log — 2026-12-13 (device: home-mac)\n\n\
+         ## 11:00 UTC · thread:thr_p1\n\
+         <!-- e:01JCGATEP10000000000000001 src:user observed:2026-12-13 scope:shared -->\n\
+         - I prefer concise summaries.\n",
+    )
+    .unwrap();
+
+    struct Pool;
+    impl DreamProviderPool for Pool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            vec![cand("codex", "codex", &["gpt-6-luna"])]
+        }
+    }
+    struct RejectingUserEditAgent {
+        root: std::path::PathBuf,
+    }
+    #[async_trait]
+    impl DreamAgenticRunner for RejectingUserEditAgent {
+        async fn run_agentic_dream(
+            &self,
+            req: AgenticDreamRequest,
+        ) -> Result<AgenticDreamOutput, DreamSemanticError> {
+            // Stage a valid USER.md edit, then simulate a concurrent user edit to USER.md so
+            // Stage 4 rejects USER.md (leaving `surviving` empty).
+            req.sandbox
+                .propose_edit(
+                    "USER.md".to_owned(),
+                    "# User\n\n- Name: Jun\n- Prefers concise summaries.\n".to_owned(),
+                    Some("update user".to_owned()),
+                )
+                .await
+                .expect("stage USER.md edit");
+            fs::write(
+                self.root.join("USER.md"),
+                "# User\n\n- Name: Jun\n- Manual edit during dream.\n",
+            )
+            .unwrap();
+            Ok(AgenticDreamOutput {
+                staged_edits: req.sandbox.snapshot_staged_edits(),
+                turns: 1,
+                tool_calls: 1,
+                duration_ms: 10,
+                input_tokens: Some(100),
+                output_tokens: Some(50),
+                summary: Some("staged user edit".to_owned()),
+            })
+        }
+    }
+
+    svc.dream_engine().set_provider_pool(Arc::new(Pool));
+    svc.dream_engine()
+        .set_agentic_runner(Arc::new(RejectingUserEditAgent {
+            root: root.to_path_buf(),
+        }));
+
+    let outcome = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
+
+    // Existing untouched valid MEMORY.md pending approval MUST remain intact on disk!
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+    assert_eq!(
+        pending.len(),
+        1,
+        "Stage 4 rejection on USER.md must NEVER delete prior valid MEMORY.md pending approval: {pending:?}"
+    );
+    assert_eq!(pending[0].run_id, "dream-valid-mem");
+    assert_eq!(pending[0].path.as_deref(), Some("MEMORY.md"));
+}

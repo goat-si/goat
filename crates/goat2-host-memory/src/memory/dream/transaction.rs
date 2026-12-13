@@ -1726,15 +1726,21 @@ impl MemoryDreamEngine {
                 }
             }
             if !surviving.is_empty() {
-                self.write_pending_l1_approvals(&surviving, needs_cleanup_migration)?;
-            } else if let Some(ref prior_id) = prior_pending_run_id
-                && current_pending_run_id.as_deref() == Some(prior_id.as_str())
-            {
-                let remaining: Vec<PendingL1Approval> = existing_items
-                    .into_iter()
-                    .filter(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md")
+                let updated_paths: BTreeSet<String> = surviving
+                    .iter()
+                    .map(|p| p.path.as_deref().unwrap_or("MEMORY.md").to_owned())
                     .collect();
-                self.write_pending_l1_approvals(&remaining, existing_cleanup_flag)?;
+                let mut merged = surviving.clone();
+                for existing in existing_items {
+                    let existing_path = existing.path.as_deref().unwrap_or("MEMORY.md");
+                    if !updated_paths.contains(existing_path) {
+                        merged.push(existing);
+                    }
+                }
+                self.write_pending_l1_approvals(
+                    &merged,
+                    needs_cleanup_migration || existing_cleanup_flag,
+                )?;
             }
             pending_l1_list = surviving;
         } else if let Some(ref prior_id) = prior_pending_run_id
