@@ -51,6 +51,7 @@ import {
   carded,
 } from "./MobileBotTaskList";
 import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
+import { choreWorker, MobileGeneralWorkTimeline } from "./MobileGeneralWorkTimeline";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
@@ -809,9 +810,35 @@ export function MobileBotWork(props: {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The focus and target index drive the landing, not list rebuilds.
     scrollHome({ key: "routines", viewPosition: 0, viewOffset: STICKY_TABS_CLEARANCE });
   }, [routineFocus, routinesIndex, listRef, routineLanded, homeScroll]);
+  const peekWorker = choreWorker(peekEntry, homeRows);
+  const listed = task ?? (actions.lookup.state === "known" ? actions.lookup.task : null);
+  const worker = choreWorker(listed, task ? rows : actions.lookup.state === "known" ? actions.lookup.result.codingRows : []);
+  const [dismissed, setDismissed] = useState<ChannelTaskId | null>(null);
+  const leaveTask = () => {
+    if (props.onBack) props.onBack();
+    else setDismissed(props.taskId ?? null);
+  };
+  const generalProps = {
+    chips, visible: props.visible, connected: selected?.connected === true,
+    canUpdate: actions.canUpdate, update: actions.update,
+  };
+  const direct = props.taskId && props.taskId !== dismissed && listed && worker && !threads.error && !children.error && !actions.approvalTask;
   return (
     <>
-      {props.taskId ? (
+      {direct && listed && worker ? (
+        <Modal visible={props.visible} animationType="none" onRequestClose={leaveTask}>
+          <View className="flex-1 bg-screen px-4" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
+            <MobileGeneralWorkTimeline
+              key={listed.row.task.taskId}
+              {...generalProps}
+              entry={listed}
+              worker={worker}
+              onBack={leaveTask}
+              onDetails={() => props.onOpenThread({ environmentId: worker.environmentId, id: worker.threadId })}
+            />
+          </View>
+        </Modal>
+      ) : props.taskId ? (
         <MobileTaskHeader
           task={task}
           rows={rows}
@@ -920,7 +947,19 @@ export function MobileBotWork(props: {
                   : "absolute inset-0 bg-screen px-4 pt-14"
               }
             >
-              <MobileBotPeek
+              {peekWorker ? (
+                <MobileGeneralWorkTimeline
+                  key={peekEntry.row.task.taskId}
+                  {...generalProps}
+                  entry={peekEntry}
+                  worker={peekWorker}
+                  onBack={leavePeek}
+                  onDetails={() => {
+                    closeSheet();
+                    props.onOpenThread({ environmentId: peekWorker.environmentId, id: peekWorker.threadId });
+                  }}
+                />
+              ) : <MobileBotPeek
                 key={peekEntry.row.task.taskId}
                 entry={peekEntry}
                 chips={chips}
@@ -936,7 +975,7 @@ export function MobileBotWork(props: {
                   closeSheet();
                   openTaskOrThread(id, peekEntry.row.task.title);
                 }}
-              />
+              />}
             </View>
           ) : null}
           </View>

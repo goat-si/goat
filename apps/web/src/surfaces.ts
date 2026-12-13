@@ -203,7 +203,7 @@ export { Goat2WorktreeCleanupPreviewPanel as V1WorktreeCleanupPreviewPanel } fro
 export { installForgePort } from "./forge/forgePort.ts";
 // Lane goat2_pr_presentation_parity S3: GOAT 1's work-row pull request chips on the bot home task rows.
 export { BotTaskPullRequestChips as V1BotTaskPullRequestChips, botTaskPullRequestsSpokenLabel } from "./botHome/BotTaskPullRequestChips.tsx";
-export { presentWorkerCommand, presentWorkerMcpToolCall } from "./botHome/workerStepTools.ts";
+export { generalElapsed, generalStepName, generalWorkCopy, projectGeneralWork, type GeneralState, presentWorkerCommand, presentWorkerMcpToolCall } from "./botHome/workerStepTools.ts";
 
 // Computer Use thread status strip, status pill, Esc emergency stop notice/hook, and history receipt rows.
 import {

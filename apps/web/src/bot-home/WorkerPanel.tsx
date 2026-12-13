@@ -28,6 +28,9 @@ import {
   type PresentedWorkerStep,
 } from "./workerStepPresentation.ts";
 import "./botHome.css";
+import { GeneralWorkTimeline } from "./GeneralWorkTimeline.tsx";
+import { generalWorkCopy } from "../surfaces.ts";
+import { useWebLocale } from "../i18n/index.ts";
 
 type Outcome = { readonly label: string; readonly detail: string | null; readonly next: string | null };
 
@@ -218,6 +221,7 @@ function clockAt(now: () => Date, second: number): string {
 export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; onBack: () => void; onOpen: () => void }) {
   const client = useClient();
   const copy = useBotHomeCopy();
+  const locale = useWebLocale();
   const card = useHostSelector((s) => s.state.cards[threadId], Object.is);
   const load = useHostSelector(
     (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
@@ -227,7 +231,8 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   const { now } = useHostContext();
   const t = useThread(threadId);
   const stopNoteId = useId();
-  const isRunning = card?.status === "running";
+  const general = card?.botWorkKind === "general";
+  const isRunning = card?.status === "running" || (general && !!card.activeRunId && card.status !== "needs_you");
   // Per task: a stop that settles after the person moved to another task updates only its own task (terra r1 P2).
   const [stops, setStops] = useState<Readonly<Record<string, StopState>>>({});
   // A running task's elapsed time follows the shared second clock (paused while the window is hidden). The second is an
@@ -339,7 +344,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
               <path d="m3 21 7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M9 21H3v-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-            {copy.peekOpenInThreads}
+            {general ? generalWorkCopy(locale).details : copy.peekOpenInThreads}
           </button>
         ) : null}
         <HintTooltip label={copy.peekCloseThread}>
@@ -459,6 +464,56 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     </>
   );
 
+  const stopControl = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <button
+        type="button"
+        data-worker-stop=""
+        data-variant="outline"
+        onClick={requestStop}
+        disabled={stopState?.pending === true}
+        aria-describedby={stopNoteId}
+        className="bh-button"
+        style={{ alignSelf: "flex-start", cursor: stopState?.pending ? "default" : "pointer" }}
+      >
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ flexShrink: 0 }}>
+          <rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor" />
+        </svg>
+        {stopState?.pending ? copy.peekStopping : copy.peekStop}
+      </button>
+      <div id={stopNoteId} data-worker-stop-note="" className="bh-worker-note">{copy.peekStopNote}</div>
+      {stopState?.error ? (
+        <div data-worker-stop-error="" role="alert" className="bh-worker-note" style={{ color: "var(--goat2-danger, #D83A3A)" }}>
+          {copy.peekStopFailed.replace("{reason}", stopState.error)}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  if (general) {
+    const last = view?.lines.findLast(line => line.type === "run.finished");
+    const runId = card.status === "queued" ? null : card.activeRunId ?? t.activeRunId ?? (isRunning ? null : last?.runId ?? null);
+    const outcome = card.latestRunOutcome ?? last?.outcome;
+    return frame(
+      <GeneralWorkTimeline
+        key={JSON.stringify([threadId, runId])}
+        card={card}
+        threadId={threadId}
+        runId={runId}
+        state={card.status === "needs_you" ? "waiting" : isRunning || card.status === "queued" ? "working"
+          : card.status === "failed" || outcome === "failed" ? "failed"
+          : outcome === "completed" ? "completed"
+          : outcome === "interrupted" || outcome === "stopped_by_person" || outcome === "tools_changed" ? "stopped" : "unknown"}
+        items={Array.from(rawByKey.values()).filter(isKnownTurnItem)}
+        now={Date.parse(nowIso)}
+        elapsed={took}
+        notice={view?.subscriptionError ? activityBody : load === "offline" ? copy.peekOfflineActivity : null}
+        stop={isRunning ? stopControl : null}
+        open={onOpen}
+      />,
+    );
+  }
+
   return frame(
     <>
       <div className="bh-worker-title-block">
@@ -482,29 +537,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
               <span className="bh-worker-latest-text">{latestStep}</span>
             </div>
           </Section>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <button
-              type="button"
-              data-worker-stop=""
-              data-variant="outline"
-              onClick={requestStop}
-              disabled={stopState?.pending === true}
-              aria-describedby={stopNoteId}
-              className="bh-button"
-              style={{ alignSelf: "flex-start", cursor: stopState?.pending ? "default" : "pointer" }}
-            >
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ flexShrink: 0 }}>
-                <rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor" />
-              </svg>
-              {stopState?.pending ? copy.peekStopping : copy.peekStop}
-            </button>
-            <div id={stopNoteId} data-worker-stop-note="" className="bh-worker-note">{copy.peekStopNote}</div>
-            {stopState?.error ? (
-              <div data-worker-stop-error="" role="alert" className="bh-worker-note" style={{ color: "var(--goat2-danger, #D83A3A)" }}>
-                {copy.peekStopFailed.replace("{reason}", stopState.error)}
-              </div>
-            ) : null}
-          </div>
+          {stopControl}
         </div>
       ) : null}
       {outcome ? (

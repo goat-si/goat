@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { generalWorkCopy, projectGeneralWork, type GeneralActivity } from "./generalWorkTimeline";
+import { generalWorkCopy, projectGeneralWork, type GeneralActivity } from "./generalWorkTimeline.ts";
 
 const call = (id: string, input: string): GeneralActivity => ({
   id, runId: "r", type: "command_execution", input, startedAt: 1000, completedAt: 2000,

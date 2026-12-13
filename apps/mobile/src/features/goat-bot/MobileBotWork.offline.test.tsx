@@ -126,6 +126,7 @@ const state = vi.hoisted(() => ({
   canUpdate: true,
   detail: null as null | { status: string; data: boolean; error: string | null },
   messages: [] as object[],
+  runs: [] as object[],
   life: [] as string[],
   draft: vi.fn(() => true),
   openTask: vi.fn(),
@@ -276,7 +277,7 @@ vi.mock("../../state/use-thread-detail", () => ({
     const detail = state.detail ?? { status: "live", data: true, error: null };
     return {
       status: detail.status,
-      data: detail.data ? Option.some({}) : Option.none(),
+      data: detail.data ? Option.some({ runs: state.runs }) : Option.none(),
       error: detail.error === null ? Option.none() : Option.some(detail.error),
     };
   },
@@ -424,6 +425,7 @@ afterEach(async () => {
     canUpdate: true,
     detail: null,
     messages: [],
+    runs: [],
     life: [],
     workRevision: null,
     hidden: [],
@@ -918,4 +920,28 @@ it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread
   expect(button("Go to thread")).toBeUndefined();
   await press("Details");
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id });
+});
+
+
+it("keeps the active command inside the native detail sheet and closes it on Back", async () => {
+  state.rows = [
+    task("work", "Review notes"),
+    decode({ kind: "coding", taskId: "work", environmentId: "env", threadId: "work",
+      title: "Review notes", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  state.runs = [{ id: "current", status: "running", startedAt: at }];
+  state.messages = [
+    { item: { id: "old", runId: "previous", type: "assistant_message", text: "Previous answer" } },
+    { item: { id: "cmd", runId: "current", type: "command_execution", status: "running", input: "cat notes.txt" } },
+  ];
+  await open();
+  await press("Review notes");
+  expect(container.textContent).not.toContain("Previous answer");
+  expect(container.textContent).not.toContain("cat notes.txt");
+  await press("Gathering information");
+  expect(container.textContent).toContain("cat notes.txt");
+  const back = [...container.querySelectorAll('button[aria-label="System back"]')].at(-1);
+  await act(async () => (back as HTMLButtonElement).click());
+  expect(container.textContent).not.toContain("cat notes.txt");
+  expect(button("Details")).toBeDefined();
 });

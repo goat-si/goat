@@ -1,6 +1,6 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
@@ -37,8 +37,8 @@ for (const theme of ["light", "dark"]) {
         });
         transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq: 5 } });
       });
-      await vi.waitFor(() => expect(host.textContent).toMatch(/pandoc|document/i));
-      await page.screenshot({ element: host, path: `../../../../.vitest/general-before-${theme}.png` });
+      await vi.waitFor(() => expect(host.textContent).toMatch(/document/i));
+      await page.screenshot({ element: host, path: `../../../../.vitest/general-after-${theme}.png` });
       expect(host.textContent).not.toContain("pandoc");
       const step = host.querySelector<HTMLButtonElement>('[data-general-step="research"]')!;
       expect(step.textContent).toContain("3");
@@ -60,3 +60,38 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+
+it("opens the result below completion and dismisses the preview with Escape", async () => {
+  setWebLocaleForTest("en");
+  const threadId = "guide";
+  const runId = "run";
+  const at = "2026-11-30T00:00:45Z";
+  const { transport, client } = connectedClient(makeBotCard(threadId, {
+    kind: "worker", botWorkKind: "general", title: "Kyoto travel guide", status: "idle",
+    latestRunOutcome: "completed", latestRunCompletedAt: at,
+  }));
+  const mounted = mountWithHost(client, <WorkerPanel threadId={threadId} onBack={vi.fn()} onOpen={vi.fn()} />);
+  try {
+    const subId = threadSubId(transport);
+    const answer = item(threadId, runId, "guide", at, { type: "assistant_message", messageId: "m",
+      text: "A three-day itinerary", attachments: [{ name: "Kyoto.pdf", type: "file", id: "doc", mimeType: "application/pdf", sizeBytes: 130 }], streaming: false });
+    act(() => {
+      for (const event of [
+        line(1, "2026-11-30T00:00:00Z", { type: "run.started", runId, inputIds: [], generation: 1, engineRef: null }),
+        line(2, at, { type: "item.completed", runId, engineLocator: null, item: answer }),
+        line(3, at, { type: "run.finished", runId, outcome: "completed" }),
+      ]) transport.emit({ type: "thread_event", subId, threadId, line: event });
+      transport.emit({ type: "thread_caught_up", subId, threadId, cursor: { epoch: "e1", seq: 3 } });
+    });
+    const card = page.getByRole("button", { name: /Kyoto.pdf/ });
+    await card.click();
+    await expect.element(page.getByRole("dialog").getByText("A three-day itinerary")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await expect.element(card).toHaveFocus();
+  } finally {
+    mounted.unmount();
+    client.close();
+    setWebLocaleForTest(null);
+  }
+});
