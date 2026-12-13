@@ -731,7 +731,9 @@ impl BridgeHttpClient {
         let handle = url::Url::parse(&url)
             .ok()
             .and_then(|u| u.path_segments()?.next().map(str::to_owned))
-            .filter(|s| !s.is_empty());
+            .map(|s| s.trim().trim_start_matches('@').to_owned())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("@{s}"));
         Ok(ChannelOAuthStartResult {
             authorize_url: url,
             state: jreq(&r, "nonce")?,
@@ -1289,7 +1291,7 @@ mod tests {
                 tg.deep_link_bot_handle.as_deref(),
                 out["messageId"].as_str()
             ),
-            (Some("GoatDevBot"), Some("m1"))
+            (Some("@GoatDevBot"), Some("m1"))
         );
         assert!(BridgeClientConfig::from_base_url("http://evil.example.com").is_err());
     }

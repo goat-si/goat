@@ -36,11 +36,9 @@
    - `manager.rs`: `record_runtime_error`, `auto_link_verified_user`, `provision_managed_bot_for_owner` (propagating parent link `account_id` + `runtime_mode_ceiling` without privilege escalation), and positive-`i64` filtering on `complete_deeplink_managed` `bot_id`.
    - `manager_inbound.rs`: `EmptyMessage`, `ConversationReset` (preserving media attachments on `/new` captions and requiring DM or linked user), and `ManagedBotRequested` (strictly gated on DM + linked + `RuntimeMode::FullAccess`).
 3. **Unified Runtime & Outbox (`crates/goat2-host-channels/src/`)**:
-   - `bridge_client.rs`: Carry `retry_after_secs` on `BridgeError::HttpStatus` and sanitize both `code` and `message` against JWT.
+   - `bridge_client.rs`: Carry `retry_after_secs` on `BridgeError::HttpStatus`, sanitize both `code` and `message` against JWT, and normalize `deep_link_bot_handle` with a leading `@` at the host source so Web (`TelegramSettingsPage`, `ChannelCommonParts`), Desktop, and Mobile (`useMobileBotChannels`) all display `@trygoat_ai_bot` consistently.
    - `unified_runtime.rs`: Respawn finished `bridge_worker` handles in `sync_bridge_runner()`; handle `ConversationReset`, `LinkCodeRejected`, `LinkCodeLockedOut`, `AccountNotLinked` (DM-only + 60s bounded per-`(cid, sender_id)` cooldown), and `ManagedBotRequested` replies; move `answerCallbackQuery` strictly after `admit_event`; authorize Bot API 9.6 `managed_bot` / `managed_bot_created` against enabled parent + verified `FullAccess` linked user, resolve entitlement `(jwt, nid)` via `resolve_runtime_creds`, skip duplicate re-provisioning, auto-link verified user, and immediately activate the BYOB worker; record `409 PollingConflict` as connection `Error`; extract BYOB `audio`/`video`/`voice`.
    - `unified_outbox.rs`: Use `chunk_telegram_html_safe` for both Managed and BYOB Telegram; add Managed Telegram HTTP 400 `"can't parse entities"` plain-text fallback; honor `retry_after_secs` on HTTP 429.
-4. **Web UI (`apps/web/src/settings/TelegramSettingsPage.tsx`)**:
-   - Normalize `activeHandle` to always retain a single leading `@` (including bare `"@"` fallback).
 
 ## Dual C-Gate Review Record
 - **Round 1** (2 independent `gemini-4-neon` reviewers — Correctness/Edge-Cases & Security/Contracts):
