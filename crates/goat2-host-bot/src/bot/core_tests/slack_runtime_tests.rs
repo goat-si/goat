@@ -801,3 +801,38 @@ async fn sota7a_r2_unlinked_slack_preserves_instructions_without_personal_contex
     );
     h.host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_no_reply_placeholder_never_starts_slack_stream_and_diverged_prefix_does() {
+    let (h, rt, lease_seq) = connected(held()).await;
+    answer_with(&h, |method, _| match method {
+        "slack/stream_start" => Some(Ok(
+            json!({ "channelId": CHANNEL, "ts": "1700000900.000100", "expiresAtMs": 1 }),
+        )),
+        "slack/stream_append" | "slack/stream_stop" => Some(Ok(json!({ "ok": true }))),
+        _ => None,
+    });
+    let root = "1700000800.000100";
+    let thread = ask_bot(&h, &rt, lease_seq, "EvStreamNoReply", root).await;
+
+    // Chunked NO_REPLY must not open a Slack stream before diverging or finishing.
+    let no_reply_item = ItemId::new("item-nr-1");
+    say(&h, &thread, &no_reply_item, "NO").await;
+    say(&h, &thread, &no_reply_item, "_REPLY").await;
+    h.host.stream_done(&thread, &no_reply_item);
+
+    // Diverging prefix on the next item opens a Slack stream with the full buffered text.
+    let real_item = ItemId::new("item-nr-2");
+    say(&h, &thread, &real_item, "NO").await;
+    say(&h, &thread, &real_item, "_PROBLEM, checking.").await;
+    let start = wait_for(|| h.calls("slack/stream_start").into_iter().next()).await;
+    assert_eq!(start["markdownText"], "NO_PROBLEM, checking.");
+    assert_eq!(
+        h.calls("slack/stream_start").len(),
+        1,
+        "NO_REPLY must never open a Slack stream"
+    );
+    complete(&h, &thread, &real_item, "NO_PROBLEM, checking.").await;
+    wait_for(|| h.calls("slack/stream_stop").into_iter().next()).await;
+    h.host.shutdown().await;
+}

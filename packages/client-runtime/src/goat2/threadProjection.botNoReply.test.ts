@@ -4,7 +4,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { LogLine } from "@goat2/contracts-rs";
 
-import { applyThreadEvents, emptyThreadState, projectGoat2Thread } from "./threadProjection.ts";
+import { applyTextAppend, applyThreadEvents, emptyThreadState, projectGoat2Thread } from "./threadProjection.ts";
 
 const AT = "2026-12-12T00:00:00.000Z";
 const TID = "t-bot";
@@ -41,6 +41,61 @@ describe("bot placeholder answers on the phone", () => {
       .messages.filter((message) => message.role === "assistant")
       .map((message) => message.text);
     expect(texts).toEqual(["No response from the staging server yet."]);
+  });
+
+  it("hides streaming NO_REPLY prefixes on bot threads and shows real replies as soon as they diverge", () => {
+    const base = applyThreadEvents(emptyThreadState(TID), TID, [
+      created,
+      line(2, { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "ping", clientRequestId: "k-1" }),
+      line(3, { type: "run.started", runId: "run-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
+    ]);
+    for (const prefix of ["N", "NO", "NO_", "NO_REPLY", "  \nNO_REPLY", "No response.", "[SILENT] skipped"]) {
+      const streaming = applyTextAppend(base, {
+        type: "text_append", subId: "s-1", threadId: TID, itemId: "a-live", offset: 0, text: prefix, streamKind: "assistant_text", replace: true,
+      }).state;
+      const texts = projectGoat2Thread(streaming)
+        .messages.filter((message) => message.role === "assistant")
+        .map((message) => message.text);
+      expect(texts, prefix).toEqual([]);
+    }
+    const diverged = applyTextAppend(base, {
+      type: "text_append", subId: "s-1", threadId: TID, itemId: "a-live", offset: 0, text: "NO_PROBLEM here", streamKind: "assistant_text", replace: true,
+    }).state;
+    expect(
+      projectGoat2Thread(diverged)
+        .messages.filter((message) => message.role === "assistant")
+        .map((message) => message.text),
+    ).toEqual(["NO_PROBLEM here"]);
+
+    // Running assistant_message whose live streaming text has already diverged must NOT be hidden by its empty rItem.text.
+    const runningWithLive = {
+      ...diverged,
+      running: {
+        "a-live": {
+          id: "a-live", threadId: TID, runId: "run-1", providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+          ordinal: 4, status: "running", title: null, startedAt: AT, completedAt: null, updatedAt: AT,
+          type: "assistant_message", messageId: "m-live", text: "", streaming: true,
+        },
+      },
+    } as typeof diverged;
+    expect(
+      projectGoat2Thread(runningWithLive)
+        .messages.filter((message) => message.role === "assistant")
+        .map((message) => message.text),
+    ).toEqual(["NO_PROBLEM here"]);
+
+    // Running assistant_message whose live streaming text IS a placeholder prefix must be hidden (and not re-added by streaming loop).
+    const runningHeld = {
+      ...applyTextAppend(base, {
+        type: "text_append", subId: "s-1", threadId: TID, itemId: "a-live", offset: 0, text: "NO_REPLY", streamKind: "assistant_text", replace: true,
+      }).state,
+      running: runningWithLive.running,
+    } as typeof diverged;
+    expect(
+      projectGoat2Thread(runningHeld)
+        .messages.filter((message) => message.role === "assistant")
+        .map((message) => message.text),
+    ).toEqual([]);
   });
 });
 

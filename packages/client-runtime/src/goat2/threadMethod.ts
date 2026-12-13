@@ -11,7 +11,13 @@ import {
   type OrchestrationV2TurnItem,
   type ThreadId,
 } from "@goat2/contracts";
-import { threadCursorEquals, usageLimitRecovery, type UsageLimitRecovery } from "@goat2/client";
+import {
+  couldBeBotNoReplyPlaceholderPrefix,
+  isBotNoReplyPlaceholder,
+  threadCursorEquals,
+  usageLimitRecovery,
+  type UsageLimitRecovery,
+} from "@goat2/client";
 import {
   isKnownTurnItem,
   type LogLine,
@@ -1108,6 +1114,19 @@ export function subscribeGoat2Thread(
           if (!streamCache.isInitialized()) {
             syncProjectionCache(projectThread(state));
           }
+          if (botThread) {
+            for (const id of [...dirtySet]) {
+              const kind = state.streamKinds[id] ?? "assistant_text";
+              const text = state.streaming[id];
+              if (kind === "assistant_text" && text !== undefined && couldBeBotNoReplyPlaceholderPrefix(text)) {
+                dirtySet.delete(id);
+              }
+            }
+          }
+          if (dirtySet.size === 0) {
+            saveCursor();
+            return;
+          }
           for (const entry of streamCache.flushDirty(state, dirtySet)) {
             if (entry.item.type === "assistant_message" && hidesBotAssistantText(entry.item.runId)) continue;
             emitDirectItemEvents(streamCache.getThreadId(), entry.item, entry.message);
@@ -1346,7 +1365,12 @@ export function subscribeGoat2Thread(
                   saveCursor();
                   return;
                 }
-                if (isKnownTurnItem(frame.item) && frame.item.type === "assistant_message" && hidesBotAssistantText(frame.item.runId)) {
+                if (
+                  isKnownTurnItem(frame.item) &&
+                  frame.item.type === "assistant_message" &&
+                  (hidesBotAssistantText(frame.item.runId) ||
+                    (botThread && couldBeBotNoReplyPlaceholderPrefix(state.streaming[frame.item.id] ?? frame.item.text)))
+                ) {
                   saveCursor();
                   return;
                 }
@@ -1434,9 +1458,12 @@ export function subscribeGoat2Thread(
                     saveCursor();
                     return;
                   }
-                  if (line.item.type === "assistant_message" && hidesBotAssistantText(line.runId)) {
-                    // Turn-closing chatter after the run's delivered result: the projection leaves it out, and a
-                    // snapshot also drops any live copy of it a client already holds.
+                  if (
+                    line.item.type === "assistant_message" &&
+                    (hidesBotAssistantText(line.runId) || (botThread && isBotNoReplyPlaceholder(line.item.text)))
+                  ) {
+                    // Turn-closing chatter after the run's delivered result or a whole-reply placeholder ("NO_REPLY",
+                    // "No response."): the projection leaves it out, and a snapshot also drops any live copy a client holds.
                     streamCache.deleteItem(line.item.id);
                     emit(emitSnapshot());
                     saveCursor();

@@ -103,4 +103,53 @@ describe("subscribeGoat2Thread on a bot thread after a delivered result", () => 
     expect(all).toContain("안녕하세요! GOAT입니다.");
     expect(all.filter((text) => text.startsWith("전송했"))).toEqual([]);
   });
+
+  it("never flashes NO_REPLY across live text_append, item_started, or item.completed on a bot thread", async () => {
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          { type: "thread_event", threadId: "t-bot", line: created },
+          { type: "thread_event", threadId: "t-bot", line: line(2, { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "ping", clientRequestId: "k-1" }) },
+          { type: "thread_event", threadId: "t-bot", line: line(3, { type: "run.started", runId: "run-1", inputIds: ["in-1"], generation: 1, engineRef: null }) },
+          { type: "thread_caught_up", threadId: "t-bot", cursor: { epoch: "ep-1", seq: 3 } },
+        ],
+      },
+    });
+    const noReplyItem = { ...filler, id: "a-nr", messageId: "m-a-nr", text: "NO_REPLY" };
+    const realItem = { ...filler, id: "a-real", messageId: "m-a-real", text: "NO_PROBLEM here" };
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(subscribeGoat2Thread(wire, { threadId: TID }, { textAppendBatchMs: 0 }), (item) => Queue.offer(q, item)),
+          );
+          const items: OrchestrationV2ThreadStreamItem[] = [yield* Queue.take(q), yield* Queue.take(q)];
+          const sub = host.sent.find((frame) => frame.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscribe_thread");
+          // Streamed and completed NO_REPLY must never appear in any event or snapshot.
+          host.push({ type: "item_started", subId: sub.subId, threadId: "t-bot", item: { ...noReplyItem, status: "running", completedAt: null, text: "", streaming: true } as never });
+          host.push({ type: "text_append", subId: sub.subId, threadId: "t-bot", itemId: "a-nr", offset: 0, text: "NO" });
+          host.push({ type: "text_append", subId: sub.subId, threadId: "t-bot", itemId: "a-nr", offset: 2, text: "_REPLY" });
+          host.push({ type: "thread_event", subId: sub.subId, threadId: "t-bot", line: line(4, { type: "item.completed", runId: "run-1", item: noReplyItem, engineLocator: null }) });
+          // Diverging prefix must still stream and complete cleanly.
+          host.push({ type: "text_append", subId: sub.subId, threadId: "t-bot", itemId: "a-real", offset: 0, text: "NO" });
+          host.push({ type: "text_append", subId: sub.subId, threadId: "t-bot", itemId: "a-real", offset: 2, text: "_PROBLEM here" });
+          host.push({ type: "thread_event", subId: sub.subId, threadId: "t-bot", line: line(5, { type: "item.completed", runId: "run-1", item: realItem, engineLocator: null }) });
+          host.push({ type: "thread_event", subId: sub.subId, threadId: "t-bot", line: line(6, { type: "run.finished", runId: "run-1", outcome: "completed" }) });
+          for (;;) {
+            const item = yield* Queue.take(q);
+            items.push(item);
+            if (item.kind === "snapshot" && item.projection.runs.every((run) => run.status !== "running")) break;
+          }
+          yield* Fiber.interrupt(fiber);
+          return items;
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    const all = seen.flatMap(texts);
+    expect(all.filter((text) => text === "NO" || text === "NO_REPLY")).toEqual([]);
+    expect(all).toContain("NO_PROBLEM here");
+  });
 });
