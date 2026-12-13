@@ -272,9 +272,9 @@ impl CuaAppEngine {
                 // Field-only scan here keeps `0.73.1-goat.13` O(1): live Win32 probing runs only
                 // on the single target window's PID in `match_bind_window` and
                 // `resolve_windows_row_identity_live`.
-                Some(b) => app
-                    .as_object()
-                    .is_some_and(|rec| crate::cua::windows_identity::row_matches_app_id_fields(rec, b)),
+                Some(b) => app.as_object().is_some_and(|rec| {
+                    crate::cua::windows_identity::row_matches_app_id_fields(rec, b)
+                }),
                 None => {
                     name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
                 }
@@ -287,17 +287,20 @@ impl CuaAppEngine {
                 .as_deref()
                 .and_then(crate::cua::windows_identity::normalize_windows_executable_path)
                 .is_some()
-            && listed.as_ref().and_then(Value::as_array).is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row.get("pid")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|p| p > 0)
-                        && row.get("running") != Some(&Value::Bool(false))
-                        && row
-                            .as_object()
-                            .is_some_and(|rec| crate::cua::windows_identity::bundle_of_row(rec).is_none())
-                })
-            });
+            && listed
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.get("pid")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|p| p > 0)
+                            && row.get("running") != Some(&Value::Bool(false))
+                            && row.as_object().is_some_and(|rec| {
+                                crate::cua::windows_identity::bundle_of_row(rec).is_none()
+                            })
+                    })
+                });
         if bundle_id.is_some()
             && listed.as_ref().is_some_and(Value::is_array)
             && pids.is_empty()

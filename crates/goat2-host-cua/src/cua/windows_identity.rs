@@ -321,9 +321,7 @@ pub fn resolve_windows_row_identity_with(
     };
 
     let has_non_path_aumid = bundle_id.is_some_and(|b| {
-        !is_ephemeral_pid_key(b)
-            && !is_shared_uwp_host_executable(b)
-            && !looks_like_windows_path(b)
+        !is_ephemeral_pid_key(b) && !is_shared_uwp_host_executable(b) && !looks_like_windows_path(b)
     });
 
     // If the live kernel image path is known, verify any Windows-path row field agrees with it.
@@ -626,9 +624,8 @@ mod win {
             let mut buf = vec![0u16; cap];
             let mut size = u32::try_from(cap).unwrap_or(u32::MAX);
             // SAFETY: `buf` has capacity `size` UTF-16 code units; `handle.0` is valid.
-            let ok = unsafe {
-                QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut size)
-            };
+            let ok =
+                unsafe { QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut size) };
             if ok != 0 {
                 if size == 0 {
                     return LiveProbeOutcome::Unavailable;

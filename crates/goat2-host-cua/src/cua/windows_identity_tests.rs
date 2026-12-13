@@ -536,9 +536,7 @@ fn with_holders_resolves_goat13_rows_lazily_and_marks_unresolved_unknown() {
         Some(&held),
         None,
         64 * 1024,
-        &|pid| {
-            (pid == 40332).then(|| r"c:\apps\demo\electron.exe".to_owned())
-        },
+        &|pid| (pid == 40332).then(|| r"c:\apps\demo\electron.exe".to_owned()),
     );
     let v = out.value.unwrap();
     assert_eq!(v["apps"][0]["inUse"], true);
@@ -566,8 +564,18 @@ fn desk_log_never_persists_or_carries_ephemeral_pid_keys() {
     for eph in ["pid 27016", "PID 42", "pid:40332", " pid: 99 "] {
         assert!(is_ephemeral_pid_key(eph), "expected ephemeral: {eph:?}");
     }
-    for non_eph in ["pid", "pid:", "pid abc", "spider 1", "com.pid.app", r"c:\pid\1.exe"] {
-        assert!(!is_ephemeral_pid_key(non_eph), "unexpected ephemeral: {non_eph:?}");
+    for non_eph in [
+        "pid",
+        "pid:",
+        "pid abc",
+        "spider 1",
+        "com.pid.app",
+        r"c:\pid\1.exe",
+    ] {
+        assert!(
+            !is_ephemeral_pid_key(non_eph),
+            "unexpected ephemeral: {non_eph:?}"
+        );
     }
 
     let thread = ThreadId::new("thr-1");
@@ -635,8 +643,14 @@ fn desk_log_never_persists_or_carries_ephemeral_pid_keys() {
 
     assert!(!always_allowed_in(events.iter(), &thread, eph_app));
     assert!(always_allowed_in(events.iter(), &thread, stable_app));
-    assert_eq!(always_allowed_apps_in(events.iter(), &thread), vec![stable_app]);
-    assert_eq!(mentioned_app_admitted_in(events.iter(), &thread, eph_app), None);
+    assert_eq!(
+        always_allowed_apps_in(events.iter(), &thread),
+        vec![stable_app]
+    );
+    assert_eq!(
+        mentioned_app_admitted_in(events.iter(), &thread, eph_app),
+        None
+    );
     assert_eq!(
         mentioned_app_admitted_in(events.iter(), &thread, stable_app).as_deref(),
         Some(stable_app)
@@ -712,32 +726,80 @@ fn windows_host_ownership_protects_goat_electron_tree_without_blocking_external_
     let notepad = r"C:\Windows\System32\notepad.exe";
 
     let fake = FakeInspector::new(vec![
-        win_id(100, 1, 10, goat_electron),      // GOAT 2 (Dev) Electron main
-        win_id(101, 100, 15, goat_electron),    // GOAT renderer child
-        win_id(102, 101, 20, goat_electron),    // GOAT nested utility grandchild
-        win_id(200, 100, 25, goat_host),        // self_pid (goat2-host.exe)
-        win_id(201, 200, 30, cua_driver),       // cua-driver.exe child
-        win_id(202, 201, 35, notepad),          // Notepad launched by cua-driver.exe!
-        win_id(300, 50, 40, other_electron),    // Unrelated external Electron app
-        win_id(400, 1, 50, other_electron),     // External Electron reusing a dead PPID (started AFTER child!)
-        win_id(500, 400, 25, goat_host),        // Hypothetical host whose dead parent PID 400 was recycled
+        win_id(100, 1, 10, goat_electron),   // GOAT 2 (Dev) Electron main
+        win_id(101, 100, 15, goat_electron), // GOAT renderer child
+        win_id(102, 101, 20, goat_electron), // GOAT nested utility grandchild
+        win_id(200, 100, 25, goat_host),     // self_pid (goat2-host.exe)
+        win_id(201, 200, 30, cua_driver),    // cua-driver.exe child
+        win_id(202, 201, 35, notepad),       // Notepad launched by cua-driver.exe!
+        win_id(300, 50, 40, other_electron), // Unrelated external Electron app
+        win_id(400, 1, 50, other_electron), // External Electron reusing a dead PPID (started AFTER child!)
+        win_id(500, 400, 25, goat_host), // Hypothetical host whose dead parent PID 400 was recycled
     ]);
 
     // GOAT host, cua-driver, GOAT Electron main + renderer + nested grandchild are host-owned.
-    assert!(is_windows_host_owned_pid_with(200, 200, None, Some(goat_host), &fake));
-    assert!(is_windows_host_owned_pid_with(201, 200, None, Some(goat_host), &fake));
-    assert!(is_windows_host_owned_pid_with(100, 200, None, Some(goat_host), &fake));
-    assert!(is_windows_host_owned_pid_with(101, 200, None, Some(goat_host), &fake));
-    assert!(is_windows_host_owned_pid_with(102, 200, None, Some(goat_host), &fake));
+    assert!(is_windows_host_owned_pid_with(
+        200,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
+    assert!(is_windows_host_owned_pid_with(
+        201,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
+    assert!(is_windows_host_owned_pid_with(
+        100,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
+    assert!(is_windows_host_owned_pid_with(
+        101,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
+    assert!(is_windows_host_owned_pid_with(
+        102,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
 
     // launch_app-spawned Notepad (child of cua-driver -> goat2-host) MUST NOT be host-owned!
-    assert!(!is_windows_host_owned_pid_with(202, 200, None, Some(goat_host), &fake));
+    assert!(!is_windows_host_owned_pid_with(
+        202,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
 
     // Unrelated external Electron app MUST NOT be host-owned!
-    assert!(!is_windows_host_owned_pid_with(300, 200, None, Some(goat_host), &fake));
+    assert!(!is_windows_host_owned_pid_with(
+        300,
+        200,
+        None,
+        Some(goat_host),
+        &fake
+    ));
 
     // Monotonic start_time_us fences static-PPID reuse: PID 400 started AFTER PID 500 -> NOT owned.
-    assert!(!is_windows_host_owned_pid_with(400, 500, None, Some(goat_host), &fake));
+    assert!(!is_windows_host_owned_pid_with(
+        400,
+        500,
+        None,
+        Some(goat_host),
+        &fake
+    ));
     let owners = BTreeSet::from([400u32]).into_iter().collect();
     assert_eq!(
         classify_pid_ownership(500, &owners, None, None, &fake).kind,
@@ -761,10 +823,9 @@ fn live_windows_query_full_process_image_name_and_ownership_probes_work() {
     assert!(self_probe.start_time_us > 0);
     let self_norm =
         normalize_windows_executable_path(&self_probe.image_path).expect("valid Windows exe path");
-    let expected_self = normalize_windows_executable_path(
-        &std::env::current_exe().unwrap().to_string_lossy(),
-    )
-    .expect("valid current_exe");
+    let expected_self =
+        normalize_windows_executable_path(&std::env::current_exe().unwrap().to_string_lossy())
+            .expect("valid current_exe");
     assert_eq!(self_norm, expected_self);
 
     let inspector = SystemProcessInspector;
@@ -777,7 +838,10 @@ fn live_windows_query_full_process_image_name_and_ownership_probes_work() {
     // Kernel/non-existent PIDs and null/INVALID_HANDLE_VALUE sentinels fail closed.
     assert_eq!(probe_windows_process(0), LiveProbeOutcome::Unavailable);
     assert_eq!(probe_windows_process(4), LiveProbeOutcome::Unavailable);
-    assert_eq!(probe_windows_process(0xFFFF_FFF0), LiveProbeOutcome::Unavailable);
+    assert_eq!(
+        probe_windows_process(0xFFFF_FFF0),
+        LiveProbeOutcome::Unavailable
+    );
     // SAFETY: null and INVALID_HANDLE_VALUE (-1) are rejected before any Win32 call.
     unsafe {
         assert!(!crate::cua::uipi::is_handle_same_or_lower_privilege(
@@ -811,7 +875,10 @@ fn live_windows_query_full_process_image_name_and_ownership_probes_work() {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     reader.read_line(&mut line).expect("read ready line");
-    assert!(line.trim().starts_with("READY"), "unexpected line: {line:?}");
+    assert!(
+        line.trim().starts_with("READY"),
+        "unexpected line: {line:?}"
+    );
 
     let child_pid = child.0.id();
     let LiveProbeOutcome::Alive(child_probe) = probe_windows_process(child_pid) else {
@@ -843,5 +910,8 @@ fn live_windows_query_full_process_image_name_and_ownership_probes_work() {
     // Kill and reap child; probe must immediately fail closed to Unavailable.
     let _ = child.0.kill();
     let _ = child.0.wait();
-    assert_eq!(probe_windows_process(child_pid), LiveProbeOutcome::Unavailable);
+    assert_eq!(
+        probe_windows_process(child_pid),
+        LiveProbeOutcome::Unavailable
+    );
 }

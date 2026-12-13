@@ -472,9 +472,7 @@ pub fn mentioned_app_admitted_in<'a>(
     thread: &ThreadId,
     app: &str,
 ) -> Option<String> {
-    if crate::cua::approvals::is_excluded(app)
-        || crate::cua::approvals::is_ephemeral_pid_key(app)
-    {
+    if crate::cua::approvals::is_excluded(app) || crate::cua::approvals::is_ephemeral_pid_key(app) {
         return None;
     }
     let key = app_key(app);
@@ -529,9 +527,7 @@ pub fn always_allowed_in<'a>(
     thread: &ThreadId,
     app: &str,
 ) -> bool {
-    if crate::cua::approvals::is_excluded(app)
-        || crate::cua::approvals::is_ephemeral_pid_key(app)
-    {
+    if crate::cua::approvals::is_excluded(app) || crate::cua::approvals::is_ephemeral_pid_key(app) {
         return false;
     }
     let key = app_key(app);

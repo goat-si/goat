@@ -340,9 +340,9 @@ pub fn with_holders_with_resolver(
         return answer(fitted(&original).unwrap_or(original));
     }
     let (marked, partial) = match key {
-        ListKey::Apps => {
-            mark_held_rows(rows, holders, |rec| row_app_id_with_resolver(rec, resolve_pid))
-        }
+        ListKey::Apps => mark_held_rows(rows, holders, |rec| {
+            row_app_id_with_resolver(rec, resolve_pid)
+        }),
         ListKey::Windows => {
             let has_app_rows = app_rows.is_some();
             // Store field-only `bundle_of` + live flag here so we never probe background
