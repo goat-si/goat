@@ -7,7 +7,7 @@
 
 ## Build
 
-- Prepare a private copy of the existing index while holding Git's worktree index lock. Run the original reset and add against the copy, then atomically install it only on success. Keeping the index format and flags avoids a separate `write-tree` and round-trip through `read-tree`. The unselected-conflict path continues to stage and commit only the selected files.
+- Prepare a private copy of the existing index while holding Git's worktree index lock. Reset the whole worktree by path, so Git leaves `ORIG_HEAD` alone, then stage the selection and atomically install the index only on success. Keeping the index format and flags avoids a separate `write-tree` and round-trip through `read-tree`. The unselected-conflict path continues to stage and commit only the selected files.
 - The Windows regression in `crates/goat2-host-forge/src/forge/git_actions/partial_commit_tests.rs` retains a staged blob that differs from the working copy, holds a real exclusive handle to the selected file, and verifies both refusal and retry.
 
 ## Check

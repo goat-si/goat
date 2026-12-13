@@ -211,6 +211,7 @@ async fn partial_commit_with_a_locked_file_preserves_the_staged_version() {
     .expect_err("staging the locked path must fail");
     assert!(matches!(failure.error, GitActionError::GitFailed(_)));
     assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), head);
+    git_fails(&work, &["rev-parse", "--verify", "--quiet", "ORIG_HEAD"]);
     assert_eq!(git_ok(&work, &["write-tree"]), index_tree);
     assert_eq!(git_ok(&work, &["show", ":b.txt"]), "staged version");
 

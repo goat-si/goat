@@ -209,8 +209,8 @@ async fn replace_index_with_selection(
         .map_err(map_git_error)?
         .success();
 
-    // Start from a copy so Git's original reset can preserve sparse and stat flags.
-    // A failed reset or add leaves the real index unchanged.
+    // Start from a copy to preserve sparse and stat flags. Reset by path so
+    // preparation only changes the private index, even when staging fails.
     let tmp = tempfile::tempdir().map_err(|_| prepare_error())?;
     let private_index = tmp.path().join("index");
     let mut env = non_interactive_env();
@@ -248,7 +248,15 @@ async fn replace_index_with_selection(
         "git_actions.reset_index_for_selected",
         repo_root,
         if has_head {
-            &["-c", "core.splitIndex=false", "reset", "--quiet"]
+            &[
+                "-c",
+                "core.splitIndex=false",
+                "reset",
+                "--quiet",
+                "HEAD",
+                "--",
+                ":/",
+            ]
         } else {
             &["-c", "core.splitIndex=false", "read-tree", "--empty"]
         },
