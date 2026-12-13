@@ -362,9 +362,20 @@ type DialAttempt struct {
 	cancel context.CancelFunc
 }
 
-// NewDialAttempt creates a cancellation handle for one open.
-func NewDialAttempt() *DialAttempt {
-	ctx, cancel := context.WithCancel(context.Background())
+// DialCancellation lets a request owner report cancellation directly at the
+// confirmation boundary. Canceled must be nonblocking and safe for concurrent use.
+type DialCancellation interface {
+	Canceled() bool
+}
+
+// NewDialAttempt creates a cancellation handle for one open. An optional
+// owner supplements Close when cancellation comes from another goroutine.
+func NewDialAttempt(owner DialCancellation) *DialAttempt {
+	parent := context.Background()
+	if owner != nil {
+		parent = pathrace.WithCancellationCheck(parent, owner.Canceled)
+	}
+	ctx, cancel := context.WithCancel(parent)
 	return &DialAttempt{ctx: ctx, cancel: cancel}
 }
 
@@ -375,7 +386,7 @@ func (a *DialAttempt) Close() error {
 	return nil
 }
 
-// Dial is like Dial, but Close interrupts the path race and handshake.
+// Dial opens a service stream. Close interrupts the path race and handshake.
 func (a *DialAttempt) Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
 	if err := a.ctx.Err(); err != nil {
 		return nil, err

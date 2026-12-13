@@ -279,7 +279,7 @@ func (o *Op) OpenSocket(id *mobile.Identity, node *mobile.Node, service, path st
 		timeoutMs = 15000
 	}
 	v, err := o.run(timeoutMs, func() openResult {
-		attempt := mobile.NewDialAttempt()
+		attempt := mobile.NewDialAttempt(nil)
 		defer attempt.Close()
 		o.mu.Lock()
 		if o.reason != nil {

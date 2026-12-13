@@ -88,6 +88,10 @@ func NewMediaProxy() (*MediaProxy, error) {
 	return newMediaProxyWithDialer(defaultProxyDial, defaultProxyDialTimeout, defaultProxyIdleTimeout)
 }
 
+type mediaRequest struct{ ctx context.Context }
+
+func (r mediaRequest) Canceled() bool { return r.ctx.Err() != nil }
+
 func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Node, service string, dialTimeout time.Duration) (io.ReadWriteCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -100,7 +104,7 @@ func defaultProxyDial(ctx context.Context, id *mobile.Identity, node *mobile.Nod
 		stream *mobile.Stream
 		err    error
 	}
-	attempt := mobile.NewDialAttempt()
+	attempt := mobile.NewDialAttempt(mediaRequest{ctx})
 	defer attempt.Close()
 	ch := make(chan dialResult)
 	go func() {

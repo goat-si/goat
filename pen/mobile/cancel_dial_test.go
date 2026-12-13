@@ -10,9 +10,11 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
-	"github.com/goat-si/goat/apps/pen/internal/session"
-	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
+
+type canceledRequest struct{ ctx context.Context }
+
+func (r canceledRequest) Canceled() bool { return r.ctx.Err() != nil }
 
 // A canceled replacement that has verified the response must not confirm
 // its fifth slot and evict the phone's oldest working session.
@@ -37,7 +39,7 @@ func TestCanceledWinnerLeavesFourPhoneSessionsAlive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSlots := func(want int) {
+	wantSlots := func(t *testing.T, want int) {
 		t.Helper()
 		select {
 		case got := <-slots:
@@ -48,7 +50,7 @@ func TestCanceledWinnerLeavesFourPhoneSessionsAlive(t *testing.T) {
 			t.Fatalf("waiting for %d slots", want)
 		}
 	}
-	echo := func(c *phoneConn) {
+	echo := func(t *testing.T, c *phoneConn) {
 		t.Helper()
 		if err := c.s.Send([]byte("live\n")); err != nil {
 			t.Fatal(err)
@@ -65,8 +67,8 @@ func TestCanceledWinnerLeavesFourPhoneSessionsAlive(t *testing.T) {
 		}
 		c := wrapStream(s)
 		defer c.close()
-		wantSlots(i)
-		echo(c)
+		wantSlots(t, i)
+		echo(t, c)
 		live = append(live, c)
 		if i == 1 {
 			for !phoneTunnels.Supported(rs.URL) {
@@ -78,25 +80,43 @@ func TestCanceledWinnerLeavesFourPhoneSessionsAlive(t *testing.T) {
 			}
 		}
 	}
-	race, stop := context.WithCancel(ctx)
-	defer stop()
-	hook := func(relay.Conn) { stop() }
-	afterHandshakeHook.Store(&hook)
-	defer afterHandshakeHook.Store(nil)
-	sec, _, err := openSecure(race, phone, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: "goat2", Refusal: 1})
-	if sec != nil {
-		defer sec.Close(wire.CodeNormal)
-	}
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("dial after cancellation: %v, want context.Canceled", err)
-	}
-	wantSlots(5)
-	wantSlots(4)
-	if n := confirmed.Load(); n != 4 {
-		t.Errorf("%d confirmed sessions, want 4", n)
-	}
-	for _, c := range live {
-		echo(c)
+	for _, name := range []string{"socket", "media"} {
+		t.Run(name, func(t *testing.T) {
+			request, stop := context.WithCancel(ctx)
+			defer stop()
+			var owner DialCancellation
+			if name == "media" {
+				owner = canceledRequest{request}
+			}
+			attempt := NewDialAttempt(owner)
+			defer attempt.Close()
+			hook := func(relay.Conn) {
+				if name == "media" {
+					// The HTTP request has ended, but its waiting goroutine
+					// has not yet run the deferred Close.
+					stop()
+				} else {
+					attempt.Close()
+				}
+			}
+			afterHandshakeHook.Store(&hook)
+			defer afterHandshakeHook.Store(nil)
+			s, err := attempt.Dial(phone, node, "goat2", 10000)
+			if s != nil {
+				defer s.Close()
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("dial after cancellation: %v, want context.Canceled", err)
+			}
+			wantSlots(t, 5)
+			wantSlots(t, 4)
+			if n := confirmed.Load(); n != 4 {
+				t.Errorf("%d confirmed sessions, want 4", n)
+			}
+			for _, c := range live {
+				echo(t, c)
+			}
+		})
 	}
 }
 
@@ -104,12 +124,12 @@ func TestDialAttemptCloseOnlyCancelsSetup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	phone, node := pairedPhone(t, ctx)
-	stopped := NewDialAttempt()
+	stopped := NewDialAttempt(nil)
 	stopped.Close()
 	if s, err := stopped.Dial(phone, node, "goat2", 10000); s != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("pre-canceled attempt returned stream=%t, err=%v", s != nil, err)
 	}
-	a := NewDialAttempt()
+	a := NewDialAttempt(nil)
 	defer a.Close()
 	s, err := a.Dial(phone, node, "goat2", 10000)
 	if err != nil {

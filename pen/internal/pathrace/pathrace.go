@@ -17,6 +17,24 @@ import (
 
 var errLostRace = errors.New("another relay answered first")
 
+type cancellationKey struct{}
+
+// WithCancellationCheck checks an external owner's cancellation at confirmation
+// even if the goroutine forwarding it to the dial context has not run yet.
+func WithCancellationCheck(ctx context.Context, canceled func() bool) context.Context {
+	return context.WithValue(ctx, cancellationKey{}, canceled)
+}
+
+func setupError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if canceled, ok := ctx.Value(cancellationKey{}).(func() bool); ok && canceled() {
+		return context.Canceled
+	}
+	return nil
+}
+
 // Open reaches nodeID for a kind 0x01 session by running the handshake on every relay at
 // once and keeping the first whose message 2 verifies: that relay's path reached the node and
 // back fastest, which a pong from the relay alone does not show. Only the winner is confirmed;
@@ -462,7 +480,7 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 			// A queued response can win even after cancellation. Do not confirm a
 			// discarded session: a roaming phone could evict its working socket.
 			// Check the caller, not dctx (drain cancels that on every win).
-			if err := ctx.Err(); err != nil {
+			if err := setupError(ctx); err != nil {
 				r.pending.Abort(wire.CodeNormal)
 				return nil, "", "", err
 			}
@@ -476,7 +494,7 @@ func OpenPathsFallback(ctx context.Context, direct, relays, fallback []string, n
 				return nil, "", "", err
 			}
 			emit("confirmed", r.url)
-			if err := ctx.Err(); err != nil {
+			if err := setupError(ctx); err != nil {
 				// Confirmation was already on the wire. Release the session
 				// without recording a path from the previous network.
 				sec.Close(wire.CodeNormal)
