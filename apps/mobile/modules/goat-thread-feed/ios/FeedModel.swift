@@ -230,11 +230,6 @@ struct FeedModel: Sendable {
 
   func row(id: String) -> FeedRow? { positions[id].map { rows[$0] } }
 
-  /// Rows a list must insert for `diff` (new and reloaded), in ascending new position: applied in this
-  /// order after the removals, every index already exists.
-  func listInsertions(_ diff: FeedDiff) -> [(id: String, position: Int)] {
-    (diff.inserted + diff.reloaded).compactMap { id in positions[id].map { (id, $0) } }.sorted { $0.position < $1.position }
-  }
   func position(of id: String) -> Int? { positions[id] }
 
   mutating func apply(_ batch: JSONValue) -> FeedBatchOutcome {
@@ -252,6 +247,7 @@ struct FeedModel: Sendable {
         return .rejected(revision: revision, reason: .invalid, opIndex: index)
       }
     }
+    work.finish()
     let diff = work.diff(from: rows)
     rows = work.rows
     positions = work.positions
@@ -259,9 +255,56 @@ struct FeedModel: Sendable {
     return .applied(revision: to, diff: diff)
   }
 
+  /// The rows' order as links between ids, for a batch's structural ops: an insert or remove costs the rows it names,
+  /// where moving them in an array and indexing every position again cost O(rows) per op (O(rows x ops) on the main
+  /// thread for a catch-up batch after a return from the background).
+  private struct LinkedRows {
+    var rowById: [String: FeedRow] = [:]
+    var next: [String: String] = [:]
+    var prev: [String: String] = [:]
+    var head: String?
+    var tail: String?
+
+    init(_ rows: [FeedRow]) {
+      rowById.reserveCapacity(rows.count)
+      for row in rows { link(row, after: tail) }
+    }
+
+    mutating func link(_ row: FeedRow, after: String?) {
+      let following: String?
+      if let after { following = next[after] } else { following = head }
+      rowById[row.id] = row
+      prev[row.id] = after
+      next[row.id] = following
+      if let after { next[after] = row.id } else { head = row.id }
+      if let following { prev[following] = row.id } else { tail = row.id }
+    }
+
+    mutating func unlink(_ id: String) {
+      let before = prev.removeValue(forKey: id)
+      let after = next.removeValue(forKey: id)
+      rowById[id] = nil
+      if let before { next[before] = after } else { head = after }
+      if let after { prev[after] = before } else { tail = before }
+    }
+
+    var ordered: [FeedRow] {
+      var out: [FeedRow] = []
+      out.reserveCapacity(rowById.count)
+      var cursor = head
+      while let id = cursor, let row = rowById[id] {
+        out.append(row)
+        cursor = next[id]
+      }
+      return out
+    }
+  }
+
   private struct Work {
     var rows: [FeedRow]
     var positions: [String: Int]
+    /// Set by the batch's first insert or remove; `finish` lays it back out as `rows`.
+    var linked: LinkedRows?
     var removedDuringBatch = Set<String>()
     var updated = Set<String>()
     var textKeys = Set<String>()
@@ -270,6 +313,34 @@ struct FeedModel: Sendable {
     mutating func reindex() {
       positions.removeAll(keepingCapacity: true)
       for (index, row) in rows.enumerated() { positions[row.id] = index }
+    }
+
+    mutating func finish() {
+      guard let linked else { return }
+      rows = linked.ordered
+      self.linked = nil
+      reindex()
+    }
+
+    func contains(_ id: String) -> Bool {
+      if let linked { return linked.rowById[id] != nil }
+      return positions[id] != nil
+    }
+
+    func row(_ id: String) -> FeedRow? {
+      if let linked { return linked.rowById[id] }
+      return positions[id].map { rows[$0] }
+    }
+
+    mutating func setRow(_ row: FeedRow) {
+      if linked != nil { linked?.rowById[row.id] = row } else if let position = positions[row.id] { rows[position] = row }
+    }
+
+    mutating func linkedRows() -> LinkedRows {
+      if let linked { return linked }
+      let made = LinkedRows(rows)
+      linked = made
+      return made
     }
 
     mutating func apply(_ op: JSONValue) throws {
@@ -285,22 +356,24 @@ struct FeedModel: Sendable {
         }
         var seen = Set<String>()
         for row in incoming {
-          if seen.contains(row.id) || positions[row.id] != nil { throw FeedRejection.duplicateId }
+          if seen.contains(row.id) || contains(row.id) { throw FeedRejection.duplicateId }
           seen.insert(row.id)
         }
-        var at = 0
-        if let after = afterRaw.string {
-          guard let position = positions[after] else { throw FeedRejection.unknownId }
-          at = position + 1
+        let after = afterRaw.string
+        if let after, !contains(after) { throw FeedRejection.unknownId }
+        var order = linkedRows()
+        linked = nil
+        var anchor = after
+        for row in incoming {
+          order.link(row, after: anchor)
+          anchor = row.id
         }
-        rows.insert(contentsOf: incoming, at: at)
-        reindex()
+        linked = order
       case "appendText":
         guard let id = object["id"]?.string, let lane = object["lane"]?.string.flatMap(FeedLaneName.init(rawValue:)),
               let offset = object["offset"]?.count, let base = object["base"]?.count,
               let text = object["text"]?.string else { throw FeedRejection.invalid }
-        guard let position = positions[id] else { throw FeedRejection.unknownId }
-        var row = rows[position]
+        guard var row = row(id) else { throw FeedRejection.unknownId }
         guard row.kind.lanes.contains(lane) else { throw FeedRejection.invalid }
         let held = row.lane(lane) ?? TextLane(base: 0, value: "")
         if offset != held.end { throw FeedRejection.offsetMismatch }
@@ -321,33 +394,34 @@ struct FeedModel: Sendable {
           next.units = joinedUnits - drop
         }
         row.setLane(lane, next)
-        rows[position] = row
+        setRow(row)
         textKeys.insert(id + ":" + lane.rawValue)
       case "replaceText":
         guard let id = object["id"]?.string, let lane = object["lane"]?.string.flatMap(FeedLaneName.init(rawValue:)),
               let base = object["base"]?.count, let text = object["text"]?.string else { throw FeedRejection.invalid }
-        guard let position = positions[id] else { throw FeedRejection.unknownId }
-        guard rows[position].kind.lanes.contains(lane) else { throw FeedRejection.invalid }
-        rows[position].setLane(lane, TextLane(base: base, value: text))
+        guard var row = row(id) else { throw FeedRejection.unknownId }
+        guard row.kind.lanes.contains(lane) else { throw FeedRejection.invalid }
+        row.setLane(lane, TextLane(base: base, value: text))
+        setRow(row)
         textKeys.insert(id + ":" + lane.rawValue)
       case "updateItem":
         guard var incoming = feedValidateRow(object["row"]) else { throw FeedRejection.invalid }
-        guard let position = positions[incoming.id] else { throw FeedRejection.unknownId }
-        let held = rows[position]
+        guard let held = row(incoming.id) else { throw FeedRejection.unknownId }
         guard held.kind == incoming.kind else { throw FeedRejection.invalid }
         if incoming.text == nil { incoming.text = held.text }
         if incoming.output == nil { incoming.output = held.output }
-        rows[position] = incoming
+        setRow(incoming)
         updated.insert(incoming.id)
       case "remove":
         guard let raw = object["ids"]?.array else { throw FeedRejection.invalid }
         let ids = raw.compactMap(\.string)
         guard ids.count == raw.count, Set(ids).count == ids.count else { throw FeedRejection.invalid }
-        for id in ids where positions[id] == nil { throw FeedRejection.unknownId }
-        let gone = Set(ids)
-        rows.removeAll { gone.contains($0.id) }
-        removedDuringBatch.formUnion(gone)
-        reindex()
+        for id in ids where !contains(id) { throw FeedRejection.unknownId }
+        var order = linkedRows()
+        linked = nil
+        for id in ids { order.unlink(id) }
+        linked = order
+        removedDuringBatch.formUnion(ids)
       case "resetWindow":
         guard let rawRows = object["rows"]?.array else { throw FeedRejection.invalid }
         var incoming: [FeedRow] = []
@@ -357,6 +431,7 @@ struct FeedModel: Sendable {
         }
         if Set(incoming.map(\.id)).count != incoming.count { throw FeedRejection.duplicateId }
         rows = incoming
+        linked = nil
         reindex()
         reset = true
       default:

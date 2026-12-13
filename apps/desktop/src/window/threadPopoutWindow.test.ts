@@ -443,4 +443,174 @@ describe("thread popout requests and placement", () => {
     contents.destroyed = true;
     assert.doesNotThrow(() => holdBackgroundThrottlingOff(contents, "thread-popouts", false));
   });
+
+  it("parses, validates, keys, builds URLs, and isolates standalone file, diff, and terminal surface popouts", () => {
+    const fileRef = parseThreadPopoutRequest({
+      threadId: "thr_1",
+      machineId: "node-b",
+      surface: "file",
+      environmentId: "local",
+      targetPath: "src/app/hello world.ts",
+    });
+    assert.deepEqual(fileRef, {
+      threadId: "thr_1",
+      machineId: "node-b",
+      surface: "file",
+      environmentId: "local",
+      targetPath: "src/app/hello world.ts",
+    });
+
+    const diffRef = parseThreadPopoutRequest({
+      threadId: "thr_1",
+      machineId: null,
+      surface: "diff",
+      environmentId: "local",
+      diffScope: "turn",
+      turnId: "run_42",
+      targetPath: "src/index.ts",
+    });
+    assert.deepEqual(diffRef, {
+      threadId: "thr_1",
+      machineId: null,
+      surface: "diff",
+      environmentId: "local",
+      diffScope: "turn",
+      turnId: "run_42",
+      targetPath: "src/index.ts",
+    });
+
+    const termRef = parseThreadPopoutRequest({
+      threadId: "thr_1",
+      machineId: null,
+      surface: "terminal",
+      environmentId: "local",
+      terminalId: "term_9",
+      cwd: "/Users/dev/project",
+    });
+    assert.deepEqual(termRef, {
+      threadId: "thr_1",
+      machineId: null,
+      surface: "terminal",
+      environmentId: "local",
+      terminalId: "term_9",
+      cwd: "/Users/dev/project",
+    });
+
+    // Fail-closed validation: bad surface, missing required fields, traversal, control chars, raw :remote: threadId.
+    for (const bad of [
+      { threadId: "thr_1", surface: "settings" },
+      { threadId: "thr_1", surface: "file" },
+      { threadId: "thr_1", surface: "file", targetPath: "../secret.env" },
+      { threadId: "thr_1", surface: "file", targetPath: "a/.. /b" },
+      { threadId: "thr_1", surface: "file", targetPath: "/etc/passwd" },
+      { threadId: "thr_1", surface: "file", targetPath: "C:\\Windows\\win.ini" },
+      { threadId: "thr_1", surface: "file", targetPath: "~/id_rsa" },
+      { threadId: "thr_1", surface: "file", targetPath: "src/a.ts\u0000" },
+      { threadId: "thr_1", surface: "file", targetPath: "." },
+      { threadId: "thr_1", surface: "file", targetPath: " src/a.ts" },
+      { threadId: "thr_1", surface: "terminal" },
+      { threadId: "thr_1", surface: "terminal", terminalId: "bad id" },
+      { threadId: "thr_1", surface: "terminal", terminalId: "term_1", cwd: "/tmp/\u0007" },
+      { threadId: "thr_1", surface: "diff", diffScope: "evil" },
+      { threadId: ':remote:["node-b","thr_1"]', surface: "diff" },
+      { threadId: ':remote:["node-b","thr_1"]' },
+    ]) {
+      assert.equal(parseThreadPopoutRequest(bad), null, JSON.stringify(bad));
+    }
+
+    // URL building preserves surface query params and safeAppearance.
+    assert.equal(
+      threadPopoutUrl("goat2://app/?safeAppearance=1", fileRef!),
+      "goat2://app/popout/thread/thr_1?machine=node-b&surface=file&env=local&path=src%2Fapp%2Fhello+world.ts&safeAppearance=1",
+    );
+    assert.equal(
+      threadPopoutUrl("goat2://app/", diffRef!),
+      "goat2://app/popout/thread/thr_1?surface=diff&env=local&path=src%2Findex.ts&scope=turn&turnId=run_42",
+    );
+    assert.equal(
+      threadPopoutUrl("goat2://app/", termRef!),
+      "goat2://app/popout/thread/thr_1?surface=terminal&env=local&terminalId=term_9&cwd=%2FUsers%2Fdev%2Fproject",
+    );
+
+    // Navigation guard enforces exact canonical query params (rejects v1fixture, fake, duplicate params, other /popout/*).
+    const ownFile = threadPopoutUrl("goat2://app/", fileRef!);
+    const isAppUrl = (url: string) => url.startsWith("goat2://app/");
+    assert.equal(threadPopoutNavigation(ownFile, ownFile, isAppUrl), "stay");
+    assert.equal(threadPopoutNavigation(ownFile + "&v1fixture=1", ownFile, isAppUrl), "refuse");
+    assert.equal(threadPopoutNavigation(ownFile + "&fake=demo", ownFile, isAppUrl), "refuse");
+    assert.equal(threadPopoutNavigation(ownFile + "&path=other.ts", ownFile, isAppUrl), "refuse");
+    assert.equal(threadPopoutNavigation("goat2://app/popout/other", ownFile, isAppUrl), "refuse");
+    assert.equal(threadPopoutNavigation("goat2://app/", ownFile, isAppUrl), "main-window");
+    assert.equal(threadPopoutNavigation("https://example.com/", ownFile, isAppUrl), "external");
+
+    // Surface default bounds are wider than thread popouts while keeping thread defaults untouched.
+    const workAreas = [{ x: 0, y: 0, width: 1440, height: 900 }];
+    const fileBounds = threadPopoutBounds({ index: 0, workAreas, surface: "file" });
+    const diffBounds = threadPopoutBounds({ index: 0, workAreas, surface: "diff" });
+    const termBounds = threadPopoutBounds({ index: 0, workAreas, surface: "terminal" });
+    assert.deepEqual({ width: fileBounds.width, height: fileBounds.height }, { width: 920, height: 700 });
+    assert.deepEqual({ width: diffBounds.width, height: diffBounds.height }, { width: 920, height: 700 });
+    assert.deepEqual({ width: termBounds.width, height: termBounds.height }, { width: 820, height: 560 });
+
+    // Manager: thread + file + diff + terminal coexist for the same thread; dedupe focuses; focusThread/list/onClosed isolate surface popouts.
+    const windows: FakeWindow[] = [];
+    const closedRefs: unknown[] = [];
+    const main = new FakeContents(200);
+    const registered: FakeWindow[] = [];
+    const manager = createThreadPopoutManager<FakeWindow>({
+      createWindow: (req) => {
+        const w = new FakeWindow(req);
+        windows.push(w);
+        return w;
+      },
+      mainContents: () => main,
+      secretCapture: { register: (win) => registered.push(win) },
+      onClosed: (ref) => closedRefs.push(ref),
+    });
+
+    assert.deepEqual(manager.open({ threadId: "thr_1", machineId: null }), { ok: true, focused: false });
+    assert.deepEqual(manager.open(diffRef!), { ok: true, focused: false });
+    assert.deepEqual(manager.open(termRef!), { ok: true, focused: false });
+    assert.deepEqual(manager.open(diffRef!), { ok: true, focused: true });
+    assert.equal(windows.length, 3);
+    assert.equal(windows[1]!.focusCount, 1);
+
+    // list() only reports thread popouts (so outbox ownership is never polluted by surface popouts).
+    assert.deepEqual(manager.list(), [{ threadId: "thr_1", machineId: null }]);
+    // focusThread() focuses the thread popout, NOT a surface popout.
+    assert.equal(manager.focusThread("thr_1"), true);
+    assert.equal(windows[0]!.focusCount, 1);
+    assert.equal(windows[2]!.focusCount, 0);
+
+    // Closing a surface popout closes ONLY that surface window and does NOT emit onClosed thread-outbox adoption.
+    assert.equal(manager.close(diffRef!), true);
+    assert.equal(windows[1]!.destroyed, true);
+    assert.equal(windows[0]!.destroyed, false);
+    assert.deepEqual(closedRefs, []);
+
+    // Closing the thread popout still emits onClosed.
+    assert.equal(manager.close({ threadId: "thr_1", machineId: null }), true);
+    assert.deepEqual(closedRefs, [{ threadId: "thr_1", machineId: null }]);
+    // focusThread returns false when only a terminal surface popout remains open.
+    assert.equal(manager.focusThread("thr_1"), false);
+
+    // Surface popout opened without environmentId still closes cleanly when docked with default "goat2-local".
+    const implicitEnvFile = parseThreadPopoutRequest({
+      threadId: "thr_2",
+      machineId: null,
+      surface: "file",
+      targetPath: "README.md",
+    })!;
+    assert.deepEqual(manager.open(implicitEnvFile), { ok: true, focused: false });
+    assert.equal(
+      manager.close({
+        threadId: "thr_2",
+        machineId: null,
+        surface: "file",
+        environmentId: "goat2-local",
+        targetPath: "README.md",
+      }),
+      true,
+    );
+  });
 });

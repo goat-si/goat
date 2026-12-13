@@ -25,6 +25,7 @@ import {
   type TerminalSessionState,
 } from "@goat2/client-runtime/state/terminal-session";
 import {
+  ExternalLinkIcon,
   PlusIcon as Plus,
   SquareIcon as Square,
   SquareSplitHorizontalIcon as SquareSplitHorizontal,
@@ -107,6 +108,8 @@ import {
   focusTerminalViewport,
   registerTerminalFocusTarget,
 } from "../lib/terminalFocus";
+import { useWebT } from "../i18n/index.ts";
+import { popOutSurface, useIsInSurfacePopout } from "../popout/surfacePopout.ts";
 import {
   resolveTerminalFontPreference,
   resolveTerminalFontSizePreference,
@@ -1371,6 +1374,8 @@ export default function ThreadTerminalDrawer({
   terminalLabelsById,
   terminalLaunchLocationsById,
 }: ThreadTerminalDrawerProps) {
+  const t = useWebT();
+  const inSurfacePopout = useIsInSurfacePopout();
   const canOperateTerminal = useEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
   const terminalArea = workspaceAreaProps("terminal", 5, "Terminal");
   const isPanel = mode === "panel";
@@ -1539,6 +1544,19 @@ export default function ThreadTerminalDrawer({
   const closeTerminalActionLabel = closeShortcutLabel
     ? `Close Terminal (${closeShortcutLabel})`
     : "Close Terminal";
+  const popOutTerminalActionLabel = t("popout.surface.openTerminal");
+  const canPopOutTerminal = !inSurfacePopout && resolvedActiveTerminalId !== "";
+  const onPopOutTerminalAction = () => {
+    if (!resolvedActiveTerminalId) return;
+    const launchLocation = resolveTerminalLaunchLocation(resolvedActiveTerminalId);
+    void popOutSurface({
+      surface: "terminal",
+      environmentId: threadRef.environmentId,
+      threadKey: threadId,
+      terminalId: resolvedActiveTerminalId,
+      cwd: launchLocation.cwd,
+    });
+  };
   const onSplitTerminalAction = () => {
     if (!canOperateTerminal || hasReachedSplitLimit) return;
     onSplitTerminal();
@@ -1755,6 +1773,18 @@ export default function ThreadTerminalDrawer({
               <Plus className="size-3.25" />
             </TerminalActionButton>
             <div className="h-4 w-px bg-border/80" />
+            {canPopOutTerminal && (
+              <>
+                <TerminalActionButton
+                  className="inline-flex size-6 items-center justify-center text-foreground/90 transition-colors hover:bg-accent"
+                  onClick={onPopOutTerminalAction}
+                  label={popOutTerminalActionLabel}
+                >
+                  <ExternalLinkIcon className="size-3.25" />
+                </TerminalActionButton>
+                <div className="h-4 w-px bg-border/80" />
+              </>
+            )}
             <TerminalActionButton
               disabled={!canOperateTerminal}
               className="inline-flex size-6 items-center justify-center text-foreground/90 transition-colors hover:bg-accent"
@@ -1793,7 +1823,7 @@ export default function ThreadTerminalDrawer({
           </div>
 
           {hasTerminalSidebar && (
-            <aside className="flex w-36 min-w-36 flex-col border border-border/70 bg-muted/10">
+            <aside className="flex w-44 min-w-44 flex-col border border-border/70 bg-muted/10">
               <div className="box-content flex h-6 items-stretch justify-end border-b border-border/70">
                 {/* Sits above the taller touch resize handle so its buttons keep their taps. */}
                 <div className="inline-flex h-full items-stretch any-pointer-coarse:relative any-pointer-coarse:z-30">
@@ -1829,6 +1859,15 @@ export default function ThreadTerminalDrawer({
                   >
                     <Plus className="size-3.25" />
                   </TerminalActionButton>
+                  {canPopOutTerminal && (
+                    <TerminalActionButton
+                      className="inline-flex h-full w-6 items-center justify-center border-l border-border/70 text-foreground/90 transition-colors hover:bg-accent/70"
+                      onClick={onPopOutTerminalAction}
+                      label={popOutTerminalActionLabel}
+                    >
+                      <ExternalLinkIcon className="size-3.25" />
+                    </TerminalActionButton>
+                  )}
                   <TerminalActionButton
                     disabled={!canOperateTerminal}
                     className="inline-flex h-full w-6 items-center justify-center border-l border-border/70 text-foreground/90 transition-colors hover:bg-accent/70"

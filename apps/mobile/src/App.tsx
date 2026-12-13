@@ -24,6 +24,10 @@ import { useAppearancePreferences } from "./features/settings/appearance/Appeara
 import { AppProviders } from "./AppProviders";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
+import {
+  foregroundResumeCoordinator,
+  installForegroundResumeCoordinator,
+} from "./state/foreground-resume-coordinator";
 import { installKeptSummaryPersistence } from "./features/goat-bot/keptPerComputerStore";
 import { mobileKeptSummaryPersistence } from "./features/goat-bot/keptSummaryPersistence";
 import { followKeptPerComputerCatalog } from "./features/goat-bot/useKeptPerComputer";
@@ -146,6 +150,7 @@ const Navigation = createStaticNavigation(RootStack);
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 const appServiceDisposers = [
+  installForegroundResumeCoordinator(AppState, Platform.OS),
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
@@ -265,7 +270,7 @@ function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
 
-  // oxlint-disable-next-line goat/react-effect-budget -- synchronize the Android navigation bar with the app theme and retry when activity becomes active
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronize the Android navigation bar with the app theme and retry after foreground resume settles
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const syncNavigationBarStyle = () => {
@@ -276,10 +281,7 @@ function AppContent() {
         .catch(() => {});
     };
     syncNavigationBarStyle();
-    const subscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") syncNavigationBarStyle();
-    });
-    return () => subscription.remove();
+    return foregroundResumeCoordinator.subscribeResume("deferred", syncNavigationBarStyle);
   }, [themeAppearance]);
 
   return (

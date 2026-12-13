@@ -43,6 +43,8 @@ import {
 } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { SettingsEmptySection } from "./components/SettingsStates";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import {
   orderEnvironmentsForProviderSetup,
   providerSetupLabel,
@@ -88,12 +90,18 @@ export function SettingsProviderAccountsRouteScreen({
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
           {environmentMissing ? (
-            <Text className="text-foreground-muted">
-              {gt("Connect this environment to finish provider setup.")}
-            </Text>
+            <SettingsEmptySection
+              icon="desktopcomputer"
+              title={gt("Machine not connected")}
+              detail={gt("Connect this environment to finish provider setup.")}
+            />
           ) : null}
           {orderedTargets.length === 0 ? (
-            <Text className="text-foreground-muted">{gt("Select a connected environment.")}</Text>
+            <SettingsEmptySection
+              icon="desktopcomputer"
+              title={gt("No connected environment")}
+              detail={gt("Select a connected environment.")}
+            />
           ) : (
             orderedTargets.map((environment) => {
               const applies = selection?.environmentId === environment.environmentId;
@@ -104,12 +112,15 @@ export function SettingsProviderAccountsRouteScreen({
                 includesProviderAccount,
               );
               const prompt = applies
-                ? providerSetupPrompt({
-                    foundLabel: highlighted
-                      ? resolveProviderInstanceDisplayName(highlighted)
-                      : null,
-                    requestedLabel: providerSetupLabel(selection),
-                  })
+                ? providerSetupPrompt(
+                    {
+                      foundLabel: highlighted
+                        ? resolveProviderInstanceDisplayName(highlighted)
+                        : null,
+                      requestedLabel: providerSetupLabel(selection),
+                    },
+                    gt,
+                  )
                 : null;
               return (
                 <View
@@ -277,7 +288,7 @@ function ProviderAccount({
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
       const failure = squashAtomCommandFailure(result);
-      setError(failure instanceof Error ? failure.message : gt("Could not update provider sign-in."));
+      setError(formatSettingsError(failure, gt("Could not update provider sign-in.")));
     }
     return false;
   }
@@ -408,7 +419,7 @@ function ProviderAccount({
         ) : null}
         {error || auth.error ? (
           <Text accessibilityRole="alert" className="text-danger-foreground">
-            {error ?? auth.error}
+            {error ?? formatSettingsError(auth.error, gt("Could not check provider sign-in."))}
           </Text>
         ) : null}
       </View>

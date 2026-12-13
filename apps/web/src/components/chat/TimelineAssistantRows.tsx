@@ -41,6 +41,7 @@ import {
   useThreadShell,
 } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { ReadAloudButton, useIsReadAloudActive } from "../../speech/ReadAloudButton.tsx";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -336,23 +337,33 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const statusBadge = assistantReplyStatusBadge(projectedItem, true);
+  const isReadingAloud = useIsReadAloudActive(message.id, ctx.routeThreadKey);
+  const assistantCopyState = resolveAssistantMessageCopyState({
+    text: copyText ?? message.text ?? null,
+    showCopyButton,
+    streaming: copyStreaming,
+  });
 
   return (
     <div
       className={cn(
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible
+        alwaysVisible || isReadingAloud
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,
       )}
     >
       {statusBadge ? <AssistantStatusBadge status={statusBadge} /> : null}
-      <AssistantCopyButton
-        message={message}
-        showCopyButton={showCopyButton}
-        streaming={copyStreaming}
-        copyText={copyText}
+      {assistantCopyState.visible ? (
+        <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />
+      ) : null}
+      <ReadAloudButton
+        messageId={message.id}
+        scopeKey={ctx.routeThreadKey}
+        text={assistantCopyState.text ?? ""}
+        streaming={copyStreaming || Boolean(message.streaming)}
+        visible={assistantCopyState.visible}
       />
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />
@@ -471,30 +482,6 @@ function AssistantStatusBadge({ status }: { status: string }) {
       {status}
     </span>
   );
-}
-
-function AssistantCopyButton({
-  message,
-  showCopyButton,
-  streaming,
-  copyText,
-}: {
-  message: ChatMessage;
-  showCopyButton: boolean;
-  streaming: boolean;
-  copyText?: string | undefined;
-}) {
-  const assistantCopyState = resolveAssistantMessageCopyState({
-    text: copyText ?? message.text ?? null,
-    showCopyButton,
-    streaming,
-  });
-
-  if (!assistantCopyState.visible) {
-    return null;
-  }
-
-  return <MessageCopyButton text={assistantCopyState.text ?? ""} variant="ghost" />;
 }
 
 export function ProposedPlanTimelineRow({

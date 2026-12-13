@@ -76,6 +76,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
 
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
   const [auditEntries, setAuditEntries] = useState<readonly ProactiveAuditEntry[]>([]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribe to host settings so ProactiveBotCard stays synced with persisted proactiveBot settings.
@@ -275,14 +276,18 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
   const loadAudit = async () => {
     if (connection !== "open") return;
     setAuditLoading(true);
+    setAuditError(null);
     try {
       const res = await runProactiveAction(client, { action: "list_audit", limit: 30 });
       setAuditLoading(false);
       if (res.ok && res.result?.audit) {
         setAuditEntries(res.result.audit);
+      } else {
+        setAuditError(res.errorMessage ?? tr("settings.bot.proactive.auditError"));
       }
-    } catch {
+    } catch (err: unknown) {
       setAuditLoading(false);
+      setAuditError(err instanceof Error ? err.message : tr("settings.bot.proactive.auditError"));
     }
   };
 
@@ -840,6 +845,19 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
             {auditLoading ? (
               <div style={{ color: "var(--fg-muted)", fontSize: 12, padding: "10px 12px" }}>
                 {tr("settings.bot.proactive.auditLoading")}
+              </div>
+            ) : auditError ? (
+              <div
+                style={{
+                  alignItems: "center",
+                  display: "flex",
+                  gap: 10,
+                  justifyContent: "space-between",
+                  padding: "10px 12px",
+                }}
+              >
+                <InlineError>{auditError}</InlineError>
+                <Button onClick={() => void loadAudit()}>{tr("settings.memory.retry")}</Button>
               </div>
             ) : auditEntries.length === 0 ? (
               <div style={{ color: "var(--fg-muted)", fontSize: 12, padding: "10px 12px" }}>

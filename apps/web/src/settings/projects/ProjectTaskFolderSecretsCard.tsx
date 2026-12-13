@@ -137,6 +137,7 @@ export function ProjectTaskFolderSecretsCard({
             <input
               type="text"
               data-task-folder-path-input=""
+              aria-label={t("settings.projects.taskFolder.memberPathPlaceholder")}
               disabled={busy}
               value={newPath}
               placeholder={t("settings.projects.taskFolder.memberPathPlaceholder")}
@@ -164,67 +165,69 @@ export function ProjectTaskFolderSecretsCard({
         ) : null}
       </div>
 
-      <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span style={text(13, INK, 500)}>{t("settings.projects.secrets.heading")}</span>
-          {onCheckSecrets ? (
-            <button
-              type="button"
-              data-project-secrets-check-btn=""
-              disabled={busy}
-              onClick={() => void handleCheckSecrets()}
-              style={PRIMARY_BUTTON}
-            >
-              {checkingSecrets
-                ? t("settings.projects.secrets.checking")
-                : t("settings.projects.secrets.checkCta")}
-            </button>
+      {onCheckSecrets || checks !== null || error ? (
+        <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={text(13, INK, 500)}>{t("settings.projects.secrets.heading")}</span>
+            {onCheckSecrets ? (
+              <button
+                type="button"
+                data-project-secrets-check-btn=""
+                disabled={busy}
+                onClick={() => void handleCheckSecrets()}
+                style={PRIMARY_BUTTON}
+              >
+                {checkingSecrets
+                  ? t("settings.projects.secrets.checking")
+                  : t("settings.projects.secrets.checkCta")}
+              </button>
+            ) : null}
+          </div>
+
+          <ErrorLine error={error} />
+
+          {checks !== null ? (
+            checks.length === 0 ? (
+              <div data-project-secrets-empty="" style={text(12, FAINT)}>
+                {t("settings.projects.secrets.empty")}
+              </div>
+            ) : (
+              <div data-project-secrets-results="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {checks.map((item) => {
+                  const ready = item.status === "ok" || item.status === "ready";
+                  return (
+                    <div
+                      key={item.key}
+                      data-project-secret-row={item.key}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        padding: "6px 10px",
+                        borderRadius: 8,
+                        border: `1px solid ${LINE}`,
+                      }}
+                    >
+                      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                        <span style={{ ...text(12, INK, 500), fontFamily: "var(--font-mono, monospace)" }}>
+                          {item.key}
+                        </span>
+                        {item.reason ? <span style={text(12, MUTED)}>{item.reason}</span> : null}
+                      </div>
+                      <StatusPill
+                        label={ready ? t("settings.projects.secrets.ready") : t("settings.projects.secrets.missing")}
+                        tone={ready ? "ready" : "danger"}
+                        dot
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )
           ) : null}
         </div>
-
-        <ErrorLine error={error} />
-
-        {checks !== null ? (
-          checks.length === 0 ? (
-            <div data-project-secrets-empty="" style={text(12, FAINT)}>
-              {t("settings.projects.secrets.empty")}
-            </div>
-          ) : (
-            <div data-project-secrets-results="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {checks.map((item) => {
-                const ready = item.status === "ok" || item.status === "ready";
-                return (
-                  <div
-                    key={item.key}
-                    data-project-secret-row={item.key}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      padding: "6px 10px",
-                      borderRadius: 8,
-                      border: `1px solid ${LINE}`,
-                    }}
-                  >
-                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                      <span style={{ ...text(12, INK, 500), fontFamily: "var(--font-mono, monospace)" }}>
-                        {item.key}
-                      </span>
-                      {item.reason ? <span style={text(12, MUTED)}>{item.reason}</span> : null}
-                    </div>
-                    <StatusPill
-                      label={ready ? t("settings.projects.secrets.ready") : t("settings.projects.secrets.missing")}
-                      tone={ready ? "ready" : "danger"}
-                      dot
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )
-        ) : null}
-      </div>
+      ) : null}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useMemo } from "react";
 import { Atom } from "effect/reactivity";
+
+import { useAtomValueWhileVisible } from "./use-visible-atom-value";
 
 import {
   environmentShell,
@@ -13,6 +14,7 @@ import {
   isEnvironmentShellPending,
   projectWorkspaceState,
   type WorkspaceEnvironment,
+  type WorkspaceState,
 } from "./workspaceModel";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "./presentation";
@@ -52,6 +54,87 @@ export function resolveFrameZeroWorkspaceEnvironments(
   return projectedEnvironments;
 }
 
+export interface WorkspaceView {
+  readonly environments: ReadonlyArray<WorkspaceEnvironment>;
+  readonly state: WorkspaceState;
+}
+
+function sameWorkspaceEnvironments(
+  left: ReadonlyArray<WorkspaceEnvironment>,
+  right: ReadonlyArray<WorkspaceEnvironment>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function sameWorkspaceState(left: WorkspaceState, right: WorkspaceState): boolean {
+  if (left === right) return true;
+  return (
+    left.isLoadingConnections === right.isLoadingConnections &&
+    left.hasConnections === right.hasConnections &&
+    left.hasReadyEnvironment === right.hasReadyEnvironment &&
+    left.hasConnectingEnvironment === right.hasConnectingEnvironment &&
+    left.connectionState === right.connectionState &&
+    left.connectionError === right.connectionError &&
+    left.networkStatus === right.networkStatus &&
+    left.hasLoadedShellSnapshot === right.hasLoadedShellSnapshot &&
+    left.hasPendingShellSnapshot === right.hasPendingShellSnapshot &&
+    left.hasSyncingConnectedEnvironment === right.hasSyncingConnectedEnvironment &&
+    left.shellSnapshotError === right.shellSnapshotError &&
+    sameWorkspaceEnvironments(left.connectingEnvironments, right.connectingEnvironments)
+  );
+}
+
+function sameWorkspaceView(left: WorkspaceView, right: WorkspaceView): boolean {
+  return (
+    left === right ||
+    (sameWorkspaceEnvironments(left.environments, right.environments) &&
+      sameWorkspaceState(left.state, right.state))
+  );
+}
+
+/**
+ * Coalesces the 7 workspace/connection/shell atoms into a single structurally-compared view so
+ * reconnect bursts on warm resume never cascade 7 separate re-renders per mounted consumer.
+ */
+export const workspaceViewAtom = Atom.make((get): WorkspaceView => {
+  const isReady = get(workspaceConnections.isReadyAtom);
+  const networkStatus = get(environmentCatalog.networkStatusValueAtom);
+  const projectedEnvironments = get(workspaceConnections.environmentsAtom);
+  const hotShellEnvironments = get(hotShellEnvironmentsAtom);
+  const effectiveEnvironments = resolveFrameZeroWorkspaceEnvironments(
+    projectedEnvironments,
+    hotShellEnvironments,
+    isReady,
+  );
+  const scopedEnvironments = get(workspaceConnections.scopedEnvironmentsAtom);
+  const effectiveScopedEnvironments = resolveFrameZeroWorkspaceEnvironments(
+    scopedEnvironments,
+    hotShellEnvironments,
+    isReady,
+  );
+  const shellSummary = get(environmentShellSummaryAtom);
+  const hasSyncingConnectedEnvironment = get(hasSyncingConnectedEnvironmentAtom);
+  const state: WorkspaceState = {
+    ...projectWorkspaceState({
+      isReady,
+      networkStatus,
+      environments: effectiveScopedEnvironments,
+      shellSummary,
+      hasSyncingConnectedEnvironment,
+    }),
+    hasConnections: effectiveEnvironments.length > 0,
+  };
+  return {
+    environments: effectiveEnvironments,
+    state,
+  };
+}).pipe(Atom.withEquality(sameWorkspaceView), Atom.withLabel("mobile:workspace-view"));
+
 export function useWorkspaceEnvironments() {
   const isReady = useConnectionsReady();
   const projectedEnvironments = useAtomValue(workspaceConnections.environmentsAtom);
@@ -71,47 +154,6 @@ export function useConnectionsReady() {
   return useAtomValue(workspaceConnections.isReadyAtom);
 }
 
-export function useWorkspaceState() {
-  const isReady = useConnectionsReady();
-  const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
-  const projectedEnvironments = useAtomValue(workspaceConnections.environmentsAtom);
-  const hotShellEnvironments = useAtomValue(hotShellEnvironmentsAtom);
-  const effectiveEnvironments = resolveFrameZeroWorkspaceEnvironments(
-    projectedEnvironments,
-    hotShellEnvironments,
-    isReady,
-  );
-  const scopedEnvironments = useAtomValue(workspaceConnections.scopedEnvironmentsAtom);
-  const effectiveScopedEnvironments = resolveFrameZeroWorkspaceEnvironments(
-    scopedEnvironments,
-    hotShellEnvironments,
-    isReady,
-  );
-  const shellSummary = useAtomValue(environmentShellSummaryAtom);
-  const hasSyncingConnectedEnvironment = useAtomValue(hasSyncingConnectedEnvironmentAtom);
-  const state = useMemo(
-    () => ({
-      ...projectWorkspaceState({
-        isReady,
-        networkStatus,
-        environments: effectiveScopedEnvironments,
-        shellSummary,
-        hasSyncingConnectedEnvironment,
-      }),
-      hasConnections: effectiveEnvironments.length > 0,
-    }),
-    [
-      isReady,
-      networkStatus,
-      effectiveEnvironments.length,
-      effectiveScopedEnvironments,
-      shellSummary,
-      hasSyncingConnectedEnvironment,
-    ],
-  );
-
-  return {
-    environments: effectiveEnvironments,
-    state,
-  };
+export function useWorkspaceState(visible = true): WorkspaceView {
+  return useAtomValueWhileVisible(workspaceViewAtom, visible);
 }

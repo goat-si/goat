@@ -14,6 +14,7 @@ import type { HostDiskPressure, StorageCleanupReport } from "@goat2/contracts-rs
 import { FoldedSettingsSection } from "./components/settings/FoldedSettingsSection";
 import { SettingsGroup } from "./components/settings/SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./components/settings/settingsLayout";
+import { SettingsSkeleton } from "./settings/SettingsPageShell.tsx";
 import { storageRelativeTime } from "./components/settings/DiskUsageSettings.logic";
 import { Badge } from "./components/ui/badge";
 import { useTranslatedSearchableSetting } from "./components/settings/useTranslatedSearchableSetting";
@@ -211,13 +212,11 @@ export function StorageSettingsScreen({
     return (
       <FallbackToastProviders>
         <SettingsPageContainer>
-          <p
-            role="status"
-            data-storage-loading=""
-            className="px-3 text-sm text-muted-foreground sm:px-4"
-          >
-            {t("settings.storage.loading")}
-          </p>
+          <SettingsSkeleton
+            label={t("settings.storage.loading")}
+            rows={4}
+            dataAttr={{ "data-storage-loading": "" }}
+          />
         </SettingsPageContainer>
       </FallbackToastProviders>
     );

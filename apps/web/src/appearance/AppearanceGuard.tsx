@@ -11,24 +11,35 @@ import { createRoot, type Root } from "react-dom/client";
 import { getAppearancePaletteState, sendAppearanceThemeAction, subscribeAppearancePalette } from "../appearanceHostSync.ts";
 import { exitSafeAppearance, safeAppearanceReason } from "../appearanceSafeMode.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
+import { resolveHostOs, syncDocumentPlatformAttribute, type HostOs } from "../lib/platform.ts";
 import { useWebT } from "../i18n/index.ts";
 
 export const APPEARANCE_GUARD_TAG = "goat2-appearance-guard";
 
-const GUARD_CSS = `
+// Static per-OS font literals keep the closed shadow root isolated from page CSS custom properties.
+const GUARD_OS_FONT_STACK: Readonly<Record<HostOs, string>> = {
+  darwin: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", system-ui, sans-serif',
+  win32: '"Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif',
+  linux: '"Inter", "Noto Sans KR", "Noto Sans CJK KR", system-ui, sans-serif',
+};
+
+function buildGuardCss(os: HostOs): string {
+  const font = GUARD_OS_FONT_STACK[os];
+  const smoothing = os === "darwin" ? "-webkit-font-smoothing: antialiased;" : "-webkit-font-smoothing: auto;";
+  return `
 :host { all: initial; display: block; position: fixed; inset-inline: 0; top: 52px; z-index: 2147483647;
   pointer-events: none; contain: layout style; }
 .bar { pointer-events: auto; box-sizing: border-box; margin: 0 auto; width: min(560px, calc(100vw - 32px));
   display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px;
   background: #16161a; color: #f4f4f5; border: 1px solid #3f3f46;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  font: 500 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0; text-align: start; }
+  font: 500 13px/1.35 ${font}; letter-spacing: 0; text-align: start; ${smoothing} }
 .text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .title { font-weight: 600; color: #ffffff; }
 .detail { color: #c7c7cc; font-weight: 400; }
 .actions { display: flex; gap: 6px; flex: 0 0 auto; }
 button { all: unset; box-sizing: border-box; cursor: pointer; padding: 6px 10px; border-radius: 8px;
-  font: 600 12px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; color: #f4f4f5; background: #27272a;
+  font: 600 12px/1.2 ${font}; color: #f4f4f5; background: #27272a;
   border: 1px solid #52525b; white-space: nowrap; }
 button:hover { background: #3f3f46; }
 button:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
@@ -36,6 +47,7 @@ button.primary { background: #f4f4f5; color: #111113; border-color: #f4f4f5; }
 button.primary:hover { background: #ffffff; }
 button[disabled] { cursor: default; opacity: 0.6; }
 `;
+}
 
 function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
@@ -133,11 +145,12 @@ let mounted: { readonly element: HTMLElement; readonly root: Root; readonly shad
  */
 export function mountAppearanceGuard(options: { readonly onMount?: (shadow: ShadowRoot) => void } = {}): () => void {
   if (typeof document === "undefined" || !document.documentElement) return () => {};
+  syncDocumentPlatformAttribute(document);
   if (mounted) return () => {};
   const element = document.createElement(APPEARANCE_GUARD_TAG);
   const shadow = element.attachShadow({ mode: "closed" });
   const style = document.createElement("style");
-  style.textContent = GUARD_CSS;
+  style.textContent = buildGuardCss(resolveHostOs());
   const container = document.createElement("div");
   shadow.append(style, container);
   document.documentElement.append(element);

@@ -35,3 +35,17 @@ it("translates remote git timeout only for the supplied machine identity", async
   expect(localizeHostError(original, "ko", { remoteMachineName: "Other" })).toBe(original);
   expect(localizeHostError("Studio did not answer in 04 s.", "ko", { remoteMachineName: "Studio" })).toBe("Studio did not answer in 04 s.");
 });
+
+it("strips Electron IPC remote-method prefixes before localizing known or returning unknown errors", async () => {
+  const { loadWebLocale } = await import("./index");
+  const ko = (await import("./translations/ko.ts")).default;
+  await loadWebLocale("ko");
+
+  const wrappedKnown =
+    "Error invoking remote method 'desktop:host-command': Error: Not connected to the host.";
+  expect(localizeHostError(wrappedKnown, "ko")).toBe(ko["context.offline"]);
+
+  const wrappedUnknown =
+    "Error invoking remote method 'desktop:open-path': Error: Permission denied for /tmp/demo";
+  expect(localizeHostError(wrappedUnknown, "en")).toBe("Permission denied for /tmp/demo");
+});

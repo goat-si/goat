@@ -48,24 +48,24 @@ export function FilesHeader(props: {
         style={{ opacity: searching ? 0 : 1 }}
       >
         <AndroidScreenHeader
-          title="Files"
+          title={gt("Files")}
           subtitle={props.projectName}
           hideBottomBorder
           onBack={props.onBack}
           leading={props.leading}
           actions={[
             {
-              accessibilityLabel: "Search files",
+              accessibilityLabel: gt("Search files"),
               icon: "magnifyingglass",
               onPress: () => setSearchOpen(true),
             },
           ]}
           trailing={
             <AndroidAnchoredMenu
-              title="File options"
+              title={gt("File options")}
               actions={[
                 ...(props.onNewFolder ? [{ id: "new-folder", title: gt("New folder") }] : []),
-                { id: "refresh", title: "Refresh files" },
+                { id: "refresh", title: gt("Refresh files") },
               ]}
               onPressAction={({ nativeEvent }) => {
                 if (nativeEvent.event === "new-folder") props.onNewFolder?.();
@@ -74,7 +74,7 @@ export function FilesHeader(props: {
             >
               {(open) => (
                 <AndroidHeaderIconButton
-                  accessibilityLabel="File options"
+                  accessibilityLabel={gt("File options")}
                   icon="ellipsis"
                   onPress={open}
                 />
@@ -87,15 +87,15 @@ export function FilesHeader(props: {
         <View className="absolute inset-0 bg-header px-2" style={{ paddingTop, paddingBottom }}>
           <View className="flex-1 flex-row items-center gap-1">
             <AndroidHeaderIconButton
-              accessibilityLabel="Close file search"
+              accessibilityLabel={gt("Close file search")}
               icon="arrow.left"
               onPress={closeSearch}
             />
             <SearchField
               inputRef={searchRef}
-              accessibilityLabel="Search files"
-              clearAccessibilityLabel="Clear file search"
-              placeholder="Search files"
+              accessibilityLabel={gt("Search files")}
+              clearAccessibilityLabel={gt("Clear file search")}
+              placeholder={gt("Search files")}
               value={props.searchQuery}
               onChangeText={onSearchQueryChange}
             />

@@ -7,7 +7,8 @@
 import { BrowserWindow, nativeTheme, screen } from "electron";
 import { attachAppWindowLifecycle } from "./appWindowLifecycle.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
-import { getInitialWindowBackgroundColor, getWindowTitleBarOptions, readWindowBackground } from "./DesktopWindowAppearance.ts";
+import { getInitialWindowBackgroundColor, readWindowBackground } from "./DesktopWindowAppearance.ts";
+import { resolvePopoutWindowChromeOptions, sanitizeDisplayWorkAreas } from "./linuxChromePolicy.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
 import {
@@ -67,7 +68,7 @@ export function installThreadPopouts(deps: ThreadPopoutInstallDeps): ThreadPopou
 
 function displayWorkAreas(log: (line: string) => void): Electron.Rectangle[] {
   try {
-    return screen.getAllDisplays().map((display) => display.workArea);
+    return sanitizeDisplayWorkAreas(screen.getAllDisplays());
   } catch (error) {
     log("thread popout: failed to read displays, using defaults: " + String(error));
     return [];
@@ -82,6 +83,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     index,
     anchor: main !== undefined && !main.isDestroyed() ? main.getBounds() : undefined,
     workAreas: displayWorkAreas(deps.log),
+    surface: request.surface,
   });
   const win = new BrowserWindow({
     ...bounds,
@@ -92,7 +94,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
     ...(deps.icon !== undefined ? { icon: deps.icon } : {}),
     backgroundColor: getInitialWindowBackgroundColor(dark, deps.safeMode ? null : readWindowBackground(deps.windowBackgroundFile)),
-    ...getWindowTitleBarOptions(dark, process.platform),
+    ...resolvePopoutWindowChromeOptions({ platform: process.platform, env: process.env, shouldUseDarkColors: dark }),
     webPreferences: { ...mainWindowWebPreferences(deps.preload), webviewTag: false },
   });
   const contents = win.webContents;
@@ -127,11 +129,20 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
       if (!win.isDestroyed()) contents.reload();
     }, reloadInMs);
   });
-  win.once("ready-to-show", () => {
-    if (win.isDestroyed()) return;
+  let revealed = false;
+  const revealPopout = () => {
+    if (revealed || win.isDestroyed()) return;
+    revealed = true;
     win.show();
     win.focus();
-  });
+  };
+  win.once("ready-to-show", revealPopout);
+  if (process.platform === "linux") {
+    // Linux Wayland/X11 compositors can miss ready-to-show; match main.ts's did-finish-load fallback.
+    contents.on("did-finish-load", () => {
+      if (!win.isDestroyed() && deps.isAppUrl(contents.getURL())) revealPopout();
+    });
+  }
   deps.load(win, ownUrl);
   return win;
 }

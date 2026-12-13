@@ -6,6 +6,7 @@ import { AppText } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/FilePreviewModal";
 import { PresentationSource } from "../../components/ui/NativePresentation";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { MediaActionsMenu } from "../../components/MediaActionsMenu";
@@ -16,6 +17,7 @@ function ResolvedWorkspaceFileImagePreview(props: {
   readonly actionsSource?: MediaActionsSource;
   readonly onRetry: () => void;
 }) {
+  const gt = useSafeGT();
   const [loadError, setLoadError] = useState<string | null>(null);
   const [preview, setPreview] = useState<FilePreviewSource | null>(null);
   const sourceIdentifier = useId();
@@ -30,9 +32,11 @@ function ResolvedWorkspaceFileImagePreview(props: {
       <MediaActionsMenu media={mediaActions} style={{ flex: 1 }}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Open full-screen preview of ${props.accessibilityLabel}`}
+          accessibilityLabel={gt("Open full-screen preview of {name}", {
+            name: props.accessibilityLabel,
+          })}
           accessibilityHint={
-            mediaActions.actions.length > 0 ? "Touch and hold for media actions" : undefined
+            mediaActions.actions.length > 0 ? gt("Touch and hold for media actions") : undefined
           }
           disabled={loadError !== null}
           className="flex-1 p-4 active:bg-subtle-strong"
@@ -54,7 +58,7 @@ function ResolvedWorkspaceFileImagePreview(props: {
               resizeMode="contain"
               onLoadStart={() => setLoadError(null)}
               onError={(event) => {
-                setLoadError(event.nativeEvent.error || "The image could not be rendered.");
+                setLoadError(event.nativeEvent.error || gt("The image could not be rendered."));
               }}
             />
           </PresentationSource>
@@ -62,14 +66,14 @@ function ResolvedWorkspaceFileImagePreview(props: {
       </MediaActionsMenu>
       {loadError !== null ? (
         <View className="absolute inset-0 items-center justify-center gap-3 bg-card px-6">
-          <EmptyState title="Image unavailable" detail={loadError} />
+          <EmptyState title={gt("Image unavailable")} detail={loadError} />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Retry image"
+            accessibilityLabel={gt("Retry image")}
             onPress={props.onRetry}
             className="min-h-11 justify-center rounded-md border border-border bg-subtle px-4 active:bg-subtle-strong"
           >
-            <AppText className="text-sm font-medium text-foreground">Retry image</AppText>
+            <AppText className="text-sm font-medium text-foreground">{gt("Retry image")}</AppText>
           </Pressable>
         </View>
       ) : null}
@@ -84,8 +88,9 @@ export function WorkspaceFileImagePreview(props: {
   readonly actionsSource?: MediaActionsSource;
   readonly onRetry: () => void;
 }) {
+  const gt = useSafeGT();
   if (props.uri === null) {
-    return <FilePreviewLoading message="Preparing image preview..." background="card" />;
+    return <FilePreviewLoading message={gt("Preparing image preview…")} background="card" />;
   }
 
   return (

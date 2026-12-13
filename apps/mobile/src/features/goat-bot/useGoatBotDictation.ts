@@ -2,6 +2,7 @@ import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useEffect, useRef, useState } from "react";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 
@@ -139,7 +140,8 @@ export function useGoatBotDictation(input: {
     };
   }, [ownerKey]);
 
-  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds);
+  const gt = useSafeGT();
+  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, gt);
   return {
     voice,
     presentation,

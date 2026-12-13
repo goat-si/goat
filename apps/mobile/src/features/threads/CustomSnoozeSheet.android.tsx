@@ -26,9 +26,8 @@ import {
   resolveCustomSnooze,
   type CustomSnoozeInput,
 } from "@goat2/client-runtime/state/thread-settled";
-import { requireNativeModule } from "expo";
-import { useEffect, useState } from "react";
-import { AppState, useWindowDimensions } from "react-native";
+import { useState } from "react";
+import { useWindowDimensions } from "react-native";
 
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
@@ -41,6 +40,7 @@ import {
   snoozeDateToPickerDate,
   snoozePickerLabels,
 } from "./customSnoozeDate";
+import { useAndroid24HourClock } from "./useMessageTimeFormatter";
 
 type Props = Parameters<typeof SharedCustomSnoozeSheet>[0];
 
@@ -56,20 +56,10 @@ const units = [
   { value: "days", label: "Days" },
 ] as const;
 
-function systemUses24HourClock() {
-  return requireNativeModule<{ is24HourFormat(): boolean }>("GoatNativeControls").is24HourFormat();
-}
-
 export function CustomSnoozeSheet(props: Props) {
   const locale = useFormattingLocale();
   const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
-  const [is24Hour, setIs24Hour] = useState(systemUses24HourClock);
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") setIs24Hour(systemUses24HourClock());
-    });
-    return () => subscription.remove();
-  }, []);
+  const is24Hour = useAndroid24HourClock() ?? false;
   const titleTypography = useScaledTextRole("title");
   const bodyTypography = useScaledTextRole("footnote");
   const { width: windowWidth } = useWindowDimensions();

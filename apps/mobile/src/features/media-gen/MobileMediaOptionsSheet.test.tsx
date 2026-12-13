@@ -10,17 +10,34 @@ vi.mock("react-native", () => ({
     harness.scrollProps.push(props);
     return createElement("div", { "data-scroll": "" }, children);
   },
-  Pressable: (p: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string }) =>
-    createElement("button", { onClick: p.onPress, "aria-label": p.accessibilityLabel }, p.children),
+  Pressable: (p: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean };
+  }) =>
+    createElement(
+      "button",
+      {
+        onClick: p.onPress,
+        "aria-label": p.accessibilityLabel,
+        "aria-selected": p.accessibilityState?.selected ? "true" : "false",
+      },
+      p.children,
+    ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
 }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children, title }: { children?: ReactNode; title: string }) =>
     createElement("section", { "aria-label": title }, children),
 }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (s: string, options?: Record<string, unknown>) =>
+    options ? s.replace(/\{(\w+)\}/g, (_, k: string) => String(options[k] ?? "")) : s,
+}));
 
 import { EMPTY_MEDIA_STUDIO_DRAFT } from "@goat2/client";
 import { MobileMediaOptionsSheet, type MobileMediaOption } from "./MobileMediaOptionsSheet";
@@ -71,5 +88,12 @@ describe("media options sheet", () => {
     render("model");
     expect(container.textContent).toContain("Model M");
     expect(harness.scrollProps.at(-1)).toMatchObject({ contentInsetAdjustmentBehavior: "automatic" });
+  });
+
+  it("marks the active ratio and renders orientation descriptors", () => {
+    render("ratio");
+    const square = container.querySelector('button[aria-label="1:1"]');
+    expect(square?.getAttribute("aria-selected")).toBe("true");
+    expect(square?.textContent).toContain("Square");
   });
 });

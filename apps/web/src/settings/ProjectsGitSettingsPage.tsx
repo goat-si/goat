@@ -6,7 +6,7 @@ import { useHostProjects } from "../host/useHostProjects.ts";
 import { useWebT } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { ProjectDetails } from "./ProjectsSettingsPage.tsx";
-import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { SourceControlSettingsMain } from "./SourceControlSettingsPage.tsx";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
@@ -29,13 +29,14 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     scope === null ||
     (scope.kind === "environment" && (scope.isLocal || (scope.online && scope.remoteMachine !== null)));
   const feed = useHostProjects(remoteMachine, { enabled: projectsEnabled });
+  const scopeLoading = scope?.kind === "loading";
   const scopeUnavailable =
     scope === null
       ? null
       : scope.kind === "unavailable"
         ? scope.message
         : scope.kind === "loading"
-          ? scope.label
+          ? null
           : scope.kind === "all"
             ? webT("settings.computerUse.liveAccess.allEnvironments")
             : !scope.isLocal && !scope.online
@@ -80,7 +81,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
     <div
       data-settings-page="projects-git"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -143,14 +144,28 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
               ) : undefined
             }
           />
-          {unavailable ? (
+          {scopeLoading ? (
+            <SettingsSkeleton compact rows={2} label={scope.label} />
+          ) : unavailable ? (
             <div role="alert" style={text(13, MUTED)}>
               {unavailable}
             </div>
           ) : sortedProjects.length === 0 ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={text(14, INK, 500)}>{webT("settings.projects.emptyTitle")}</div>
-              <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.projects.emptyDescription")}</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, alignItems: "flex-start" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={text(14, INK, 500)}>{webT("settings.projects.emptyTitle")}</div>
+                <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.projects.emptyDescription")}</p>
+              </div>
+              {projectsEnabled && !adding ? (
+                <button
+                  type="button"
+                  data-projects-empty-add=""
+                  onClick={() => setAdding(true)}
+                  style={PRIMARY_BUTTON}
+                >
+                  {webT("settings.projects.addProject")}
+                </button>
+              ) : null}
             </div>
           ) : (
             <div data-projects-list="" style={{ display: "flex", flexDirection: "column" }}>
@@ -165,8 +180,8 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
                     subtitle={project.workspaceRoot}
                     trailing={
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="info" dot /> : null}
-                        {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="warn" dot /> : null}
+                        {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="muted" /> : null}
+                        {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="muted" /> : null}
                       </span>
                     }
                     onClick={() => onSelectProject(project.id)}
@@ -193,8 +208,8 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
                       </span>
                     </div>
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                      {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="info" dot /> : null}
-                      {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="warn" dot /> : null}
+                      {project.pinnedAt ? <StatusPill label={webT("settings.projects.pinned")} tone="muted" /> : null}
+                      {project.archivedAt ? <StatusPill label={webT("settings.projects.archived")} tone="muted" /> : null}
                     </span>
                   </div>
                 ),
@@ -206,7 +221,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
 
       {/* Canonical Source Control & Worktrees section (hosts the single copy of newWorktreesStartFromOrigin) */}
       <section id="source-control" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-        <SourceControlSettingsMain hideScopeSentence />
+        <SourceControlSettingsMain hideScopeSentence embedded />
       </section>
     </div>
   );

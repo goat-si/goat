@@ -15,6 +15,7 @@ import {
 } from "./headerMenu.android";
 import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { WorkspaceSettledContentWidthContext } from "../../features/layout/workspace-content-width";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useToolbarLayout } from "./useToolbarLayout";
 import { useControlTheme } from "./useControlTheme";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
@@ -60,6 +61,7 @@ export function AndroidScreenHeader(props: {
   /** One row with the subtitle after the title, for screens short on height. */
   readonly compact?: boolean;
 }) {
+  const gt = useSafeGT();
   const { colors } = useControlTheme();
   const titleTypography = useScaledTextRole("headline");
   const subtitleTypography = useScaledTextRole("label");
@@ -124,7 +126,7 @@ export function AndroidScreenHeader(props: {
             <View collapsable={false} className="flex-row items-center">
               {props.onBack ? (
                 <IconButton
-                  accessibilityLabel="Navigate up"
+                  accessibilityLabel={gt("Navigate up")}
                   icon="arrow.left"
                   tintColorClassName="accent-header-foreground"
                   onPress={props.onBack}

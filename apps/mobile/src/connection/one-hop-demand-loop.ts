@@ -17,6 +17,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { mobileSocketGovernor } from "./governor-instance";
 import type { HubCandidate } from "./hubFailover";
 import {
+  MOBILE_RESUME_SETTLE_MS,
   NATIVE_BACKGROUND_MARK_TOLERANCE_MS,
   type MobileSocketGovernor,
   type MobileSocketRole,
@@ -24,6 +25,7 @@ import {
 import type { MobileOneHopDemand, MobilePeerRef } from "./one-hop-demand";
 
 export const MOBILE_BACKGROUND_PEER_RELEASE_MS = 10_000;
+export { MOBILE_RESUME_SETTLE_MS };
 
 export interface MobileDemandState {
   homeEnvironmentId: EnvironmentId | null;
@@ -236,12 +238,29 @@ export function runMobileOneHopDemand(
     }
     let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
     let backgroundReleaseAtMs = 0;
+    /** The late timer already waited once for the return in this background stay: the next run releases. */
+    let deferredForResume = false;
     const now = options.now ?? Date.now;
     const releaseInBackground = () => {
       if (backgroundTimer !== null) clearTimeout(backgroundTimer);
       backgroundTimer = null;
       const peer = demand.activePeer();
       if (peer !== null) demand.releasePeer(peer);
+    };
+    const onBackgroundTimer = () => {
+      backgroundTimer = null;
+      const nowMs = now();
+      if (!deferredForResume) {
+        // iOS suspends JS a few seconds into the background and restarts its timers before it reports "active",
+        // so this run is often the return itself, a moment before the "active" event (also when it is only a
+        // little late, a return 10-12 s in). Releasing now would drop the machine on screen and redial it a
+        // moment later; confirm once after the settle window, which "active" cancels.
+        deferredForResume = true;
+        backgroundReleaseAtMs = nowMs + MOBILE_RESUME_SETTLE_MS;
+        backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_RESUME_SETTLE_MS);
+        return;
+      }
+      releaseInBackground();
     };
     const subscribeBackground = options.subscribeBackground;
     if (subscribeBackground !== undefined) {
@@ -254,7 +273,8 @@ export function runMobileOneHopDemand(
             return;
           }
           backgroundReleaseAtMs = now() + MOBILE_BACKGROUND_PEER_RELEASE_MS;
-          backgroundTimer = setTimeout(releaseInBackground, MOBILE_BACKGROUND_PEER_RELEASE_MS);
+          deferredForResume = false;
+          backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_BACKGROUND_PEER_RELEASE_MS);
         })),
         (unsubscribe) => Effect.sync(() => {
           if (backgroundTimer !== null) clearTimeout(backgroundTimer);

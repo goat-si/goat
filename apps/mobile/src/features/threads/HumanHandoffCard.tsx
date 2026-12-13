@@ -8,6 +8,7 @@ import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { CopyTextButton } from "./CopyTextButton";
+import { localizeHandoffKind } from "../../components/ui/statusLabels";
 import { runWithFinally } from "../../lib/asyncFinally";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
@@ -33,8 +34,9 @@ import {
   type Handoff,
   type HandoffHuman,
 } from "@goat2/contracts";
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState, Linking, View } from "react-native";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Linking, View } from "react-native";
+import { useAppActive } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProtectedSecretValue } from "../../components/ui/ProtectedSecretValue";
 import { useEnvironmentScope } from "../../state/session";
@@ -126,7 +128,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   const navigation = useNavigation();
   const isKeyAuth = handoff.kind === "terminal" && handoff.target.path === "ssh.host_prepare";
   const canCancel = handoff.target.path !== "ssh.host_add" && !isKeyAuth && !isAppRequest;
-  const resolvedLabel = isSsh || isProvider ? handoffStateLabel(gt, handoff.state) : handoff.state;
+  const resolvedLabel = handoffStateLabel(gt, handoff.state);
   const isRuntimeUpdate =
     handoff.kind === "approval" && handoff.target.path === "ssh.runtime_update";
   const canManageProviders = useEnvironmentScope(
@@ -279,7 +281,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
         </Text>
       ) : (
         <Text className="font-sans text-xs text-foreground-muted">
-          {handoff.kind.replaceAll("_", " ")} · {handoff.state}
+          {localizeHandoffKind(handoff.kind, gt)} · {handoffStateLabel(gt, handoff.state)}
         </Text>
       )}
       {!pending ? (
@@ -474,15 +476,10 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   );
 }
 
-function subscribeAppState(listener: () => void) {
-  const subscription = AppState.addEventListener("change", listener);
-  return () => subscription.remove();
-}
-
 function SshHandoffProgress(props: { environmentId: EnvironmentId; handoff: Handoff }) {
   const focused = useIsFocused();
-  const appState = useSyncExternalStore(subscribeAppState, () => AppState.currentState);
-  return focused && appState === "active" ? <VisibleSshHandoffProgress {...props} /> : null;
+  const appActive = useAppActive();
+  return focused && appActive ? <VisibleSshHandoffProgress {...props} /> : null;
 }
 
 function VisibleSshHandoffProgress({

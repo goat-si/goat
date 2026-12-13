@@ -3,7 +3,9 @@
 // cleanly to legacy Slack-only hosts (`MobileSlackChannelBody`).
 import type { ChannelPlatform } from "@goat2/client/bot-channels";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
@@ -261,7 +263,7 @@ export function MobileSlackChannelBody(props: { readonly slack: MobileSlackChann
         </View>
         <Text accessibilityLiveRegion="polite" testID="slack-status-text" className="text-foreground">
           {(state !== null && state.kind !== "no_computer" ? state.computer + ": " : "") +
-            mobileSlackStatusText(state)}
+            mobileSlackStatusText(state, gt)}
         </Text>
         {configured ? (
           <Text testID="slack-access-text" className="text-foreground-muted">

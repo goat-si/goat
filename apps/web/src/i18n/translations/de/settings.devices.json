@@ -24,6 +24,7 @@
   "settings.devices.lanTimeout": "Dieser Computer hat nicht rechtzeitig begonnen, Verbindungen in diesem Netzwerk anzunehmen. Versuche erneut, ein Gerät zu koppeln.",
   "settings.devices.lastSeenAgo": "Zuletzt gesehen {time}",
   "settings.devices.linkCopied": "Link kopiert. Öffne ihn auf deinem Telefon, bevor der Code abläuft.",
+  "settings.devices.loading": "Geräteeinstellungen werden geladen…",
   "settings.devices.overviewSubtitle": "Verbinden Sie iPhones, iPads, Android-Geräte, Simulatoren und gekoppelte Mobilgeräte.",
   "settings.devices.pairDevice": "Gerät koppeln",
   "settings.devices.pairedAgo": "Gekoppelt {time}",

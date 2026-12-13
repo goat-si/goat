@@ -134,12 +134,15 @@ type ThreadGitControlsProps = ThreadGitMenuProps & {
   readonly terminalButton?: TerminalButton;
 };
 
-function terminalSessionSubtitle(session: TerminalMenuSession) {
+function terminalSessionSubtitle(session: TerminalMenuSession, gt: SafeGTFn) {
   return [
-    getTerminalStatusLabel({
-      status: session.status,
-      hasRunningSubprocess: session.hasRunningSubprocess,
-    }),
+    getTerminalStatusLabel(
+      {
+        status: session.status,
+        hasRunningSubprocess: session.hasRunningSubprocess,
+      },
+      gt,
+    ),
     basename(session.cwd),
   ]
     .filter(Boolean)
@@ -156,7 +159,7 @@ function terminalCloseEntries(props: ThreadGitControlsProps, gt: SafeGTFn) {
     ...props.terminalSessions.map((session) => ({
       key: session.terminalId,
       label: session.displayLabel,
-      subtitle: terminalSessionSubtitle(session),
+      subtitle: terminalSessionSubtitle(session, gt),
       onPress: () => onCloseTerminals([session.terminalId]),
     })),
     ...(ids.length > 1
@@ -389,7 +392,7 @@ function useThreadGitHeaderActionItems(props: ThreadGitControlsProps): ThreadGit
                   ]
                 : []),
               ...props.terminalSessions.map((session) => ({
-                description: terminalSessionSubtitle(session),
+                description: terminalSessionSubtitle(session, gt),
                 icon: { name: "terminal", type: "sfSymbol" as const },
                 label: session.displayLabel,
                 onPress: () => props.onOpenTerminal(session.terminalId),
@@ -578,7 +581,7 @@ export function ThreadGitControls(props: ThreadGitControlsProps) {
               key={session.terminalId}
               icon="terminal"
               onPress={() => props.onOpenTerminal(session.terminalId)}
-              subtitle={terminalSessionSubtitle(session)}
+              subtitle={terminalSessionSubtitle(session, gt)}
             >
               <Toolbar.Label>{session.displayLabel}</Toolbar.Label>
             </Toolbar.MenuAction>

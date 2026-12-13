@@ -94,7 +94,7 @@ export function ProjectIconBadge({
       bg = palette.tint;
       fg = palette.fg;
       content = (
-        <span style={{ ...text(size >= 32 ? 13 : 11, fg, 600), letterSpacing: "0.01em" }}>
+        <span style={{ ...text(size >= 32 ? 13 : 12, fg, 600), letterSpacing: "0.01em" }}>
           {icon.text}
         </span>
       );
@@ -263,7 +263,7 @@ export function ProjectIconEditorRow({
               ))}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={text(11, MUTED)}>{webT("settings.projects.icon.preview")}</span>
+              <span style={text(12, MUTED)}>{webT("settings.projects.icon.preview")}</span>
               <ProjectIconBadge title={project.title} icon={previewIcon} size={32} />
             </div>
           </div>

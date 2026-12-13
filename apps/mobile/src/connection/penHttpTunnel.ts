@@ -269,17 +269,41 @@ export function resetPenHttpAfterResume(input: { readonly startedBeforeMs: numbe
     fetch.cancel();
   }
   registeredMediaProxyUrls.clear();
-  evictNativePenTunnelSessions();
+  void evictNativePenTunnelSessions();
   return cancelled;
 }
 
-export function evictNativePenTunnelSessions(): void {
+/**
+ * How long a wake waits for the tunnel eviction it started before it tells the connections. Pen socket dials open
+ * their stream over the relay's multiplexed tunnels; one dialed before the eviction retired a tunnel that died in the
+ * suspension hung on it until the open timeout. The eviction itself does not wait on the network, so this bound only
+ * matters when the native queue is slow.
+ */
+export const PEN_TUNNEL_EVICTION_WAIT_MS = 500;
+
+let latestEviction: Promise<void> = Promise.resolve();
+
+export function evictNativePenTunnelSessions(): Promise<void> {
   // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
-  void loadPenNativeModules()
+  const eviction = loadPenNativeModules()
     .then(({ Pen }) =>
       typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
     )
-    .catch(() => undefined);
+    .then(
+      () => undefined,
+      () => undefined,
+    );
+  latestEviction = eviction;
+  return eviction;
+}
+
+/** Resolves once the latest tunnel eviction finished, or after maxWaitMs, whichever comes first. */
+export function penTunnelEvictionSettled(maxWaitMs: number = PEN_TUNNEL_EVICTION_WAIT_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bound = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, maxWaitMs);
+  });
+  return Promise.race([latestEviction, bound]).finally(() => clearTimeout(timer));
 }
 
 export function isPenTarget(

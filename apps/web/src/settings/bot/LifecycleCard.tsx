@@ -83,7 +83,7 @@ export function LifecycleCard({ bot, online, onDeleted }: { bot: BotProfile; onl
           <div style={text(13)}>
             {tr(archived ? "settings.bot.lifecycle.deleteConfirm" : "settings.bot.lifecycle.deleteConfirmActive", { name: bot.name })}
           </div>
-          <label htmlFor={id} style={text(12, MUTED, 500)}>{withNode(tr("settings.bot.lifecycle.typeToConfirm"), <strong style={{ color: INK }}>{bot.name}</strong>)}</label>
+          <label htmlFor={id} style={text(12, MUTED, 500)}>{withNode(tr("settings.bot.lifecycle.typeToConfirm"), <strong style={{ color: INK, fontWeight: 600 }}>{bot.name}</strong>)}</label>
           <input id={id} aria-label={tr("settings.bot.lifecycle.typeToConfirm", { name: bot.name })} value={typed} autoComplete="off" spellCheck={false}
             onChange={(e) => { setTyped(e.target.value); cmd.setError(null); }} style={fieldStyle(false)} />
           <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end" }}>

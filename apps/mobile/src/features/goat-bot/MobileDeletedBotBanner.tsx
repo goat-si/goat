@@ -2,6 +2,8 @@ import type { BotProfile } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
+
 /** The way back from a deleted member: run it, or why it cannot run now. */
 export type MobileRestoreMember = (() => Promise<boolean>) | { readonly unavailable: string };
 
@@ -14,15 +16,18 @@ export function MobileDeletedBotBanner(props: {
   readonly member: BotProfile;
   readonly onRestore?: MobileRestoreMember | undefined;
 }) {
+  const gt = useSafeGT();
   const [restoring, setRestoring] = useState(false);
   const { onRestore } = props;
   const unavailable = typeof onRestore === "object" ? onRestore.unavailable : null;
   const offline = unavailable !== null;
   return (
     <View accessibilityRole="alert" className="gap-2 border-b border-border px-4 py-3">
-      <Text className="text-sm font-semibold text-foreground">{props.member.name} was deleted</Text>
+      <Text className="text-sm font-semibold text-foreground">
+        {gt("{name} was deleted", { name: props.member.name })}
+      </Text>
       <Text className="text-sm text-foreground-muted">
-        Its conversation is archived. Restore it to keep chatting here.
+        {gt("Its conversation is archived. Restore it to keep chatting here.")}
       </Text>
       {onRestore === undefined ? null : (
         <Pressable
@@ -44,7 +49,7 @@ export function MobileDeletedBotBanner(props: {
                 : "text-sm font-semibold text-foreground"
             }
           >
-            Restore
+            {gt("Restore")}
           </Text>
         </Pressable>
       )}

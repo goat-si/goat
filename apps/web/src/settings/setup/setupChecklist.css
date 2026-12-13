@@ -34,7 +34,7 @@
 
 .goat2-setup-progress {
   flex-shrink: 0;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 12px;
   font-weight: 500;
   line-height: 17px;
@@ -73,8 +73,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-family: "SF Pro", system-ui, sans-serif;
-  font-size: 11px;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -85,7 +85,7 @@
 }
 
 .goat2-setup-indicator-ready {
-  color: var(--goat2-status-ready, #1f9d55);
+  color: var(--fg-primary, var(--goat2-ink, #0d0d0d));
   border: 1px solid currentColor;
 }
 
@@ -114,7 +114,7 @@
 .goat2-setup-recovery > summary {
   cursor: pointer;
   list-style: none;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 12px;
   font-weight: 500;
   color: var(--goat2-ink, #0d0d0d);

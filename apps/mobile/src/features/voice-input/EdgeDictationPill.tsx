@@ -21,6 +21,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { cn } from "../../lib/cn";
 import { CompactVoiceWaveform, DictationElapsedTime } from "./ComposerDictationControl";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
+import { useSafeGT } from "../../i18n/safeGT";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
 const PILL_HEIGHT = 36;
@@ -69,13 +70,16 @@ export function EdgeDictationPill(props: { readonly collapseRef: RefObject<(() =
       ? Math.max(insets.bottom, 16) + 16 + fabSize + 12
       : Math.max(insets.bottom, 12) + IOS_BOTTOM_CHROME_CLEARANCE;
 
-  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds);
+  const gt = useSafeGT();
+  const presentation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, gt);
   const phase = voice.state.phase;
   const isError = phase === "error";
   const openSettings = isError && voice.state.errorAction === "settings";
-  const label = voice.label ?? "Draft";
+  const label = voice.label ?? gt("Draft");
   const destination = isError ? null : presentation.destination;
-  const spokenLabel = destination ? `${label}, transcribed ${destination}` : label;
+  const spokenLabel = destination
+    ? gt("{label}, transcribed {destination}", { label, destination })
+    : label;
 
   return (
     <View pointerEvents="box-none" className="absolute inset-0">
@@ -93,8 +97,11 @@ export function EdgeDictationPill(props: { readonly collapseRef: RefObject<(() =
             style={[{ width: COLLAPSED_WIDTH }, collapsedStyle]}
           >
             <Pressable
-              accessibilityLabel={`${presentation.statusLabel}, dictating into ${label}`}
-              accessibilityHint="Shows dictation controls"
+              accessibilityLabel={gt("{status}, dictating into {label}", {
+                status: presentation.statusLabel ?? "",
+                label,
+              })}
+              accessibilityHint={gt("Shows dictation controls")}
               accessibilityRole="button"
               className="flex-1 flex-row items-center justify-center gap-1.5 active:opacity-70"
               hitSlop={{ top: 6, bottom: 6, left: 6 }}
@@ -129,7 +136,9 @@ export function EdgeDictationPill(props: { readonly collapseRef: RefObject<(() =
             style={[{ width: expandedWidth }, expandedStyle]}
           >
             <Pressable
-              accessibilityLabel={isError ? "Dismiss voice input error" : "Cancel dictation"}
+              accessibilityLabel={
+                isError ? gt("Dismiss voice input error") : gt("Cancel dictation")
+              }
               accessibilityRole="button"
               className="size-[30px] items-center justify-center active:opacity-70"
               onPress={voice.cancel}
@@ -143,7 +152,7 @@ export function EdgeDictationPill(props: { readonly collapseRef: RefObject<(() =
             </Pressable>
             <Pressable
               accessibilityLabel={isError ? (presentation.statusLabel ?? label) : spokenLabel}
-              accessibilityHint="Hides dictation controls"
+              accessibilityHint={gt("Hides dictation controls")}
               accessibilityRole="button"
               className="min-w-0 flex-1 flex-row items-center gap-1 self-stretch active:opacity-70"
               onPress={() => setExpanded(false)}
@@ -171,7 +180,7 @@ export function EdgeDictationPill(props: { readonly collapseRef: RefObject<(() =
                   seconds={voice.elapsedSeconds}
                 />
                 <Pressable
-                  accessibilityLabel="Finish dictation"
+                  accessibilityLabel={gt("Finish dictation")}
                   accessibilityRole="button"
                   className="size-[30px] items-center justify-center active:opacity-70"
                   onPress={voice.stop}

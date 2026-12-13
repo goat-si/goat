@@ -195,7 +195,9 @@ describe("Pen upgrade probe", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect("a direct session counts as a LAN route: its silent socket is given up after 3 s, not 15 s", () =>
+  // ResumeFreeze-L2: a wake caps the old socket's silence at RESUME_SILENT_CUTOVER_MS on every path. A relay socket
+  // used to keep its 15 s budget here, which left a dead resumed socket on screen for 15 s when the replacement failed.
+  it.effect("a silent socket on a wake is given up within the cutover on direct and relay paths, not after 15 s", () =>
     Effect.gen(function* () {
       const run = (path: "direct" | "relay") =>
         Effect.gen(function* () {
@@ -207,6 +209,26 @@ describe("Pen upgrade probe", () => {
           yield* h.wake("application-active-probe");
           yield* TestClock.adjust("1 millis");
           yield* TestClock.adjust("3200 millis");
+          return (yield* SubscriptionRef.get(h.supervisor.state)).generation;
+        });
+      expect(yield* run("direct")).toBeGreaterThan(1);
+      expect(yield* run("relay")).toBeGreaterThan(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("a direct session counts as a LAN route: a silent socket under a pending request is given up after 3 s, not 15 s", () =>
+    Effect.gen(function* () {
+      const run = (path: "direct" | "relay") =>
+        Effect.gen(function* () {
+          const h = yield* connectedPen({
+            penPath: () => path,
+            probe: (session) => (session === 1 ? Effect.never : Effect.void),
+            replacement: () => Effect.fail(transient("Socket limit reached.")),
+            awaitingReply: Effect.succeed(true),
+            inboundFrames: Effect.succeed(0),
+          });
+          // Two silent checks (3.5 s apart) start the race at 7 s; its old-socket budget is 3 s (LAN) or 15 s (relay).
+          yield* TestClock.adjust("12 seconds");
           return (yield* SubscriptionRef.get(h.supervisor.state)).generation;
         });
       expect(yield* run("direct")).toBeGreaterThan(1);

@@ -118,6 +118,21 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     expect(document.querySelector('[data-settings-section="/settings/machines"]')?.getAttribute("aria-current")).toBe("page");
     checkNoOuterOverflow();
 
+    // Verify route entrance animation ends with transform: none so position: fixed dialogs stay viewport-anchored.
+    const routeView = document.querySelector<HTMLElement>("[data-settings-route-view]")!;
+    expect(routeView).not.toBeNull();
+    await expect.poll(() => getComputedStyle(routeView).transform).toBe("none");
+    const routeFixedProbe = document.createElement("div");
+    routeFixedProbe.style.position = "fixed";
+    routeFixedProbe.style.inset = "0";
+    routeView.appendChild(routeFixedProbe);
+    const routeRect = routeFixedProbe.getBoundingClientRect();
+    expect(routeRect.left).toBe(0);
+    expect(routeRect.top).toBe(0);
+    expect(Math.round(routeRect.width)).toBe(window.innerWidth);
+    expect(Math.round(routeRect.height)).toBe(window.innerHeight);
+    routeFixedProbe.remove();
+
     // 4. Click Devices in SettingsNav -> renders DevicesSettingsMain directly inside Settings (no bounce).
     await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/devices"]')!);
     await expect.poll(() => document.querySelector('[data-settings-page="devices"]'), LAZY_PAGE).not.toBeNull();
@@ -134,5 +149,45 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     await expect.poll(() => document.querySelector('[data-settings-page="devices"]')).not.toBeNull();
     expect(store.get().mode).toBe("settings");
     expect(store.get().settingsPath).toBe("/settings/devices");
+
+    // 6. Verify Control hub tab entrance animation also ends with transform: none so fixed overlays stay viewport-anchored.
+    const tabPanel = document.querySelector<HTMLElement>("[data-settings-tab-panel]")!;
+    expect(tabPanel).not.toBeNull();
+    await expect.poll(() => getComputedStyle(tabPanel).transform).toBe("none");
+    const fixedProbe = document.createElement("div");
+    fixedProbe.style.position = "fixed";
+    fixedProbe.style.inset = "0";
+    tabPanel.appendChild(fixedProbe);
+    const rect = fixedProbe.getBoundingClientRect();
+    expect(rect.left).toBe(0);
+    expect(rect.top).toBe(0);
+    expect(Math.round(rect.width)).toBe(window.innerWidth);
+    expect(Math.round(rect.height)).toBe(window.innerHeight);
+    fixedProbe.remove();
+
+    // 7. Verify Settings chrome :focus-visible outline and :hover background actually apply in real Chromium
+    // (never defeated by inline `all: unset` or inline backgroundColor declarations).
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/bots-channels"]')!);
+    await expect.poll(() => document.querySelector<HTMLButtonElement>("[data-settings-drilldown-row]"), LAZY_PAGE).not.toBeNull();
+    const drilldown = document.querySelector<HTMLButtonElement>("[data-settings-drilldown-row]")!;
+    await userEvent.hover(drilldown);
+    await expect.poll(() => getComputedStyle(drilldown).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+    // Drive keyboard focus onto the drilldown row via Tab so :focus-visible matches natively.
+    const prevFocusable = document.createElement("button");
+    prevFocusable.type = "button";
+    prevFocusable.textContent = "probe";
+    drilldown.parentElement?.insertBefore(prevFocusable, drilldown);
+    prevFocusable.focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(drilldown);
+    expect(getComputedStyle(drilldown).outlineStyle).toBe("solid");
+    prevFocusable.remove();
+
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/general"]')!);
+    await expect.poll(() => document.querySelector<HTMLButtonElement>('[data-settings-tab][aria-selected="false"]'), LAZY_PAGE).not.toBeNull();
+    const inactiveTab = document.querySelector<HTMLButtonElement>('[data-settings-tab][aria-selected="false"]')!;
+    await userEvent.hover(inactiveTab);
+    await expect.poll(() => getComputedStyle(inactiveTab).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 });

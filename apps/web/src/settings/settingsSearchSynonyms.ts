@@ -77,6 +77,26 @@ const RAW_BILINGUAL_SYNONYMS: Readonly<Record<string, ReadonlyArray<string>>> = 
   password: ["secrets", "vault", "비밀번호"],
   extension: ["chrome extension", "browser", "확장"],
   phone: ["devices", "iphone", "android", "폰"],
+  hotkey: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  hotkeys: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  keybind: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  keybinds: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  keybinding: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  keybindings: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  keymap: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  shortcut: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  shortcuts: ["shortcuts", "keybindings", "keyboard", "단축키"],
+  bridge: ["chrome extension", "native messaging", "bridge", "browser"],
+  "chrome bridge": ["chrome extension", "native messaging", "bridge", "browser"],
+  "native messaging": ["native messaging", "chrome extension", "bridge"],
+  브릿지: ["chrome extension", "native messaging", "bridge", "browser"],
+  브리지: ["chrome extension", "native messaging", "bridge", "browser"],
+  네이티브: ["native messaging", "chrome extension", "bridge"],
+  메시징: ["native messaging", "chrome extension", "bridge"],
+  "네이티브 메시징": ["native messaging", "chrome extension", "bridge"],
+  mirroring: ["cursor", "agent cursor", "computer use", "mirroring"],
+  미러링: ["cursor", "agent cursor", "computer use", "mirroring"],
+  "agent cursor": ["cursor", "agent cursor", "computer use", "mirroring"],
 };
 
 const BILINGUAL_SYNONYM_MAP: ReadonlyMap<string, ReadonlyArray<string>> = new Map(
@@ -88,6 +108,23 @@ const BILINGUAL_SYNONYM_MAP: ReadonlyMap<string, ReadonlyArray<string>> = new Ma
 
 export function compactSearchValue(value: string): string {
   return value.replace(/\s+/g, "");
+}
+
+export function queryMatchesSynonym(
+  normalizedQuery: string,
+  fields: ReadonlyArray<string>,
+  compactFields: ReadonlyArray<string>,
+): boolean {
+  const compactQuery = compactSearchValue(normalizedQuery);
+  const aliases = BILINGUAL_SYNONYM_MAP.get(normalizedQuery) ?? BILINGUAL_SYNONYM_MAP.get(compactQuery);
+  if (!aliases) return false;
+  return aliases.some((alias) => {
+    const compactAlias = compactSearchValue(alias);
+    return (
+      fields.some((field) => field.includes(alias)) ||
+      (compactAlias.length >= 2 && compactFields.some((field) => field.includes(compactAlias)))
+    );
+  });
 }
 
 export function tokenMatchesSearchFields(

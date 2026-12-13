@@ -8,6 +8,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { environmentCatalog } from "../../connection/catalog";
 import { useThreadShell } from "../../state/entities";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { noteThreadPresentation } from "./notes-model";
 
 export function NoteLinkedThread({
@@ -17,6 +18,7 @@ export function NoteLinkedThread({
   readonly environmentId: EnvironmentId;
   readonly link: NoteThreadLink;
 }) {
+  const gt = useSafeGT();
   const selectDetail = useSelectWorkspaceDetail();
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const destination =
@@ -33,7 +35,7 @@ export function NoteLinkedThread({
   const shell = useThreadShell(
     destination ? { environmentId: destination, threadId: link.threadId } : null,
   );
-  const presentation = noteThreadPresentation(link, shell?.title);
+  const presentation = noteThreadPresentation(link, shell?.title, gt);
   return (
     <View className="gap-2 rounded-xl border border-border bg-card p-4">
       <Text className="font-goat-bold text-foreground">{presentation.label}</Text>
@@ -44,7 +46,7 @@ export function NoteLinkedThread({
       {destination ? (
         <Button
           fullWidth
-          label="Open thread"
+          label={gt("Open thread")}
           tone="secondary"
           onPress={() =>
             selectDetail({

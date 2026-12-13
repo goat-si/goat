@@ -47,6 +47,9 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   useEnvironmentsWithScope: () => new Set(),
 }));
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsSectionEntrance: (props: { children?: ReactNode }) => <>{props.children}</>,
+}));
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => vi.fn() }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
@@ -86,10 +89,11 @@ vi.mock("./components/SettingsProjectOverridesSection", () => ({
   SettingsProjectOverridesSection: () => null,
 }));
 vi.mock("./components/SettingsSection", () => ({
-  SettingsSection: (props: { title?: string; children?: ReactNode }) => (
+  SettingsSection: (props: { title?: string; footer?: string; children?: ReactNode }) => (
     <section>
       {props.title ? <h2>{props.title}</h2> : null}
       {props.children}
+      {props.footer ? <p>{props.footer}</p> : null}
     </section>
   ),
 }));

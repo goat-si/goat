@@ -13,7 +13,7 @@ import {
   type PreparedUpdateHandle,
 } from "./prepareInPlaceUpdate.ts";
 import { acquireSwapLock, releaseSwapLock, SWAP_LOCK_TTL_MS, updateSwapLockHelper } from "./swapBootGuard.ts";
-import { helperEnvironment, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
+import { helperEnvironment, relaunchIdentityArgs, SWAP_HELPER_MAX_WAIT_S, SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { HELPER_PID_FILENAME } from "./updateLeftovers.ts";
 import { startWindowsUpdateInstall } from "./windowsUpdateInstaller.ts";
 
@@ -211,6 +211,8 @@ export async function handoffPreparedUpdate(
       `${handle.stagedDevIno.dev}:${handle.stagedDevIno.ino}`,
       `${handle.targetDevIno.dev}:${handle.targetDevIno.ino}`,
       handle.oldRelaunchPath,
+      // #5946: the active data folder and a custom host port survive the relaunch (the helper env has no GOAT2_ vars).
+      ...relaunchIdentityArgs(request.relaunchDataDir, request.env["GOAT2_HOST_PORT"]),
     ];
 
     const useSystemd = await shouldUseSystemdRun(request.platform, request.env, deps);

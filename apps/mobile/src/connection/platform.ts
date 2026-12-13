@@ -45,7 +45,11 @@ import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
-import { evictNativePenTunnelSessions, resetPenHttpAfterResume } from "./penHttpTunnel";
+import {
+  evictNativePenTunnelSessions,
+  penTunnelEvictionSettled,
+  resetPenHttpAfterResume,
+} from "./penHttpTunnel";
 import { offlineRevocation as appOfflineRevocation, type OfflineRevocation } from "./offlineRevocation";
 import { startMobileDirectReRace, type MobileDirectReRace } from "./directReRace";
 import { attachMobileProactiveSocket } from "../features/goat-bot/proactiveClient";
@@ -331,7 +335,10 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
           mobileSocketGovernor.onNetworkPathChanged();
         }
-        Queue.offerUnsafe(queue, "network-changed");
+        // After the eviction above: a redial started first could open its stream over a relay tunnel of the old path.
+        void penTunnelEvictionSettled().then(() => {
+          if (active) Queue.offerUnsafe(queue, "network-changed");
+        });
       };
       const record = (state: Network.NetworkState) => {
         const roomState = mapNetworkStateToAccountRoomState(state);
@@ -403,6 +410,18 @@ const wakeupChanges = Stream.mergeAll(
             let foregroundHandoff = isForegroundHandoffActive();
             let wakeWatchTimer: ReturnType<typeof setInterval> | null = null;
             let lastActiveTickMs = Date.now();
+            let open = true;
+            /**
+             * Tells the connections about a wake once the tunnel eviction this wake started has settled (bounded by
+             * PEN_TUNNEL_EVICTION_WAIT_MS). Their probes, resume-race replacements and redials dial Pen streams over
+             * the relay's multiplexed tunnels; one dialed before the eviction could ride a tunnel that died in the
+             * suspension and hang until its open timeout.
+             */
+            const offerAfterEviction = (wakeup: "application-active-probe" | "application-active-long") => {
+              void penTunnelEvictionSettled().then(() => {
+                if (open) Queue.offerUnsafe(queue, wakeup);
+              });
+            };
 
             const stopWakeWatch = () => {
               if (wakeWatchTimer !== null) {
@@ -423,7 +442,7 @@ const wakeupChanges = Stream.mergeAll(
                   resetPenHttpAfterResume({ startedBeforeMs: previousTickMs });
                   syncActiveAccountRoomsNetworkState("foreground");
                   notifySleepWakeListeners(nowMs);
-                  Queue.offerUnsafe(queue, "application-active-long");
+                  offerAfterEviction("application-active-long");
                 }
               }, FOREGROUND_WAKE_WATCH_INTERVAL_MS);
             };
@@ -463,13 +482,13 @@ const wakeupChanges = Stream.mergeAll(
                 if (wakeup === "application-active-long" && backgroundedAtMs !== null) {
                   // Streams open across a long suspension are usually dead; retry them now.
                   resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs });
-                  Queue.offerUnsafe(queue, wakeup);
+                  offerAfterEviction(wakeup);
                 } else if (wakeup === "application-active-probe") {
                   if (!handoff) {
                     // Retire idle pooled tunnels cleanly after short sleep without cancelling active transfers.
-                    evictNativePenTunnelSessions();
+                    void evictNativePenTunnelSessions();
                   }
-                  Queue.offerUnsafe(queue, wakeup);
+                  offerAfterEviction(wakeup);
                 } else if (
                   backgroundedAtMs === null &&
                   inactiveAtMs !== null &&
@@ -479,7 +498,7 @@ const wakeupChanges = Stream.mergeAll(
                   // Screen-lock / Doze suspension that returned inactive -> active without emitting background.
                   resetPenSocketBackoffOnNetworkChange();
                   resetPenHttpAfterResume({ startedBeforeMs: inactiveAtMs });
-                  Queue.offerUnsafe(queue, "application-active-long");
+                  offerAfterEviction("application-active-long");
                 }
                 backgroundedAtMs = null;
                 inactiveAtMs = null;
@@ -493,6 +512,7 @@ const wakeupChanges = Stream.mergeAll(
 
             return {
               remove: () => {
+                open = false;
                 stopWakeWatch();
                 subscription.remove();
                 removeBlur();

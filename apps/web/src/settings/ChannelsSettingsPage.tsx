@@ -377,7 +377,11 @@ export function ChannelsSettingsMain({
   const content = (
     <>
       <header style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h1>
+        {embedded ? (
+          <h2 style={{ ...text(18, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h2>
+        ) : (
+          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.channels.title")}</h1>
+        )}
         <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.channels.subtitle")}</p>
       </header>
 

@@ -12,6 +12,7 @@ import { memoryMoveOutcomeMessage } from "@goat2/client/memory-browsing";
 import { useContext, useState } from "react";
 import { Pressable } from "react-native";
 import { Menu } from "../../components/ui/Menu";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -33,6 +34,7 @@ export function MobileMemoryMoveControl({
   isCurrent?: (candidate: MemoryMoveCandidate) => boolean;
   onMoved: (allMoved: boolean) => void;
 }) {
+  const gt = useSafeGT();
   const permission = memory.move.permissionAtom(environmentId);
   const allowed = useAtomValue(permission);
   const registry = useContext(RegistryContext);
@@ -50,7 +52,7 @@ export function MobileMemoryMoveControl({
   if (!allowed || !candidates.length) return null;
 
   const actions = [
-    { id: "user", title: "All projects" },
+    { id: "user", title: gt("All projects") },
     ...projects.map((p) => ({ id: `project:${p.id}`, title: p.title })),
     ...threads.map((t) => ({ id: `thread:${t.id}`, title: t.title })),
   ];
@@ -59,7 +61,7 @@ export function MobileMemoryMoveControl({
     setMessage(null);
     setDestination(null);
     if (key === "user") {
-      setDestination({ scope: { kind: "user" }, label: "All projects" });
+      setDestination({ scope: { kind: "user" }, label: gt("All projects") });
       return;
     }
     const thread = threads.find((t) => `thread:${t.id}` === key);
@@ -88,7 +90,7 @@ export function MobileMemoryMoveControl({
         ? memoryProjectScope(result.value, project.repositoryIdentity)
         : null;
     if (scope) setDestination({ scope, label: project.title });
-    else setMessage("This project has no memory scope.");
+    else setMessage(gt("This project has no memory scope."));
   }
   const rows = memoryMoveRows(environmentId, candidates, destination?.scope, attempts);
   const eligible = rows.filter((row) =>
@@ -116,19 +118,28 @@ export function MobileMemoryMoveControl({
   return (
     <>
       <Menu actions={actions} onPressAction={({ nativeEvent }) => void choose(nativeEvent.event)}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Move to…" disabled={busy}>
-          <Copy>Move to…</Copy>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Move to…")}
+          disabled={busy}
+          className="min-h-11 justify-center"
+        >
+          <Copy>{gt("Move to…")}</Copy>
         </Pressable>
       </Menu>
       {destination ? (
         <>
-          <Copy>{`Destination: ${destination.label}`}</Copy>
+          <Copy>{gt("Destination: {label}", { label: destination.label })}</Copy>
           <Action
-            label={eligible > 1 ? `Move ${eligible} memories` : "Move memory"}
+            label={
+              eligible > 1
+                ? gt("Move {count} memories", { count: eligible })
+                : gt("Move memory")
+            }
             disabled={busy || !eligible}
             onPress={() => void submit()}
           />
-          <Action label="Cancel move" disabled={busy} onPress={() => setDestination(null)} />
+          <Action label={gt("Cancel move")} disabled={busy} onPress={() => setDestination(null)} />
           {rows.map(
             ({ input, label, outcome }) =>
               outcome && (

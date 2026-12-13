@@ -6,9 +6,11 @@ import { AsyncResult } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { SettingsDisclosure } from "./components/SettingsMotion";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 
@@ -22,6 +24,7 @@ export function MemorySyncDiagnostics({
   status: MemorySyncStatus | null;
   onRefresh: () => Promise<void>;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const allowed = useAtomValue(memory.hubDiagnostics.permissionAtom(environmentId));
@@ -35,6 +38,7 @@ export function MemorySyncDiagnostics({
   const pending = useRef(false);
   const generation = useRef(0);
   const capable = config?.environment.capabilities.memory?.hubDiagnostics === true;
+  const loadErrorNotice = gt("Could not load sync diagnostics. Try again.");
   const load = useCallback(async () => {
     const token = ++generation.current;
     if (
@@ -55,9 +59,9 @@ export function MemorySyncDiagnostics({
       setDiagnostics(result.value);
     } else {
       setDiagnostics(undefined);
-      setNotice("Could not load sync diagnostics. Try again.");
+      setNotice(loadErrorNotice);
     }
-  }, [capable, allowed, registry, environmentId, read]);
+  }, [capable, allowed, registry, environmentId, read, loadErrorNotice]);
   useEffect(
     () => () => {
       generation.current++;
@@ -87,44 +91,45 @@ export function MemorySyncDiagnostics({
     </Text>
   );
   return (
-    <SettingsSection title="Memory sync">
+    <SettingsSection title={gt("Memory sync")}>
       {copy(view.label)}
       {view.publicationLabel ? copy(view.publicationLabel) : null}
       {view.recoverableHolds.map((hold) =>
         copy(
           hold === "protocol"
-            ? "Sync can resume after a protocol check."
-            : "Sync can resume when memories are available.",
+            ? gt("Sync can resume after a protocol check.")
+            : gt("Sync can resume when memories are available."),
         ),
       )}
       {view.permanentHolds.map((hold) =>
         copy(
           hold === "identity"
-            ? "Reconnect the correct memory space to resolve the identity hold."
-            : "Restore authorization to resolve the access hold.",
+            ? gt("Reconnect the correct memory space to resolve the identity hold.")
+            : gt("Restore authorization to resolve the access hold."),
         ),
       )}
       {capable && allowed ? (
         <SettingsActionRow
           icon="brain"
-          label="Refresh sync diagnostics"
+          label={gt("Refresh sync diagnostics")}
           onPress={() => void load()}
         />
       ) : null}
       {diagnostics && allowed ? (
-        <>
-          <SettingsActionRow
-            icon="brain"
-            label={details ? "Hide sync details" : "Show sync details"}
-            onPress={() => setDetails(!details)}
-          />
-          {details ? copy(`Settings version: ${diagnostics.version}`) : null}
-        </>
+        <SettingsDisclosure
+          icon="brain"
+          collapsedLabel={gt("Show sync details")}
+          expandedLabel={gt("Hide sync details")}
+          expanded={details}
+          onToggle={() => setDetails((current) => !current)}
+        >
+          {copy(gt("Settings version: {version}", { version: diagnostics.version }))}
+        </SettingsDisclosure>
       ) : null}
       {view.canReconcileInSettings && canWrite && status.memorySpaceId && diagnostics ? (
         <SettingsActionRow
           icon="brain"
-          label="Reconcile"
+          label={gt("Reconcile")}
           disabled={busy}
           onPress={() => {
             if (pending.current || !registry.get(memory.hubReconcile.permissionAtom(environmentId)))
@@ -144,8 +149,8 @@ export function MemorySyncDiagnostics({
                 if (token !== generation.current) return;
                 setNotice(
                   AsyncResult.isSuccess(result)
-                    ? "Sync retry accepted. Synchronization may still be pending."
-                    : "Could not reconcile. Refresh diagnostics before trying again.",
+                    ? gt("Sync retry accepted. Synchronization may still be pending.")
+                    : gt("Could not reconcile. Refresh diagnostics before trying again."),
                 );
                 await Promise.all([onRefresh(), load()]);
               })

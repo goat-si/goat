@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "このホストでは、手動クリーンアップはまだ利用できません。",
   "settings.storage.remotePreviewPending": "確認待ちのワークツリーは {environment} 上で確認します。",
   "settings.storage.unavailable": "このホストではストレージ設定を利用できません。",
+  "settings.storage.worktreeCleanupFailed": "ワークツリー整理の設定を保存できませんでした。",
   "settings.storage.worktreeLocationUnavailable": "このホストでは、ワークツリーの保存場所はまだ利用できません。",
   "settings.storage.worktreeRules.description": "GOAT が管理するワークツリーで作業するすべてのエージェントの指示に、GOAT がこれらのルールを追加します。共有チェックアウトのスレッドには追加されません。",
   "settings.storage.worktreeRules.previewLabel": "ワークツリーのエージェントルールのプレビュー",

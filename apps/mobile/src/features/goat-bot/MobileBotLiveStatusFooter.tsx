@@ -12,7 +12,8 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { MobileBotActiveWorkPill } from "./MobileBotActiveWorkPill";
 import type { MobileBotActiveWork, MobileBotLiveStatus } from "./mobileBotLiveStatus";
@@ -92,7 +93,7 @@ export function MobileBotLiveStatusFooter(props: {
   /** Opens the bot's Home, where all its work is listed. */
   readonly onOpenWork: () => void;
 }) {
-  const appActive = useAppActive();
+  const appActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const label = useScaledTextRole("label");
   const status = props.status;

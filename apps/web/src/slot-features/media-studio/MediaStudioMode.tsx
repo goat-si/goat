@@ -11,8 +11,8 @@ import type { ThreadStageSlotProps } from "../../feature-sdk/slots.ts";
 import { SETTINGS_SECRETS_PATH } from "../../settings/SettingsMode.tsx";
 import { resolveMediaFileUrl } from "../../media-gen/api.ts";
 import { ensureMediaCapabilitiesLoaded } from "../../media-gen/capabilitiesStore.ts";
-import { GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
-import { MediaGallery, MediaGalleryEmpty } from "./MediaGallery.tsx";
+import { AlertSmallIcon, GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
+import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGallery.tsx";
 import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
 import { MediaMaskPainter } from "./MediaMaskPainter.tsx";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
@@ -212,21 +212,44 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
     </div>
   );
 
+  const renderStateNotice = (icon: ReactNode, title: string, sub: string, actionLabel: string, onAction: () => void, alert = false) => (
+    <div className="ms-empty" role={alert ? "alert" : undefined} data-goat-view-enter="">
+      <span className="ms-empty-mark">{icon}</span>
+      <p className="ms-empty-title">{title}</p>
+      <p className="ms-empty-sub">{sub}</p>
+      <button type="button" className="ms-pill" onClick={onAction}>{actionLabel}</button>
+    </div>
+  );
+
   const empty = state.status === "ready" && state.items.length === 0 && state.pending.length === 0;
   let canvas: ReactNode;
   if (noHost) {
-    canvas = <div className="ms-empty"><p className="ms-empty-title">{t("mediaGen.studio.noHost")}</p></div>;
+    canvas = renderStateNotice(
+      <GalleryIcon className="size-6" />,
+      t("mediaGen.studio.noHost"),
+      t("mediaGen.studio.noHostHint"),
+      t("mediaGen.studio.openSettings"),
+      () => props.openSettings("/settings/machines"),
+    );
   } else if (state.status === "error" && state.items.length === 0) {
-    canvas = (
-      <div className="ms-empty" role="alert">
-        <p className="ms-empty-title">{t("mediaGen.library.loadFailed")}</p>
-        <button type="button" className="ms-pill" onClick={() => void store.refresh()}>{t("mediaGen.action.retry")}</button>
-      </div>
+    canvas = renderStateNotice(
+      <AlertSmallIcon className="size-5" />,
+      t("mediaGen.library.loadFailed"),
+      t("mediaGen.library.loadFailedHint"),
+      t("mediaGen.action.retry"),
+      () => void store.refresh(),
+      true,
     );
   } else if (empty) {
-    canvas = <MediaGalleryEmpty filtered={state.filter !== "all"} onStarter={(prompt) => studio.patch({ prompt })} />;
+    canvas = (
+      <MediaGalleryEmpty
+        filtered={state.filter !== "all"}
+        onStarter={(prompt) => studio.patch({ prompt })}
+        onShowAll={() => store.setFilter("all")}
+      />
+    );
   } else if ((state.status === "loading" || state.status === "idle") && state.items.length === 0 && state.pending.length === 0) {
-    canvas = <div className="ms-empty" role="status" aria-label={t("mediaGen.library.loading")} />;
+    canvas = <MediaGallerySkeleton />;
   } else {
     canvas = (
       <MediaGallery
@@ -305,16 +328,14 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
           e.target.value = "";
         }}
       />
-      {viewId ? (
-        <MediaLightbox
-          items={state.items}
-          activeId={viewId}
-          onNavigate={setViewId}
-          onClose={() => setViewId(null)}
-          findItem={findItem}
-          actions={itemActions}
-        />
-      ) : null}
+      <MediaLightbox
+        items={state.items}
+        activeId={viewId}
+        onNavigate={setViewId}
+        onClose={() => setViewId(null)}
+        findItem={findItem}
+        actions={itemActions}
+      />
       {masking && maskSrc ? (
         <MediaMaskPainter
           src={maskSrc}

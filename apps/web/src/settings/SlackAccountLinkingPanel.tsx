@@ -64,7 +64,7 @@ export function AccountLinkingPanel(p: SlackAccountLinkingPanelProps) {
         <div role="status" data-slack-link-code="" style={{ ...boxStyle(BORDER_STRONG), ...colGap(6) }}>
           <div style={rowBetween}>
             <span style={text(12, INK, 500)}>{t("settings.slack.linking.codeTitle")}</span>
-            <span style={{ ...text(11, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.slack.linking.expires", { time: p.linkCode.expiresAt })}</span>
+            <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.slack.linking.expires", { time: p.linkCode.expiresAt })}</span>
           </div>
           <div style={rowCenter}>
             <code data-slack-link-code-value="" style={{ ...codeChipStyle, fontSize: 14, fontWeight: 600, letterSpacing: "0.04em", padding: "4px 8px" }}>

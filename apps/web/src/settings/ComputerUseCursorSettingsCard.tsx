@@ -101,7 +101,7 @@ function StatusChip({ label }: { readonly label: string }) {
         border: "1px solid var(--goat2-border, #ECECEC)",
         borderRadius: 999,
         padding: "2px 9px",
-        ...text(11, MUTED, 600),
+        ...text(12, MUTED, 600),
         whiteSpace: "nowrap",
       }}
     >

@@ -342,7 +342,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_COMPUTER_USE_PATH,
     pageLabelKey: "settings.section.computerUse",
     targetId: "computer-use-cursor",
-    keywords: ["cursor", "pointer", "window border", "name label", "motion", "커서", "포인터", "창 테두리"],
+    keywords: ["cursor", "agent cursor", "mirroring", "pointer", "window border", "name label", "motion", "커서", "포인터", "창 테두리", "미러링"],
   }),
   defineExtraEntry({
     id: "computer-use-input-guards",
@@ -392,7 +392,7 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
     path: SETTINGS_BROWSER_PATH,
     pageLabelKey: "settings.section.browser",
     targetId: "chrome-extension-bridge",
-    keywords: ["chrome", "chromium", "extension", "chrome extension", "mv3", "native messaging", "bridge", "크롬", "확장", "확장 프로그램", "크롬 확장", "브라우저 확장"],
+    keywords: ["chrome", "chromium", "extension", "chrome extension", "chrome bridge", "mv3", "native messaging", "bridge", "크롬", "확장", "확장 프로그램", "크롬 확장", "브라우저 확장", "브릿지", "브리지", "네이티브 메시징"],
   }),
   defineExtraEntry({
     id: "vault-passkeys",

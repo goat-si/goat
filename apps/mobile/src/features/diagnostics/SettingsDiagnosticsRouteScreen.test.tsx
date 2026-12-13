@@ -52,6 +52,7 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
 }));

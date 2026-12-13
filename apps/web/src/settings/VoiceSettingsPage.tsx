@@ -285,7 +285,7 @@ function ToggleSwitch({
   );
 }
 
-export function VoiceSettingsMain() {
+export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: boolean | undefined } = {}) {
   const webT = useWebT();
   const locale = useWebLocale();
   const statusState = useSpeechStatus();
@@ -367,10 +367,17 @@ export function VoiceSettingsMain() {
       : webT("settings.voice.modelsCountOther", { count: installedModels.length });
 
   return (
-    <div data-settings-page="voice" style={PAGE_SHELL}>
-      <div style={PAGE_COLUMN}>
+    <div
+      data-settings-page="voice"
+      style={embedded ? { ...PAGE_SHELL, overflow: "visible", flex: "none" } : PAGE_SHELL}
+    >
+      <div style={embedded ? { ...PAGE_COLUMN, padding: "8px min(28px, 5vw) 24px" } : PAGE_COLUMN}>
         <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.voice.title")}</h1>
+          {embedded ? (
+            <h2 style={{ ...text(18, INK, 600), margin: 0 }}>{webT("settings.voice.title")}</h2>
+          ) : (
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{webT("settings.voice.title")}</h1>
+          )}
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.voice.subtitle")}</p>
         </header>
 
@@ -453,7 +460,7 @@ export function VoiceSettingsMain() {
 
           {payload?.modelsDir && payload.modelsDir.trim().length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-              <span style={text(11, FAINT)}>{webT("settings.voice.modelsDirLabel")}</span>
+              <span style={text(12, FAINT)}>{webT("settings.voice.modelsDirLabel")}</span>
               <span data-voice-models-dir="" style={{ ...text(12, MUTED), ...MONO_TEXT }}>
                 {payload.modelsDir}
               </span>
@@ -542,7 +549,7 @@ export function VoiceSettingsMain() {
                     borderRadius: 6,
                     padding: "2px 7px",
                     backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    ...text(11, MUTED, 500),
+                    ...text(12, MUTED, 500),
                     ...MONO_TEXT,
                   }}
                 >

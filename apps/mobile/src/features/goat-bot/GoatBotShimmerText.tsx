@@ -4,7 +4,8 @@ import { useEffect, useId, useState } from "react";
 import { Animated, StyleSheet, Text, View, useAnimatedValue, type TextStyle } from "react-native";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { startShimmerSteps } from "../threads/work-shimmer-steps";
 
 const BAND_WIDTH = 72;
@@ -19,7 +20,7 @@ export function GoatBotShimmerText(props: {
   readonly animate: boolean;
   readonly style?: TextStyle;
 }) {
-  const appActive = useAppActive();
+  const appActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const focused = useIsFocused();
   const [width, setWidth] = useState(0);

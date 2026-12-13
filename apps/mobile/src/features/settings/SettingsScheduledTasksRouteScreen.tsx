@@ -1,12 +1,11 @@
 import { useScheduledTaskBase } from "./useScheduledTaskBase";
-import { useSafeGT } from "../../i18n/safeGT";
+import { useFormattingLocale, useSafeGT } from "../../i18n/safeGT";
 import * as Schema from "effect/Schema";
 import { AuthOrchestrationOperateScope, ScheduledTaskNotificationPolicy } from "@goat2/contracts";
 import { FormField, SelectRow } from "./ScheduledTaskFormFields";
 import { ScheduledTaskContextSections } from "./ScheduledTaskContextSections";
 import { ScheduledTaskNotificationPolicySection } from "./ScheduledTaskNotificationPolicySection";
 import { scheduledTaskRunPresentation } from "@goat2/client/scheduled-task-run";
-import { scheduledMemoryAccess } from "./scheduledTaskPresentation";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import { readEnvironmentScope } from "../../state/session";
@@ -77,6 +76,7 @@ import {
 } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import {
   editDraft,
@@ -94,11 +94,13 @@ import {
 } from "./scheduled-task-editor-state";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
-  formatNextScheduledTaskRun,
   DAYS,
   describeSchedule,
+  formatNextScheduledTaskRun,
   formatTime,
+  localizedDayLabel,
   repeatLabel,
+  scheduledMemoryAccess,
   timePickerValue,
 } from "./scheduledTaskPresentation";
 import { OperationalRoutinesSection } from "../routines/OperationalRoutinesSection";
@@ -517,6 +519,7 @@ function TaskForm({
   readonly onChangeEnvironment: (target: SettingsTarget) => void;
 }) {
   const gt = useSafeGT();
+  const formattingLocale = useFormattingLocale();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
@@ -751,14 +754,14 @@ function TaskForm({
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={gt("Time, {time}", {
-                  time: `${formatTime(draft.schedule.timeOfDay)}${runAtZone ? ` ${runAtZone}` : ""}`,
+                  time: `${formatTime(draft.schedule.timeOfDay, formattingLocale)}${runAtZone ? ` ${runAtZone}` : ""}`,
                 })}
                 onPress={() => setTimePickerOpen((open) => !open)}
                 className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
               >
                 <Text className="text-lg text-foreground">{gt("Time")}</Text>
                 <Text className="min-w-0 flex-1 text-right text-base text-foreground-muted">
-                  {formatTime(draft.schedule.timeOfDay)}
+                  {formatTime(draft.schedule.timeOfDay, formattingLocale)}
                   {runAtZone ? ` ${runAtZone}` : ""}
                 </Text>
                 <SymbolView
@@ -783,7 +786,7 @@ function TaskForm({
               ) : null}
               <SelectRow
                 label={gt("Repeat")}
-                value={repeatLabel(draft.schedule.weekdays)}
+                value={repeatLabel(draft.schedule.weekdays, gt)}
                 borderTop
                 actions={[
                   {
@@ -794,11 +797,15 @@ function TaskForm({
                   {
                     id: "weekdays",
                     title: gt("Weekdays"),
-                    state: repeatLabel(draft.schedule.weekdays) === "Weekdays" ? "on" : undefined,
+                    state:
+                      draft.schedule.weekdays.length === 5 &&
+                      [1, 2, 3, 4, 5].every((d) => draft.schedule.weekdays.includes(d))
+                        ? "on"
+                        : undefined,
                   },
                   ...DAYS.map((day) => ({
                     id: String(day.index),
-                    title: day.label,
+                    title: localizedDayLabel(day.index, gt),
                     attributes: { keepsMenuPresented: true },
                     state: draft.schedule.weekdays.includes(day.index)
                       ? ("on" as const)
@@ -1057,6 +1064,7 @@ function EnvironmentTasks({
   readonly onEdit: (task: ScheduledTask) => void;
 }) {
   const gt = useSafeGT();
+  const formattingLocale = useFormattingLocale();
   const environmentId = environment.environmentId;
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
@@ -1117,9 +1125,15 @@ function EnvironmentTasks({
       }
     >
       {tasks.error ? (
-        <Text className="p-4 text-base text-danger-foreground">{tasks.error}</Text>
+        <Text className="p-4 text-base text-danger-foreground">
+          {formatSettingsError(tasks.error, gt("Could not load scheduled tasks."))}
+        </Text>
       ) : !tasks.data ? (
-        <Text className="p-4 text-base text-foreground-muted">{gt("Loading tasks…")}</Text>
+        <View className="gap-2.5 p-4" accessibilityState={{ busy: true }}>
+          <View className="h-3.5 w-2/5 rounded-full bg-subtle" />
+          <View className="h-3 w-3/4 rounded-full bg-subtle" />
+          <Text className="text-sm text-foreground-muted">{gt("Loading tasks…")}</Text>
+        </View>
       ) : visibleTasks?.length === 0 ? (
         <Text className="p-4 text-base text-foreground-muted">
           {projectIds === null ? gt("No scheduled tasks yet.") : gt("No tasks in this project.")}
@@ -1146,15 +1160,17 @@ function EnvironmentTasks({
                 {task.title}
               </Text>
               <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                {`${describeSchedule(task, tasks.data?.timeZone)} · ${scheduledTaskRunPresentation(task).label}`}
+                {`${describeSchedule(task, tasks.data?.timeZone, gt, formattingLocale)} · ${scheduledTaskRunPresentation(task).label}`}
                 {!task.enabled
                   ? ` · ${gt("Paused")}`
                   : task.nextRunAt
-                    ? ` · ${formatNextScheduledTaskRun(task.nextRunAt, now)}`
+                    ? ` · ${formatNextScheduledTaskRun(task.nextRunAt, now, gt, formattingLocale)}`
                     : ""}
               </Text>
-              {scheduledMemoryAccess(task) ? (
-                <Text className="text-sm text-foreground-muted">{scheduledMemoryAccess(task)}</Text>
+              {scheduledMemoryAccess(task, gt) ? (
+                <Text className="text-sm text-foreground-muted">
+                  {scheduledMemoryAccess(task, gt)}
+                </Text>
               ) : null}
               {scheduledTaskRunPresentation(task).error ? (
                 <Text className="text-sm text-danger-foreground" numberOfLines={2}>

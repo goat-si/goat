@@ -6,6 +6,7 @@ import type * as Electron from "electron";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
 import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
+import { applyNonMacMenuBarPolicy, syncWindowSurfaceAppearance } from "./linuxChromePolicy.ts";
 
 export interface AppWindowLifecycleDeps {
   readonly platform: NodeJS.Platform;
@@ -20,6 +21,7 @@ export interface AppWindowLifecycleDeps {
 
 export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
   const contents = win.webContents;
+  applyNonMacMenuBarPolicy(win, deps.platform);
   contents.on("input-event", (_event, input) => {
     if (win.isDestroyed()) return;
     if (input.type === "gestureScrollEnd") contents.send(IPC_CHANNELS.TRACKPAD_SCROLL_END);
@@ -29,6 +31,10 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   });
   contents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) deps.onZoom(direction);
+  });
+  contents.on("did-change-theme-color", (_event, raw) => {
+    if (win.isDestroyed() || !deps.isAppUrl(contents.getURL())) return;
+    syncWindowSurfaceAppearance(win, raw, deps.platform);
   });
   if (deps.syncButtonsOnLoad && deps.platform === "darwin") {
     contents.on("did-finish-load", () => {

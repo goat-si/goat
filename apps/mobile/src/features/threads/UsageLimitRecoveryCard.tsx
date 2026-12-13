@@ -19,6 +19,7 @@ import type { UsageLimitRecovery } from "@goat2/client";
 import { View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useDeadlinePassed } from "../../lib/clock";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -37,6 +38,7 @@ export function UsageLimitRecoveryCard({
   onRetry?: (runId: string) => Promise<void>;
   onDismiss?: (requestId: string) => Promise<void>;
 }) {
+  const gt = useSafeGT();
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [status, setStatus] = useState<"copied" | "copy-failed" | "open-failed" | null>(null);
   const [actionPending, setActionPending] = useState(false);
@@ -136,11 +138,25 @@ export function UsageLimitRecoveryCard({
     >
       {visibleRecovery ? (
         <>
-          <Text className="text-sm font-goat-medium text-foreground">Usage limit reached</Text>
+          <Text className="text-sm font-goat-medium text-foreground">
+            {gt("Usage limit reached")}
+          </Text>
           <Text className="text-xs text-foreground-muted">{visibleRecovery.summary}</Text>
           <View className="flex-row flex-wrap gap-2">
-            {visibleRecovery.runId && onRetry ? <Button label="Retry now" tone="primary" disabled={pending || actionPending} onPress={() => void performRecovery("retry")} /> : null}
-            <Button label="Not now" tone="secondary" disabled={pending || actionPending} onPress={() => void performRecovery("dismiss")} />
+            {visibleRecovery.runId && onRetry ? (
+              <Button
+                label={gt("Retry now")}
+                tone="primary"
+                disabled={pending || actionPending}
+                onPress={() => void performRecovery("retry")}
+              />
+            ) : null}
+            <Button
+              label={gt("Not now")}
+              tone="secondary"
+              disabled={pending || actionPending}
+              onPress={() => void performRecovery("dismiss")}
+            />
           </View>
         </>
       ) : null}
@@ -149,18 +165,20 @@ export function UsageLimitRecoveryCard({
           <View className="flex-row items-center gap-2">
             <ProviderIcon provider="codex" size={16} />
             <Text className="text-sm font-goat-medium text-foreground">
-              ChatGPT usage limit reached
+              {gt("ChatGPT usage limit reached")}
             </Text>
           </View>
           <Text className="text-xs text-foreground-muted">
             {workspaceLimit
               ? status === "copied"
-                ? "Request copied. Send it to your workspace admin."
-                : "You've reached your workspace's limit for using your ChatGPT plan in other apps. Ask your workspace admin for increased usage limits."
-              : "Review your usage settings in ChatGPT."}
+                ? gt("Request copied. Send it to your workspace admin.")
+                : gt(
+                    "You've reached your workspace's limit for using your ChatGPT plan in other apps. Ask your workspace admin for increased usage limits.",
+                  )
+              : gt("Review your usage settings in ChatGPT.")}
           </Text>
           <Button
-            label={workspaceLimit ? "Copy request for admin" : "Manage usage"}
+            label={workspaceLimit ? gt("Copy request for admin") : gt("Manage usage")}
             tone="primary"
             disabled={actionPending || pending}
             onPress={() => {

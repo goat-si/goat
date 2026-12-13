@@ -11,7 +11,7 @@ import { isHostedWeb } from "../../hosted/hostedHttp.ts";
 import { isHostedBrowserOrigin } from "../../hosted/hostedRuntime.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
-export const FONT = '"SF Pro", system-ui, sans-serif';
+export const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 export const INK = "var(--goat2-ink, #0D0D0D)";
 export const MUTED = "var(--goat2-muted, #5D5D5D)";
 export const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -34,11 +34,11 @@ export function Laptop({ size, color = INK }: { readonly size: number; readonly 
         d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4z"
         fill="none"
         stroke={color}
-        strokeWidth="1.5"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <path d="M2 18.5h20" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 18.5h20" fill="none" stroke={color} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -46,7 +46,7 @@ export function Laptop({ size, color = INK }: { readonly size: number; readonly 
 export function Plus({ color = INK }: { readonly color?: string }) {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-      <path d="M12 5v14M5 12h14" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 5v14M5 12h14" fill="none" stroke={color} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -60,7 +60,7 @@ export function ChevronRight({ rotated = false, color = MUTED }: { readonly rota
       aria-hidden="true"
       style={{ flexShrink: 0, transform: rotated ? "rotate(90deg)" : undefined }}
     >
-      <path d="m9 6 6 6-6 6" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="m9 6 6 6-6 6" fill="none" stroke={color} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -572,7 +572,7 @@ export function MachineSchedulingSection({
                   </div>
                 )}
                 {error === null ? null : (
-                  <div role="alert" style={mText(12, 16, MUTED)}>
+                  <div role="alert" style={mText(12, 16, "var(--goat2-danger-text, #B42318)")}>
                     {error}
                   </div>
                 )}
@@ -718,7 +718,7 @@ export function MachineDetailsDisclosure({
                 flexShrink: 0,
                 paddingBlock: 3,
                 paddingInline: 8,
-                ...mText(11, 15, INK, 500),
+                ...mText(12, 16, INK, 500),
               }}
             >
               {copiedField === "nodeId" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
@@ -770,7 +770,7 @@ export function MachineDetailsDisclosure({
                     flexShrink: 0,
                     paddingBlock: 3,
                     paddingInline: 8,
-                    ...mText(11, 15, INK, 500),
+                    ...mText(12, 16, INK, 500),
                   }}
                 >
                   {copiedField === "mcpUrl" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}

@@ -44,6 +44,7 @@ import {
 import { part12Flags } from "../perf/part12Flags";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
+import { createResumeDeferredRunner } from "./app-state-wakeups";
 import {
   createConversationCacheThreadPersistence,
   resolveConversationCacheNative,
@@ -666,10 +667,12 @@ function threadPersistenceForLaunch(): Goat2ThreadCursorPersistence | Promise<Go
         unknownBytes: MAX_THREAD_BASELINE_BYTES,
         onError: (operation, cause) => console.warn(`Conversation cache: ${operation} failed`, cause),
       });
-      // Baselines a lifecycle refusal held back: written on the return to active and on the background flush.
-      AppState.addEventListener("change", (state) => {
-        if (state === "active") void cache.flushPending();
+      // Baselines a lifecycle refusal held back: written shortly after the return to active (deferred and coalesced,
+      // so the resume's first frames, cached reads and dials go first) and on the background flush.
+      const resumeFlush = createResumeDeferredRunner(() => {
+        void cache.flushPending();
       });
+      AppState.addEventListener("change", resumeFlush.onAppStateChange);
       registerAppBackgroundFlushHook(() => {
         void cache.flushPending();
       });

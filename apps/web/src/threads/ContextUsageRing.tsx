@@ -182,6 +182,10 @@ export function ContextUsageRing(props: {
   const progressStroke = summary?.overloaded || summary?.tier === "danger"
     ? "var(--goat2-danger, #D83A3A)"
     : "var(--goat2-ink, #111113)";
+  const inlinePct = summary?.formattedUsedPercentage ?? null;
+  const inlinePctColor = summary?.overloaded || summary?.tier === "danger"
+    ? "var(--goat2-danger, #D83A3A)"
+    : "var(--goat2-muted, #5E5E64)";
   const compactTickAngle =
     summary?.autoCompactRatio !== null && summary !== null ? summary.autoCompactRatio * 2 * Math.PI : null;
 
@@ -195,6 +199,7 @@ export function ContextUsageRing(props: {
     >
       <button
         type="button"
+        data-context-usage-btn=""
         aria-label={ariaLabel}
         aria-expanded={open}
         onMouseEnter={() => { cancelClose(); setOpen(true); }}
@@ -209,13 +214,15 @@ export function ContextUsageRing(props: {
           borderRadius: 6,
           cursor: "pointer",
           display: "inline-flex",
+          gap: 4,
           height: 24,
           justifyContent: "center",
-          padding: 0,
-          width: 24,
+          minWidth: 24,
+          padding: inlinePct !== null ? "0 4px" : 0,
+          width: inlinePct !== null ? "auto" : 24,
         }}
       >
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
+        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0, transform: "rotate(-90deg)" }}>
           <circle cx="8" cy="8" r={radius} fill="none" stroke={trackStroke} strokeWidth="1.75" />
           {summary !== null && summary.usedPercentage !== null ? (
             <circle
@@ -244,6 +251,23 @@ export function ContextUsageRing(props: {
             />
           ) : null}
         </svg>
+        {inlinePct !== null ? (
+          <span
+            data-context-usage-pct=""
+            aria-hidden="true"
+            style={{
+              color: inlinePctColor,
+              fontFamily: '"SF Pro", system-ui, sans-serif',
+              fontSize: 11,
+              fontWeight: 500,
+              fontVariantNumeric: "tabular-nums",
+              lineHeight: "14px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {inlinePct}
+          </span>
+        ) : null}
       </button>
       {open ? (
         // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.

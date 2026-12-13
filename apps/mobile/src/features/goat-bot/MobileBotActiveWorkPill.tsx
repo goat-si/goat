@@ -12,7 +12,8 @@ import Animated, {
 } from "react-native-reanimated";
 
 import { useSafeGT } from "../../i18n/safeGT";
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { isSlackActiveWork, type MobileBotActiveWork } from "./mobileBotLiveStatus";
 import { MobileSlackLogo } from "./MobileBotSvgChips";
@@ -57,7 +58,7 @@ export function MobileBotActiveWorkPill(props: {
   readonly onOpenAll: () => void;
 }) {
   const gt = useSafeGT();
-  const appActive = useAppActive();
+  const appActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const label = useScaledTextRole("label");
   const [open, setOpen] = useState(false);

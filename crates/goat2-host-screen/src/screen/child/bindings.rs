@@ -53,6 +53,8 @@ pub(in crate::screen) struct Bindings {
     pub(super) tab_ids: std::collections::HashMap<String, String>,
     /// Cursor targets touched in the active turn for cell settlement and run cancellation cleanup.
     pub(in crate::screen) cursor_targets: Vec<crate::cursor::ScreenTargetRef>,
+    /// Per-turn non-secure phone element geometry and viewport cache for live phone cursor mirroring.
+    pub(in crate::screen) phone_cursor_cache: crate::screen::phone_cursor::PhoneCursorCache,
     /// Tabs the current cell emulated (latest ref per tab); reset when the cell ends.
     pub(in crate::screen) emulated_tabs: Vec<goat2_contracts::screen_relay::ScreenTabRef>,
     /// Tabs the current cell routed (latest ref per tab); every route is cleared when the cell ends.

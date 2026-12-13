@@ -821,6 +821,7 @@ pub async fn serve_remote_phone_call(
         deadline: tokio::time::Instant::now() + timeout,
         // INV-4: a remote call never sees a secret store.
         secret_requests: None,
+        cursor_batch_hook: None,
     };
     let args = Value::Object(request.args);
     let result = engine.call(ctx, cell_method(method), args).await;

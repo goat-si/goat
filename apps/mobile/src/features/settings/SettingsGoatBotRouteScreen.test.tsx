@@ -40,6 +40,14 @@ vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 // A new bot's random starting face comes from expo-crypto, which needs Expo's runtime.
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "00000000-0000-4000-8000-000000000000" }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: alertSpy,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => (
+    <span role={accessibilityRole}>{children}</span>
+  ),
+}));
 vi.mock("react-native", () => ({
   Alert: { alert: alertSpy },
   Platform: { OS: "ios" },

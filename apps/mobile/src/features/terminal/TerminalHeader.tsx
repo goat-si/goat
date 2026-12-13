@@ -56,7 +56,7 @@ export function TerminalHeader(props: {
               {
                 title: gt("Terminal options"),
                 icon: "terminal",
-                status: getTerminalStatusLabel(props.status),
+                status: getTerminalStatusLabel(props.status, gt),
                 items: [
                   {
                     id: "text-size",
@@ -83,10 +83,13 @@ export function TerminalHeader(props: {
                     title: session.displayLabel,
                     icon: "terminal",
                     subtitle: [
-                      getTerminalStatusLabel({
-                        status: session.status,
-                        hasRunningSubprocess: session.hasRunningSubprocess,
-                      }),
+                      getTerminalStatusLabel(
+                        {
+                          status: session.status,
+                          hasRunningSubprocess: session.hasRunningSubprocess,
+                        },
+                        gt,
+                      ),
                       basename(session.cwd),
                     ]
                       .filter(Boolean)

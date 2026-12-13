@@ -33,6 +33,12 @@ export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
  * deadline this close counts as reached.
  */
 export const NATIVE_BACKGROUND_MARK_TOLERANCE_MS = 1_000;
+/**
+ * How long a background release or close confirms after its deadline before it acts. iOS suspends JS in the
+ * background and restarts its timers before React Native reports "active", so a background deadline often runs at the
+ * moment of the return: an "active" event inside this window cancels it, a real background stay still runs it.
+ */
+export const MOBILE_RESUME_SETTLE_MS = 3_000;
 export const PEN_OVER_CAP_CLOSE_CODE = 4430;
 export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
@@ -242,10 +248,23 @@ export function createMobileSocketGovernor(
     directTimerReason = reason;
     directLastActivityAtMs = nowFn();
     directCloseDeadlineMs = directLastActivityAtMs + delayMs;
+    // A background close confirms once after the settle window; a second run closes.
+    let deferredForResume = false;
     const arm = (waitMs: number) => {
       directCloseTimer = setTimeout(() => {
         directCloseTimer = null;
         if (directSlot === null || directSlot.socketId !== targetSocketId) return;
+        if (reason === "background") {
+          const nowMs = nowFn();
+          if (!deferredForResume) {
+            // iOS restarts JS timers before it reports "active", so this run is often the return itself. Confirm
+            // once after the settle window: the "active" event re-arms the idle timer, a real background closes.
+            deferredForResume = true;
+            directCloseDeadlineMs = nowMs + MOBILE_RESUME_SETTLE_MS;
+            arm(MOBILE_RESUME_SETTLE_MS);
+            return;
+          }
+        }
         if (reason === "idle") {
           const remaining = directLastActivityAtMs + delayMs - nowFn();
           if (remaining > 0) {

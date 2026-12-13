@@ -9,13 +9,15 @@ import {
   type MobileBotChannelPhoneOp,
 } from "@goat2/client/bot-channels";
 import { useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, TextInput, View } from "react-native";
 
+import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 
-function formatBotChannelError(error: unknown): string {
+function formatBotChannelError(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : String(error);
-  return redactBotChannelSecrets(message);
+  return formatSettingsError(redactBotChannelSecrets(message), fallback);
 }
 
 function buildConfigureByobOp(params: {
@@ -107,7 +109,7 @@ export function MobileBotBindingsSection(props: {
       setSaving(false);
     } catch (error) {
       setFeedback({
-        text: formatBotChannelError(error),
+        text: formatBotChannelError(error, gt("Could not save channel settings.")),
         error: true,
       });
       setSaving(false);
@@ -297,7 +299,7 @@ export function MobileByobConfigPanel(props: {
       setSaving(false);
     } catch (error) {
       setFeedback({
-        text: formatBotChannelError(error),
+        text: formatBotChannelError(error, gt("Could not save channel settings.")),
         error: true,
       });
       setSaving(false);

@@ -16,6 +16,8 @@ import { fleetMachineState, type FleetMachineState } from "../fleet/machineState
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
+import { consumeEscape } from "../ui-state/escapeStack.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 /** Device-local or host-only settings routes where the machine scope sentence stays hidden. */
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
@@ -467,8 +469,9 @@ export function SettingsScopeSentence({
   const webT = useWebT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- close scope menu on outside pointerdown or Escape key while open
+  // oxlint-disable-next-line goat/react-effect-budget -- close scope menu on outside pointerdown or Escape/arrow keys while open
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -477,7 +480,31 @@ export function SettingsScopeSentence({
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (isImeComposingEvent(event)) return;
+      if (event.key === "Escape") {
+        consumeEscape(event);
+        setOpen(false);
+        triggerRef.current?.focus();
+        return;
+      }
+      if (
+        event.key === "ArrowDown" ||
+        event.key === "ArrowUp" ||
+        event.key === "Home" ||
+        event.key === "End"
+      ) {
+        const items = Array.from(
+          rootRef.current?.querySelectorAll<HTMLButtonElement>('[data-settings-scope-option]') ?? [],
+        );
+        if (items.length === 0) return;
+        event.preventDefault();
+        const activeIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        let nextIdx = 0;
+        if (event.key === "ArrowDown") nextIdx = activeIdx >= 0 ? (activeIdx + 1) % items.length : 0;
+        else if (event.key === "ArrowUp") nextIdx = activeIdx >= 0 ? (activeIdx - 1 + items.length) % items.length : items.length - 1;
+        else if (event.key === "End") nextIdx = items.length - 1;
+        items[nextIdx]?.focus();
+      }
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -517,6 +544,7 @@ export function SettingsScopeSentence({
     >
       {beforePicker ? <span>{beforePicker}</span> : null}
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -525,9 +553,6 @@ export function SettingsScopeSentence({
         onClick={() => setOpen((prev) => !prev)}
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          border: `1px solid ${LINE}`,
-          borderRadius: 6,
           cursor: "pointer",
           display: "inline-flex",
           gap: 6,
@@ -537,7 +562,7 @@ export function SettingsScopeSentence({
       >
         <span>{triggerLabel}</span>
         {isSelectedOffline ? (
-          <span data-settings-scope-offline="" style={text(11, MUTED)}>
+          <span data-settings-scope-offline="" style={text(12, MUTED)}>
             {unreachableLabel(scope.kind === "environment" ? scope.machine?.state : undefined)}
           </span>
         ) : null}
@@ -550,10 +575,10 @@ export function SettingsScopeSentence({
           aria-label={webT("settings.scope.menuAria")}
           data-settings-scope-menu=""
           style={{
-            backgroundColor: "var(--goat2-surface, #FFFFFF)",
-            border: `1px solid ${LINE}`,
+            backgroundColor: "var(--surface-popover, var(--goat2-surface, #FFFFFF))",
+            border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
             borderRadius: 8,
-            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.10)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.14)",
             display: "flex",
             flexDirection: "column",
             gap: 2,
@@ -576,11 +601,7 @@ export function SettingsScopeSentence({
                 setOpen(false);
               }}
               style={{
-                all: "unset",
                 alignItems: "center",
-                backgroundColor:
-                  scope.kind === "all" ? "var(--goat2-row-selected, #E9E9E9)" : "transparent",
-                borderRadius: 6,
                 boxSizing: "border-box",
                 cursor: "pointer",
                 display: "flex",
@@ -608,10 +629,7 @@ export function SettingsScopeSentence({
                   setOpen(false);
                 }}
                 style={{
-                  all: "unset",
                   alignItems: "center",
-                  backgroundColor: checked ? "var(--goat2-row-selected, #E9E9E9)" : "transparent",
-                  borderRadius: 6,
                   boxSizing: "border-box",
                   cursor: "pointer",
                   display: "flex",
@@ -633,9 +651,9 @@ export function SettingsScopeSentence({
                   {machine.name}
                 </span>
                 {!machine.online ? (
-                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{unreachableLabel(machine.state)}</span>
+                  <span style={{ flexShrink: 0, ...text(12, FAINT) }}>{unreachableLabel(machine.state)}</span>
                 ) : machine.isLocal ? (
-                  <span style={{ flexShrink: 0, ...text(11, FAINT) }}>{webT("settings.scope.thisMachine")}</span>
+                  <span style={{ flexShrink: 0, ...text(12, FAINT) }}>{webT("settings.scope.thisMachine")}</span>
                 ) : null}
               </button>
             );

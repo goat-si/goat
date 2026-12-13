@@ -5,6 +5,7 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { FilePreviewLoading } from "./FilePreviewFeedback";
 import { LoadingStrip } from "../../components/ui/LoadingStrip";
 import { PdfPreview } from "../../components/PdfPreview";
@@ -83,13 +84,15 @@ export function evaluateWorkspaceFileNavigation(
 }
 
 export function WorkspaceFileWebPreview(props: { readonly uri: string | null }) {
+  const gt = useSafeGT();
   if (props.uri === null) {
-    return <FilePreviewLoading message="Preparing preview..." background="card" />;
+    return <FilePreviewLoading message={gt("Preparing preview…")} background="card" />;
   }
   return <DocumentWebPreview key={props.uri} uri={props.uri} />;
 }
 
 function DocumentWebPreview(props: { readonly uri: string }) {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const columnMetrics = useNativeColumnLayoutMetrics();
   const pdfTopInset = Platform.OS === "ios" ? (columnMetrics?.safeArea.top ?? insets.top) : 0;
@@ -117,7 +120,7 @@ function DocumentWebPreview(props: { readonly uri: string }) {
           <PdfPreview key={linkedPdf} uri={linkedPdf} />
           <SafeAreaView edges={["bottom"]} className="border-t border-border px-4 py-2">
             <ControlPill
-              label="Back to document"
+              label={gt("Back to document")}
               variant="pill"
               onPress={() => setLinkedPdf(null)}
             />
@@ -128,7 +131,7 @@ function DocumentWebPreview(props: { readonly uri: string }) {
         {loadProgress > 0 && loadProgress < 1 ? <LoadingStrip progress={loadProgress} /> : null}
         {loadError ? (
           <View className="border-b border-border bg-card px-4 py-2">
-            <Text className="text-xs font-goat-bold text-foreground">Preview failed</Text>
+            <Text className="text-xs font-goat-bold text-foreground">{gt("Preview failed")}</Text>
             <Text className="mt-0.5 text-xs leading-snug text-foreground-muted">{loadError}</Text>
           </View>
         ) : null}

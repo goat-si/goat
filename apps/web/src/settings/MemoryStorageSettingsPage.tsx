@@ -43,7 +43,7 @@ export function MemoryStorageSettingsMain({
       data-settings-page="memory-storage"
       data-memory-storage-tab={activeTab}
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -75,15 +75,15 @@ export function MemoryStorageSettingsMain({
       </div>
 
       {activeTab === "storage" ? (
-        <div id="storage" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="storage" id="storage" data-settings-tab-panel="storage" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           <StorageSettingsMain hash={hash} />
         </div>
       ) : activeTab === "archived" ? (
-        <div id="archived" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="archived" id="archived" data-settings-tab-panel="archived" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           <ArchivedThreadsMain {...(onDeletedThread ? { onDeleted: onDeletedThread } : {})} />
         </div>
       ) : (
-        <div id="memory" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="memory" id="memory" data-settings-tab-panel="memory" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           <MemorySettingsMain onOpenThread={onOpenThread} />
         </div>
       )}

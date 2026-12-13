@@ -1,4 +1,5 @@
 import { useLatestRef } from "../lib/useLatest.ts";
+import { syncDocumentPlatformAttribute } from "../lib/platform.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
@@ -411,6 +412,7 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
   const holdsAwake = hasRunningLocal && options.keepAwakeWhileAgentsWork === true;
 
   useEffect(() => {
+    syncDocumentPlatformAttribute();
     const bridge = readGoat2DesktopBridge();
 
     const cleanups: Array<() => void> = [];

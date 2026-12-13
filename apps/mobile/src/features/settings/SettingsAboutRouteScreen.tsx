@@ -23,12 +23,14 @@ import {
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { SettingsStatusPill } from "./components/SettingsStatusPill";
 
 export function SettingsAboutRouteScreen() {
+  const gt = useGT();
   const insets = useSafeAreaInsets();
 
   return (
-    <SettingsScreen title="About GOAT 2">
+    <SettingsScreen title={gt("About GOAT 2")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -97,38 +99,47 @@ function AppSettingsSection() {
 
   const statusLabel =
     updateState === "checking"
-      ? "Checking…"
+      ? gt("Checking…")
       : updateState === "downloading"
-        ? "Downloading…"
+        ? gt("Downloading…")
         : updateState === "ready"
-          ? "Update ready"
+          ? gt("Update ready")
           : updateState === "restarting"
-            ? "Restarting…"
+            ? gt("Restarting…")
             : updateState === "current"
-              ? "Up to date"
+              ? gt("Up to date")
               : null;
 
   const versionRow = (
-    <View className="flex-row items-center gap-4 p-4">
-      <SymbolView
-        name="info.circle"
-        size={22}
-        tintColorClassName="accent-icon"
-        type="monochrome"
-        weight="regular"
-      />
-      <Text className="flex-1 text-lg text-foreground">{gt("Version")}</Text>
-      <View className="items-end">
-        <Text className="text-lg text-foreground-muted">{versionLabel}</Text>
+    <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
+      <View className="size-6 items-center justify-center">
+        <SymbolView
+          name="info.circle"
+          size={Platform.OS === "android" ? 24 : 22}
+          tintColorClassName="accent-icon"
+          type="monochrome"
+          weight="regular"
+        />
+      </View>
+      <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+        {gt("Version")}
+      </Text>
+      <View className="items-end gap-1">
+        <Text textRole="footnote" className="text-foreground-muted">
+          {versionLabel}
+        </Text>
         {statusLabel ? (
-          <Text className="text-xs text-foreground-muted/70">{statusLabel}</Text>
+          <SettingsStatusPill
+            label={statusLabel}
+            tone={updateState === "ready" ? "emphasis" : "neutral"}
+          />
         ) : null}
       </View>
     </View>
   );
 
   return (
-    <SettingsSection title="App">
+    <SettingsSection title={gt("App")}>
       <SettingsRow
         icon="internaldrive"
         label={gt("Storage on this device")}

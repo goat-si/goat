@@ -140,6 +140,7 @@ fn ctx(binding: Option<&PhoneBinding>) -> PhoneCallCtx {
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         secret_requests: None,
+        cursor_batch_hook: None,
     }
 }
 

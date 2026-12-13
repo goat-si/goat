@@ -12,6 +12,7 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import { use, useRef, useState } from "react";
 import { Platform } from "react-native";
 import type { MenuProps } from "../../components/ui/Menu.types";
+import { useSafeGT } from "../../i18n/safeGT";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -33,6 +34,7 @@ export function usePullRequestListActions(
   ) => void,
   options?: { readonly pushed?: boolean },
 ) {
+  const gt = useSafeGT();
   const registry = use(RegistryContext);
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
@@ -153,9 +155,10 @@ export function usePullRequestListActions(
     const label = pullRequestActionLabel(
       supported,
       sourceControlClients.get(entry.provider).changeRequest,
+      gt,
     );
-    Dialog.alert(`${label}?`, `#${entry.number} · ${entry.title}`, [
-      { text: "Cancel", style: "cancel" },
+    Dialog.alert(gt("{action}?", { action: label }), `#${entry.number} · ${entry.title}`, [
+      { text: gt("Cancel"), style: "cancel" },
       {
         text: label,
         style: supported === "close" ? "destructive" : "default",
@@ -165,27 +168,28 @@ export function usePullRequestListActions(
   };
   const actions = (entry: EnvironmentPullRequestListEntry): MenuProps["actions"] => {
     const terminology = sourceControlClients.get(entry.provider).changeRequest;
+    const isMergeRequest = terminology.singular === "merge request";
     return [
       {
         id: "open",
-        title: `Open ${terminology.singular}`,
+        title: isMergeRequest ? gt("Open merge request") : gt("Open pull request"),
         image: Platform.OS === "ios" ? "arrow.up.right" : "open_in_new",
       },
       ...(writableEnvironments.has(entry.environmentId) && entry.state === "open"
         ? [
             {
               id: "request-review",
-              title: "Request review",
+              title: gt("Request review"),
               image: Platform.OS === "ios" ? "person.badge.plus" : "person_add",
             },
             {
               id: entry.isDraft ? "ready" : "draft",
-              title: entry.isDraft ? "Mark ready for review" : "Convert to draft",
+              title: entry.isDraft ? gt("Mark ready for review") : gt("Convert to draft"),
               image: Platform.OS === "ios" ? "pencil" : "edit",
             },
             {
               id: "close",
-              title: pullRequestActionLabel("close", terminology),
+              title: pullRequestActionLabel("close", terminology, gt),
               image: Platform.OS === "ios" ? "xmark" : "close",
               attributes: { destructive: true },
             },
@@ -194,20 +198,20 @@ export function usePullRequestListActions(
           ? [
               {
                 id: "reopen",
-                title: pullRequestActionLabel("reopen", terminology),
+                title: pullRequestActionLabel("reopen", terminology, gt),
                 image: Platform.OS === "ios" ? "arrow.clockwise" : "refresh",
               },
             ]
           : []),
       {
         id: "share",
-        title: "Share…",
+        title: gt("Share…"),
         image: Platform.OS === "ios" ? "square.and.arrow.up" : "share",
       },
-      { id: "copy", title: "Copy link", image: Platform.OS === "ios" ? "link" : "link" },
+      { id: "copy", title: gt("Copy link"), image: Platform.OS === "ios" ? "link" : "link" },
       {
         id: "provider",
-        title: openOnProviderLabel(entry.provider),
+        title: openOnProviderLabel(entry.provider, gt),
         image: Platform.OS === "ios" ? "safari" : "open_in_browser",
       },
     ];

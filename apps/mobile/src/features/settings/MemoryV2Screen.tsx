@@ -1105,7 +1105,11 @@ function MemoryV2ConnectedScreen({
                         <Text key={`current-${idx}`} textRole="footnote" className="text-foreground">{`- ${fact}`}</Text>
                       ))
                     ) : selectedFile.contentLoaded === false ? (
-                      <Text textRole="footnote" className="text-foreground-muted">{gt("Loading file…")}</Text>
+                      <View className="gap-2 py-1" accessibilityState={{ busy: true }}>
+                        <View className="h-3 w-3/4 rounded-full bg-subtle" />
+                        <View className="h-3 w-1/2 rounded-full bg-subtle" />
+                        <Text textRole="footnote" className="text-foreground-muted">{gt("Loading file…")}</Text>
+                      </View>
                     ) : (
                       <Text textRole="footnote" className="text-foreground-muted">{gt("No current facts recorded in this file.")}</Text>
                     )}

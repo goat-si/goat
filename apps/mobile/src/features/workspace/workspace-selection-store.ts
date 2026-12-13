@@ -18,6 +18,10 @@ import { rootStackState, type RootStackNavigation } from "../../lib/root-stack-r
 import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 import type { WorkspaceSelections } from "../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../state/atom-registry";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+} from "../../state/foreground-resume-coordinator";
 import { environmentPresentations } from "../../state/presentation";
 import {
   environmentThreadShells,
@@ -71,9 +75,8 @@ export function hydrateWorkspaceSelections() {
     .then((preferences) => {
       selections = { ...withoutRouteKeys(preferences.workspaceSelections), ...selections };
       saved = selections;
-      AppState.addEventListener("change", (status) => {
-        if (status !== "active") save();
-      });
+      attachForegroundResumeAppState(AppState, Platform.OS);
+      foregroundResumeCoordinator.subscribeLeave(() => save());
     })
     .catch(() => undefined);
   return hydration;

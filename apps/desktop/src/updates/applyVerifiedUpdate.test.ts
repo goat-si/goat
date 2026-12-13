@@ -460,6 +460,32 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     assert.equal(await exists(join(f.appDir, "goat2-desktop-nightly.sh")), false);
   });
 
+  it("the real helper relaunches a tarball app on the custom data folder and host port, not ~/.goat2 (#5946)", async () => {
+    const f = await linuxFixture("new.tar.gz");
+    const marker = join(f.root, "relaunch-env");
+    await writeFile(
+      f.execPath,
+      `#!/bin/sh\nprintf '%s|%s|%s\\n' "\${GOAT2_DATA_DIR-unset}" "\${GOAT2_HOST_PORT-unset}" "\${GOAT2_HOST_TOKEN-unset}" > '${marker}.tmp' && mv '${marker}.tmp' '${marker}'\n`,
+      { mode: 0o755 },
+    );
+    const dataDir = join(f.root, "custom data $(touch PWNED) [QA]");
+    const app = spawn("true");
+    await new Promise((resolve) => app.once("exit", resolve));
+    const deps = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace({
+      ...f.request,
+      processId: app.pid!,
+      relaunchDataDir: dataDir,
+      env: { PATH: "/usr/bin:/bin", GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "3974", GOAT2_HOST_TOKEN: "secret" },
+    }, deps);
+    const args = deps.spawns[0]!.args.slice(3);
+    // The helper environment is the scrubbed one: GOAT2_DATA_DIR reaches the relaunch only through the arguments.
+    assert.equal(await runHelper(args, { ...deps.spawns[0]!.env, GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" }), 1);
+    await waitFor(() => exists(marker), "relaunch", 2000);
+    assert.equal((await readFile(marker, "utf8")).trim(), dataDir + "|3974|unset");
+    assert.equal(await exists(join(f.root, "PWNED")), false);
+  });
+
   it("stages an AppImage as an executable copy and relaunches it directly", async () => {
     const f = await linuxFixture("GOAT-2-nightly-0.2.0-x86_64.AppImage");
     const appImage = join(f.root, HOSTILE_DIR, "GOAT 2.AppImage");
@@ -490,6 +516,37 @@ describe("applyVerifiedUpdateInPlace: Linux", () => {
     assert.deepEqual(deps.calls[2]!.args.slice(0, 4), ["-xzf", f.downloadedFile, "--no-same-owner", "--no-same-permissions"]);
     assert.equal(args[4], f.appDir);
     assert.deepEqual([args[10], args[11]], ["exec", join(f.appDir, "goat2-desktop-nightly.sh")]);
+  });
+
+  it("hands the active data folder and a custom host port to the helper as arguments, never as helper environment (#5946)", async () => {
+    const f = await linuxFixture("GOAT-2-nightly-0.2.0-linux-x64.tar.gz");
+    const dataDir = join(f.root, "custom data $(touch PWNED) [QA]");
+    const deps = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace({
+      ...f.request,
+      relaunchDataDir: dataDir,
+      env: { PATH: "/usr/bin:/bin", GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "3974", GOAT2_HOST_TOKEN: "secret" },
+    }, deps);
+    const { args, env } = deps.spawns[0]!;
+    assert.deepEqual(args.slice(-2), [dataDir, "3974"]);
+    assert.deepEqual(Object.keys(env).filter((key) => key.startsWith("GOAT2_")), [], "the helper itself inherits no GOAT2_ variable");
+  });
+
+  it("drops a relative data folder and a host port that is not 0-65535, and normalizes the port like the app (#5946)", async () => {
+    const cases = [
+      ["relative/data", "65536", "", ""], ["./data", "abc", "", ""], ["", "-1", "", ""], [undefined, "1e3", "", ""],
+      [undefined, "0", "", "0"], [undefined, " 03974 ", "", "3974"],
+    ] as const;
+    for (const [relaunchDataDir, port, wantDir, wantPort] of cases) {
+      const f = await linuxFixture("GOAT-2-nightly-0.2.0-linux-x64.tar.gz");
+      const deps = makeFakeInPlaceDeps();
+      await applyVerifiedUpdateInPlace({
+        ...f.request,
+        ...(relaunchDataDir !== undefined ? { relaunchDataDir } : {}),
+        env: { PATH: "/usr/bin:/bin", GOAT2_HOST_PORT: port },
+      }, deps);
+      assert.deepEqual(deps.spawns[0]!.args.slice(-2), [wantDir, wantPort], String(relaunchDataDir) + " " + port);
+    }
   });
 
   it("clears group/other write bits from a tarball unpacked under umask 0002", async () => {
@@ -700,6 +757,32 @@ describe("swap helper script (real /bin/sh)", () => {
     await waitFor(() => exists(stub.openLog), "relaunch");
     assert.deepEqual((await readFile(stub.openLog, "utf8")).split("\n").filter(Boolean), ["-n", "-g", f.target, "--args", BACKGROUND_RELAUNCH_FLAG]);
     assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
+  });
+
+  it("macOS end to end: open relaunches the new app on the custom data folder and host port (#5946)", async () => {
+    const f = await macFixture();
+    const envLog = join(f.root, "open-env.log");
+    const stub = await stubBin(f.root, {
+      open: '#!/bin/sh\nprintf "%s|%s|%s\\n" "${GOAT2_DATA_DIR-unset}" "${GOAT2_HOST_PORT-unset}" "${GOAT2_HOST_TOKEN-unset}" > ' + "'" + envLog + ".tmp' && mv '" + envLog + ".tmp' '" + envLog + "'\n",
+    });
+    const dataDir = join(f.root, "custom data $(touch PWNED) [QA]");
+    const app = await dummyApp();
+    const fakes = makeFakeInPlaceDeps();
+    await applyVerifiedUpdateInPlace(
+      {
+        ...f.request,
+        processId: app.pid!,
+        relaunchDataDir: dataDir,
+        env: { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "3974", GOAT2_HOST_TOKEN: "secret" },
+      },
+      { execFile: fakes.execFile, spawnDetached: createNodeInPlaceUpdateDeps().spawnDetached },
+    );
+    await waitFor(async () => (await readFile(join(f.updatesDir, "install-helper.log"), "utf8").catch(() => "")).includes("waiting for pid"), "helper start");
+    app.kill("SIGTERM");
+    await waitFor(() => exists(envLog), "relaunch");
+    assert.equal((await readFile(envLog, "utf8")).trim(), dataDir + "|3974|unset");
+    assert.equal(await readFile(join(f.target, "Contents", "MacOS", "GOAT 2"), "utf8"), "new-binary");
+    assert.equal(await exists(join(f.root, "PWNED")), false);
   });
 
   it("Linux AppImage end to end: swaps the file and execs the new AppImage", async () => {

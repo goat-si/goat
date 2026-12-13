@@ -7,7 +7,7 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useState } from "react";
-import { Text } from "react-native";
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { callGoat2NotificationsCommand } from "../agent-awareness/hostNotificationSettingsReader";

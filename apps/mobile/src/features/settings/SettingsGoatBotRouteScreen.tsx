@@ -4,7 +4,8 @@ import { goatBotAlertChoices } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
-import { Alert, Text } from "react-native";
+import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
 
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { channelEnvironment } from "../../state/channels";
@@ -96,7 +97,7 @@ export function SettingsGoatBotRouteScreen() {
     pickedEnvironmentId,
   });
   const label = (environmentId: EnvironmentId) =>
-    environments.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
+    environments.find((entry) => entry.environmentId === environmentId)?.label ?? gt("Saved machine");
   const status =
     resolution.state === "unknown"
       ? gt("Loading…")
@@ -338,7 +339,7 @@ function GoatBotProfileSection({
     );
   };
   const onPressArchive = (bot: BotProfile) => {
-    Alert.alert(
+    Dialog.alert(
       gt("Archive {name}?", { name: bot.name }),
       gt("It stops answering. Its conversation is kept and you can restore it from Archived."),
       [
