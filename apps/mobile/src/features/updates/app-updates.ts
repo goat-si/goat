@@ -477,14 +477,30 @@ function isAppUpdateUnavailableError(error: unknown): boolean {
   return typeof code === "string" && UPDATE_CHECK_UNAVAILABLE_ERROR_CODES.has(code);
 }
 
+const loadAndroidApkUpdater = () => import("./androidApkUpdater");
+
+function triggerAndroidSideloadUpdateCheck(kind: "launch" | "foreground"): void {
+  void loadAndroidApkUpdater()
+    .then((mod) =>
+      kind === "launch"
+        ? mod.triggerAndroidApkLaunchCheck()
+        : mod.startAndroidApkForegroundRecheck(),
+    )
+    .catch(() => {});
+}
+
 export function createAppUpdateLaunchCheck(
   client: AppUpdateClient = Updates,
 ): () => Promise<void> | undefined {
   let started = false;
 
   return () => {
-    if (started || !isAppUpdateCheckAvailable(client)) return undefined;
+    if (started) return undefined;
     started = true;
+    // Android sideload APKs ship without EAS OTA (Updates.isEnabled === false), so trigger
+    // the non-blocking GitHub Beta release check independently of Expo OTA availability.
+    triggerAndroidSideloadUpdateCheck("launch");
+    if (!isAppUpdateCheckAvailable(client)) return undefined;
     return runAppUpdateCheck({ client });
   };
 }
@@ -512,8 +528,10 @@ export function createAppUpdateForegroundRecheck(
   let started = false;
 
   return () => {
-    if (started || !isAppUpdateCheckAvailable(client)) return;
+    if (started) return;
     started = true;
+    triggerAndroidSideloadUpdateCheck("foreground");
+    if (!isAppUpdateCheckAvailable(client)) return;
     let backgroundedAtMs: number | null = null;
     AppState.addEventListener("change", (state) => {
       if (state === "background") {

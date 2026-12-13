@@ -183,3 +183,48 @@ it("ships an App Store Connect compliant opaque 1024x1024 RGB iOS icon PNG", () 
   expect(colorType).toBe(2); // 8-bit RGB, no alpha channel
   expect(chunkTypes).not.toContain("tRNS");
 });
+
+it.each([undefined, "0", "true", "yes", ""])(
+  "keeps Android sideload self-update OFF and blocks REQUEST_INSTALL_PACKAGES when GOAT_ANDROID_SELF_UPDATE=%j",
+  async (flag) => {
+    vi.stubEnv("GOAT_ANDROID_SELF_UPDATE", flag);
+    const config = await loadConfig("production");
+    const extra = config.extra as Record<string, unknown> | undefined;
+    expect(extra?.androidSelfUpdateEnabled).toBe(false);
+    expect(config.android?.permissions ?? []).not.toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+    expect(config.android?.blockedPermissions ?? []).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+    expect(getPluginOptions(config, "./plugins/withAndroidSelfUpdate.cjs")).toEqual({ enabled: false });
+  },
+);
+
+it("enables Android sideload self-update only when GOAT_ANDROID_SELF_UPDATE=1 on non-EAS-production builds", async () => {
+  vi.stubEnv("GOAT_ANDROID_SELF_UPDATE", "1");
+  vi.stubEnv("EAS_BUILD", "");
+  vi.stubEnv("EAS_BUILD_PROFILE", "");
+  const config = await loadConfig("production");
+  const extra = config.extra as Record<string, unknown> | undefined;
+  expect(extra?.androidSelfUpdateEnabled).toBe(true);
+  expect(config.android?.blockedPermissions ?? []).not.toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+  expect(getPluginOptions(config, "./plugins/withAndroidSelfUpdate.cjs")).toEqual({ enabled: true });
+});
+
+it("refuses Android sideload self-update on EAS production builds even if GOAT_ANDROID_SELF_UPDATE=1", async () => {
+  vi.stubEnv("GOAT_ANDROID_SELF_UPDATE", "1");
+  vi.stubEnv("EAS_BUILD", "true");
+  vi.stubEnv("EAS_BUILD_PROFILE", "production");
+  const config = await loadConfig("production");
+  const extra = config.extra as Record<string, unknown> | undefined;
+  expect(extra?.androidSelfUpdateEnabled).toBe(false);
+  expect(config.android?.blockedPermissions ?? []).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+  expect(getPluginOptions(config, "./plugins/withAndroidSelfUpdate.cjs")).toEqual({ enabled: false });
+});
+
+it("ignores GOAT_ANDROID_SELF_UPDATE=1 when loaded by @expo/env from local .env files", async () => {
+  vi.stubEnv("GOAT_ANDROID_SELF_UPDATE", "1");
+  vi.stubEnv("__EXPO_ENV_LOADED", JSON.stringify(["GOAT_ANDROID_SELF_UPDATE"]));
+  const config = await loadConfig("production");
+  const extra = config.extra as Record<string, unknown> | undefined;
+  expect(extra?.androidSelfUpdateEnabled).toBe(false);
+  expect(config.android?.blockedPermissions ?? []).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
+  expect(getPluginOptions(config, "./plugins/withAndroidSelfUpdate.cjs")).toEqual({ enabled: false });
+});

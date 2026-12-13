@@ -13,6 +13,28 @@ import {
 
 type AppVariant = "development" | "preview" | "production";
 
+// Capture explicit process env before loadRepoEnv() merges .env / .env.local AND reject values
+// injected from apps/mobile/.env* by @expo/env (tracked in __EXPO_ENV_LOADED) so local dotfiles
+// cannot accidentally enable sideload APK self-updates (REQUEST_INSTALL_PACKAGES) on Play AAB builds.
+function isEnvLoadedFromExpoDotenv(key: string): boolean {
+  const raw = process.env.__EXPO_ENV_LOADED;
+  if (!raw) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.includes(key);
+  } catch {
+    return false;
+  }
+}
+
+const explicitAndroidSelfUpdateEnv = isEnvLoadedFromExpoDotenv("GOAT_ANDROID_SELF_UPDATE")
+  ? undefined
+  : process.env.GOAT_ANDROID_SELF_UPDATE;
+const isEasProductionBuild =
+  process.env.EAS_BUILD === "true" && process.env.EAS_BUILD_PROFILE === "production";
+const isAndroidSelfUpdateEnabled =
+  explicitAndroidSelfUpdateEnv === "1" && !isEasProductionBuild;
+
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 
@@ -328,8 +350,12 @@ const config: ExpoConfig = {
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
     permissions: ["android.permission.RECORD_AUDIO"],
-    // expo-sensors declares this for its pedometer, which the app does not use.
-    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    // expo-sensors declares ACTIVITY_RECOGNITION for its unused pedometer; Play AAB builds also
+    // block REQUEST_INSTALL_PACKAGES so no transitive AAR can declare sideload install permission.
+    blockedPermissions: [
+      "android.permission.ACTIVITY_RECOGNITION",
+      ...(isAndroidSelfUpdateEnabled ? [] : ["android.permission.REQUEST_INSTALL_PACKAGES"]),
+    ],
   },
   web: {
     favicon: variant.assets.appIcon,
@@ -446,6 +472,9 @@ const config: ExpoConfig = {
       },
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
+    // Registered before withGoatPenRs so LIFO mod execution runs our additive settings.gradle exclude
+    // after withGoatPenRs's assignment, keeping both exclusions intact when goat-pen-rs is unlinked.
+    ["./plugins/withAndroidSelfUpdate.cjs", { enabled: isAndroidSelfUpdateEnabled }],
     // goat-pen-rs (the Rust client core and conversation cache) is linked only when its native artifacts match the
     // sources; otherwise autolinking leaves it out with a warning (GOAT_MOBILE_REQUIRE_PEN_RS=1 fails instead).
     "./plugins/withGoatPenRs.cjs",
@@ -471,6 +500,7 @@ const config: ExpoConfig = {
   extra: {
     appVariant: APP_VARIANT,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
+    androidSelfUpdateEnabled: isAndroidSelfUpdateEnabled,
     relay: {
       hostedAppUrl: repoEnv.GOAT_HOSTED_APP_URL ?? null,
       connectAuthPolicyVersion: 1,

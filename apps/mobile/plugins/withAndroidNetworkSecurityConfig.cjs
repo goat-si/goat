@@ -19,6 +19,10 @@ const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
     <domain includeSubdomains="false">pen-relay.pos090001.workers.dev</domain>
     <domain includeSubdomains="false">api.axiom.co</domain>
     <domain includeSubdomains="false">u.expo.dev</domain>
+    <domain includeSubdomains="false">api.github.com</domain>
+    <domain includeSubdomains="false">github.com</domain>
+    <domain includeSubdomains="false">objects.githubusercontent.com</domain>
+    <domain includeSubdomains="false">release-assets.githubusercontent.com</domain>
     <trust-anchors>
       <certificates src="system" />
     </trust-anchors>

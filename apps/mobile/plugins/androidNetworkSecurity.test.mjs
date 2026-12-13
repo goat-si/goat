@@ -79,6 +79,10 @@ test("Android requires system-trusted HTTPS for shipped public services and keep
       ...releaseRelayDomains.map((hostname) => domain(hostname, "false")),
       domain("api.axiom.co", "false"),
       domain("u.expo.dev", "false"),
+      domain("api.github.com", "false"),
+      domain("github.com", "false"),
+      domain("objects.githubusercontent.com", "false"),
+      domain("release-assets.githubusercontent.com", "false"),
     ]);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
