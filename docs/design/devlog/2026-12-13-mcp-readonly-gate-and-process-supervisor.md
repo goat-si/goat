@@ -26,7 +26,8 @@ Constraint: **0 net lines added to `crates/goat2-host-core/src/`**.
 ## Verification Status
 
 - [x] A-Gate plan audit (Codex `gpt-6.1-terra` `xhigh`)
-- [x] Build & focused tests (`tool_approval_policy` 10/10, `process_supervisor` 6/6, `lazy_stdio` real-process 5-crash quarantine E2E 1/1, `control_extended` 5/5)
-- [x] `cargo fmt --all --check` & `cargo clippy --all-targets --no-deps -- -D warnings` on touched crates
-- [ ] Dual C-Gate reviews (0 P0/P1)
-- [ ] Full crate tests, `pnpm run check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`, PR Fast CI GREEN
+- [x] Build & focused tests (`tool_approval_policy` 11/11, `process_supervisor` 7/7, `lazy_stdio` real-process E2E 15/15 including 5-crash quarantine & cross-session persistence, `control_extended` 5/5)
+- [x] Dual C-Gate reviews (2 rounds, Codex `gpt-6.1-terra` `xhigh`): hardened late-crash terminal state guards, mandatory server/schema fingerprints, process-wide per-path durable file lock, merged on-disk quarantine persistence with fail-closed corruption handling, and strict CLI flag validation.
+- [x] `cargo fmt --all --check` (0) & `cargo clippy -p goat2-host-mcp -p goat2-host-mcp-dispatch -p goat2-acp-mcp-bridge --all-targets --no-deps -- -D warnings` (0)
+- [x] `node scripts/check-discipline.ts origin/goat2 HEAD` (`0 finding(s)`) & `pnpm run check:ratchets` (0 regressions; `crates/goat2-host-core/src/` = 0 lines changed)
+- NOT RUN: macOS / Windows native test execution (verified cross-OS compilation structure and CI Fast Windows Rust check on PR).

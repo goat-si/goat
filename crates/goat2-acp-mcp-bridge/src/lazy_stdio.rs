@@ -425,11 +425,26 @@ fn load_quarantine_state(
         let _ = std::fs::remove_file(&path);
         return (VecDeque::new(), None);
     }
-    let Ok(bytes) = std::fs::read(&path) else {
+    if !path.exists() {
         return (VecDeque::new(), None);
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (
+            VecDeque::new(),
+            Some(
+                "McpServerQuarantined: unreadable quarantine state file; manual restart (--reset-quarantine) required."
+                    .to_owned(),
+            ),
+        );
     };
     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-        return (VecDeque::new(), None);
+        return (
+            VecDeque::new(),
+            Some(
+                "McpServerQuarantined: corrupt quarantine state file; manual restart (--reset-quarantine) required."
+                    .to_owned(),
+            ),
+        );
     };
     let now = now_epoch_ms();
     let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
@@ -451,15 +466,44 @@ fn load_quarantine_state(
 
 fn save_quarantine_state(
     cache_path: Option<&PathBuf>,
-    crashes: &VecDeque<u64>,
-    quarantined: Option<&str>,
+    window: Duration,
+    max_crashes: usize,
+    crashes: &mut VecDeque<u64>,
+    quarantined: &mut Option<String>,
 ) {
     let Some(path) = quarantine_state_path(cache_path) else {
         return;
     };
+    // Merge with any existing on-disk state so a non-quarantined proxy can NEVER erase
+    // another concurrent proxy's crashes or established quarantine.
+    let (disk_crashes, disk_quarantined) = load_quarantine_state(cache_path, window, false);
+    if quarantined.is_none()
+        && let Some(reason) = disk_quarantined
+    {
+        *quarantined = Some(reason);
+    }
+    let now_ms = now_epoch_ms();
+    let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
+    let mut merged: Vec<u64> = disk_crashes
+        .into_iter()
+        .chain(crashes.iter().copied())
+        .filter(|&ts| now_ms.saturating_sub(ts) < window_ms)
+        .collect();
+    merged.sort_unstable();
+    merged.dedup();
+    *crashes = merged.into_iter().collect();
+    if quarantined.is_none() && max_crashes > 0 && crashes.len() >= max_crashes {
+        *quarantined = Some(format!(
+            "McpServerQuarantined: MCP server quarantined after {}/{} crashes within {}s; automatic restarts are disabled until manual restart.",
+            crashes.len(),
+            max_crashes,
+            window.as_secs(),
+        ));
+    }
+
     let payload = json!({
         "crashTimestampsMs": crashes.iter().copied().collect::<Vec<u64>>(),
-        "quarantinedReason": quarantined,
+        "quarantinedReason": quarantined.as_deref(),
     });
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return;
@@ -467,9 +511,13 @@ fn save_quarantine_state(
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension("tmp");
+    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     if std::fs::write(&tmp, &bytes).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -797,6 +845,13 @@ impl Proxy {
     }
 
     async fn dispatch_request(&mut self, id: Value, method: String, msg: Value) {
+        if self.running.is_none() && self.quarantined.is_none() {
+            let (_, disk_q) =
+                load_quarantine_state(self.cfg.cache_path.as_ref(), self.cfg.crash_window, false);
+            if let Some(reason) = disk_q {
+                self.quarantined = Some(reason);
+            }
+        }
         if let Some(reason) = self.quarantined.clone() {
             return self.reply_error(id, INTERNAL_ERROR, &reason);
         }
@@ -1247,22 +1302,33 @@ impl Proxy {
         }
         self.crash_timestamps.push_back(now_ms);
         if self.cfg.max_crashes > 0 && self.crash_timestamps.len() >= self.cfg.max_crashes {
-            let reason = format!(
+            self.quarantined = Some(format!(
                 "McpServerQuarantined: MCP server quarantined after {}/{} crashes within {}s; automatic restarts are disabled until manual restart.",
                 self.crash_timestamps.len(),
                 self.cfg.max_crashes,
                 self.cfg.crash_window.as_secs(),
-            );
+            ));
             save_quarantine_state(
                 self.cfg.cache_path.as_ref(),
-                &self.crash_timestamps,
-                Some(&reason),
+                self.cfg.crash_window,
+                self.cfg.max_crashes,
+                &mut self.crash_timestamps,
+                &mut self.quarantined,
             );
-            self.quarantined = Some(reason);
             self.retry_at = None;
             return;
         }
-        save_quarantine_state(self.cfg.cache_path.as_ref(), &self.crash_timestamps, None);
+        save_quarantine_state(
+            self.cfg.cache_path.as_ref(),
+            self.cfg.crash_window,
+            self.cfg.max_crashes,
+            &mut self.crash_timestamps,
+            &mut self.quarantined,
+        );
+        if self.quarantined.is_some() {
+            self.retry_at = None;
+            return;
+        }
         if ran_for.is_some_and(|d| d >= BACKOFF_RESET_AFTER) {
             self.failures = 0;
         }
