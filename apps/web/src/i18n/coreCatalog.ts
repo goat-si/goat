@@ -7,6 +7,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "./translations/en/*.json",
     // groups/settings.ts
     "!./translations/en/settings.json",
+    "!./translations/en/settings.control.json",
     "!./translations/en/settings.computerUse.json",
     "!./translations/en/settings.search.json",
     "!./translations/en/settings.sourceControl.json",
@@ -33,6 +34,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/stageMode.json",
     // groups/genui.ts
     "!./translations/en/genui.json",
+    // groups/proofTimeline.ts
+    "!./translations/en/proofTimeline.json",
   ],
   { eager: true, import: "default" },
 );

@@ -231,7 +231,10 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
       ...(tabId ? { tabId } : {}),
     },
     watching,
-    REMOTE_BROWSER_STREAM_OPTIONS,
+    {
+      ...REMOTE_BROWSER_STREAM_OPTIONS,
+      useBinaryMedia: !thread.machine,
+    },
   );
   const frame = event?.type === "frame" ? event : null;
   const state: NoPictureState | "live" =

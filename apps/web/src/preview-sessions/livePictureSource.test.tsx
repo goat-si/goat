@@ -639,4 +639,133 @@ describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2
       URL.revokeObjectURL = prevRevokeObjectURL;
     }
   });
+
+  it("streams binary /ws/control/media frames with viewport dimensions and replaces frame on unavailable reason", async () => {
+    const prevHost = window.goat2Host;
+    const prevFetch = globalThis.fetch;
+    const prevWs = globalThis.WebSocket;
+
+    const sockets: Array<{ emit: (type: string, ev: unknown) => void }> = [];
+    class MockBinaryWs {
+      binaryType = "blob";
+      readyState = 0;
+      private listeners = new Map<string, Array<(ev: unknown) => void>>();
+      constructor(_url: string) {
+        sockets.push(this);
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      send(_data: string) {}
+      close() {
+        this.readyState = 3;
+      }
+      emit(type: string, ev: unknown) {
+        if (type === "open") this.readyState = 1;
+        if (type === "close") this.readyState = 3;
+        for (const fn of this.listeners.get(type) ?? []) fn(ev);
+      }
+    }
+
+    const fakeClient = {
+      subscribePreviewFrames: vi.fn(() => () => {}),
+    } as unknown as HostClient;
+
+    function Probe() {
+      const ev = useLiveDesktopFrame(
+        fakeClient,
+        { threadId: "thr_bin_1", surface: "browser", tabId: "tab-1" },
+        true,
+        { useBinaryMedia: true },
+      );
+      if (!ev) return <div data-state="connecting" />;
+      if (ev.type === "frame") {
+        return (
+          <div
+            data-state="live"
+            data-seq={String(ev.seq)}
+            data-vp={`${ev.viewportWidth ?? 0}x${ev.viewportHeight ?? 0}`}
+          />
+        );
+      }
+      return <div data-state="unavailable" data-reason={ev.reason} />;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      window.goat2Host = { wsUrl: "ws://127.0.0.1:4123/ws", token: "tok_bin" };
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ticket: "tkt_bin",
+              sessionId: "cms_bin",
+              expiresInSecs: 30,
+              expiresAtMs: 999999,
+              wsPath: "/ws/control/media",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      ) as unknown as typeof fetch;
+      globalThis.WebSocket = MockBinaryWs as unknown as typeof WebSocket;
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(sockets).toHaveLength(1);
+      expect(fakeClient.subscribePreviewFrames).not.toHaveBeenCalled();
+
+      // Emit open + viewport metadata + 17-byte binary JPEG frame.
+      const binFrame = new Uint8Array(17 + 4);
+      const view = new DataView(binFrame.buffer);
+      view.setUint8(0, 1); // version
+      view.setUint8(1, 1); // browser
+      view.setUint8(2, 0); // jpeg
+      view.setUint8(3, 1); // KEYFRAME
+      view.setUint32(4, 1, false); // seq
+      view.setUint16(8, 800, false);
+      view.setUint16(10, 500, false);
+      view.setUint32(12, 40, false);
+      view.setUint8(16, 0);
+      binFrame.set([0xff, 0xd8, 0xff, 0xd9], 17);
+
+      act(() => {
+        sockets[0]?.emit("open", {});
+        sockets[0]?.emit("message", {
+          data: JSON.stringify({ type: "viewport", viewportWidth: 1440, viewportHeight: 900 }),
+        });
+        sockets[0]?.emit("message", { data: binFrame.buffer });
+      });
+
+      expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe("live");
+      expect(container.querySelector("[data-state]")?.getAttribute("data-vp")).toBe("1440x900");
+
+      // Emit non-private unavailable (`paused`): immediately replaces live frame!
+      act(() => {
+        sockets[0]?.emit("message", {
+          data: JSON.stringify({ type: "unavailable", reason: "paused", seq: 2 }),
+        });
+      });
+
+      expect(container.querySelector("[data-state]")?.getAttribute("data-state")).toBe("unavailable");
+      expect(container.querySelector("[data-state]")?.getAttribute("data-reason")).toBe("paused");
+
+      act(() => {
+        root.unmount();
+      });
+    } finally {
+      container.remove();
+      window.goat2Host = prevHost as typeof window.goat2Host & {};
+      globalThis.fetch = prevFetch;
+      globalThis.WebSocket = prevWs;
+    }
+  });
 });

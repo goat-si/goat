@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "Браузер выкл.",
+  "settings.control.pill.browserOn": "Браузер вкл.",
+  "settings.control.pill.computerOff": "Компьютер выкл.",
+  "settings.control.pill.computerOn": "Компьютер вкл.",
+  "settings.control.pill.offline": "Хост офлайн",
+  "settings.control.subtitle": "Управляйте автоматизацией рабочего стола, браузера и телефона из единого центра.",
+  "settings.control.tabsAria": "Поверхности управления",
+  "settings.control.title": "Управление"
+}

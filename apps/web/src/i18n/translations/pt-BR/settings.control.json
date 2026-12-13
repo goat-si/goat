@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "Navegador desativado",
+  "settings.control.pill.browserOn": "Navegador ativado",
+  "settings.control.pill.computerOff": "Computador desativado",
+  "settings.control.pill.computerOn": "Computador ativado",
+  "settings.control.pill.offline": "Host offline",
+  "settings.control.subtitle": "Gerencie superfícies de automação de desktop, navegador e telefone em um único hub.",
+  "settings.control.tabsAria": "Superfícies de controle",
+  "settings.control.title": "Controle"
+}

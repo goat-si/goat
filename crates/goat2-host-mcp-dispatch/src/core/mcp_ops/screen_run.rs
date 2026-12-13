@@ -383,6 +383,32 @@ impl McpSurface {
                 &caller.run_id,
                 meta.clone(),
             );
+            let private_surface_hit = matches!(
+                meta.error_code.as_deref(),
+                Some(
+                    "private_mode"
+                        | "privateMode"
+                        | "secure_input_active"
+                        | "excluded_surface"
+                        | "screen_capture_disabled"
+                        | "secret_fill_blocked"
+                )
+            );
+            let recorder = crate::screen::proof_recorder::shared_proof_recorder_for_data_dir(
+                &self.options().data_dir,
+            );
+            recorder.record_screen_run(crate::screen::proof_recorder::RecordScreenRunProof {
+                thread_id: caller.thread_id.as_str(),
+                cell_id: &cell_id,
+                title: meta.title.as_deref(),
+                status: &status,
+                total_duration_ms: duration_ms,
+                calls: meta.calls.as_deref().unwrap_or(&[]),
+                targets: meta.targets.as_deref().unwrap_or(&[]),
+                images: &images,
+                secret_fill: fill,
+                private_surface_hit,
+            });
         }
         let item = goat2_contracts::TurnItem {
             id: ItemId::from(cell_id.as_str()),

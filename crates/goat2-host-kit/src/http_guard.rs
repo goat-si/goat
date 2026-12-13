@@ -430,6 +430,7 @@ pub fn log_route_label(path: &str) -> &'static str {
     match path {
         "/health" => "/health",
         "/ws" => "/ws",
+        "/ws/control/media" => "/ws/control/media",
         "/mcp" => "/mcp",
         MCP_RUNTIME_CHALLENGE_PATH => MCP_RUNTIME_CHALLENGE_PATH,
         crate::auth::ws_ticket::WS_TICKET_PATH => crate::auth::ws_ticket::WS_TICKET_PATH,
@@ -696,6 +697,7 @@ fn physical_ios_device_action(path: &str) -> Option<&str> {
 
 fn is_ws_path(path: &str) -> bool {
     path == "/ws"
+        || path == "/ws/control/media"
         || path == "/ws/speech"
         || path.starts_with("/ws/speech/")
         || path == "/api/device-hub/vendor/serve-sim/helper/ws"

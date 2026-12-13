@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "ブラウザ オフ",
+  "settings.control.pill.browserOn": "ブラウザ オン",
+  "settings.control.pill.computerOff": "コンピュータ オフ",
+  "settings.control.pill.computerOn": "コンピュータ オン",
+  "settings.control.pill.offline": "ホスト オフライン",
+  "settings.control.subtitle": "デスクトップ、ブラウザ、スマートフォンの自動操作サーフェスを一元管理します。",
+  "settings.control.tabsAria": "制御サーフェス",
+  "settings.control.title": "コントロール"
+}

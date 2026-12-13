@@ -51,6 +51,7 @@ enum Wire {
 const ROUTES: &[(&str, Wire)] = &[
     // UI, phone and peer WebSockets: frames are budgeted by tests/wire_budget.rs.
     ("/ws", Wire::Stream),
+    ("/ws/control/media", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/mesh/cards", Wire::Stream),
     ("/mesh/thread", Wire::Stream),
@@ -108,6 +109,11 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/media-gen/library", Wire::NoStore),
     ("/api/media-gen/file/{token}", Wire::NoStore),
     ("/api/pen/pair/result", Wire::NoStore),
+    ("/api/control/proofs/{thread_id}", Wire::NoStore),
+    (
+        "/api/control/proofs/{thread_id}/frames/{frame_ref}",
+        Wire::NoStore,
+    ),
     // Left as they are, with the reason.
     (
         "/health",

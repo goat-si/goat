@@ -25,6 +25,7 @@ export const SETTINGS_MACHINES_PATH = "/settings/machines";
 export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
 
 // Legacy paths preserved as constants for permanent redirects and backward compatibility.
+export const SETTINGS_CONTROL_PATH = "/settings/control";
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
 export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
@@ -61,6 +62,7 @@ export type CanonicalSettingsPath =
   | typeof SETTINGS_SECURITY_SYSTEM_PATH;
 
 export type GeneralSettingsTab = "general" | "notifications" | "shortcuts";
+export type ControlSettingsTab = "computer" | "browser" | "devices";
 export type MemoryStorageTab = "memory" | "storage" | "archived";
 export type SecuritySystemTab = "secrets" | "os-permissions" | "developer" | "about";
 export type FleetSettingsTab = "table" | "routing" | "analysis";
@@ -286,7 +288,23 @@ export function resolveSettingsRoute(
     };
   }
 
-  // Group 3: Controls (Computer use, Browser, Phone & Devices, Vault & Secrets)
+  // Group 3: Controls (Unified 3-tab Control hub alias + canonical Computer use, Browser, Phone & Devices, Vault & Secrets)
+  if (path === SETTINGS_CONTROL_PATH) {
+    const rawTab = (search.tab ?? hashAnchor).toLowerCase();
+    const { tab: _consumedTab, ...restSearch } = search;
+    const canonicalPath =
+      rawTab === "browser"
+        ? SETTINGS_BROWSER_PATH
+        : rawTab === "devices" || rawTab === "phone" || rawTab === "phone-use"
+          ? SETTINGS_DEVICES_PATH
+          : SETTINGS_COMPUTER_USE_PATH;
+    return {
+      kind: "settings",
+      canonicalPath,
+      search: restSearch,
+      redirected: true,
+    };
+  }
   if (path === SETTINGS_COMPUTER_USE_PATH) {
     return {
       kind: "settings",

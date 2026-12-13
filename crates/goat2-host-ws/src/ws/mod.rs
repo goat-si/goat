@@ -4,6 +4,8 @@ pub mod client_compression;
 mod codec;
 mod conn_support;
 mod connection;
+pub mod control_media;
+pub mod control_proofs;
 use self::conn_support::*;
 mod fanout;
 use self::fanout::*;

@@ -67,6 +67,17 @@ pub fn auth_routing_router(
     ))
     .merge(bot_avatar_http::router(
         host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(ws::control_media::router(
+        host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(ws::control_proofs::router(
         auth.0,
         auth.1.clone(),
         auth.2.clone(),

@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "Browser off",
+  "settings.control.pill.browserOn": "Browser on",
+  "settings.control.pill.computerOff": "Computer off",
+  "settings.control.pill.computerOn": "Computer on",
+  "settings.control.pill.offline": "Host offline",
+  "settings.control.subtitle": "Manage desktop, browser, and phone automation surfaces from one control hub.",
+  "settings.control.tabsAria": "Control surfaces",
+  "settings.control.title": "Control"
+}
