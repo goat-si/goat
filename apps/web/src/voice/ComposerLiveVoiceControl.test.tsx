@@ -20,7 +20,8 @@ let root: Root;
 
 async function tick(): Promise<void> {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Drain the chained fetch/json promise callbacks the control awaits.
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
   });
 }
 
