@@ -28,7 +28,7 @@ use crate::assets::{
 const MAX_BASE64_CHARS: usize = MAX_TOOL_OUTPUT_IMAGE_BYTES.div_ceil(3) * 4;
 
 /// Cheap check so non-image tool completions skip `spawn_blocking` altogether.
-pub(crate) fn output_has_inline_images(item: &TurnItem) -> bool {
+pub fn output_has_inline_images(item: &TurnItem) -> bool {
     let TurnItemBody::DynamicTool {
         output: Some(output),
         ..
@@ -245,11 +245,7 @@ fn ingest_block(
 }
 
 /// Externalize inline images in a `DynamicTool.output` JSON value into `threads/<id>/blobs/`.
-pub(crate) fn ingest_tool_output_value(
-    assets: &AssetService,
-    thread_id: &ThreadId,
-    output: &mut Value,
-) {
+pub fn ingest_tool_output_value(assets: &AssetService, thread_id: &ThreadId, output: &mut Value) {
     let mut budget = IngestBudget {
         kept_count: 0,
         kept_bytes: 0,

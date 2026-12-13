@@ -7,10 +7,7 @@ use crate::{api::Reason, mcp::key_domains::merge_back::Boundary, store::ThreadSt
 
 /// Convert only a checked, nonempty cursor for the target incarnation into a durable
 /// admission boundary. The actor must still perform its checked append against `cursor`.
-pub(crate) fn admission_boundary(
-    target: &ThreadCard,
-    cursor: &ThreadCursor,
-) -> ForkResult<Boundary> {
+pub fn admission_boundary(target: &ThreadCard, cursor: &ThreadCursor) -> ForkResult<Boundary> {
     let epoch = cursor.epoch.as_str();
     if cursor.seq == 0
         || cursor.epoch != target.epoch
@@ -29,7 +26,7 @@ pub(crate) fn admission_boundary(
 }
 
 /// Validate the direct fork relationship before reading or sending any source content.
-pub(crate) fn validate_lineage(source: &ThreadCard, target: &ThreadCard) -> ForkResult<()> {
+pub fn validate_lineage(source: &ThreadCard, target: &ThreadCard) -> ForkResult<()> {
     let origin = source
         .forked_from
         .as_ref()
@@ -55,7 +52,7 @@ pub(crate) fn validate_lineage(source: &ThreadCard, target: &ThreadCard) -> Fork
 
 /// Select a completed run and render its bounded delta. Source and target cards must come
 /// from checked lookups; the actor still checks the target under its append lock.
-pub(crate) fn prepare(
+pub fn prepare(
     store: &dyn ThreadStore,
     source_card: &ThreadCard,
     target: &ThreadCard,

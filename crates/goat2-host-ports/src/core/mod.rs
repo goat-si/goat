@@ -22,6 +22,12 @@ pub mod mcp_ops;
 pub mod pressure_schedule;
 /// Provider wait and retry state of a run (moved from goat2-host-core, host free).
 pub mod provider_wait;
+/// Queue selection and mutation policy (moved from goat2-host-core, host free).
+pub mod queue_policy;
+/// Run admission scheduler with priority queue (moved from goat2-host-core, host free).
+pub mod sched;
+/// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
+pub mod tool_images;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).

@@ -12,7 +12,7 @@ use crate::mcp::{
 };
 
 #[derive(Debug)]
-pub(crate) enum ReceiptError {
+pub enum ReceiptError {
     DurableUnavailable,
     Store(rusqlite::Error),
     Worker(tokio::task::JoinError),
@@ -20,18 +20,18 @@ pub(crate) enum ReceiptError {
 }
 
 #[derive(Debug)]
-pub(crate) struct Reserved(Receipt);
+pub struct Reserved(Receipt);
 #[derive(Debug)]
-pub(crate) struct Admitting(Receipt);
+pub struct Admitting(Receipt);
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Replay {
+pub enum Replay {
     Accepted { target_id: String, input_id: String },
     Rejected { code: Rejection },
 }
 
 #[derive(Debug)]
-pub(crate) enum ReserveResult {
+pub enum ReserveResult {
     Fresh(Reserved),
     Replay(Replay),
     Conflict,
@@ -114,7 +114,7 @@ fn reconcile_row(
     Ok(())
 }
 
-pub(crate) async fn reconcile_retry(
+pub async fn reconcile_retry(
     keys: &KeysHandle,
     threads: Arc<dyn ThreadStore>,
     request: String,
@@ -141,7 +141,7 @@ pub(crate) async fn reconcile_retry(
     .await
 }
 
-pub(crate) async fn reconcile_startup(
+pub async fn reconcile_startup(
     keys: &KeysHandle,
     threads: Arc<dyn ThreadStore>,
     now: i64,
@@ -173,7 +173,7 @@ pub(crate) async fn reconcile_startup(
     .await
 }
 
-pub(crate) async fn reserve(
+pub async fn reserve(
     keys: &KeysHandle,
     request_id: String,
     source: String,
@@ -207,7 +207,7 @@ pub(crate) async fn reserve(
 }
 
 /// Only a successful durable CAS yields a token authorizing the checked append.
-pub(crate) async fn admit(
+pub async fn admit(
     keys: &KeysHandle,
     reserved: Reserved,
     boundary: Boundary,
@@ -225,7 +225,7 @@ pub(crate) async fn admit(
 }
 
 /// Call only after a verified append; a failure leaves the durable outcome uncertain.
-pub(crate) async fn accept(
+pub async fn accept(
     keys: &KeysHandle,
     admitting: Admitting,
     target_id: String,
@@ -244,7 +244,7 @@ pub(crate) async fn accept(
 }
 
 /// Call only when no append has been proven, before admission or after a refusal.
-pub(crate) async fn reject_reserved(
+pub async fn reject_reserved(
     keys: &KeysHandle,
     reserved: Reserved,
     code: Rejection,
@@ -254,7 +254,7 @@ pub(crate) async fn reject_reserved(
 }
 
 /// Release the exact reservation only when the caller has not attempted admission.
-pub(crate) async fn release(keys: &KeysHandle, reserved: Reserved) -> Result<(), ReceiptError> {
+pub async fn release(keys: &KeysHandle, reserved: Reserved) -> Result<(), ReceiptError> {
     let changed = run(durable(keys)?, move |store| {
         domain::release(store, &reserved.0)
     })
@@ -267,7 +267,7 @@ pub(crate) async fn release(keys: &KeysHandle, reserved: Reserved) -> Result<(),
 }
 
 /// Release after the actor proves that a passing refusal applied nothing.
-pub(crate) async fn release_admitting(
+pub async fn release_admitting(
     keys: &KeysHandle,
     admitting: Admitting,
 ) -> Result<(), ReceiptError> {
@@ -282,7 +282,7 @@ pub(crate) async fn release_admitting(
     }
 }
 
-pub(crate) async fn reject_admitting(
+pub async fn reject_admitting(
     keys: &KeysHandle,
     admitting: Admitting,
     code: Rejection,
@@ -309,10 +309,7 @@ async fn reject(
 }
 
 /// Preserve uncertainty after an append whose outcome could not be verified.
-pub(crate) async fn unresolved(
-    keys: &KeysHandle,
-    admitting: Admitting,
-) -> Result<(), ReceiptError> {
+pub async fn unresolved(keys: &KeysHandle, admitting: Admitting) -> Result<(), ReceiptError> {
     let changed = run(durable(keys)?, move |store| {
         domain::unresolved(store, &admitting.0)
     })

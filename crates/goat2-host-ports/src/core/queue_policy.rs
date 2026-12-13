@@ -1,6 +1,6 @@
 //! Queue selection and mutation policy.
 
-use super::actor::Refusal;
+use crate::api::Refusal;
 use crate::api::commands::Reason;
 use goat2_contracts::{InputId, InputMode, InputSource, QueuedInput};
 
@@ -16,14 +16,14 @@ fn child(q: &QueuedInput) -> bool {
 /// run it starts among the person's messages) goes before child reports, and child reports go
 /// before routines and other system wakes. Each tier keeps its arrival order. Other threads keep
 /// the order above.
-pub(super) fn take_batch(pending: &[QueuedInput], bot: bool) -> Vec<QueuedInput> {
+pub fn take_batch(pending: &[QueuedInput], bot: bool) -> Vec<QueuedInput> {
     if let Some(q) = pending.iter().find(|q| q.mode == InputMode::Interrupt) {
         return vec![q.clone()];
     }
     if bot {
         let people: Vec<_> = pending
             .iter()
-            .filter(|q| crate::bot::from_person(q))
+            .filter(|q| q.source.is_human() && q.created_by != Some(goat2_contracts::Actor::Agent))
             .cloned()
             .collect();
         if !people.is_empty() {
@@ -43,12 +43,11 @@ fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
     let Some(head) = pending.first() else {
         return Vec::new();
     };
-    if let Some(origin_run) = super::actor::usage_limit::retry_origin_run_of_input(&head.input_id) {
+    if let Some(origin_run) = super::usage_limit::retry_origin_run_of_input(&head.input_id) {
         return pending
             .iter()
             .filter(|q| {
-                super::actor::usage_limit::retry_origin_run_of_input(&q.input_id)
-                    == Some(origin_run)
+                super::usage_limit::retry_origin_run_of_input(&q.input_id) == Some(origin_run)
             })
             .cloned()
             .collect();
@@ -65,7 +64,7 @@ fn oldest_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
 }
 
 /// Native compaction must occupy a run on its own, including in collect mode.
-pub(super) fn split_compact_controls(
+pub fn split_compact_controls(
     mut batch: Vec<QueuedInput>,
     driver: &goat2_contracts::EngineDriver,
 ) -> Vec<QueuedInput> {
@@ -84,7 +83,7 @@ pub(super) fn split_compact_controls(
     batch
 }
 
-pub(super) fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusal> {
+pub fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusal> {
     if child(q) {
         return Err(Refusal::new(
             Reason::NotAllowed,
@@ -101,7 +100,7 @@ pub(super) fn editable(q: &QueuedInput, text: Option<&str>) -> Result<(), Refusa
 }
 
 /// Simulate the fold's ordered position changes, including unnamed starting inputs.
-pub(super) fn reorder(pending: &[QueuedInput], moved: &[InputId]) -> Result<(), Refusal> {
+pub fn reorder(pending: &[QueuedInput], moved: &[InputId]) -> Result<(), Refusal> {
     let mut result: Vec<_> = pending.iter().collect();
     for (position, id) in moved.iter().enumerate() {
         let Some(index) = result.iter().position(|q| q.input_id == *id) else {
@@ -157,7 +156,7 @@ pub(super) fn reorder(pending: &[QueuedInput], moved: &[InputId]) -> Result<(), 
     Ok(())
 }
 
-pub(super) struct PromoteState {
+pub struct PromoteState {
     pub continuation: bool,
     pub running: bool,
     pub stopping: bool,
@@ -166,7 +165,7 @@ pub(super) struct PromoteState {
     pub turn_ready: bool,
 }
 
-pub(super) fn promote(q: Option<&QueuedInput>, state: PromoteState) -> Result<(), Refusal> {
+pub fn promote(q: Option<&QueuedInput>, state: PromoteState) -> Result<(), Refusal> {
     let q = q.ok_or_else(|| Refusal::new(Reason::NotQueued, "the input is no longer queued"))?;
     let reason = if state.continuation {
         Some("an engine continuation cannot be steered")

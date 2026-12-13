@@ -15,7 +15,7 @@ const EMPTY: &str = "- No user-visible delta items.\n";
 /// Render only the source fork's own delta. The caller must validate the selected point and
 /// provide complete source lines. Call off the async runtime because blob reads are synchronous.
 #[allow(dead_code)] // Foundation until merge-back admission is wired.
-pub(crate) fn render_merge_summary(
+pub fn render_merge_summary(
     store: &dyn ThreadStore,
     selected: &ForkedFrom,
     lines: &[LogLine],

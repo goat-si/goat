@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use goat2_contracts::ThreadId;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
-use crate::pressure::Level;
+use goat2_host_kit::pressure::Level;
 
 /// Who is waiting for a run slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
