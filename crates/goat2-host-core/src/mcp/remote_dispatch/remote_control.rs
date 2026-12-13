@@ -187,7 +187,11 @@ pub async fn thread_send_remote(
         Err(error) => return error,
     };
     if !resp.ok {
-        return resp.into_surface();
+        return if resp.error.is_some() {
+            resp.into_surface()
+        } else {
+            uncertain()
+        };
     }
     let Some(Value::Object(mut receipt)) = resp.value else {
         return uncertain();

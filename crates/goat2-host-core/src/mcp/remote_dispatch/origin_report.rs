@@ -206,12 +206,31 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             }
             None => call_peer_rpc(dispatch, &binding.origin_peer_node_id, body, stamp).await,
         };
+        let uncertain = || {
+            SurfaceResult::err(
+                ErrorCode::UnknownOutcome,
+                "outcome_unknown",
+                "The origin did not confirm this report. Check the launcher before reporting again.",
+                false,
+            )
+        };
         let (resp, _, _) = match sent {
             Ok(ok) => ok,
+            // A new unkeyed call consumes a new sequence and could wake the launcher twice.
+            Err(SurfaceResult::Error { error })
+                if args.client_request_id.is_none()
+                    && matches!(error.reason.as_str(), "host_unavailable" | "remote_error") =>
+            {
+                return uncertain();
+            }
             Err(err) => return err,
         };
         if !resp.ok {
-            return resp.into_surface();
+            return if resp.error.is_some() {
+                resp.into_surface()
+            } else {
+                uncertain()
+            };
         }
         // Only a matching acknowledgement can settle this reservation. Keep the same
         // sequence available for a keyed retry if a peer returns an incomplete answer.
@@ -220,12 +239,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
             ack["delivered"].as_bool() == Some(expected)
                 && ack["originThreadId"] == binding.origin_thread_id.as_str()
         }) {
-            return SurfaceResult::err(
-                ErrorCode::UnknownOutcome,
-                "outcome_unknown",
-                "The origin did not confirm this report. Check the launcher before reporting again.",
-                false,
-            );
+            return uncertain();
         }
         // A report the origin did not take (reportDelivery none) settles nothing: a failed run
         // end after it still wakes the origin.
