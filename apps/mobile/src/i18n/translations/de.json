@@ -3791,5 +3791,7 @@
   "7954b157f21e78f7": "Nicht zugestellt",
   "7f787f9f22e4c218": "{botName} hat diese Nachricht nicht angenommen",
   "8ca37b849f4ea251": "Der Anhang ist abgelaufen. Bitte hänge die Datei erneut an.",
-  "344eb54bee2c3fbc": "Die Nachricht ist größer als 64 KB. Kürze sie und sende sie erneut."
+  "344eb54bee2c3fbc": "Die Nachricht ist größer als 64 KB. Kürze sie und sende sie erneut.",
+  "08edb0dc001ce135": "Aktuelle Runde von {title} stoppen",
+  "a7e42e3b7cd67a47": "Aktuelle Runde von {title} wird gestoppt"
 }

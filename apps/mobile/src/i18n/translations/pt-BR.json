@@ -3791,5 +3791,7 @@
   "7954b157f21e78f7": "Não entregue",
   "7f787f9f22e4c218": "{botName} não aceitou esta mensagem",
   "8ca37b849f4ea251": "O anexo expirou. Anexe o arquivo novamente.",
-  "344eb54bee2c3fbc": "A mensagem tem mais de 64 KB. Encurte-a e envie novamente."
+  "344eb54bee2c3fbc": "A mensagem tem mais de 64 KB. Encurte-a e envie novamente.",
+  "08edb0dc001ce135": "Parar o turno atual de {title}",
+  "a7e42e3b7cd67a47": "Parando o turno atual de {title}"
 }

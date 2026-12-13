@@ -79,6 +79,7 @@ pub(super) async fn cli_version(
 ) -> Result<Option<String>, ()> {
     let mut launch = Launch::new(program)
         .without_host_identity()
+        .without_unrelated_provider_credentials(&["OPENAI_API_KEY", "CODEX_API_KEY"])
         .arg("--version");
     launch.cwd = Some(cwd.to_path_buf());
     launch.kill_grace = FORCE_KILL_AFTER;

@@ -487,7 +487,19 @@ struct HelperSafetyTests {
         && withoutFramesFeatures.contains("overlayAck")
         && !withoutFramesFeatures.contains("frames")
         && withoutFrames["version"] == nil
+        && withoutFrames["accessibility"] == nil
+        && withoutFrames["screenRecording"] == nil
         && withoutFrames["inputMonitoring"] == nil)
+    let withGrants = HelperSafety.helloGreeting(
+      protocolVersion: 1, pid: 789, bundleId: "si.goat.goat2.nightly.computer-use",
+      frameCaptureAvailable: true, version: "0.73.1-goat.12",
+      accessibility: true, screenRecording: true, inputMonitoring: false)
+    check(
+      "hello greeting carries optional accessibility and screenRecording preflight booleans",
+      (withGrants["accessibility"] as? Bool) == true
+        && (withGrants["screenRecording"] as? Bool) == true
+        && (withGrants["inputMonitoring"] as? Bool) == false
+        && JSONSerialization.isValidJSONObject(withGrants))
     let withInputMonitoringTrue = HelperSafety.helloGreeting(
       protocolVersion: 1, pid: 789, bundleId: "si.goat.goat2.nightly.computer-use",
       frameCaptureAvailable: true, version: "0.73.1-goat.2", inputMonitoring: true)

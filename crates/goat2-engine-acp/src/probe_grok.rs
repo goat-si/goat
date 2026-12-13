@@ -335,8 +335,11 @@ pub async fn acp_initialize_only(
         command.current_dir(cwd);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(command.as_std_mut(), false);
-    let mut child = crate::process::spawn_retrying_text_busy(&mut command)
-        .map_err(|e| format!("spawn: {e}"))?;
+    let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
+        &mut command,
+        crate::process::spawn_retrying_text_busy,
+    )
+    .map_err(|e| format!("spawn: {e}"))?;
     let mut group = crate::probe::support::GroupGuard::new(child.id());
     #[cfg(all(test, unix))]
     if tests::HOLD_WRITE_UNTIL_EXIT
@@ -389,13 +392,13 @@ pub async fn acp_initialize_only(
     match init_result {
         Ok(Some(result)) => {
             group.kill_now();
-            let _ = child.start_kill();
+            tree.kill(&mut child);
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
             Ok(result)
         }
         Err(error) => {
             group.kill_now();
-            let _ = child.start_kill();
+            tree.kill(&mut child);
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
             Err(error)
         }
@@ -404,12 +407,13 @@ pub async fn acp_initialize_only(
                 .await
             {
                 Ok(Ok(status)) => {
+                    tree.close();
                     group.disarm();
                     Some(status.to_string())
                 }
                 _ => {
                     group.kill_now();
-                    let _ = child.start_kill();
+                    tree.kill(&mut child);
                     let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
                     None
                 }

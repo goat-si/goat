@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "Простаивает",
   "settings.memory.peer.needsFullRefresh": "Нужно полное обновление",
   "settings.memory.peer.noPending": "Нет ожидающих изменений",
+  "settings.memory.peer.remoteDisabled": "На удалённом устройстве отключена синхронизация памяти",
   "settings.memory.peer.syncDisabled": "Синхронизация отключена",
   "settings.memory.peer.syncing": "Синхронизация",
   "settings.memory.peer.syncingChanges": "Синхронизация изменений",

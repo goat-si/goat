@@ -286,6 +286,8 @@ pub fn build_launch(
         .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
         .map(OsString::from)
         .collect();
+    launch = launch
+        .without_unrelated_provider_credentials(&crate::process::orphans::CLAUDE_CREDENTIAL_ENV);
     launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
     let mut env: Vec<(String, String)> = vec![
         // v1 ClaudeHome.ts:76, kept verbatim ("goat-rename: legacy").
@@ -397,6 +399,8 @@ pub fn build_strict_mcp_launch(
         .chain(goat2_engine_api::process::HOST_RUNTIME_ENV_KEYS.iter())
         .map(OsString::from)
         .collect();
+    launch = launch
+        .without_unrelated_provider_credentials(&crate::process::orphans::CLAUDE_CREDENTIAL_ENV);
     launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
     let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())];
     env.extend(options.env.iter().cloned());

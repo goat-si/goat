@@ -305,7 +305,7 @@ pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
 /// 256 log lines (never under the attention lock, which is dropped for the scan). Callers holding
 /// another lock (Host::publish_refreshed under the publish-order lock) serve once before taking
 /// it.
-pub(crate) fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
+pub fn serve(host: &Host, mut card: ThreadCard) -> ThreadCard {
     let mut a = host.inner.bot.state().attention.lock().expect("attention");
     load(host, &mut a);
     let read = a.read.get(&card.id).copied().unwrap_or(0);
@@ -399,7 +399,7 @@ fn start_snapshot_worker(host: &Host) {
 
 /// `mark_read {threadId, seq}`: the person read the thread up to `seq` (marks only move
 /// forward). Returns the card to send again.
-pub(crate) fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
+pub fn mark_read(host: &Host, thread: &ThreadId, seq: u64) -> Option<ThreadCard> {
     let card = host.store().card(thread)?;
     let last = host.store().last_seq(thread).unwrap_or(card.applied_seq);
     let advanced = {

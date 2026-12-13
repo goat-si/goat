@@ -14,6 +14,7 @@ import {
   type TailscaleStatusReason,
 } from "./fleetRuntimeClient.ts";
 import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export interface TailscaleProxyRoutingSectionProps {
   /** Optional snapshot override for isolated tests. */
@@ -235,6 +236,7 @@ function TailscaleProxyRoutingBody({
   onSyncOpenCodex,
   remoteMcpBand,
 }: TailscaleProxyRoutingSectionProps & { readonly remoteMcpBand: ReactNode }) {
+  const imeForm = useImeSafeFormProps();
   const tr = useWebT();
   const liveRuntime = useFleetRuntimeStatus();
   const runtime = runtimeOverride ?? liveRuntime;
@@ -546,7 +548,7 @@ function TailscaleProxyRoutingBody({
                 />
               </div>
 
-              <form onSubmit={(e) => void handleSaveCliEndpoint(e)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <form {...imeForm} onSubmit={(e) => void handleSaveCliEndpoint(e)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <label htmlFor="cli-proxy-endpoint-input" style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: INK }}>
                   {tr("fleet.runtime.cliProxyEndpointLabel")}
                 </label>

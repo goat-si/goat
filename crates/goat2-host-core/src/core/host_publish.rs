@@ -750,7 +750,7 @@ impl Host {
 
     /// One running item of the thread (live, [Self::item_started]), e.g. the question a request
     /// inside a run refers to.
-    pub(crate) fn running_item(
+    pub fn running_item(
         &self,
         id: &ThreadId,
         item_id: &ItemId,
@@ -801,7 +801,7 @@ impl Host {
     }
 
     /// [crate::api::WsHost::live_streams]: a lookup under the live lock, nothing cloned.
-    pub(crate) fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+    pub fn live_streams(&self, id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
         let live = self.inner.live.lock().expect("live");
         let Some(entry) = live.get(id) else {
             return HashSet::new();

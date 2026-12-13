@@ -3791,5 +3791,7 @@
   "7954b157f21e78f7": "Not Delivered",
   "7f787f9f22e4c218": "{botName} did not accept this message",
   "8ca37b849f4ea251": "Attachment expired. Please re-attach the file.",
-  "344eb54bee2c3fbc": "Message is larger than 64 KB. Shorten it and send again."
+  "344eb54bee2c3fbc": "Message is larger than 64 KB. Shorten it and send again.",
+  "08edb0dc001ce135": "Stop {title}'s current turn",
+  "a7e42e3b7cd67a47": "Stopping {title}'s current turn"
 }

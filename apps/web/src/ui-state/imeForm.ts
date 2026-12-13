@@ -8,7 +8,13 @@
 //   other key, focus leaving a field or a pointer press, so a composition ended by a click or a missed keyup never
 //   swallows a later Enter.
 // A later Enter submits. The chat composer keeps its own rule (one Enter sends, ComposerPromptEditor.tsx).
-import { useState } from "react";
+import {
+  useState,
+  type CompositionEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import { isImeComposingEvent, type ImeKeyEventLike } from "./ime.ts";
 
 /** How long after compositionend a plain Enter keydown still belongs to the press that ended the composition. */
@@ -26,6 +32,22 @@ export interface ImeSafeFormProps {
   readonly onCompositionEnd: (event: { readonly timeStamp: number }) => void;
   readonly onBlur: () => void;
   readonly onPointerDown: () => void;
+}
+
+export interface ImeSafeFormHandlers {
+  readonly onKeyDown?: (event: KeyboardEvent<HTMLFormElement>) => void;
+  readonly onKeyUp?: (event: KeyboardEvent<HTMLFormElement>) => void;
+  readonly onCompositionEnd?: (event: CompositionEvent<HTMLFormElement>) => void;
+  readonly onBlur?: (event: FocusEvent<HTMLFormElement>) => void;
+  readonly onPointerDown?: (event: PointerEvent<HTMLFormElement>) => void;
+}
+
+export interface ComposedImeSafeFormProps {
+  readonly onKeyDown: (event: KeyboardEvent<HTMLFormElement>) => void;
+  readonly onKeyUp: (event: KeyboardEvent<HTMLFormElement>) => void;
+  readonly onCompositionEnd: (event: CompositionEvent<HTMLFormElement>) => void;
+  readonly onBlur: (event: FocusEvent<HTMLFormElement>) => void;
+  readonly onPointerDown: (event: PointerEvent<HTMLFormElement>) => void;
 }
 
 export function createImeSafeFormProps(): ImeSafeFormProps {
@@ -59,7 +81,31 @@ export function createImeSafeFormProps(): ImeSafeFormProps {
 }
 
 /** Spread on a <form> whose fields take text: the Enter that ends an IME composition never submits it (#5660). */
-export function useImeSafeFormProps(): ImeSafeFormProps {
+export function useImeSafeFormProps(): ImeSafeFormProps;
+export function useImeSafeFormProps(handlers: ImeSafeFormHandlers): ComposedImeSafeFormProps;
+export function useImeSafeFormProps(handlers?: ImeSafeFormHandlers): ImeSafeFormProps | ComposedImeSafeFormProps {
   const [props] = useState(createImeSafeFormProps);
-  return props;
+  if (!handlers) return props;
+  return {
+    onKeyDown(event: KeyboardEvent<HTMLFormElement>) {
+      props.onKeyDown(event);
+      handlers.onKeyDown?.(event);
+    },
+    onKeyUp(event: KeyboardEvent<HTMLFormElement>) {
+      props.onKeyUp();
+      handlers.onKeyUp?.(event);
+    },
+    onCompositionEnd(event: CompositionEvent<HTMLFormElement>) {
+      props.onCompositionEnd(event);
+      handlers.onCompositionEnd?.(event);
+    },
+    onBlur(event: FocusEvent<HTMLFormElement>) {
+      props.onBlur();
+      handlers.onBlur?.(event);
+    },
+    onPointerDown(event: PointerEvent<HTMLFormElement>) {
+      props.onPointerDown();
+      handlers.onPointerDown?.(event);
+    },
+  };
 }

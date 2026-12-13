@@ -185,7 +185,70 @@ impl MemoryDreamEngine {
             }
         }
 
+        let _ = self.expire_stale_pending_l1_approvals(service).await;
         Ok(summary)
+    }
+
+    /// Synchronously expires any staged `.dream/pending_l1_approval.json` items whose
+    /// `base_sha256` no longer matches the current on-disk SHA-256 of their target L1 file
+    /// (`MEMORY.md` or `USER.md`).
+    ///
+    /// Preserves still-fresh items and the `cleanupMigration` envelope flag; removes the file
+    /// completely when no fresh items remain. Contention with an active approve/dismiss lock
+    /// returns `Ok(Vec::new())` safely without failing startup or dreaming.
+    pub fn expire_stale_pending_l1_approvals_sync(&self) -> Result<Vec<String>, MemoryError> {
+        let _guard = match self.lock_pending_l1() {
+            Ok(g) => g,
+            Err(MemoryError::Conflict { .. }) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let (items, cleanup_migration) = self.read_pending_l1_envelope()?;
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut surviving = Vec::with_capacity(items.len());
+        let mut expired = Vec::new();
+        for item in items {
+            let target_path = item.path.as_deref().unwrap_or("MEMORY.md");
+            if !matches!(target_path, "MEMORY.md" | "USER.md") {
+                expired.push(format!("{target_path}@{}", item.run_id));
+                continue;
+            }
+            let abs = resolve_no_symlinks(&self.memory_root, Path::new(target_path))?;
+            let current_content = match fs::read_to_string(&abs) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(MemoryError::Io(e)),
+            };
+            let current_sha = sha256_str_hex(&current_content);
+            if current_sha != item.base_sha256 {
+                expired.push(format!("{target_path}@{}", item.run_id));
+            } else {
+                surviving.push(item);
+            }
+        }
+        if !expired.is_empty() {
+            self.write_pending_l1_approvals(&surviving, cleanup_migration)?;
+            tracing::info!(
+                expired = ?expired,
+                remaining = surviving.len(),
+                "auto-expired stale pending L1 dreaming approval(s)"
+            );
+        }
+        Ok(expired)
+    }
+
+    /// Async wrapper around [`Self::expire_stale_pending_l1_approvals_sync`] that also marks
+    /// `MemoryService` status dirty when any stale approval was cleared.
+    pub async fn expire_stale_pending_l1_approvals(
+        &self,
+        service: &MemoryService,
+    ) -> Result<Vec<String>, MemoryError> {
+        let expired = self.expire_stale_pending_l1_approvals_sync()?;
+        if !expired.is_empty() {
+            service.mark_status_dirty();
+        }
+        Ok(expired)
     }
 
     /// On-disk envelope supporting both legacy single-object `.dream/pending_l1_approval.json`

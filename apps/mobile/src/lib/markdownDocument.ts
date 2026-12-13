@@ -263,6 +263,38 @@ interface VideoTagState {
   label: string;
 }
 
+function lastPartChar(parts: readonly string[]): string {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const part = parts[i];
+    if (part && part.length > 0) return part.at(-1) ?? "";
+  }
+  return "";
+}
+
+function escapeTrailingUnescapedBang(parts: string[]): void {
+  let partIndex = parts.length - 1;
+  while (partIndex >= 0 && (parts[partIndex]?.length ?? 0) === 0) partIndex -= 1;
+  if (partIndex < 0) return;
+  const lastPart = parts[partIndex] ?? "";
+  if (!lastPart.endsWith("!")) return;
+  let backslashes = 0;
+  let idx = partIndex;
+  let charPos = lastPart.length - 2;
+  while (idx >= 0) {
+    const part = parts[idx] ?? "";
+    while (charPos >= 0 && part[charPos] === "\\") {
+      backslashes += 1;
+      charPos -= 1;
+    }
+    if (charPos >= 0) break;
+    idx -= 1;
+    charPos = idx >= 0 ? (parts[idx]?.length ?? 0) - 1 : -1;
+  }
+  if (backslashes % 2 === 0) {
+    parts[partIndex] = `${lastPart.slice(0, -1)}\\!`;
+  }
+}
+
 /**
  * Called only for parsed HTML nodes, so Markdown code examples keep their literal tags.
  * `anchors` and `videos` are shared across sibling inline HTML nodes because each of those carries a single tag.
@@ -280,22 +312,24 @@ export function markdownHtmlContent(
     options.anchors ??
     anchorMarkdown(tags.map((tag) => tag[0]).filter((tag) => ANCHOR_TAG.test(tag)));
   const videos: VideoTagState = options.videos ?? { open: 0, emitted: false, label: "" };
-  let result = "";
+  const parts: string[] = [];
   let end = 0;
   for (const match of tags) {
     const text = content.slice(end, match.index);
-    result += anchors.open > 0 ? escapeLinkLabel(text) : text;
+    const segment = anchors.open > 0 ? escapeLinkLabel(text) : text;
+    if (segment.length > 0) parts.push(segment);
     const replacement = htmlTagMarkdown(match[0], anchors, videos, options);
-    if (replacement === "[" && bangBefore(result, result.length))
-      result = `${result.slice(0, -1)}\\!`;
-    result +=
-      anchors.open > 0 && /[\s[]/.test(result.at(-1) ?? "")
+    if (replacement === "[") escapeTrailingUnescapedBang(parts);
+    const emitted =
+      anchors.open > 0 && /[\s[]/.test(lastPartChar(parts))
         ? replacement.replace(/^ /, "")
         : replacement;
+    if (emitted.length > 0) parts.push(emitted);
     end = match.index + match[0].length;
   }
   const text = content.slice(end);
-  return result + (anchors.open > 0 ? escapeLinkLabel(text) : text);
+  parts.push(anchors.open > 0 ? escapeLinkLabel(text) : text);
+  return parts.join("");
 }
 
 function htmlTagMarkdown(

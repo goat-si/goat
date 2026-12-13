@@ -473,7 +473,7 @@ pub(crate) fn handle_for_connection<'a>(
     })
 }
 
-pub(crate) fn bot_channels_disabled_error() -> CommandError {
+pub fn bot_channels_disabled_error() -> CommandError {
     CommandError {
         code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
         reason: "bot_channels_disabled".to_owned(),

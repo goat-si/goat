@@ -16,3 +16,29 @@ it.each([["ko", ko], ["ja", ja]] as const)("shows usage heading in %s", async (l
   expect(el.querySelector("h1")?.textContent).toBe(catalog["nav.usage"]);
   act(() => root.unmount());
 });
+
+it("appends + to session count when wire session list is truncated", () => {
+  const el = document.createElement("div");
+  const root = createRoot(el);
+  act(() => root.render(
+    <UsageHeader
+      loading={false}
+      reportingCount={1}
+      eligibleCount={1}
+      totalTokens={12_000}
+      threadCount={50}
+      countUnit="session"
+      countTruncated
+      tab="tokens"
+      onTabChange={() => {}}
+      presentProviders={[]}
+      hiddenProviders={new Set()}
+      onToggleProvider={() => {}}
+      onClearProviderFilters={() => {}}
+      refreshing={false}
+      onRefresh={() => {}}
+    />,
+  ));
+  expect(el.textContent).toContain("50+");
+  act(() => root.unmount());
+});

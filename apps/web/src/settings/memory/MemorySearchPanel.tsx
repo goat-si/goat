@@ -7,6 +7,7 @@ import { Button, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { SearchIcon } from "./memoryIcons.tsx";
 import { formatRelativeMemoryTime, type MemoryOverviewScopeFilter } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export interface MemorySearchBotOption {
   readonly botId: string;
@@ -95,6 +96,7 @@ export function MemorySearchPanel({
   onSelectFile,
   onOpenThread,
 }: MemorySearchPanelProps) {
+  const imeForm = useImeSafeFormProps();
   const webT = useWebT();
   const trimmed = query.trim();
   const hasSearch = activeQuery.trim().length > 0;
@@ -123,7 +125,7 @@ export function MemorySearchPanel({
         gap: 10,
       }}
     >
-      <form
+      <form {...imeForm}
         onSubmit={handleSubmit}
         style={{
           display: "flex",

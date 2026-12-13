@@ -145,7 +145,9 @@ impl MuseLaunch {
     /// The process launch for `mode`, or for `extra` arguments (`--version`) when `mode` is None.
     /// Environment as sdk.ts `museEnvironment`: no `META_API_KEY` under any case, `MUSE_NO_AUTO_UPDATE=1`.
     pub(crate) fn command(&self, mode: Option<ServeMode>, extra: &[&str]) -> Launch {
-        let mut launch = Launch::new(self.program()).without_host_identity();
+        let mut launch = Launch::new(self.program())
+            .without_host_identity()
+            .without_unrelated_provider_credentials(&["MUSE_API_KEY"]);
         launch.args = self.args.iter().map(OsString::from).collect();
         if let Some(mode) = mode {
             launch

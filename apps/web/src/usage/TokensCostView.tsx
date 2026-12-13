@@ -338,8 +338,11 @@ export function TokensCostView({
         ? `${breakdown.hasEstimatedCost ? "~" : ""}${formatUsd(breakdown.totalCostUsd)}`
         : "—";
 
-  const one = breakdown.threadCount === 1;
-  const count = formatCount(breakdown.threadCount);
+  const truncated = ledger && breakdown.sessionCountTruncated === true;
+  const one = breakdown.threadCount === 1 && !truncated;
+  const count = truncated
+    ? `${formatCount(breakdown.threadCount)}+`
+    : formatCount(breakdown.threadCount);
   const costKey = ledger
     ? breakdown.hasEstimatedCost ? (one ? "usage.tokens.estSessionOne" : "usage.tokens.estSessionOther") : (one ? "usage.tokens.reportSessionOne" : "usage.tokens.reportSessionOther")
     : breakdown.hasEstimatedCost ? (one ? "usage.tokens.estThreadOne" : "usage.tokens.estThreadOther") : (one ? "usage.tokens.reportThreadOne" : "usage.tokens.reportThreadOther");

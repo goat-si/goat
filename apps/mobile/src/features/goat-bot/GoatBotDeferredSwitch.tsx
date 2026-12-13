@@ -27,22 +27,29 @@ export function GoatBotDeferredSwitch(props: {
   readonly shell: BotThreadShellLike | null;
   readonly next: GoatBotNextModel | null;
   readonly onStopTurn: StopBotTurn | null;
+  /** Shared pending state from the chat's turn-stop controller when present. */
+  readonly stopping?: boolean | undefined;
   /** Whether this person may act in the chat now (the same gate as sending to the bot). */
   readonly mayStop: boolean;
 }) {
   const gt = useSafeGT();
   const { environmentId, threadId } = props;
-  const [stopping, setStopping] = useState<string | null>(null);
+  const [localStopping, setLocalStopping] = useState<string | null>(null);
   const pending = deferredProviderSwitch(props.shell, props.next);
   if (pending === null || environmentId === null || threadId === null) return null;
   const provider = pending.providerLabel;
   const stop = props.onStopTurn;
-  const busy = stopping === pending.runId;
+  const sharedStopping = props.stopping !== undefined;
+  const busy = sharedStopping ? props.stopping === true : localStopping === pending.runId;
   const switchNow = () => {
     if (busy || stop === null) return;
-    setStopping(pending.runId);
+    if (sharedStopping) {
+      void stop({ environmentId, threadId, runId: pending.runId });
+      return;
+    }
+    setLocalStopping(pending.runId);
     void Promise.resolve(stop({ environmentId, threadId, runId: pending.runId })).finally(() =>
-      setStopping(null),
+      setLocalStopping(null),
     );
   };
   return (

@@ -27,6 +27,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { cn } from "../../lib/utils";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export type SecretRequestTurnItem = Extract<OrchestrationV2TurnItem, { type: "secret_request" }>;
 
@@ -168,6 +169,13 @@ function SecretRequestCardContent({
   });
   const showSecret = protectedSecret.revealed;
   const revealDisabled = submitting || (!showSecret && !protectedSecret.armed);
+  const imeForm = useImeSafeFormProps({
+    onBlur(event) {
+      if (showSecret && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        protectedSecret.mask();
+      }
+    },
+  });
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const inFlightRef = useRef(false);
@@ -327,11 +335,7 @@ function SecretRequestCardContent({
       data-secret-request-status="pending"
       data-protected-secret={protectedSecret.phase}
       data-v2-item-type="secret_request"
-      onBlur={(event) => {
-        if (showSecret && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          protectedSecret.mask();
-        }
-      }}
+      {...imeForm}
       onSubmit={handleFormSubmit}
       className={cn(
         "min-w-0 space-y-2.5 text-foreground",

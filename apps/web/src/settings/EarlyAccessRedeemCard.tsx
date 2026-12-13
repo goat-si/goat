@@ -11,6 +11,7 @@ import {
   StatusPill,
   disabledStyle,
 } from "./projects/styles.tsx";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export type EarlyAccessStatusKind = "waitlist" | "early_access" | "earlyAccess" | "active";
 export type EarlyAccessTier = "waitlist" | "free" | "pro" | "ultra" | "team" | "enterprise";
@@ -134,6 +135,7 @@ const SUCCESS_BOX_STYLE: CSSProperties = {
 };
 
 export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccessRedeemCardProps) {
+  const imeForm = useImeSafeFormProps();
   const webT = useWebT();
   const [codeInput, setCodeInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -335,7 +337,7 @@ export function EarlyAccessRedeemCard({ earlyAccess, onRedeemCode }: EarlyAccess
       ) : null}
 
       {showRedeemForm ? (
-        <form onSubmit={(event) => void handleSubmit(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <form {...imeForm} onSubmit={(event) => void handleSubmit(event)} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <label htmlFor="goat2-early-access-code" style={text(12, MUTED, 500)}>
             {webT(
               unlocked

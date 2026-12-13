@@ -1,5 +1,8 @@
 //! Shared child-process utilities: bounded front-trimming stderr tails and process-group guards.
 
+mod env_scrub;
+pub use env_scrub::*;
+
 /// Default byte cap kept by [StderrTail] (64 KiB).
 pub const DEFAULT_STDERR_TAIL_BYTES: usize = 64 * 1024;
 
@@ -80,21 +83,6 @@ pub fn bundled_node(dir: &std::path::Path) -> Option<std::path::PathBuf> {
 /// crash handling applies (the forge helper is started again).
 pub fn node_heap_limit_arg(megabytes: u32) -> std::ffi::OsString {
     format!("--max-old-space-size={megabytes}").into()
-}
-
-/// Removes [HOST_RUNTIME_ENV_KEYS] and `ELECTRON_RUN_AS_NODE` from `command` (including any
-/// case-variant keys currently present in this process's environment).
-pub fn scrub_host_runtime_env(command: &mut std::process::Command) {
-    for key in HOST_RUNTIME_ENV_KEYS {
-        command.env_remove(key);
-    }
-    command.env_remove("ELECTRON_RUN_AS_NODE");
-    for (name, _) in std::env::vars_os() {
-        let text = name.to_string_lossy();
-        if is_host_runtime_env_key(&text) || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE") {
-            command.env_remove(&name);
-        }
-    }
 }
 
 /// Bounded byte tail of a child process's stderr (front-trimmed on overflow).

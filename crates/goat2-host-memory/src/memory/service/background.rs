@@ -72,10 +72,12 @@ impl MemoryService {
                 let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
             }
         });
-        let extractor = EpisodicExtractor::spawn(
+        let extractor = EpisodicExtractor::spawn_with_llm(
             self.memory_root.clone(),
             self.device_id.clone(),
             self.is_enabled(),
+            EXTRACTOR_QUEUE_CAPACITY,
+            Arc::clone(&self.episodic_llm),
             Some(cb),
         );
         *guard = Some(extractor);

@@ -51,7 +51,7 @@ export function chipPastedThreadLinks(input: {
   const held = input.shells.filter((shell) => shell.environmentId === input.environmentId);
   const refs = held.map((shell) => scopeThreadRef(shell.environmentId, shell.id));
   const records = new Map<string, ThreadContextRecord>();
-  let text = "";
+  const textParts: string[] = [];
   let cursor = 0;
   let shift = 0;
   for (const link of links) {
@@ -79,11 +79,11 @@ export function chipPastedThreadLinks(input: {
     };
     records.set(record.contextId, record);
     const reference = formatComposerContextReference(record);
-    text += input.text.slice(cursor, link.start) + reference;
+    textParts.push(input.text.slice(cursor, link.start), reference);
     shift += reference.length - (link.end - link.start);
     cursor = link.end;
   }
   if (records.size === 0) return null;
-  text += input.text.slice(cursor);
-  return { text, records: [...records.values()], caret: inserted.end + shift };
+  textParts.push(input.text.slice(cursor));
+  return { text: textParts.join(""), records: [...records.values()], caret: inserted.end + shift };
 }

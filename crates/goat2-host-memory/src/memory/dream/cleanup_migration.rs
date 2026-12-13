@@ -357,13 +357,14 @@ pub fn collect_cross_file_preserved_claims(
 ) -> BTreeSet<String> {
     let mut norms = BTreeSet::new();
     for (path, edit) in staged {
-        if path == exclude_path {
+        // Never count unapproved L1 pages (`MEMORY.md`, `USER.md`) as cross-file preservation
+        // targets: if L1 approval is later dismissed, the relocated fact would be lost.
+        if path == exclude_path || edit.is_l1 || matches!(path.as_str(), "MEMORY.md" | "USER.md") {
             continue;
         }
         for line in edit.new_content.lines() {
             if is_bullet_line(line) {
-                let norm =
-                    normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(line.trim())));
+                let norm = normalize_for_dedup(strip_bullet_metadata(line));
                 if !norm.is_empty() {
                     norms.insert(norm);
                 }

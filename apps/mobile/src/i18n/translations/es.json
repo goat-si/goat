@@ -3791,5 +3791,7 @@
   "7954b157f21e78f7": "No entregado",
   "7f787f9f22e4c218": "{botName} no aceptó este mensaje",
   "8ca37b849f4ea251": "El archivo adjunto caducó. Vuelve a adjuntar el archivo.",
-  "344eb54bee2c3fbc": "El mensaje supera los 64 KB. Acórtalo y vuelve a enviarlo."
+  "344eb54bee2c3fbc": "El mensaje supera los 64 KB. Acórtalo y vuelve a enviarlo.",
+  "08edb0dc001ce135": "Detener el turno actual de {title}",
+  "a7e42e3b7cd67a47": "Deteniendo el turno actual de {title}"
 }

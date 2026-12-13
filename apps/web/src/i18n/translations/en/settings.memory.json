@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "Idle",
   "settings.memory.peer.needsFullRefresh": "Needs full refresh",
   "settings.memory.peer.noPending": "No pending changes",
+  "settings.memory.peer.remoteDisabled": "Remote machine has Memory Sync disabled",
   "settings.memory.peer.syncDisabled": "Sync disabled",
   "settings.memory.peer.syncing": "Syncing",
   "settings.memory.peer.syncingChanges": "Syncing changes",

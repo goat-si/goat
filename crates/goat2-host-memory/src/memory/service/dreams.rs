@@ -82,6 +82,12 @@ impl MemoryService {
         self.dream.recover_incomplete_dreams(self).await
     }
 
+    /// Expires any stale `.dream/pending_l1_approval.json` entries whose `base_sha256` no longer
+    /// matches current on-disk `MEMORY.md` / `USER.md`.
+    pub async fn expire_stale_pending_l1_approvals(&self) -> Result<Vec<String>, MemoryError> {
+        self.dream.expire_stale_pending_l1_approvals(self).await
+    }
+
     /// Runs the 4-stage Home-leader transactional dreaming pipeline and logs a single `Dreaming`
     /// run in `.history/runs.jsonl` when files are modified.
     pub async fn run_transactional_dream_now(
@@ -106,29 +112,11 @@ impl MemoryService {
             }
             self.refresh_all_external_sources().await;
         }
-        if !opts.dry_run && !outcome.cancelled && !outcome.file_changes.is_empty() {
-            let total_added: u32 = outcome.file_changes.iter().map(|f| f.facts_added).sum();
-            let total_moved: u32 = outcome
-                .file_changes
-                .iter()
-                .map(|f| f.facts_moved_to_history)
-                .sum();
-            let prefix = if outcome.executed_mode == "agentic" {
-                let mut parts = vec!["Agentic".to_owned()];
-                if let Some(ref model) = outcome.resolved_model {
-                    parts.push(model.clone());
-                }
-                if let Some(ref usage) = outcome.usage_summary {
-                    parts.push(usage.clone());
-                }
-                format!("{} · ", parts.join(" · "))
-            } else {
-                String::new()
-            };
-            let summary = format!(
-                "{prefix}+{total_added} facts added, {total_moved} moved to History, 0 removed · {} files",
-                outcome.file_changes.len()
-            );
+        if !opts.dry_run
+            && !outcome.cancelled
+            && outcome.report.status != goat2_contracts::MemoryDreamStatus::Skipped
+        {
+            let summary = crate::memory::dream::format_dream_history_summary(&outcome);
             let files: Vec<MemoryHistoryRunFileDiff> = outcome
                 .file_changes
                 .iter()
@@ -144,21 +132,19 @@ impl MemoryService {
                     facts_removed: f.facts_removed,
                 })
                 .collect();
-            if !files.is_empty() {
-                let run = MemoryHistoryRun {
-                    run_id: outcome.report.run_id.clone(),
-                    kind: MemoryHistoryRunKind::Dreaming,
-                    at: outcome.report.finished_at.clone(),
-                    actor: "memory-dream".to_owned(),
-                    device_id: self.device_id.clone(),
-                    summary,
-                    revertible: true,
-                    reverted_by: None,
-                    files,
-                };
-                if let Err(err) = self.run_blocking(move |s| s.append_history_run(run)).await {
-                    tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
-                }
+            let run = MemoryHistoryRun {
+                run_id: outcome.report.run_id.clone(),
+                kind: MemoryHistoryRunKind::Dreaming,
+                at: outcome.report.finished_at.clone(),
+                actor: "memory-dream".to_owned(),
+                device_id: self.device_id.clone(),
+                summary,
+                revertible: !files.is_empty(),
+                reverted_by: None,
+                files,
+            };
+            if let Err(err) = self.run_blocking(move |s| s.append_history_run(run)).await {
+                tracing::warn!(target: "goat2_host_memory::memory::service", %err, "failed to record dreaming run in .history/runs.jsonl");
             }
         }
         if !opts.dry_run && !outcome.cancelled {

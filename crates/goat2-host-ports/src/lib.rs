@@ -13,6 +13,7 @@ pub mod brain_deadline;
 pub mod checkpoint;
 pub mod control;
 pub mod core;
+pub mod dev_import;
 pub mod forge;
 pub mod mcp;
 pub mod mcp_oauth;

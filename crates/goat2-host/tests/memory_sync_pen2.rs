@@ -58,16 +58,14 @@ async fn setup_sync_host(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    if sync_enabled {
-        let enable: ClientFrame = serde_json::from_value(json!({
-            "type": "update_settings",
-            "reqId": format!("en-{name}"),
-            "clientRequestId": format!("en-{name}"),
-            "memorySyncEnabled": true
-        }))
-        .unwrap();
-        host.command(enable).await.unwrap();
-    }
+    let set_sync: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": format!("sync-{name}"),
+        "clientRequestId": format!("sync-{name}"),
+        "memorySyncEnabled": sync_enabled
+    }))
+    .unwrap();
+    host.command(set_sync).await.unwrap();
     let access = PeerAccess::new(format!("pen-self-{name}"));
     let (tx, rx) = mpsc::channel::<(PeerIo, Peer)>(16);
     let router = peer_router(host.clone(), access.clone(), WsOptions::default());
@@ -100,22 +98,38 @@ async fn dial_memory_stream(
 async fn peer_memory_route_refuses_when_disabled_or_unauthorized() {
     let (_host_off, access_off, tx_off, _mach_off, _d1) = setup_sync_host("off", false).await;
     access_off.set_members(BTreeSet::from(["pen-peer-a".to_owned()]));
-    // Sync disabled -> HTTP 403 handshake failure.
-    assert!(
-        dial_memory_stream(&tx_off, "pen-peer-a", "Peer A")
-            .await
-            .is_err(),
-        "disabled memory_sync must reject /mesh/memory"
-    );
+    // Sync disabled -> HTTP 403 handshake failure with explicit disabled reason header.
+    let disabled_err = dial_memory_stream(&tx_off, "pen-peer-a", "Peer A")
+        .await
+        .expect_err("disabled memory_sync must reject /mesh/memory");
+    match disabled_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 403);
+            assert_eq!(
+                resp.headers()
+                    .get("x-goat2-memory-sync-reason")
+                    .and_then(|v| v.to_str().ok()),
+                Some("disabled")
+            );
+        }
+        other => panic!("expected HTTP 403 response, got {other:?}"),
+    }
 
     let (_host_on, access_on, tx_on, _mach_on, _d2) = setup_sync_host("on", true).await;
-    // Stranger not in PeerAccess -> HTTP 403 handshake failure.
-    assert!(
-        dial_memory_stream(&tx_on, "pen-stranger", "Stranger")
-            .await
-            .is_err(),
-        "unauthorized peer must be rejected on /mesh/memory"
-    );
+    // Stranger not in PeerAccess -> plain HTTP 403 without leaking sync state.
+    let unauth_err = dial_memory_stream(&tx_on, "pen-stranger", "Stranger")
+        .await
+        .expect_err("unauthorized peer must be rejected on /mesh/memory");
+    match unauth_err {
+        tokio_tungstenite::tungstenite::Error::Http(resp) => {
+            assert_eq!(resp.status().as_u16(), 403);
+            assert!(
+                resp.headers().get("x-goat2-memory-sync-reason").is_none(),
+                "unauthorized peer must not receive memory sync reason header"
+            );
+        }
+        other => panic!("expected HTTP 403 response, got {other:?}"),
+    }
     let _ = access_on;
 }
 

@@ -368,7 +368,7 @@ exit $LASTEXITCODE",
 /// supervises at <data dir>\\pen, never one an inherited GOAT2_PEN_HOME names.
 pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
     powershell_command(&format!(
-        "{FIND_PEN}if(-not $pen){{exit 1}}\n$env:GOAT2_PEN_HOME=Join-Path {} 'pen'\n& $pen identity --json\nexit $LASTEXITCODE",
+        "{FIND_PEN}if(-not $pen){{exit 1}}\n$env:GOAT2_PEN_HOME=Join-Path {} 'pen'\nif(-not (Test-Path -LiteralPath (Join-Path $env:GOAT2_PEN_HOME 'identity.json') -PathType Leaf)){{exit 1}}\n& $pen identity --json\nexit $LASTEXITCODE",
         ps_path(data_dir)
     ))
 }

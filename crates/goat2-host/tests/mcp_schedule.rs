@@ -39,6 +39,7 @@ impl TestEnv {
                 "ui-token".into(),
                 path.display().to_string(),
             )
+            .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
         };
         let (store, _) = LaneAStore::open(path).unwrap();
         let fake = FakeEngine::new(FakeScript {
@@ -1281,7 +1282,8 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
             1,
             "ui-token".into(),
             dir.path().display().to_string(),
-        ),
+        )
+        .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch)),
         Arc::new(store),
         Arc::new(fake.clone()),
         StallRecorder::open(dir.path()).unwrap(),

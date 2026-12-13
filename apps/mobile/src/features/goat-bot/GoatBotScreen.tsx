@@ -110,6 +110,7 @@ import { GoatBotHeroFace } from "./GoatBotHeroFace";
 import { GoatBotActivityLine } from "./GoatBotMessageParts";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
+import { useGoatBotTurnStop } from "./useGoatBotTurnStop";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { MobileBotLiveStatusFooter } from "./MobileBotLiveStatusFooter";
 import { mobileActiveWorkTarget, type MobileBotActiveWork } from "./mobileBotLiveStatus";
@@ -214,6 +215,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [accentRole, accentColor],
   );
   const taskId = session.supportsTaskThreads ? props.taskId : undefined;
+  const turnStop = useGoatBotTurnStop({
+    enabled: taskId === undefined,
+    environmentId: session.historyEnvironmentId,
+    threadId: session.threadId,
+    shell: session.chatShell ?? null,
+    activityRun: session.chatActivityRun ?? null,
+    mayStop: session.canSend,
+    onStopTurn: props.onStopBotTurn ?? null,
+  });
   const homeSettings = useMobileGoatBotHomeSettings();
   const moveTarget = homeSettings.moveTarget;
   const switchTarget = homeSettings.failoverTarget ?? null;
@@ -1166,6 +1176,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onTagBotById={showTopTagBar ? pinTagBot : undefined}
           onSend={session.onSend}
           onAnswer={onAnswer}
+          turnStop={turnStop.composer}
           onSent={showSent}
           onClearUnread={clearUnread}
           onClearSession={
@@ -1230,7 +1241,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             threadId={session.threadId}
             shell={session.chatShell ?? null}
             next={modelMenu?.next ?? null}
-            onStopTurn={props.onStopBotTurn ?? null}
+            onStopTurn={turnStop.stopTarget}
+            stopping={turnStop.stopping}
             mayStop={session.canSend}
           />
         </GoatBotComposerPane>

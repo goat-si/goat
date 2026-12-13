@@ -450,6 +450,89 @@ async fn a_crash_fails_the_open_call_and_a_later_call_starts_the_server_again() 
 }
 
 #[tokio::test]
+async fn five_crashes_in_window_quarantines_stdio_server_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("server.json");
+    warm(dir.path(), &cache).await;
+    let mut s = spawn(
+        dir.path(),
+        Opts {
+            idle_ms: 60_000,
+            cache: &cache,
+            grandchild: false,
+        },
+    );
+    s.handshake().await;
+
+    let mut id = 1;
+    // Trigger 5 crashes inside the default 10-minute rolling window.
+    for crash_num in 1..=5 {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let resp = s.call(id, "crash", json!({})).await;
+            id += 1;
+            let msg = resp["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if msg.contains("GOAT starts it again") {
+                break;
+            }
+            assert!(
+                msg.contains("retries"),
+                "crash #{crash_num}: expected backoff or crash error, got {resp}"
+            );
+            // discipline-allow: test-wall-clock bounded wait for backoff between crashes
+            assert!(
+                Instant::now() < deadline,
+                "crash #{crash_num}: backoff never cleared"
+            );
+            // discipline-allow: test-fixed-sleep poll interval between crash retries during backoff
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    let starts_at_quarantine = starts(dir.path());
+    // 6th call MUST immediately fail closed with McpServerQuarantined and NOT spawn another process.
+    let quarantined = s.call(id, "echo", json!({})).await;
+    let q_msg = quarantined["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        q_msg.contains("McpServerQuarantined"),
+        "expected McpServerQuarantined fail-closed error, got {quarantined}"
+    );
+    assert_eq!(
+        starts(dir.path()),
+        starts_at_quarantine,
+        "quarantined server must not spawn another child process"
+    );
+    s.close().await;
+
+    // A brand-new proxy session for the same server launch (same cache path) MUST remain quarantined!
+    let mut s2 = spawn(
+        dir.path(),
+        Opts {
+            idle_ms: 60_000,
+            cache: &cache,
+            grandchild: false,
+        },
+    );
+    s2.handshake().await;
+    let still_quarantined = s2.call(1, "echo", json!({})).await;
+    assert!(
+        still_quarantined["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("McpServerQuarantined"),
+        "new session must preserve persisted quarantine, got {still_quarantined}"
+    );
+    assert_eq!(starts(dir.path()), starts_at_quarantine);
+    s2.close().await;
+}
+
+#[tokio::test]
 async fn server_requests_round_trip_with_their_original_id() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("server.json");

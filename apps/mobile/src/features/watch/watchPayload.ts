@@ -77,15 +77,15 @@ function clampUtf8(input: string, maxBytes: number): { readonly text: string; re
   }
   const ellipsis = "...";
   const budget = Math.max(0, maxBytes - ellipsis.length);
-  let acc = "";
+  const acc: string[] = [];
   let used = 0;
   for (const ch of input) {
     const chBytes = utf8ByteLength(ch);
     if (used + chBytes > budget) break;
-    acc += ch;
+    acc.push(ch);
     used += chBytes;
   }
-  return { text: budget > 0 ? `${acc}${ellipsis}` : "", clipped: true };
+  return { text: budget > 0 ? `${acc.join("")}${ellipsis}` : "", clipped: true };
 }
 
 function compactItem(

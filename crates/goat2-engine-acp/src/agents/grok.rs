@@ -330,6 +330,13 @@ impl AcpFlavor for Grok {
         let program = self.effective_program(&slot_cfg);
         let mut command = LaunchCommand::new(program, grok_spawn_args(mode))
             .env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
+        command.env_remove.extend(
+            goat2_engine_api::process::unrelated_provider_auth_env_keys(&[
+                "XAI_API_KEY",
+                "GROK_API_KEY",
+            ])
+            .map(str::to_owned),
+        );
         if let Some(auth) = &self.auth {
             let slot_home = auth
                 .slots()

@@ -3791,5 +3791,7 @@
   "7954b157f21e78f7": "Non distribué",
   "7f787f9f22e4c218": "{botName} n’a pas accepté ce message",
   "8ca37b849f4ea251": "La pièce jointe a expiré. Veuillez joindre le fichier à nouveau.",
-  "344eb54bee2c3fbc": "Le message dépasse 64 Ko. Raccourcissez-le puis renvoyez-le."
+  "344eb54bee2c3fbc": "Le message dépasse 64 Ko. Raccourcissez-le puis renvoyez-le.",
+  "08edb0dc001ce135": "Arrêter le tour actuel de {title}",
+  "a7e42e3b7cd67a47": "Arrêt du tour actuel de {title}"
 }

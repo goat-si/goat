@@ -238,11 +238,14 @@ pub fn message_search_tokens(query: &str) -> Tokens {
         .map(|c| if is_curly_apostrophe(c) { '\'' } else { c })
         .collect();
     let normalized: String = straight.nfc().collect::<String>().to_lowercase();
-    let single_hangul =
-        normalized.trim().chars().count() == 1 && normalized.trim().chars().all(is_hangul_syllable);
+    let single_cjk = normalized.trim().chars().count() == 1
+        && normalized
+            .trim()
+            .chars()
+            .all(|c| is_hangul_syllable(c) || is_cjk(c));
     let searchable = |token: &str| {
         let length = token.chars().count();
-        length >= MESSAGE_TOKEN_MIN_LENGTH || (length == 2 && has_cjk_word(token)) || single_hangul
+        length >= MESSAGE_TOKEN_MIN_LENGTH || (length == 2 && has_cjk_word(token)) || single_cjk
     };
     let mut words = Vec::new();
     let mut long = Vec::new();
@@ -579,6 +582,49 @@ pub fn build_search_snippet(text: &[char], match_start: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// Default context window before a match start in UTF-8 scalar values (PRD Part 3 §2.2).
+pub const CONTEXT_SNIPPET_BEFORE_CHARS: usize = 48;
+/// Default context window after a match start in UTF-8 scalar values (PRD Part 3 §2.2).
+pub const CONTEXT_SNIPPET_AFTER_CHARS: usize = 128;
+
+/// Smartcase: case-sensitive iff `pattern` contains any Unicode uppercase character.
+#[must_use]
+pub fn is_smartcase_sensitive(pattern: &str) -> bool {
+    pattern.chars().any(char::is_uppercase)
+}
+
+/// Extracts a UTF-8 char-boundary-safe context snippet around `match_byte_start` with at most
+/// `before_chars` scalar values before and `after_chars` scalar values after `match_byte_start`.
+#[must_use]
+pub fn build_context_snippet(
+    text: &str,
+    match_byte_start: usize,
+    before_chars: usize,
+    after_chars: usize,
+) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut pivot = match_byte_start.min(text.len());
+    while pivot > 0 && !text.is_char_boundary(pivot) {
+        pivot -= 1;
+    }
+    let start_byte = text[..pivot]
+        .char_indices()
+        .rev()
+        .nth(before_chars.saturating_sub(1))
+        .map_or(0, |(idx, _)| if before_chars == 0 { pivot } else { idx });
+    let end_byte = if after_chars == 0 {
+        pivot
+    } else {
+        text[pivot..]
+            .char_indices()
+            .nth(after_chars)
+            .map_or(text.len(), |(off, _)| pivot + off)
+    };
+    text[start_byte..end_byte].to_owned()
 }
 
 /// How a message matched (paletteSearch.ts:582 `MessageMatch`).

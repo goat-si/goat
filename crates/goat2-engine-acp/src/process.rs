@@ -98,8 +98,12 @@ impl Launch {
 
     /// The host's own agent identity and runtime wiring must not leak into an agent child.
     pub fn without_host_identity(mut self) -> Self {
-        self.env_remove_prefixes
-            .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
+        self.env_remove_prefixes.extend([
+            "GOAT_".to_string(),
+            "T3CODE_".to_string(),
+            "T3_ACP_MCP_".to_string(),
+            "GOAT2_GATEWAY_".to_string(),
+        ]);
         self.env_remove.extend(
             [
                 "CODEX_THREAD_ID",
@@ -115,6 +119,15 @@ impl Launch {
                     .copied(),
             )
             .map(OsString::from),
+        );
+        self
+    }
+
+    /// Removes inherited provider authentication variables except `allow_auth_keys` (Part 9 §3.1).
+    pub fn without_unrelated_provider_credentials(mut self, allow_auth_keys: &[&str]) -> Self {
+        self.env_remove.extend(
+            goat2_engine_api::process::unrelated_provider_auth_env_keys(allow_auth_keys)
+                .map(OsString::from),
         );
         self
     }
@@ -230,15 +243,26 @@ impl Launch {
         windows: bool,
     ) -> Vec<(String, String)> {
         let mut vars: Vec<(String, String)> = Vec::new();
+        let scrub_host_secrets = self
+            .env_remove_prefixes
+            .iter()
+            .any(|prefix| prefix.eq_ignore_ascii_case("GOAT_"));
         if !self.env_remove_prefixes.iter().any(String::is_empty) {
             for (name, value) in inherited {
                 let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) else {
                     continue;
                 };
-                let removed = self
-                    .env_remove_prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix.as_str()))
+                let removed = self.env_remove_prefixes.iter().any(|prefix| {
+                    if windows {
+                        name.len() >= prefix.len()
+                            && name.is_char_boundary(prefix.len())
+                            && name[..prefix.len()].eq_ignore_ascii_case(prefix.as_str())
+                    } else {
+                        name.starts_with(prefix.as_str())
+                    }
+                }) || (scrub_host_secrets
+                    && (goat2_engine_api::process::is_host_secret_env_key(&name)
+                        || goat2_engine_api::process::is_mcp_auth_env_key(&name)))
                     || self.env_remove.iter().any(|r| {
                         same_env_name(r, &name, windows)
                             || ((goat2_engine_api::process::is_host_runtime_env_key(&name)
@@ -611,12 +635,24 @@ impl ChildProcess {
             // holds at spawn time.
             command.env_clear();
         } else {
+            let scrub_host_secrets = launch
+                .env_remove_prefixes
+                .iter()
+                .any(|prefix| prefix.eq_ignore_ascii_case("GOAT_"));
             for (name, _) in std::env::vars_os() {
                 let text = name.to_string_lossy();
                 let prefix_match = launch
                     .env_remove_prefixes
                     .iter()
-                    .any(|prefix| text.starts_with(prefix.as_str()));
+                    .any(|prefix| goat2_engine_api::process::env_prefix_matches(&text, prefix));
+                let remove_match = launch.env_remove.iter().any(|removed| {
+                    removed
+                        .to_str()
+                        .is_some_and(|key| goat2_engine_api::process::env_name_matches(&text, key))
+                });
+                let host_secret_match = scrub_host_secrets
+                    && (goat2_engine_api::process::is_host_secret_env_key(&text)
+                        || goat2_engine_api::process::is_mcp_auth_env_key(&text));
                 let host_runtime_ci_match =
                     (goat2_engine_api::process::is_host_runtime_env_key(&text)
                         || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
@@ -625,7 +661,7 @@ impl ChildProcess {
                                 .to_str()
                                 .is_some_and(|key| key.eq_ignore_ascii_case(&text))
                         });
-                if prefix_match || host_runtime_ci_match {
+                if prefix_match || remove_match || host_secret_match || host_runtime_ci_match {
                     command.env_remove(&name);
                 }
             }
@@ -1700,5 +1736,46 @@ mod spawn_error_detail_tests {
         let expected = "goat2-bad-interpreter: the working folder ~/gone cannot be used";
         assert!(message.starts_with(expected), "{message}");
         assert!(!message.contains(&homes[0]), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod env_scrub_tests {
+    use super::*;
+
+    #[test]
+    fn child_environment_scrubs_host_secrets_mcp_auth_and_unrelated_provider_keys_across_os() {
+        let launch = Launch::new("agent")
+            .without_host_identity()
+            .without_unrelated_provider_credentials(&["XAI_API_KEY"]);
+        let inherited = [
+            ("GOAT2_GATEWAY_URL", "https://gw.internal"),
+            ("goat2_gateway_key", "gw-secret"),
+            ("GOAT2_CUSTOM_TOKEN", "tok-secret"),
+            ("pen_invite_secret", "pen-secret"),
+            ("MCP_LINEAR_TOKEN", "mcp-secret"),
+            ("goat_mcp_token", "goat-mcp-secret"),
+            ("ANTHROPIC_API_KEY", "sk-ant-secret"),
+            ("OPENAI_API_KEY", "sk-openai-secret"),
+            ("XAI_API_KEY", "xai-own-auth"),
+            ("PATH", "/usr/bin"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+
+        for windows in [false, true] {
+            let env = launch.child_environment_from(inherited.clone(), windows);
+            let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+            assert!(!names.contains(&"GOAT2_GATEWAY_URL"), "windows={windows}");
+            assert!(!names.contains(&"goat2_gateway_key"), "windows={windows}");
+            assert!(!names.contains(&"GOAT2_CUSTOM_TOKEN"), "windows={windows}");
+            assert!(!names.contains(&"pen_invite_secret"), "windows={windows}");
+            assert!(!names.contains(&"MCP_LINEAR_TOKEN"), "windows={windows}");
+            assert!(!names.contains(&"ANTHROPIC_API_KEY"), "windows={windows}");
+            assert!(!names.contains(&"OPENAI_API_KEY"), "windows={windows}");
+            assert!(!names.contains(&"goat_mcp_token"), "windows={windows}");
+            assert!(names.contains(&"XAI_API_KEY"), "windows={windows}");
+            assert!(names.contains(&"PATH"), "windows={windows}");
+        }
     }
 }

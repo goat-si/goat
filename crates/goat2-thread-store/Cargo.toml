@@ -21,6 +21,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 rusqlite = { version = "0.40", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting", "parsing"] }
+unicode-normalization.workspace = true
 uuid = { version = "1", features = ["v4"] }
 zstd = "0.13"
 

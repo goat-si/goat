@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "유휴",
   "settings.memory.peer.needsFullRefresh": "전체 새로고침 필요",
   "settings.memory.peer.noPending": "대기 중인 변경 없음",
+  "settings.memory.peer.remoteDisabled": "원격 기기에서 메모리 동기화가 꺼져 있습니다",
   "settings.memory.peer.syncDisabled": "동기화 사용 안 함",
   "settings.memory.peer.syncing": "동기화 중",
   "settings.memory.peer.syncingChanges": "변경 사항 동기화 중",

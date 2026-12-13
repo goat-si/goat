@@ -1,21 +1,131 @@
-//! Persistent scheduled tasks (interval, fixed-time, and webhook triggers) and background
-//! dispatch runner for GOAT 2.
+//! Persistent scheduled tasks (interval, fixed-time, and webhook triggers).
 //!
-//! Storage lives in `<dataDir>/scheduled-tasks.sqlite` (WAL mode, foreign keys enabled).
-//! Tasks are dispatched asynchronously into bound or freshly-created host threads without
-//! ever blocking callers on an agent turn.
-//!
-//! The model (records, `ScheduleStore`, time) lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the CLI,
-//! the MCP router and the runner all use it. The runner and its gate stay here.
+//! Storage and CRUD ([ScheduledTaskService]) live in `goat2-host-ports::scheduled_tasks`.
+//! The background ticker, dispatch runner, and webhook consumer live above host-core in
+//! `goat2-host-scheduler` (P16-1 C1.4), installed through [crate::core::HostOptions::scheduler_runner].
+//! The MCP write gate lives in `goat2-host-mcp-dispatch::scheduled_tasks::gate`.
 
-pub mod gate;
-pub mod quiet;
-pub mod runner;
+use std::sync::Arc;
 
-#[cfg(test)]
-mod cadence_tests;
-#[cfg(test)]
-mod tests;
+use async_trait::async_trait;
 
 pub use goat2_host_ports::scheduled_tasks::*;
-pub use runner::ScheduledTaskService;
+
+use crate::core::{Host, HostOptions};
+
+const NO_SCHEDULER_RUNNER: &str =
+    "This host was opened without its scheduled-task runner (goat2-host installs it).";
+
+/// Background ticker, manual dispatch, wake cancellation, and webhook ingress implemented by
+/// `goat2-host-scheduler` (L6) and installed by `goat2-host`.
+#[async_trait]
+pub trait SchedulerPort: Send + Sync + 'static {
+    fn start_background(&self, service: &Arc<ScheduledTaskService>, host: &Host);
+
+    fn start_webhook_consumer(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        gateway: Arc<crate::gateway::store::GatewayStore>,
+    );
+
+    async fn run_now(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        caller_project_id: Option<&str>,
+    ) -> Result<RunNowOutcome, ScheduleError>;
+
+    async fn purge_wakes(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        wakes: guards::ScheduleWakes,
+    );
+}
+
+impl Host {
+    /// Start the scheduled-task background ticker if a runner is installed.
+    pub fn start_scheduler_background(&self) {
+        if let Some(runner) = &self.inner.opts.scheduler_runner {
+            runner.start_background(self.scheduled_tasks(), self);
+        }
+    }
+
+    /// Start the scheduled-task webhook consumer if a runner is installed.
+    pub fn start_scheduler_webhook_consumer(
+        &self,
+        gateway: Arc<crate::gateway::store::GatewayStore>,
+    ) {
+        if let Some(runner) = &self.inner.opts.scheduler_runner {
+            runner.start_webhook_consumer(self.scheduled_tasks(), self, gateway);
+        }
+    }
+
+    /// Trigger a non-webhook scheduled task immediately through the installed runner.
+    pub async fn run_scheduled_task_now(
+        &self,
+        task_id: &str,
+        caller_project_id: Option<&str>,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        let Some(runner) = &self.inner.opts.scheduler_runner else {
+            return Err(ScheduleError::Internal(NO_SCHEDULER_RUNNER.to_owned()));
+        };
+        runner
+            .run_now(self.scheduled_tasks(), self, task_id, caller_project_id)
+            .await
+    }
+
+    /// Cancel queued wakes of a deleted scheduled task through the installed runner.
+    pub async fn purge_scheduled_task_wakes(&self, task_id: &str, wakes: guards::ScheduleWakes) {
+        if let Some(runner) = &self.inner.opts.scheduler_runner {
+            runner
+                .purge_wakes(self.scheduled_tasks(), self, task_id, wakes)
+                .await;
+        }
+    }
+}
+
+impl HostOptions {
+    /// Installs the scheduled-task background runner (`goat2-host-scheduler`).
+    pub fn with_scheduler_runner(mut self, runner: Arc<dyn SchedulerPort>) -> Self {
+        self.scheduler_runner = Some(runner);
+        self
+    }
+}
+
+pub mod runner {
+    pub(crate) use goat2_host_ports::scheduled_tasks::guards::ScheduleWakes;
+}
+
+pub mod quiet {
+    use goat2_contracts::{RunId, RunOutcome, ThreadId};
+    use goat2_host_ports::scheduled_tasks::quiet_endings::{
+        is_silent_reply, run_carries_only_scheduled_inputs,
+    };
+
+    use crate::core::Host;
+
+    /// A bot run's final answer is a silent marker that no one should see in the chat: the run
+    /// completed, its answer is a silent marker, and it carried only scheduled firings.
+    pub fn silent_scheduled_bot_answer(
+        host: &Host,
+        thread: &ThreadId,
+        run: &RunId,
+        outcome: &RunOutcome,
+        last_answer: &str,
+    ) -> bool {
+        if *outcome != RunOutcome::Completed || !is_silent_reply(last_answer) {
+            return false;
+        }
+        match host.store().read_after(thread, 0) {
+            Ok(lines) => run_carries_only_scheduled_inputs(&lines, run),
+            Err(err) => {
+                tracing::warn!(%thread, %err, "silent bot answer: log unreadable; answer is sent");
+                false
+            }
+        }
+    }
+}

@@ -19,7 +19,7 @@ export function WelcomePreferences({ onContinue, onBack }: { readonly onContinue
   }, [client]);
 
   const ready = client !== null && feed.state === "ready" && feed.status !== null;
-  const enabled = saved ?? feed.status?.syncEnabled ?? false;
+  const enabled = saved ?? feed.status?.syncEnabled ?? true;
   const changeSharing = async (next: boolean) => {
     if (!client || !ready || busy) return;
     setBusy(true); setError(null);

@@ -35,8 +35,12 @@ pub enum ClaimGateFailure {
 
 /// Strips leading bullet/date tags, an optional leading supersession marker (`Superseded:`,
 /// `Replaced:`, `Archived:`), and an optional trailing supersession/provenance parenthetical
-/// (e.g. `(superseded 2026-12-12, thread:t1)`) so agentic `## History` moves with provenance
-/// metadata still satisfy exact claim preservation without weakening silent-drop detection.
+/// (e.g. `(superseded 2026-12-12, thread:t1)` or `(2026-12-12, thread:t1).`) so agentic edits
+/// with provenance metadata satisfy exact claim preservation without weakening silent-drop detection.
+pub(super) fn strip_bullet_metadata(line: &str) -> &str {
+    strip_history_claim_wrappers(line)
+}
+
 fn strip_history_claim_wrappers(line: &str) -> &str {
     let mut body = strip_leading_date_tag(strip_bullet_prefix(line.trim())).trim();
     for prefix in [
@@ -55,10 +59,11 @@ fn strip_history_claim_wrappers(line: &str) -> &str {
             break;
         }
     }
-    if let Some(open) = body.rfind(" (")
-        && body.ends_with(')')
+    let body_no_period = body.trim_end_matches('.');
+    if let Some(open) = body_no_period.rfind(" (")
+        && body_no_period.ends_with(')')
     {
-        let note = body[open + 2..body.len() - 1].trim();
+        let note = body_no_period[open + 2..body_no_period.len() - 1].trim();
         let lower = note.to_ascii_lowercase();
         if lower.starts_with("superseded")
             || lower.starts_with("replaced")
@@ -70,10 +75,109 @@ fn strip_history_claim_wrappers(line: &str) -> &str {
                 && note.as_bytes().get(7) == Some(&b'-')
                 && note[..4].bytes().all(|b| b.is_ascii_digit()))
         {
-            return body[..open].trim();
+            return body_no_period[..open].trim();
         }
     }
     body
+}
+
+/// Checks whether a prior topic-page `## Current` bullet is losslessly preserved inside a single
+/// surviving `## Current` bullet (or split cleanly across surviving bullets) via provenance
+/// enrichment, duplicate collapse, or lossless synthesis.
+///
+/// Enforces all 5 semantic invariants:
+/// 1. Identical negative polarity (`detect_negative_polarity`).
+/// 2. Full subset preservation of numeric literals, comparison/logical operators, exact-case paths,
+///    exact-case URLs, and backticked inline-code spans.
+/// 3. At least 80% substantive-token coverage of the old claim.
+/// 4. Every independent clause (`;` or `. `) with >= 2 substantive tokens retains >= 75% token
+///    coverage across surviving `## Current` bullets.
+fn is_lossless_topic_synthesis(old_text: &str, new_claims: &[TopicClaim]) -> bool {
+    let old_core = strip_bullet_metadata(old_text);
+    if old_core.is_empty() {
+        return true;
+    }
+    let old_norm = normalize_for_dedup(old_core);
+    let old_nfc: String = old_core.nfc().collect();
+    let old_lower = old_nfc.to_lowercase();
+    let old_neg = detect_negative_polarity(old_core);
+    let old_nums = extract_numeric_literals(&old_lower);
+    let old_ops: BTreeSet<String> = extract_operator_tokens(&old_nfc).into_iter().collect();
+    let old_paths: BTreeSet<String> = extract_exact_case_paths(&old_nfc).into_iter().collect();
+    let old_urls = extract_exact_case_urls(&old_nfc);
+    let old_spans: BTreeSet<String> = extract_backtick_spans(&old_nfc).into_iter().collect();
+    let old_tokens = extract_substantive_tokens(old_core);
+
+    let all_new_tokens: BTreeSet<String> = new_claims
+        .iter()
+        .flat_map(|c| extract_substantive_tokens(strip_bullet_metadata(&c.text)))
+        .collect();
+
+    for cand in new_claims {
+        let new_core = strip_bullet_metadata(&cand.text);
+        if new_core.is_empty() {
+            continue;
+        }
+        if normalize_for_dedup(new_core) == old_norm
+            || are_ordered_equivalent_claims(old_core, new_core)
+        {
+            return true;
+        }
+        if detect_negative_polarity(new_core) != old_neg {
+            continue;
+        }
+        let new_nfc: String = new_core.nfc().collect();
+        let new_lower = new_nfc.to_lowercase();
+        if !old_nums.is_subset(&extract_numeric_literals(&new_lower)) {
+            continue;
+        }
+        let new_ops: BTreeSet<String> = extract_operator_tokens(&new_nfc).into_iter().collect();
+        if !old_ops.is_subset(&new_ops) {
+            continue;
+        }
+        let new_paths: BTreeSet<String> = extract_exact_case_paths(&new_nfc).into_iter().collect();
+        if !old_paths.is_subset(&new_paths) {
+            continue;
+        }
+        if !old_urls.is_subset(&extract_exact_case_urls(&new_nfc)) {
+            continue;
+        }
+        let new_spans: BTreeSet<String> = extract_backtick_spans(&new_nfc).into_iter().collect();
+        if !old_spans.is_subset(&new_spans) {
+            continue;
+        }
+        if old_tokens.len() < 2 {
+            continue;
+        }
+        let new_tok_set: BTreeSet<String> =
+            extract_substantive_tokens(new_core).into_iter().collect();
+        let covered = old_tokens
+            .iter()
+            .filter(|t| new_tok_set.contains(*t))
+            .count();
+        if covered * 100 < old_tokens.len() * 80 {
+            continue;
+        }
+        // Guard against silently dropping an independent clause of a compound bullet.
+        let clauses_ok = old_core
+            .split([';'])
+            .flat_map(|part| part.split(". "))
+            .all(|clause| {
+                let c_toks = extract_substantive_tokens(clause);
+                if c_toks.len() < 2 {
+                    return true;
+                }
+                let c_cov = c_toks
+                    .iter()
+                    .filter(|t| new_tok_set.contains(*t) || all_new_tokens.contains(*t))
+                    .count();
+                c_cov * 100 >= c_toks.len() * 75
+            });
+        if clauses_ok {
+            return true;
+        }
+    }
+    false
 }
 
 /// Validates a proposed topic or L1 file mutation against all Memory v2 safety gates:
@@ -378,12 +482,17 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
             if norm.is_empty() {
                 continue;
             }
+            let norm_no_date = normalize_for_dedup(strip_leading_date_tag(&old_claim.text));
+            let norm_no_meta = normalize_for_dedup(strip_bullet_metadata(&old_claim.text));
             if new_current_norms.contains(&norm) {
                 continue;
             }
-            let moved_to_history = new_history_joined
-                .iter()
-                .any(|h| !h.is_empty() && h == &norm);
+            let moved_to_history = new_history_joined.iter().any(|h| {
+                !h.is_empty()
+                    && (h == &norm
+                        || (!norm_no_date.is_empty() && h == &norm_no_date)
+                        || (!norm_no_meta.is_empty() && h == &norm_no_meta))
+            });
             if moved_to_history {
                 continue;
             }
@@ -397,17 +506,26 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
                 if equiv_in_current || archived_in_l2 {
                     continue;
                 }
+            } else if is_lossless_topic_synthesis(&old_claim.text, &new_sections.current_claims) {
+                continue;
             }
             let is_tombstoned = tombstones
                 .iter()
                 .any(|t| t.matches_item(Some(path), None, None, &old_claim.text));
-            let norm_no_date = normalize_for_dedup(strip_leading_date_tag(&old_claim.text));
+            let relocated = !is_l1
+                && cleanup.cross_file_preserved_claims.is_some_and(|set| {
+                    set.contains(&norm)
+                        || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
+                        || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
+                });
             let allowed_cleanup_drop = cleanup.allow_broken_fragments
                 && (is_obviously_broken_dream_fragment(&old_claim.text)
-                    || cleanup
-                        .cross_file_preserved_claims
-                        .is_some_and(|set| set.contains(&norm) || set.contains(&norm_no_date)));
-            if !is_tombstoned && !allowed_cleanup_drop {
+                    || cleanup.cross_file_preserved_claims.is_some_and(|set| {
+                        set.contains(&norm)
+                            || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
+                            || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
+                    }));
+            if !is_tombstoned && !relocated && !allowed_cleanup_drop {
                 return Err(ClaimGateFailure::SilentCurrentDrop {
                     missing_claim: old_claim.text.clone(),
                 });
@@ -417,8 +535,9 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
 
     // 3. Topic-page lossless line-survival check: every non-empty line from prior topic page
     //    (headings, prose, numbered lists, sub-headings, extra sections) MUST survive verbatim
-    //    unless it was a superseded bullet moved to `## History`, its attached `<!-- fact:... -->`
-    //    comment, an `updated:` frontmatter timestamp, or tombstoned.
+    //    unless it was a superseded bullet moved to `## History`, a losslessly synthesized/enriched
+    //    or relocated bullet, its attached `<!-- fact:... -->` comment, an `updated:` frontmatter
+    //    timestamp, or tombstoned.
     if !matches!(path, "USER.md" | "MEMORY.md") && !base_content.is_empty() {
         let new_trimmed_lines: BTreeSet<String> = new_content
             .lines()
@@ -431,6 +550,44 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
             .map(|l| normalize_for_dedup(strip_history_claim_wrappers(l)))
             .filter(|n| !n.is_empty())
             .collect();
+
+        let bullet_accounted_for = |bullet_line: &str| -> bool {
+            let trimmed_b = bullet_line.trim();
+            if new_trimmed_lines.contains(trimmed_b) {
+                return true;
+            }
+            if tombstones
+                .iter()
+                .any(|t| t.matches_item(Some(path), None, None, trimmed_b))
+            {
+                return true;
+            }
+            let norm = normalize_for_dedup(strip_bullet_prefix(trimmed_b));
+            let norm_no_date =
+                normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(trimmed_b)));
+            let norm_no_meta = normalize_for_dedup(strip_bullet_metadata(trimmed_b));
+            if (!norm.is_empty() && new_history_norms.contains(&norm))
+                || (!norm_no_date.is_empty() && new_history_norms.contains(&norm_no_date))
+                || (!norm_no_meta.is_empty() && new_history_norms.contains(&norm_no_meta))
+            {
+                return true;
+            }
+            if is_lossless_topic_synthesis(trimmed_b, &new_sections.current_claims) {
+                return true;
+            }
+            let relocated = cleanup.cross_file_preserved_claims.is_some_and(|set| {
+                (!norm.is_empty() && set.contains(&norm))
+                    || (!norm_no_date.is_empty() && set.contains(&norm_no_date))
+                    || (!norm_no_meta.is_empty() && set.contains(&norm_no_meta))
+            });
+            if relocated {
+                return true;
+            }
+            if cleanup.allow_broken_fragments && is_obviously_broken_dream_fragment(trimmed_b) {
+                return true;
+            }
+            false
+        };
 
         let base_lines: Vec<&str> = base_content.lines().collect();
         for (idx, old_line) in base_lines.iter().enumerate() {
@@ -447,30 +604,8 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
             {
                 continue;
             }
-            if is_bullet_line(old_line) {
-                let norm = normalize_for_dedup(strip_bullet_prefix(trimmed));
-                let norm_no_date =
-                    normalize_for_dedup(strip_leading_date_tag(strip_bullet_prefix(trimmed)));
-                if (!norm.is_empty() && new_history_norms.contains(&norm))
-                    || (!norm_no_date.is_empty() && new_history_norms.contains(&norm_no_date))
-                {
-                    continue;
-                }
-                if cleanup.allow_broken_fragments {
-                    let survives_in_new_current = new_sections.current_claims.iter().any(|c| {
-                        let cn = normalize_for_dedup(&c.text);
-                        cn == norm || cn == norm_no_date
-                    });
-                    let relocated = cleanup
-                        .cross_file_preserved_claims
-                        .is_some_and(|set| set.contains(&norm) || set.contains(&norm_no_date));
-                    if survives_in_new_current
-                        || relocated
-                        || is_obviously_broken_dream_fragment(trimmed)
-                    {
-                        continue;
-                    }
-                }
+            if is_bullet_line(old_line) && bullet_accounted_for(old_line) {
+                continue;
             }
             if cleanup.allow_broken_fragments && is_broken_dash_fact_marker(trimmed) {
                 continue;
@@ -479,17 +614,9 @@ pub fn validate_claim_level_diff_gate_with_cleanup(
                 && trimmed.ends_with("-->")
                 && let Some(next_line) = base_lines.get(idx + 1)
                 && is_bullet_line(next_line)
+                && bullet_accounted_for(next_line)
             {
-                let next_trimmed = next_line.trim();
-                let next_norm = normalize_for_dedup(strip_bullet_prefix(next_trimmed));
-                let next_moved_or_tombstoned = (!next_norm.is_empty()
-                    && new_history_norms.contains(&next_norm))
-                    || tombstones
-                        .iter()
-                        .any(|t| t.matches_item(Some(path), None, None, next_trimmed));
-                if next_moved_or_tombstoned {
-                    continue;
-                }
+                continue;
             }
             return Err(ClaimGateFailure::TopicContentDeleted {
                 path: path.to_owned(),

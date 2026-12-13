@@ -76,6 +76,38 @@ fn permission_firewall_accepts_only_four_memory_mcp_tools() {
         "memory_read",
         None
     ));
+    // Bare tool names and extra provider-prefixed forms are allowed on Permission / McpElicitation.
+    assert!(is_allowed_dream_permission_request(
+        &RequestKind::Approval,
+        "memory_edit",
+        Some(&perm_item("memory_edit"))
+    ));
+    assert!(is_allowed_dream_permission_request(
+        &RequestKind::Approval,
+        "mcp:goat:memory_search",
+        Some(&perm_item("mcp:goat:memory_search"))
+    ));
+    assert!(is_allowed_dream_permission_request(
+        &RequestKind::Approval,
+        "goat: memory_list",
+        Some(&perm_item("goat: memory_list"))
+    ));
+    // Command requests are NEVER allowed even if their prompt mimics a memory tool name.
+    let cmd_spoof = test_turn_item(
+        "i3",
+        TurnItemBody::ApprovalRequest {
+            request_id: RequestId::new("r3"),
+            request_kind: ProviderRequestKind::Command,
+            prompt: Some("mcp__goat__memory_read".to_owned()),
+            reason: None,
+            options: None,
+        },
+    );
+    assert!(!is_allowed_dream_permission_request(
+        &RequestKind::Approval,
+        "mcp__goat__memory_read",
+        Some(&cmd_spoof)
+    ));
 }
 
 #[tokio::test]

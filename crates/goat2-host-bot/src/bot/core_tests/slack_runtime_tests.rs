@@ -13,7 +13,7 @@ use goat2_contracts::{
 };
 use goat2_host_channels::slack_agent::{LOADING_MESSAGES, Shown};
 use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
-use goat2_host_core::channels::slack_runtime::{
+use goat2_host_slack::slack_runtime::{
     DEFAULT_CONNECTION_ID, SlackRuntime, TransportFactory, runtime, test_flush_once as flush_once,
     test_handle_command as handle_command, test_install as install,
     test_scan_thread as scan_thread,

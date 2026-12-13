@@ -15,9 +15,11 @@ import { issueExecutor } from "./issueWritePort.ts";
 import { captureUnknownIssueCreate, clearRefreshedIssueCreate } from "./issueCreateGuard.ts";
 import { recheckIssueCreate } from "./issueCreateRecheck.ts";
 import type { ForgePort } from "./forgePort.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 type Project = { id: string; title: string; workspaceRoot: string };
 export function V1IssuesScreen({ port, projects, repositories, version, onBack }: { port: ForgePort; projects: readonly Project[]; repositories: readonly IssueRepository[]; version: number; onBack: () => void }) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const project = projects.find((item) => item.id === projectId) ?? projects[0];
@@ -89,7 +91,7 @@ export function V1IssuesScreen({ port, projects, repositories, version, onBack }
       {createdIssue ? <IssueCreatedNotice issue={createdIssue} /> : null}
       {recheckedIssue ? <p role="status" className="text-xs">{t("pullRequestPanel.issueCreated", { number: recheckedIssue.number })} <a className="underline" href={recheckedIssue.url} target="_blank" rel="noopener noreferrer">{t("pullRequestPanel.issueOpenCreated")}</a></p> : null}
       {recheckFailed ? <p role="alert" className="text-xs text-destructive">{t("pullRequestPanel.issueRecheckFailed")}</p> : null}
-      <form data-issues-filters="" className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
+      <form {...imeForm} data-issues-filters="" className="flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); setInput({ state, query: query.trim(), labels: labels.split(",").map((item) => item.trim()).filter(Boolean), assignedToMe: assigned, page: 1 }); }}>
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesRepository")}<select aria-label={t("pullRequestPanel.issuesRepository")} className={fieldClass} value={project?.id ?? ""} onChange={(event) => { setProjectId(event.target.value); setRecheckedIssue(null); setRecheckFailed(false); setCreatedIssue(null); setInput((old) => { const { offset: _offset, ...rest } = old; return { ...rest, page: 1 }; }); }}>{projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
         <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.issuesSearch")}<Input aria-label={t("pullRequestPanel.issuesSearch")} size="sm" value={query} maxLength={256} onChange={(event) => setQuery(event.target.value)} /></label>
         <label className="flex min-w-32 flex-col gap-1 text-xs text-muted-foreground">{t("pullRequestPanel.labels")}<Input aria-label={t("pullRequestPanel.labels")} size="sm" value={labels} onChange={(event) => setLabels(event.target.value)} /></label>

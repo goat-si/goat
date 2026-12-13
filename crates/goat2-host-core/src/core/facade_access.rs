@@ -130,6 +130,11 @@ impl Host {
         &self.inner.appearance
     }
 
+    /// Per-thread gate log cache (used by `scheduled_tasks::gate` in `goat2-host-mcp-dispatch`).
+    pub fn gate_logs(&self) -> &crate::gate_log::GateLogs {
+        &self.inner.gate_logs
+    }
+
     /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,
     /// telemetry and keyed records ([host_mcp]).
     pub fn mcp_state(&self) -> &host_mcp::McpState {
@@ -214,5 +219,29 @@ impl Host {
     #[cfg(any(test, feature = "test-support"))]
     pub fn card_sender(&self) -> &broadcast::Sender<CardUpdate> {
         &self.inner.cards_tx
+    }
+
+    /// The host's per-key command lock in tests (interleaving tests in `goat2-host-ws`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn command_lock_for_test(&self) -> &goat2_host_ports::core::command_lock::CommandLock {
+        &self.inner.command_lock
+    }
+
+    /// Clears the in-memory command dedupe cache in tests (durable-receipt replay tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_dedupe_for_test(&self) {
+        let mut dedupe = self.inner.dedupe.lock().expect("dedupe");
+        *dedupe = commands::DedupeCache::new();
+    }
+
+    /// Whether the in-memory command dedupe cache currently holds `key` (tests in `goat2-host-slack`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_dedupe_entry_for_test(&self, key: &str) -> bool {
+        self.inner
+            .dedupe
+            .lock()
+            .expect("dedupe")
+            .entries
+            .contains_key(key)
     }
 }

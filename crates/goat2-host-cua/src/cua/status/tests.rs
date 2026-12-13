@@ -32,6 +32,8 @@ fn a_probe_through_the_helper_takes_input_monitoring_permission_from_its_hello()
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
+            accessibility: None,
+            screen_recording: None,
             input_monitoring,
         });
         Probe::Answered(through)
@@ -217,6 +219,8 @@ fn through_the_helper_the_grantee_is_the_helper() {
         pid: 4242,
         bundle_id: "si.goat.goat2.dev.computer-use".into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     });
     let v = wire(&answer_with_meta_for_os(
@@ -247,6 +251,8 @@ fn through_the_helper_the_grantee_is_the_helper() {
         pid: 4242,
         bundle_id: "si.goat.goat2.dev.computer-use".into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     });
     let terminal = wire(&answer(
@@ -373,6 +379,8 @@ fn status_meta_populates_helper_source_path_toggle_restart_and_diagnostics() {
         pid: 4242,
         bundle_id: "si.goat.goat2.nightly.computer-use".into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     });
     let helper_app = HelperApp {
@@ -422,6 +430,8 @@ fn status_meta_populates_helper_source_path_toggle_restart_and_diagnostics() {
         pid: 4242,
         bundle_id: "si.goat.desktop.nightly.computer-use".into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     });
     let lv = wire(&answer(
@@ -584,6 +594,8 @@ async fn helper_probe_skips_host_automation_tcc_probe() {
         pid: 4242,
         bundle_id: "si.goat.goat2.dev.computer-use".into(),
         features: vec!["sessions".into(), "overlayAck".into()],
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     };
     let finalized_helper = finalize_probe_status_in(
@@ -1425,4 +1437,378 @@ async fn the_settings_read_joins_a_running_check_and_answers_pending() {
     );
     wire(&read.permissions);
     running.abort();
+}
+
+/// Regression (#5637): when the disclaimed macOS helper bundle's own preflight in `hello`
+/// reports `screenRecording: true` (and `accessibility: true`) while the child `cua-driver`'s
+/// `check_permissions` returns a false-negative `screen_recording: false` with valid helper
+/// attribution, `probe` must reconcile the attributed helper grant and report `Ready` /
+/// `Granted` instead of sticking on Screen Recording "Not allowed".
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn helper_hello_screen_recording_grant_reconciles_driver_false_negative() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("fake-helper-mcp");
+    let bundle_id = "si.goat.goat2.nightly.computer-use";
+    let version = super::super::pin::DRIVER_VERSION;
+    crate::cua::test_script::write_fake_executable(
+        &exe,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+
+helper_pid = os.getpid()
+driver_pid = helper_pid + 1000
+sys.stderr.write(json.dumps({{
+    "type": "hello",
+    "protocol": 1,
+    "pid": helper_pid,
+    "bundleId": {bundle_id:?},
+    "features": ["watch", "frames", "framesPrivacy", "captureCheck", "sessions", "overlayAck"],
+    "accessibility": True,
+    "screenRecording": True,
+    "inputMonitoring": True,
+}}) + "\n")
+sys.stderr.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "protocolVersion": "2025-06-18",
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "cua-driver", "version": {version:?}}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {{
+                "content": [{{"type": "text", "text": "ok"}}],
+                "structuredContent": {{
+                    "accessibility": True,
+                    "screen_recording": False,
+                    "direct_capture_status": "not_checked",
+                    "source": {{
+                        "attribution": "host",
+                        "embedded": True,
+                        "pid": driver_pid,
+                        "responsible_pid": helper_pid,
+                        "responsible_bundle_id": {bundle_id:?},
+                    }},
+                }},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#
+        ),
+    );
+    let helper_app = HelperApp {
+        app: dir.path().join("GOAT 2 Computer Use (Nightly).app"),
+        executable: exe,
+        bundle_id: bundle_id.into(),
+        source: super::super::helper::HelperSource::Bundled,
+    };
+    let launch = DriverLaunch::through(helper_app.clone(), dir.path().join("probe"));
+    let probed = probe(&launch).await;
+    let host = HostTcc::Responsible {
+        pid: 500,
+        bundle_id: Some("si.goat.goat2.nightly".into()),
+        team_id: Some(super::super::permissions::GOAT_DEVELOPER_ID_TEAM.into()),
+    };
+    let meta = StatusMeta {
+        enabled: Some(true),
+        helper: Some(helper_app),
+        ..Default::default()
+    };
+    let answer = answer_with_meta_for_os(&probed, &host, 100, &meta, "macos");
+    assert_eq!(answer.state, ComputerUseReadiness::Ready, "{answer:?}");
+    assert_eq!(answer.accessibility, ComputerUseGrant::Granted);
+    assert_eq!(answer.screen_recording, ComputerUseGrant::Granted);
+    assert_eq!(answer.next_step, None);
+}
+
+#[tokio::test]
+async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legacy_behavior() {
+    let slot = ProbeSlot::new();
+    let host = HostTcc::Responsible {
+        pid: 500,
+        bundle_id: Some("si.goat.goat2.nightly".into()),
+        team_id: Some(super::super::permissions::GOAT_DEVELOPER_ID_TEAM.into()),
+    };
+
+    // 1. Genuine denial / revocation: both helper and driver report screen_recording=false -> Missing.
+    let denied = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(false),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!denied.screen_recording);
+    let denied_ans = answer_with_meta_for_os(
+        &Probe::Answered(denied),
+        &host,
+        100,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(denied_ans.state, ComputerUseReadiness::PermissionMissing);
+    assert_eq!(denied_ans.screen_recording, ComputerUseGrant::Missing);
+
+    // 2. Security negative case: driver responsible_pid does NOT match helper pid -> never promotes.
+    let mismatched = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 9999),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!mismatched.screen_recording);
+    let mismatched_ans = answer_with_meta_for_os(
+        &Probe::Answered(mismatched),
+        &host,
+        100,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(
+        mismatched_ans.state,
+        ComputerUseReadiness::IdentityUnverified
+    );
+    assert_eq!(
+        mismatched_ans.screen_recording,
+        ComputerUseGrant::Undetermined
+    );
+
+    // 3. Verified GOAT host sees Ready/Granted after helper reconciliation, while a terminal
+    //    host stays IdentityUnverified even when helper reconciles.
+    let reconciled = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(reconciled.screen_recording);
+    assert_eq!(reconciled.screen_recording_grant, Some(true));
+    let verified_ans = answer_with_meta_for_os(
+        &Probe::Answered(reconciled.clone()),
+        &host,
+        100,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(verified_ans.state, ComputerUseReadiness::Ready);
+    assert_eq!(verified_ans.accessibility, ComputerUseGrant::Granted);
+    assert_eq!(verified_ans.screen_recording, ComputerUseGrant::Granted);
+
+    let terminal_ans = answer_with_meta_for_os(
+        &Probe::Answered(reconciled),
+        &goat("com.apple.Terminal"),
+        100,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(terminal_ans.state, ComputerUseReadiness::IdentityUnverified);
+    assert_eq!(
+        terminal_ans.screen_recording,
+        ComputerUseGrant::Undetermined
+    );
+
+    // 4. Older helper without hello grants keeps driver's false result untouched.
+    let older = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: None,
+            screen_recording: None,
+            input_monitoring: None,
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!older.screen_recording);
+
+    // 5. One-way reconciliation never demotes a positive driver grant when helper reports false.
+    let no_demote = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, true, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(false),
+            screen_recording: Some(false),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(no_demote.accessibility);
+    assert!(no_demote.screen_recording);
+
+    // 6. Accessibility false negative from driver also reconciles when helper preflight is true.
+    let acc_reconciled = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(false, true, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(acc_reconciled.accessibility);
+    assert_eq!(acc_reconciled.accessibility_grant, Some(true));
+
+    // 7. Non-macOS platforms never run macOS helper reconciliation.
+    for os in ["linux", "windows"] {
+        let non_mac = finalize_probe_status_in(
+            &slot,
+            AUTOMATION_DEADLINES,
+            status(true, false, 4242),
+            Some(super::super::driver::HelperHello {
+                pid: 4242,
+                bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+                features: vec!["sessions".into(), "overlayAck".into()],
+                accessibility: Some(true),
+                screen_recording: Some(true),
+                input_monitoring: Some(true),
+            }),
+            true,
+            os,
+            super::super::permissions::AutomationDiagnostics::default,
+        )
+        .await;
+        assert!(!non_mac.screen_recording, "{os}");
+    }
+
+    // 8. Disallowed/legacy bundle_id, pid == 0, or mismatched responsible_bundle_id never promote.
+    let legacy_helper = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!legacy_helper.screen_recording);
+
+    let zero_pid = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 0),
+        Some(super::super::driver::HelperHello {
+            pid: 0,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!zero_pid.screen_recording);
+
+    let wrong_bundle_source: PermissionStatus = serde_json::from_value(json!({
+        "accessibility": true,
+        "screen_recording": false,
+        "source": {
+            "attribution": "host",
+            "embedded": true,
+            "pid": 31688,
+            "responsible_pid": 4242,
+            "responsible_bundle_id": "com.example.other"
+        }
+    }))
+    .unwrap();
+    let wrong_bundle = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        wrong_bundle_source,
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!wrong_bundle.screen_recording);
 }
