@@ -53,7 +53,7 @@ describe("no preview state", () => {
   const cases = [
     ["archive", () => <BinaryFilePreview src="data:," name="logs.tar.gz" kind="archive" />, "gz"],
     ["sqlite", () => <BinaryFilePreview src="data:," name="state.sqlite" kind="sqlite" />, "sqlite"],
-    ["office", () => <OfficeFilePreview src="data:," name="report.docx" kind="docx" />, "docx"],
+    ["office", () => <OfficeFilePreview src="data:," name="report.odt" kind="odt" />, "odt"],
   ] as const;
   for (const theme of ["light", "dark"] as const) {
     for (const [label, preview, extension] of cases) {

@@ -82,7 +82,26 @@ const COMPILED_UNIT_TESTS = [
 
 export default defineConfig({
   assetsInclude: ["**/*.wasm"],
-  optimizeDeps: { include: [...LIFTED_OPTIMIZE_DEPS, "@noble/hashes/legacy.js", "@noble/hashes/sha2.js", "@noble/hashes/utils.js"] },
+  optimizeDeps: {
+    include: [
+      ...LIFTED_OPTIMIZE_DEPS,
+      "saxes",
+      "@noble/ciphers/aes.js",
+      "@noble/hashes/hmac.js",
+      "@noble/hashes/legacy.js",
+      "@noble/hashes/sha2.js",
+      "@noble/hashes/utils.js",
+      "@betteroffice/docx/editor",
+      "@betteroffice/docx/layout",
+      "@betteroffice/docx/layout/render",
+      "@betteroffice/docx/yrs",
+      "@betteroffice/fonts",
+      "@betteroffice/fonts-cjk",
+      "@betteroffice/pptx",
+      "@betteroffice/xlsx",
+      "@betteroffice/xlsx/headless",
+    ],
+  },
   resolve: { alias: webAlias },
   test: {
     projects: [
@@ -127,7 +146,30 @@ export default defineConfig({
       },
       {
         extends: true,
-        plugins: [react({ compiler: true })], // as the app ships (vite.config.ts)
+        plugins: [
+          react({ compiler: true }), // as the app ships (vite.config.ts)
+          {
+            // Vitest 5.1.2's vitest:browser:worker prepends globalThis.__vitest_browser_runner__
+            // at the top of the worker entry, which runs AFTER hoisted static ESM imports.
+            // Injecting a static first import ensures __vitest_browser_runner__ exists before any
+            // imported worker dependency (e.g. @betteroffice/pptx) executes top-level code.
+            name: "goat2:vitest-worker-runner-first",
+            enforce: "pre",
+            resolveId(id) {
+              if (id === "\0goat2-vitest-worker-runner") return id;
+            },
+            load(id) {
+              if (id === "\0goat2-vitest-worker-runner") {
+                return "globalThis.__vitest_browser_runner__ ??= { wrapDynamicImport: (f, specifier) => f(specifier) };";
+              }
+            },
+            transform(code, id) {
+              if (/(?:\?|&)worker_file&type=module(?:&|$)/.test(id)) {
+                return `import "\\0goat2-vitest-worker-runner";\n${code}`;
+              }
+            },
+          },
+        ],
         test: {
           name: "browser",
           include: ["src/**/*.browser.test.{ts,tsx}"],

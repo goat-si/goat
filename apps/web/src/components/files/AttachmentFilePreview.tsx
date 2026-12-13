@@ -347,10 +347,12 @@ export function AttachmentFilePreview(props: {
   ) : officeKind ? (
     <Suspense fallback={<FileSurfaceLoading />}>
       <OfficeFilePreview
+        key={`${url}:${officeKind}:${revision}`}
         src={url}
         name={props.name}
         kind={officeKind}
         sizeBytes={props.sizeBytes}
+        threadRef={props.threadRef}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (

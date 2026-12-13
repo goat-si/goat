@@ -1,16 +1,41 @@
-// Seam (lane P3-F): replaces v1 apps/web/src/components/files/OfficeFilePreview.tsx @916b5cc. v1 renders Word,
-// Excel and PowerPoint files with @betteroffice/* in a worker; GOAT 2 has not lifted those viewers, so the panel
-// shows the same "no preview" state as any other format without a viewer and the subheader's Save button opens it
-// elsewhere.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
+// Adapted from T3 Code (MIT). Copyright (c) 2026 T3 Tools Inc.
+// Replaces the P3-F no-preview seam for Open XML documents (.docx, .xlsx, .pptx) with the lazy worker-based
+// 3-Office viewer under src/office/. Non-Open-XML formats (.odt, .ods, .odp, .rtf, .epub, .ipynb) keep NoFilePreview.
+// Listed in docs/PROVENANCE.md.
 import type { OfficePreviewKind } from "@goat2/client/file-preview";
+import type { ScopedThreadRef } from "@goat2/contracts";
+import { lazy, Suspense, useState } from "react";
+import { FileSurfaceLoading } from "./fileSurfaceChrome.tsx";
 import { NoFilePreview } from "./NoFilePreview.tsx";
+
+const OpenXmlOfficeViewer = lazy(() => import("../../office/OpenXmlOfficeViewer.tsx"));
 
 export function OfficeFilePreview(props: {
   readonly src: string;
   readonly name: string;
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
+  readonly threadRef?: ScopedThreadRef | undefined;
 }) {
+  const [allowedSrc, setAllowedSrc] = useState<string | null>(null);
+  const allowLargeFile = allowedSrc === props.src;
+
+  if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx") {
+    return (
+      <Suspense fallback={<FileSurfaceLoading />}>
+        <OpenXmlOfficeViewer
+          key={`${props.src}:${props.kind}:${allowLargeFile ? "large" : "bounded"}`}
+          src={props.src}
+          name={props.name}
+          kind={props.kind}
+          sizeBytes={props.sizeBytes}
+          allowLargeFile={allowLargeFile}
+          threadRef={props.threadRef}
+          onLoadAnyway={() => setAllowedSrc(props.src)}
+        />
+      </Suspense>
+    );
+  }
+
   return <NoFilePreview name={props.name} />;
 }

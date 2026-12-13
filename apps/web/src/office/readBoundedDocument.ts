@@ -1,0 +1,52 @@
+import { PreviewError } from "./previewFailure";
+
+function responseContentSize(response: Response): number | undefined {
+  const range = response.headers.get("content-range");
+  const rangeMatch = range ? /\/(\d+)$/.exec(range.trim()) : null;
+  if (rangeMatch?.[1]) {
+    const parsed = Number(rangeMatch[1]);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+  }
+  const length = response.headers.get("content-length");
+  if (length && /^\d+$/.test(length.trim())) {
+    const parsed = Number(length.trim());
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed;
+  }
+  return undefined;
+}
+
+export async function readBoundedDocument(
+  src: string,
+  signal: AbortSignal,
+  limit: number,
+  options: { readonly cache?: RequestCache; readonly sizeBytes?: number | undefined } = {},
+): Promise<ArrayBuffer> {
+  if (options.sizeBytes !== undefined && options.sizeBytes > limit)
+    throw new PreviewError({ code: "document-too-large", sizeBytes: options.sizeBytes });
+  const response = await fetch(src, { signal, cache: options.cache ?? "default" }).catch(() => {
+    signal.throwIfAborted();
+    throw new PreviewError({ code: "document-unavailable" });
+  });
+  const sizeBytes = responseContentSize(response) ?? options.sizeBytes;
+  if (response.status === 413 || (sizeBytes ?? 0) > limit) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new PreviewError({ code: "document-too-large", sizeBytes });
+  }
+  if (!response.ok || !response.body) throw new PreviewError({ code: "document-unavailable" });
+  if (limit === Infinity) return response.arrayBuffer();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > limit) throw new PreviewError({ code: "document-too-large" });
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return new Blob(chunks).arrayBuffer();
+}

@@ -33,12 +33,14 @@ interface Trap {
   readonly fixtureServer: HttpServer;
   readonly sockets: Set<Socket>;
   readonly fixtures: Map<string, string>;
+  readonly binaryFixtures: Map<string, { readonly body: Buffer; readonly contentType: string }>;
   readonly ports: ExfilTrapPorts;
   readonly fixturePort: number;
   readonly counters: Counters;
 }
 
 let trap: Trap | null = null;
+let officeTrap: Trap | null = null;
 
 function hostHtmlCsp(): string {
   const source = readFileSync(new URL("../../../../crates/goat2-host-assets/src/assets/mod.rs", import.meta.url), "utf8");
@@ -61,6 +63,7 @@ function listen(server: NetServer | HttpServer): Promise<number> {
 async function start(): Promise<Trap> {
   const sockets = new Set<Socket>();
   const fixtures = new Map<string, string>();
+  const binaryFixtures = new Map<string, { readonly body: Buffer; readonly contentType: string }>();
   const counters: Counters = { tcp: 0, udp: 0, lines: [] };
   const tcpServer = createNetServer((socket) => {
     counters.tcp += 1;
@@ -79,6 +82,24 @@ async function start(): Promise<Trap> {
   const udpPort = await new Promise<number>((resolve) => udpSocket.bind(0, "127.0.0.1", () => resolve(udpSocket.address().port)));
   const csp = hostHtmlCsp();
   const fixtureServer = createHttpServer((request, response) => {
+    const binKey = /^\/bin\/([a-z0-9-]+\.[a-z0-9]+)/u.exec(request.url ?? "")?.[1];
+    if (binKey !== undefined) {
+      const bin = binaryFixtures.get(binKey);
+      if (bin === undefined) {
+        response.writeHead(404, { "access-control-allow-origin": "*" }).end();
+        return;
+      }
+      response
+        .writeHead(200, {
+          "content-type": bin.contentType,
+          "content-length": String(bin.body.byteLength),
+          "x-content-type-options": "nosniff",
+          "access-control-allow-origin": "*",
+          "cache-control": "no-store",
+        })
+        .end(bin.body);
+      return;
+    }
     const name = /^\/doc\/([a-z0-9-]+)\.html/u.exec(request.url ?? "")?.[1];
     const body = name === undefined ? undefined : fixtures.get(name);
     if (body === undefined) {
@@ -97,7 +118,7 @@ async function start(): Promise<Trap> {
   });
   const tcpPort = await listen(tcpServer);
   const fixturePort = await listen(fixtureServer);
-  return { tcpServer, udpSocket, fixtureServer, sockets, fixtures, ports: { tcpPort, udpPort }, fixturePort, counters };
+  return { tcpServer, udpSocket, fixtureServer, sockets, fixtures, binaryFixtures, ports: { tcpPort, udpPort }, fixturePort, counters };
 }
 
 const startExfilTrap: BrowserCommand<[]> = async (): Promise<ExfilTrapPorts> => {
@@ -110,6 +131,51 @@ const serveExfilFixture: BrowserCommand<[name: string, html: string]> = (_contex
   if (!/^[a-z0-9-]+$/u.test(name)) throw new Error("fixture names are lowercase words");
   trap.fixtures.set(name, html);
   return "http://127.0.0.1:" + trap.fixturePort + "/doc/" + name + ".html";
+};
+
+const serveBinaryExfilFixture: BrowserCommand<
+  [name: string, ext: string, base64: string, contentType: string]
+> = (_context, name, ext, base64, contentType): string => {
+  if (officeTrap === null) throw new Error("startOfficeExfilTrap first");
+  if (!/^[a-z0-9-]+$/u.test(name) || !/^[a-z0-9]+$/u.test(ext)) {
+    throw new Error("fixture name and ext must be lowercase alphanumeric");
+  }
+  const key = `${name}.${ext}`;
+  officeTrap.binaryFixtures.set(key, { body: Buffer.from(base64, "base64"), contentType });
+  return "http://127.0.0.1:" + officeTrap.fixturePort + "/bin/" + key;
+};
+
+const startOfficeExfilTrap: BrowserCommand<[]> = async (): Promise<ExfilTrapPorts> => {
+  officeTrap ??= await start();
+  return officeTrap.ports;
+};
+
+const readOfficeExfilTrap: BrowserCommand<[]> = (): ExfilTrapReading => {
+  if (officeTrap === null) throw new Error("startOfficeExfilTrap first");
+  return {
+    tcp: officeTrap.counters.tcp,
+    udp: officeTrap.counters.udp,
+    lines: [...officeTrap.counters.lines],
+  };
+};
+
+const resetOfficeExfilTrap: BrowserCommand<[]> = (): void => {
+  if (officeTrap === null) return;
+  officeTrap.counters.tcp = 0;
+  officeTrap.counters.udp = 0;
+  officeTrap.counters.lines = [];
+};
+
+const stopOfficeExfilTrap: BrowserCommand<[]> = async (): Promise<void> => {
+  const current = officeTrap;
+  officeTrap = null;
+  if (current === null) return;
+  for (const socket of current.sockets) socket.destroy();
+  await Promise.all([
+    new Promise<void>((resolve) => current.tcpServer.close(() => resolve())),
+    new Promise<void>((resolve) => current.fixtureServer.close(() => resolve())),
+    new Promise<void>((resolve) => current.udpSocket.close(() => resolve())),
+  ]);
 };
 
 const readExfilTrap: BrowserCommand<[]> = (): ExfilTrapReading => {
@@ -234,6 +300,11 @@ export const exfilTrapCommands = {
   readExfilTrap,
   resetExfilTrap,
   stopExfilTrap,
+  startOfficeExfilTrap,
+  serveBinaryExfilFixture,
+  readOfficeExfilTrap,
+  resetOfficeExfilTrap,
+  stopOfficeExfilTrap,
   probeDocViewer,
   clickInDocViewer,
 };

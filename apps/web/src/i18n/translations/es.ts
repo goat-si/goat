@@ -55,6 +55,7 @@ import ns_mux from "./es/mux.json";
 import ns_nav from "./es/nav.json";
 import ns_newBot from "./es/newBot.json";
 import ns_newThread from "./es/newThread.json";
+import ns_office from "./es/office.json";
 import ns_onboarding from "./es/onboarding.json";
 import ns_onboardingDiag from "./es/onboardingDiag.json";
 import ns_orchestration from "./es/orchestration.json";
@@ -192,6 +193,7 @@ const catalog = {
   ...ns_nav,
   ...ns_newBot,
   ...ns_newThread,
+  ...ns_office,
   ...ns_onboarding,
   ...ns_onboardingDiag,
   ...ns_orchestration,

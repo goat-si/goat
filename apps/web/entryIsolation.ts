@@ -111,4 +111,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]sidebar[\\/]threadMenu\.ts$/,
   /[\\/]packages[\\/]shared[\\/]src[\\/](markdownPipeline|threadLinks)\.ts$/,
   /[\\/]node_modules[\\/](@tiptap|prosemirror-[a-z-]+|@legendapp[\\/]list|parse5|rehype-raw|remark-gfm|micromark)[\\/]/,
+  // 3-Office preview viewer (DOCX/XLSX/PPTX): loads lazily only when opening an Office document.
+  /[\\/]src[\\/]office[\\/]/,
+  /[\\/]node_modules[\\/]@betteroffice[\\/]/,
 ];

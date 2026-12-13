@@ -59,6 +59,7 @@ export function WorkspaceDocumentPreview(props: {
       mimeType="application/octet-stream"
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
+      threadRef={props.threadRef}
       origin="File"
     />
   );

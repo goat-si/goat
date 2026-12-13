@@ -1,0 +1,82 @@
+/* Lazy stylesheet for the 3-Office (DOCX/XLSX/PPTX) preview surface.
+   Loaded only when OpenXmlOfficeViewer mounts; never bundled into the entry stylesheet. */
+
+.goat-office-pages {
+  background-color: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+
+.goat-office-page-sheet {
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.12), 0 1px 3px rgb(0 0 0 / 0.08);
+}
+
+.goat-office-text-layer {
+  color: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.goat-office-text-layer ::selection,
+.goat-office-text-layer::selection {
+  background-color: color-mix(in oklab, var(--primary) 30%, transparent);
+  color: transparent;
+}
+
+.goat-office-text-span {
+  transform-origin: top left;
+}
+
+.goat-office-slide-hidden {
+  background-color: rgb(255 255 255 / 0.5);
+}
+
+.goat-office-slide-failed {
+  background-color: color-mix(in oklab, var(--background) 85%, transparent);
+}
+
+.goat-office-sheet-grid {
+  background-color: #fff;
+  color-scheme: light;
+  --app-scrollbar-thumb: rgb(217 217 217);
+  --app-scrollbar-thumb-hover: rgb(191 191 191);
+}
+
+.goat-office-sheet-col-band {
+  left: 44px;
+  top: 0;
+  height: 20px;
+  touch-action: none;
+}
+
+.goat-office-sheet-row-band {
+  left: 0;
+  top: 20px;
+  width: 44px;
+  touch-action: none;
+}
+
+.goat-office-sheet-tab {
+  height: 28px;
+  color: var(--muted-foreground);
+}
+
+.goat-office-sheet-tab:hover {
+  background-color: var(--accent);
+}
+
+.goat-office-sheet-tab[aria-selected="true"] {
+  background-color: var(--accent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+@media (forced-colors: active) {
+  .goat-office-sheet-tab[aria-selected="true"] {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+
+  .goat-office-sheet-tab[aria-selected="true"]:focus-visible {
+    outline: 4px solid CanvasText;
+    outline-offset: -4px;
+  }
+}
