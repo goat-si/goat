@@ -6,11 +6,12 @@
 const foldCharacters = (text: string) => text.replace(/ς/g, "σ").replace(/[‘’]/g, "'");
 
 function foldThreadSearchCase(text: string): string {
-  const lowered = foldCharacters(text.toLowerCase());
-  if (lowered.length === text.length) return lowered;
+  const normalized = text.normalize("NFC");
+  const lowered = foldCharacters(normalized.toLowerCase());
+  if (lowered.length === normalized.length) return lowered;
 
   const parts: string[] = [];
-  for (const character of text) {
+  for (const character of normalized) {
     // A character whose lowercase form is longer (İ becomes i plus a combining dot) would move every later offset,
     // so the dot is dropped, and any other longer form keeps the original character.
     const loweredCharacter = foldCharacters(character.toLowerCase()).replace("i\u0307", "i");

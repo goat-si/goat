@@ -1681,6 +1681,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2943,6 +2944,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "time",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
  "zstd",
