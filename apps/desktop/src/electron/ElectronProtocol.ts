@@ -4,7 +4,12 @@
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 import * as Electron from "electron";
-import { isUntrustedSandboxShellPathname } from "../window/rendererNavigation.ts";
+import {
+  DOC_VIEWER_HEADER_CSP,
+  DOC_VIEWER_PERMISSIONS_POLICY,
+  DOC_VIEWER_SHELL_PATH,
+} from "@goat2/client/doc-viewer-sandbox";
+import { untrustedSandboxShellPath } from "../window/rendererNavigation.ts";
 
 export const DESKTOP_HOST = "app";
 export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
@@ -62,15 +67,28 @@ export function makeLiveVisualShellContentSecurityPolicy(): string {
   ].join("; ");
 }
 
+/** One policy per untrusted shell path: the document viewer's zero-exfil policy, the live visual policy, or the app's. */
 export function contentSecurityPolicyForDesktopPath(scheme: string, pathname: string): string {
-  return isUntrustedSandboxShellPathname(pathname)
-    ? makeLiveVisualShellContentSecurityPolicy()
-    : makeDesktopContentSecurityPolicy(scheme);
+  const shell = untrustedSandboxShellPath(pathname);
+  if (shell === DOC_VIEWER_SHELL_PATH) return DOC_VIEWER_HEADER_CSP;
+  return shell !== null ? makeLiveVisualShellContentSecurityPolicy() : makeDesktopContentSecurityPolicy(scheme);
 }
 
-function withContentSecurityPolicy(response: Response, policy: string): Response {
+/** The security headers of an app-scheme response: its CSP, plus the document viewer shell's Permissions-Policy. */
+export function securityHeadersForDesktopPath(scheme: string, pathname: string): Readonly<Record<string, string>> {
+  const policy = contentSecurityPolicyForDesktopPath(scheme, pathname);
+  return untrustedSandboxShellPath(pathname) === DOC_VIEWER_SHELL_PATH
+    ? {
+        "Content-Security-Policy": policy,
+        "Permissions-Policy": DOC_VIEWER_PERMISSIONS_POLICY,
+        "Referrer-Policy": "no-referrer",
+      }
+    : { "Content-Security-Policy": policy };
+}
+
+function withSecurityHeaders(response: Response, security: Readonly<Record<string, string>>): Response {
   const headers = new Headers(response.headers);
-  headers.set("Content-Security-Policy", policy);
+  for (const [name, value] of Object.entries(security)) headers.set(name, value);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -190,7 +208,6 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 export function registerDesktopProtocol(scheme: string, assetDirectory: string): void {
   Electron.protocol.handle(scheme, async (request) => {
     const pathname = new URL(request.url).pathname;
-    const policy = contentSecurityPolicyForDesktopPath(scheme, pathname);
-    return withContentSecurityPolicy(await serveDesktopAsset(request, assetDirectory), policy);
+    return withSecurityHeaders(await serveDesktopAsset(request, assetDirectory), securityHeadersForDesktopPath(scheme, pathname));
   });
 }

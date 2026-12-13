@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 // Perf-R1: the preload's half of idle memory reclaim (window/idleMemoryReclaimWindow.ts).
 const source = stripTypeScriptTypes(readFileSync(new URL("./preload.cts", import.meta.url), "utf8"), { mode: "strip" });
@@ -26,7 +27,7 @@ function load(trusted: boolean) {
     getBlinkMemoryInfo: () => ({ allocated: 500, total: 900 }),
   };
   runInNewContext(source, {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: { exposeInMainWorld: (name: string, value: unknown) => void (exposed[name] = value) },
       webFrame: {
@@ -42,7 +43,7 @@ function load(trusted: boolean) {
         },
       },
       webUtils: {},
-    }),
+    })),
     process: rendererProcess,
     Date,
   });

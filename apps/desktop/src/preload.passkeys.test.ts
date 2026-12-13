@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 import type { DesktopPasskeyStateSnapshot } from "./passkeys/types.ts";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 interface ExposedPasskeysBridge {
   readonly passkeys?: {
@@ -36,7 +37,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
 
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: {
         exposeInMainWorld: (name: string, value: unknown) => {
@@ -45,7 +46,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
       },
       webFrame: { getZoomFactor: () => 1 },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

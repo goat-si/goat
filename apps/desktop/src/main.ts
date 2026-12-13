@@ -111,6 +111,7 @@ import {
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
+import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
 import type { ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import {
   inspectorAllowed,
@@ -173,6 +174,7 @@ let permissionDock!: ReturnType<Subsystems["createBrowserPermissionDockBridge"]>
 let promptBridge!: ReturnType<Subsystems["createBrowserPromptBridge"]>;
 let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
 let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
+let docViewerIsolation: ReturnType<Subsystems["createDocViewerIsolation"]> | undefined;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -209,7 +211,7 @@ prepareDesktopDataDir(DATA_DIR);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
-registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
+registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
@@ -628,6 +630,7 @@ function createWindow(): BrowserWindow {
     browserSessions,
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
+    docViewer: () => docViewerIsolation,
   });
   const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
     startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
@@ -811,6 +814,7 @@ function installSubsystems(m: Subsystems): void {
   promptBridge = late.promptBridge;
   browserDownloads = late.browserDownloads;
   browserSessions = late.browserSessions;
+  docViewerIsolation = late.docViewerIsolation;
   installPreviewIpc(late.previewIpc);
   installPreviewEventForwarding(previewManager, late.forwardEvents, late.forwardExtras);
   subsystemsInstalled = true;

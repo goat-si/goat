@@ -444,6 +444,9 @@ importers:
       '@goat2/browser-core':
         specifier: workspace:*
         version: link:../../packages/browser-core
+      '@goat2/client':
+        specifier: workspace:*
+        version: link:../../packages/goat2-client
       '@goat2/secret-redaction':
         specifier: workspace:*
         version: link:../../packages/secret-redaction

@@ -26,6 +26,7 @@ import {
   PREVIEW_PROMPT_REQUEST_CHANNEL,
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
+import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/docViewerIsolation.ts";
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
@@ -354,8 +355,10 @@ export function buildLateDesktopSubsystems(
     createBrowserPromptBridge,
     createBrowserSessionManager,
     createLocalPreviewProtocol,
+    createDocViewerIsolation,
     installBrowserClientHints,
     installBrowserPermissions,
+    installDocViewerIpc,
     resolveAgentDownloadsDir,
   } = m;
   const {
@@ -460,7 +463,21 @@ export function buildLateDesktopSubsystems(
     }
   };
   const forwardExtras = { downloads: browserDownloads };
+  // The Files panel document viewer's memory-only session, shared with nothing (security/docViewerIsolation.ts).
+  const docViewerIsolation = createDocViewerIsolation({
+    fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
+    fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,
+    log,
+  });
+  installDocViewerIpc({
+    ipcMain,
+    isolation: docViewerIsolation,
+    trustedInvoke,
+    // Main windows are built with <webview> (window/mainWindowWebPreferences.ts); thread popouts are not.
+    canHostWebview: (sender) => liveAppWindows().some((win) => win.webContents === sender),
+  });
   return {
+    docViewerIsolation,
     localPreviewProtocol,
     permissionDock,
     promptBridge,
