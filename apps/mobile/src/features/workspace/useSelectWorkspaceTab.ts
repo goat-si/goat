@@ -12,17 +12,20 @@ import type { WorkspaceTab } from "./workspace-tabs-state";
  * still held from before the selection no longer opens over it.
  */
 export function useSelectWorkspaceTab() {
-  const dispatch = useWorkspaceTabs()?.dispatch;
+  const workspace = useWorkspaceTabs();
+  const dispatch = workspace?.dispatch;
+  const selectedTab = workspace?.state.selectedTab;
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   return useCallback(
     (tab: WorkspaceTab | "settings") => {
-      // NAV-01 tap-to-paint: WorkspaceTabsProvider closes the mark once the selected tab paints.
-      if (tab !== "settings") beginNavMark("NAV-01");
+      // NAV-01 tap-to-paint, for selections that change the tab: WorkspaceTabsProvider closes the mark once the
+      // newly selected tab paints.
+      if (tab !== "settings" && tab !== selectedTab) beginNavMark("NAV-01");
       beginWorkspaceTabSelection();
       Keyboard.dismiss();
       openWorkspaceTab(tab);
       if (tab !== "settings") dispatch?.({ type: "select", tab });
     },
-    [dispatch, openWorkspaceTab],
+    [dispatch, openWorkspaceTab, selectedTab],
   );
 }

@@ -37,6 +37,8 @@ import {
 } from "./workspace-dock-indicator";
 
 const RTL = I18nManager.isRTL;
+/** The tab row's last measured size: a dock mounting in another native slot starts with the pill drawn at once. */
+let lastRow = { width: 0, height: 0 };
 
 const ThemedPath = withUniwind(Path);
 
@@ -87,7 +89,7 @@ export function WorkspaceMuseDock(props: {
   const committedTab = workspace && !workspace.settingsOpen ? workspace.state.selectedTab : null;
   // The tab the dock shows: the tapped one from the press until the switch commits (or is dropped).
   const [shownTab, showTab] = useOptimistic<NavigationTab | null>(committedTab);
-  const [row, setRow] = useState({ width: 0, height: 0 });
+  const [row, setRow] = useState(() => lastRow);
   const rowWidth = row.width;
   const indicator = dockIndicator();
   const position = indicator.position;
@@ -233,6 +235,7 @@ export function WorkspaceMuseDock(props: {
                 accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
                 onLayout={(event) => {
                   const { width, height } = event.nativeEvent.layout;
+                  lastRow = { width, height };
                   setRow((current) =>
                     current.width === width && current.height === height ? current : { width, height },
                   );
@@ -242,6 +245,8 @@ export function WorkspaceMuseDock(props: {
                   <Animated.View
                     testID="muse-tab-indicator"
                     pointerEvents="none"
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
                     className="absolute inset-y-0 start-0 rounded-full bg-thread-selected"
                     style={pillStyle}
                   />

@@ -402,7 +402,8 @@ describe("WorkspaceMuseDock", () => {
     await act(async () => {
       root.render(<WorkspaceMuseDock onNewTask={() => {}} />);
     });
-    expect(dockIndicator().position.value).toEqual({ spring: 0 });
+    const placed = dockIndicator().position.value;
+    expect(dockIndicator().target.value).toBe(0);
     // A retained slot behind it still renders its own tab, Library.
     mocks.workspace.state = initialWorkspaceTabsState("library");
     const hidden = { active: false, isActive: () => false };
@@ -413,7 +414,8 @@ describe("WorkspaceMuseDock", () => {
         </NativeWorkspaceTabActivityContext>,
       );
     });
-    expect(dockIndicator().position.value).toEqual({ spring: 0 });
+    expect(dockIndicator().position.value).toBe(placed);
+    expect(dockIndicator().target.value).toBe(0);
     await act(async () => {
       root.unmount();
     });

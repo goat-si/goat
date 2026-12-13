@@ -69,3 +69,23 @@ Base `origin/goat2` `fea601f50c86`.
 - `pnpm --filter @goat/mobile typecheck` exit 0; `pnpm lint:oxlint` exit 0.
 - After the change (same simulator, build and data): first visits 31-165 ms, warm switches about
   31 ms. The content commit is unchanged by design; the dock answers before it.
+- JS-thread stall (Release Hermes, `GOAT Dev iPhone`, a measurement-only build that blocks the JS thread
+  for 20 s on a trigger; the hook is not in the branch): on Library, block JS, tap Bots. Screenshot during
+  the block: the content and the tab labels still show Library, and the pill already sits under Bots.
+  After the block the content catches up to Bots and the pill stays there (the Library -> Bots order that
+  the A-Gate P1 broke). The base build's highlight cannot move before JS renders.
+- A-Gate round 2 (same two reviewers): PASS-WITH-FIXES, no P0/P1. Fixed forward: a commit-time sync no
+  longer pulls the pill back while the UI thread is ahead of JS (bounded to 1 s, then it realigns the tap
+  count), a second finger cannot end a tap, a cancelled touch clears the tap, the row size update skips
+  equal sizes.
+- NOT RUN: physical iPhone and Android device or emulator runs (Android builds only on lidge); VoiceOver and
+  TalkBack activation on a device; 120 Hz timing (the simulator ran at 60 Hz).
+
+## Open Gaps
+- P3 (A-Gate R2): a sync skipped while the UI thread was ahead is not replayed. A re-tap of the shown tab
+  followed within the JS lag by a Back or deep link to another tab leaves the pill on the old tab until the
+  next commit. Replaying it naively brings back the backward pull, so it stays open.
+- iPhone compact native tabs still mount a tab on its first visit (P12-1 gap). Prewarming them needs the
+  slot effects (1-hop connection tab, header options) gated first.
+- The owner's half second was not reproduced on the simulator; a Hermes profile on a phone with live data
+  would show how much of it is the first mount against queued JS work.
