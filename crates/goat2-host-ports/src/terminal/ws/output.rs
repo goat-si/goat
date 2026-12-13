@@ -339,9 +339,10 @@ pub(super) async fn stream(
             ),
             None => (TerminalWireStatus::Running, true, None, None),
         };
-        let resume_at = (!reset).then(|| WireCursor {
+        // Resumed only when the view brought a cursor of this attach; a fresh view starts one.
+        let resume_at = after.filter(|_| !reset).map(|c| WireCursor {
             epoch: sub.read.epoch,
-            position: after.map(|c| c.position).unwrap_or(0),
+            position: c.position,
         });
         if !out.status(status, live, code, signal).await
             || !out

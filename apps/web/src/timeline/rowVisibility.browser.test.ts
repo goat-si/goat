@@ -81,6 +81,7 @@ describe("timeline row skipping", () => {
 
     // Find closes: the row may skip now, and still measures what it rendered at.
     root.setAttribute("data-timeline-row-skip", "");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(far)).toBe(true));
     expect(far.getBoundingClientRect().height).toBe(520);
   });
@@ -108,6 +109,7 @@ describe("timeline row skipping", () => {
 
     await vi.waitFor(() => expect(armed(frame)).toBe(true));
     expect(getComputedStyle(frame).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
 
     const laneRect = lane.getBoundingClientRect();
     const tableRect = table.getBoundingClientRect();
@@ -129,6 +131,7 @@ describe("timeline row skipping", () => {
     const plain = rows[10] as HTMLElement;
 
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(plain)).toBe(true));
     expect(getComputedStyle(live).contentVisibility).toBe("visible");
     expect(getComputedStyle(appRow).contentVisibility).toBe("visible");
@@ -137,6 +140,7 @@ describe("timeline row skipping", () => {
     // Exiting full-screen lets the far row skip again.
     mcpApp.setAttribute("data-fullscreen", "false");
     expect(getComputedStyle(appRow).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(appRow)).toBe(true));
 
     // Thread find (and citation positioning) turn skipping off for the whole timeline.
