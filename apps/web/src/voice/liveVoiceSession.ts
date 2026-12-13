@@ -466,14 +466,16 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
     case "error": {
       // An error ends the session: release the mic and the host session, keep the message.
       const { scopeKey, mode, transport } = liveSnapshot;
-      void stopLiveVoiceSession().then(() => {
-        setLiveSnapshot({ ...IDLE_SNAPSHOT, scopeKey, mode, transport, state: "error", error: event.message });
-      });
+      // stopLiveVoiceSession detaches and resets the snapshot synchronously; show the message
+      // right after, without waiting for the host's answer to the stop request.
+      void stopLiveVoiceSession();
+      setLiveSnapshot({ ...IDLE_SNAPSHOT, scopeKey, mode, transport, state: "error", error: event.message });
       break;
     }
     case "closed": {
-      detachMediaAndListeners();
-      setLiveSnapshot(IDLE_SNAPSHOT);
+      // Same path as a person's stop: bumps the generation so a start still waiting on the mic
+      // prompt cannot begin capture for a session that is gone.
+      void stopLiveVoiceSession();
       break;
     }
     default:
@@ -482,7 +484,9 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
 }
 
 export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise<void> {
-  if (liveSnapshot.sessionId !== null) {
+  // One session at a time, including one still connecting (no session id yet, but a mic or
+  // peer may already be held): stop it before this start takes over the module state.
+  if (liveSnapshot.state !== "idle" || activeMicStream !== null || activePeer !== null) {
     await stopLiveVoiceSession();
   }
   const gen = ++activeGeneration;

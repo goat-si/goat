@@ -169,27 +169,52 @@ fn composable_stt_session(session: &LiveVoiceSession, turn_id: u64) -> String {
     format!("{}-t{turn_id}", session.session_id)
 }
 
+/// The one composable STT turn this socket has open on the backend (if any) and its bytes.
+/// Exactly one slot is open at a time: a barge-in that moves to a new turn cancels the old
+/// slot before the new one opens, so no warm worker is left behind.
+#[derive(Default)]
+struct ComposableStt {
+    open_turn: Option<u64>,
+    bytes: u64,
+}
+
+impl ComposableStt {
+    async fn cancel_open(&mut self, service: &SpeechService, session: &LiveVoiceSession) {
+        if let Some(turn) = self.open_turn.take()
+            && let Some(backend) = service.current_backend()
+        {
+            backend
+                .cancel_session(&composable_stt_session(session, turn))
+                .await;
+        }
+        self.bytes = 0;
+    }
+}
+
 /// Finishes the current composable STT turn: a non-empty transcript becomes `TranscriptDone`
 /// for the composer and the session moves to the next turn.
 async fn commit_composable_turn(
     service: &SpeechService,
     session: &LiveVoiceSession,
     speech_cfg: &SpeechSessionConfig,
-    composable_bytes: &mut u64,
+    stt: &mut ComposableStt,
 ) {
-    if session.transport != LiveVoiceTransportKind::ComposablePipeline || *composable_bytes == 0 {
+    if session.transport != LiveVoiceTransportKind::ComposablePipeline {
         return;
     }
+    let Some(turn_id) = stt.open_turn else {
+        return;
+    };
     let Some(backend) = service.current_backend() else {
         return;
     };
     let accel = service.fallback().snapshot().active_backend;
-    let turn_id = session.gate.active_turn_id();
     let stt_session = composable_stt_session(session, turn_id);
     let finished = backend
-        .finish_session(&stt_session, speech_cfg, *composable_bytes, &accel)
+        .finish_session(&stt_session, speech_cfg, stt.bytes, &accel)
         .await;
-    *composable_bytes = 0;
+    stt.open_turn = None;
+    stt.bytes = 0;
     match finished {
         Ok(text) if !text.trim().is_empty() && session.gate.should_accept_output(turn_id) => {
             session.emit_event(LiveVoiceServerEvent::TranscriptDone {
@@ -222,26 +247,27 @@ async fn run_live_ws(
     sample_rate_hz: u32,
 ) {
     session.mark_attached();
-    let mut composable_bytes: u64 = 0;
-    drive_live_ws(
-        socket,
-        &service,
-        &session,
-        sample_rate_hz,
-        &mut composable_bytes,
-    )
-    .await;
-    if session.transport == LiveVoiceTransportKind::ComposablePipeline
-        && composable_bytes > 0
-        && let Some(backend) = service.current_backend()
+    // The attach reaper may have stopped the session between the upgrade and this point.
+    if service
+        .live_voice()
+        .get_session(&session.session_id)
+        .is_none()
     {
-        backend
-            .cancel_session(&composable_stt_session(
-                &session,
-                session.gate.active_turn_id(),
-            ))
-            .await;
+        let mut socket = socket;
+        let _ = send_event(
+            &mut socket,
+            &LiveVoiceServerEvent::Closed {
+                session_id: session.session_id.clone(),
+                reason: "attach_timeout".into(),
+            },
+        )
+        .await;
+        let _ = socket.close().await;
+        return;
     }
+    let mut stt = ComposableStt::default();
+    drive_live_ws(socket, &service, &session, sample_rate_hz, &mut stt).await;
+    stt.cancel_open(&service, &session).await;
     // The socket owns the session: a client stop already removed it (NotFound is fine).
     let _ = service
         .live_voice()
@@ -254,7 +280,7 @@ async fn drive_live_ws(
     service: &Arc<SpeechService>,
     session: &Arc<LiveVoiceSession>,
     sample_rate_hz: u32,
-    composable_bytes: &mut u64,
+    stt: &mut ComposableStt,
 ) {
     let ready = LiveVoiceServerEvent::Ready {
         session_id: session.session_id.clone(),
@@ -357,7 +383,7 @@ async fn drive_live_ws(
                                 }
                             }
                             LiveWsClientFrame::CommitUtterance => {
-                                commit_composable_turn(service, session, &speech_cfg, composable_bytes).await;
+                                commit_composable_turn(service, session, &speech_cfg, stt).await;
                             }
                             LiveWsClientFrame::Stop => {
                                 let _ = service.live_voice().stop_session(&session.session_id, "client_stop").await;
@@ -404,9 +430,14 @@ async fn drive_live_ws(
                         if composable
                             && let Some(backend) = service.current_backend()
                         {
-                            *composable_bytes = composable_bytes.saturating_add(pcm.len() as u64);
-                            let accel = service.fallback().snapshot().active_backend;
                             let turn_id = session.gate.active_turn_id();
+                            if stt.open_turn.is_some_and(|open| open != turn_id) {
+                                // A barge-in moved to a new turn: drop the old STT slot first.
+                                stt.cancel_open(service, session).await;
+                            }
+                            stt.open_turn = Some(turn_id);
+                            stt.bytes = stt.bytes.saturating_add(pcm.len() as u64);
+                            let accel = service.fallback().snapshot().active_backend;
                             let stt_session = composable_stt_session(session, turn_id);
                             if let Ok(Some(partial)) = backend
                                 .transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel)
@@ -422,7 +453,7 @@ async fn drive_live_ws(
                             }
                         }
                         if composable && end_of_speech {
-                            commit_composable_turn(service, session, &speech_cfg, composable_bytes).await;
+                            commit_composable_turn(service, session, &speech_cfg, stt).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,

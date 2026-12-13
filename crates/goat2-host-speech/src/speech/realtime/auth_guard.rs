@@ -189,14 +189,12 @@ mod tests {
             "__Secure-next-auth.session-token=abc",
         ];
         for sample in forbidden_samples {
-            for provider in [LiveVoiceByokProvider::Openai] {
-                let err = validate_byok_api_key(provider, sample)
-                    .expect_err("must reject consumer OAuth token");
-                assert!(
-                    matches!(err, AuthGuardError::ConsumerOAuthForbidden(_)),
-                    "expected ConsumerOAuthForbidden for {sample}, got {err:?}"
-                );
-            }
+            let err = validate_byok_api_key(LiveVoiceByokProvider::Openai, sample)
+                .expect_err("must reject consumer OAuth token");
+            assert!(
+                matches!(err, AuthGuardError::ConsumerOAuthForbidden(_)),
+                "expected ConsumerOAuthForbidden for {sample}, got {err:?}"
+            );
         }
     }
 

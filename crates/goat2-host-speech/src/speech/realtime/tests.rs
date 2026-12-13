@@ -111,11 +111,23 @@ async fn spawn_test_server(
     String,
     tokio::task::JoinHandle<()>,
 ) {
+    spawn_test_server_with(reject_oauth, Arc::new(EchoSpeechBackend)).await
+}
+
+async fn spawn_test_server_with(
+    reject_oauth: bool,
+    backend: Arc<dyn SpeechBackend>,
+) -> (
+    tempfile::TempDir,
+    Arc<SpeechService>,
+    String,
+    tokio::task::JoinHandle<()>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = SpeechService::with_components(
         dir.path().to_path_buf(),
         "secret-ui-token".into(),
-        Arc::new(EchoSpeechBackend),
+        backend,
         AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
     );
     service
@@ -668,6 +680,114 @@ async fn composable_commits_a_transcript_on_end_of_speech_without_a_commit_frame
     assert_eq!(next_turn, done_turn.map(|t| t + 1));
 
     let _ = ws.close(None).await;
+    service.shutdown().await;
+    server.abort();
+}
+
+/// Records which STT sessions were opened and cancelled.
+#[derive(Default)]
+struct RecordingSpeechBackend {
+    opened: std::sync::Mutex<Vec<String>>,
+    cancelled: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl SpeechBackend for RecordingSpeechBackend {
+    async fn transcribe_chunk(
+        &self,
+        session_id: &str,
+        _config: &SpeechSessionConfig,
+        _pcm16: &[u8],
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<Option<String>, SpeechBackendError> {
+        let mut opened = self.opened.lock().expect("lock");
+        if !opened.iter().any(|id| id == session_id) {
+            opened.push(session_id.to_owned());
+        }
+        Ok(None)
+    }
+
+    async fn finish_session(
+        &self,
+        _session_id: &str,
+        _config: &SpeechSessionConfig,
+        _total_bytes: u64,
+        _accelerator: &ActiveAccelerator,
+    ) -> Result<String, SpeechBackendError> {
+        Ok(String::new())
+    }
+
+    async fn cancel_session(&self, session_id: &str) {
+        self.cancelled
+            .lock()
+            .expect("lock")
+            .push(session_id.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn a_barge_in_mid_utterance_cancels_the_old_stt_turn_and_close_cancels_the_open_one() {
+    let backend = Arc::new(RecordingSpeechBackend::default());
+    let (_dir, service, base, server) = spawn_test_server_with(false, backend.clone()).await;
+    let started = service
+        .live_voice()
+        .start_session(
+            &service,
+            LiveVoiceSessionStartRequest {
+                mode: LiveVoiceMode::ThreadLive,
+                transport: LiveVoiceTransportKind::ComposablePipeline,
+                thread_id: Some("thr_barge_1".into()),
+                bot_id: None,
+                voice: None,
+                model: None,
+                locale: Some("en-US".into()),
+                sdp_offer: None,
+                byok_provider: None,
+                vad_enabled: Some(true),
+                remote_audio: Some(true),
+                initial_items: None,
+            },
+        )
+        .await
+        .expect("start composable");
+    let sid = started.session_id.clone();
+    let mut events = service
+        .live_voice()
+        .get_session(&sid)
+        .expect("session")
+        .subscribe();
+    let ws_url = format!(
+        "{}/ws/speech/live/{sid}?token=secret-ui-token",
+        base.replacen("http://", "ws://", 1)
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connect");
+    let _ready = ws.next().await.expect("ready frame").expect("ok");
+
+    // Quiet audio (no VAD event) on turn 1, an Interrupt, then quiet audio on turn 2.
+    let quiet = vec![0u8; 640 * 2];
+    ws.send(WsMsg::Binary(quiet.clone().into()))
+        .await
+        .expect("pcm");
+    ws.send(WsMsg::Text(
+        json!({ "type": "barge_in", "expectedTurnId": 1, "reason": "user_button" })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("barge in");
+    ws.send(WsMsg::Binary(quiet.into())).await.expect("pcm");
+    ws.close(None).await.expect("close");
+    assert_eq!(wait_for_closed(&mut events).await, "client_disconnected");
+
+    let t1 = format!("{sid}-t1");
+    let t2 = format!("{sid}-t2");
+    assert_eq!(
+        *backend.opened.lock().expect("lock"),
+        vec![t1.clone(), t2.clone()]
+    );
+    assert_eq!(*backend.cancelled.lock().expect("lock"), vec![t1, t2]);
     service.shutdown().await;
     server.abort();
 }

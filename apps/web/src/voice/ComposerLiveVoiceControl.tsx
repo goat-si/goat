@@ -20,7 +20,8 @@ function refForScope(scopeKey: string): (node: HTMLSpanElement | null) => () => 
   if (existing) return existing;
   const callback = (_node: HTMLSpanElement | null) => () => {
     const active = getLiveVoiceSnapshot();
-    if (active.scopeKey === scopeKey && active.sessionId !== null) {
+    // Also while connecting: the session id arrives later, but the mic may already be open.
+    if (active.scopeKey === scopeKey && active.state !== "idle" && active.state !== "error") {
       void stopLiveVoiceSession();
     }
   };

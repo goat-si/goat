@@ -263,4 +263,57 @@ describe("live voice session lifecycle", () => {
     expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: null, state: "error", error: "Speech engine crashed", scopeKey: "thr-e" });
     expect(stopCalls(fetchMock)).toEqual(["http://127.0.0.1:47123/api/speech/live/sessions/live-err-1/stop"]);
   });
+
+  it("starting Live in a second composer while the first is still connecting stops the first mic", async () => {
+    const firstTrackStop = vi.fn();
+    const secondTrackStop = vi.fn();
+    const stops = [firstTrackStop, secondTrackStop];
+    let streams = 0;
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => {
+          const track = { stop: stops[streams++] ?? vi.fn() };
+          return { getAudioTracks: () => [track], getTracks: () => [track] };
+        }),
+      },
+    });
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return { readyState: "connecting", close: vi.fn(), send: vi.fn() };
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    let sessionPosts = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("codex_webrtc_v3_byos"));
+      if (url.endsWith("/api/speech/live/sessions")) {
+        sessionPosts += 1;
+        // Thread A's handshake never answers in this test; thread B's does.
+        if (sessionPosts === 1) return new Promise<Response>(() => {});
+        return json(startedResponse("live-b", "codex_webrtc_v3_byos", { sdpAnswer: "v=0\r\na=answer\r\n" }), 201);
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-b" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    void startLiveVoiceSession({ scopeKey: "thr-a", mode: "thread_live", threadId: "thr-a", onTranscript: vi.fn() });
+    await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-a", state: "connecting", sessionId: null });
+    expect(firstTrackStop).not.toHaveBeenCalled();
+
+    await startLiveVoiceSession({ scopeKey: "thr-b", mode: "thread_live", threadId: "thr-b", onTranscript: vi.fn() });
+    expect(firstTrackStop).toHaveBeenCalledOnce();
+    expect(secondTrackStop).not.toHaveBeenCalled();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-b", sessionId: "live-b" });
+  });
 });

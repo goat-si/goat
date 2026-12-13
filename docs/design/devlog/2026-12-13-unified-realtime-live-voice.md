@@ -12,7 +12,7 @@ clipboard history managers skip. Consumer OAuth tokens are never read or proxied
 | Piece | Where | Behavior |
 |---|---|---|
 | Contracts | `crates/goat2-contracts/src/realtime_voice.rs` | Session start/stop, barge-in, capabilities, server events, clipboard result; schemas, TS and fixtures generated |
-| Codex WebRTC V3 (BYOS) | `crates/goat2-engine-codex/src/realtime.rs` | Voice-only `codex app-server` (`realtime_launch`: host identity and unrelated provider keys scrubbed like the coding engine); one ephemeral, locked-down thread per session (read-only sandbox, untrusted approvals, no shell or unified exec, every server request declined); Thread Live passes its context as `initialItems` |
+| Codex WebRTC V3 (BYOS) | `crates/goat2-engine-codex/src/realtime.rs` | Voice-only `codex app-server` (`realtime_launch`: host identity and unrelated provider keys scrubbed like the coding engine); one ephemeral, locked-down thread per session (read-only sandbox, untrusted approvals, no shell or unified exec, every server request declined). The bridge accepts `initialItems` (bounded); the web client does not send thread context yet |
 | BYOK | `crates/goat2-host-speech/src/speech/realtime/byok.rs` | OpenAI only, the host's own `OPENAI_API_KEY`; documented server flow: multipart `sdp` + `session` (model, voice) to `/v1/realtime/calls`; the page sees only the SDP answer; upstream error bodies never echoed |
 | Composable | `speech/realtime/ws.rs` | Local hands-free transcription: host STT per turn, `EnergyVad` end of speech commits the turn into the composer |
 | Session lifecycle | `speech/realtime/mod.rs`, `ws.rs` | The live socket owns its session (close = stop, open STT turn cancelled); no socket within 15 s = reaped; stop releases the host audio lock before announcing Closed |
@@ -39,16 +39,22 @@ clipboard history managers skip. Consumer OAuth tokens are never read or proxied
 - C-Gate round 1 on `f0bcd630` (2 independent reviewers): NO-GO, 5 + 6 P1s (child env not scrubbed, Thread Live
   resume of a wrong id, leaked sessions holding the audio lock and the mic, Gemini and composable unwired,
   clipboard overwritten by default). All fixed as above, each with a regression test.
+- C-Gate round 2 on `8d1c62fd`: 4 + 5 of those fixed; one P1 each left and fixed with a regression test that failed
+  before the fix: a barge-in mid utterance orphaned the old STT turn (one warm worker per click), and a second
+  composer's start while the first was connecting lost the first mic stream.
+- Fix forward (P2): Thread Live and Bot Live differ only in scope today (no thread context, no bot persona in the
+  voice thread); capabilities do not refresh after load until Settings > Refresh; Codex events are tagged with the
+  turn active when forwarded; the voice child uses `codex` from PATH with the default home.
 
 ## Verification
 
 - Rust: `cargo fmt --check`, `cargo clippy -p goat2-contracts -p goat2-engine-codex -p goat2-host-speech --all-targets -D warnings`,
   `cargo test` of the three crates, `scripts/check-layers.py --manifests`.
 - New host regressions: socket close stops the session and frees the audio lock; an unattached session is
-  reaped; composable commits on end of speech without a commit frame; the BYOK request body carries offer,
+  reaped; a barge-in cancels the old STT turn and close cancels the open one; composable commits on end of speech without a commit frame; the BYOK request body carries offer,
   model and voice and never the key.
-- Web: voice, settings and composer suites; new regressions for mic track release, a cancelled start (failed
-  before its fix), server error teardown, macOS-only clipboard delegation. Desktop: clipboard tests, desktop suite.
+- Web: voice, settings and composer suites; new regressions for mic track release, a cancelled start and a second composer's start (both
+  failed before their fix), server error teardown, macOS-only clipboard delegation. Desktop: clipboard tests, desktop suite.
 - `pnpm run check:ratchets`, `check:i18n` (9 locales), `check-discipline.ts`, `check-frontend-layers.py`, web
   entry bundle check, oxlint, typecheck.
 - NOT RUN: live Codex/OpenAI handshakes and audio (no test keys; covered by protocol-level fakes), a real
