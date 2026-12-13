@@ -11,6 +11,7 @@ import { HintTooltip } from "../HintTooltip.tsx";
 /* eslint-disable */
 import type { ReactNode } from "react";
 import type { El } from "../paper/parts.tsx";
+import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 
 //
 // P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
@@ -18,7 +19,7 @@ import type { El } from "../paper/parts.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, bottomHint, panel, panelHint, stamp, sidebarWidth, headerInset, collapsedInset, controlsLeft, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined; controlsLeft?: number | undefined;
   /** Hover and focus hints of the terminal drawer and right panel toggles, shown with the app tooltip (HintTooltip). */
   bottomHint?: string;
   panelHint?: string;
@@ -46,8 +47,9 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
   const mainLeft = inlineOpen ? `calc(44px + var(--goat2-sidebar-width, ${sidebarWidth}px))` : '44px';
   const sidebarColWidth = sidebarOverlay || inlineOpen ? `var(--goat2-sidebar-width, ${sidebarWidth}px)` : '0px';
   const titlebarInset = collapsedInset ?? headerInset;
+  const effectiveControlsLeft = controlsLeft ?? TITLEBAR_CONTROLS_LEFT;
   return (
-    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} data-sidebar-state={inlineOpen ? 'expanded' : 'collapsed'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, ...(titlebarInset !== undefined ? { ['--workspace-titlebar-content-left' as string]: `${titlebarInset}px`, ['--workspace-collapsed-brand-inline-size' as string]: '0px' } : {}), backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
+    <div data-frame="" data-thread-frame="" data-sidebar-open={inlineOpen ? 'true' : 'false'} data-sidebar-state={inlineOpen ? 'expanded' : 'collapsed'} style={{ ['--goat2-sidebar-width' as string]: `${sidebarWidth}px`, ['--goat2-titlebar-controls-left' as string]: `${effectiveControlsLeft}px`, ...(titlebarInset !== undefined ? { ['--workspace-titlebar-content-left' as string]: `${titlebarInset}px`, ['--workspace-collapsed-brand-inline-size' as string]: '0px' } : {}), backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
       <div style={{ backgroundColor: 'var(--surface-shell)', boxSizing: 'border-box', flexShrink: 0, height: '100%', minHeight: '0px', overflow: 'clip', position: 'relative', width: '100%' }}>
         <div data-rail-col="" style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
@@ -57,7 +59,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
             <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
-            <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
+            <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: panelInline ? '13px' : 'max(13px, var(--workspace-native-controls-inset, 0px))', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
               {/* P3-W: the header shrinks (its title ellipsizes) beside the window controls instead of running under them. */}
               <div data-header-slot="" style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
                 {header}
@@ -104,7 +106,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
           {sidebar}
           {inlineOpen ? sidebarResizeHandle : null}
         </div>
-        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: '91px', position: 'absolute', top: '6px', zIndex: 45 }}>
+        <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: `${effectiveControlsLeft}px`, position: 'absolute', top: '6px', zIndex: 45 }}>
           {toggle}
         </div>
       </div>

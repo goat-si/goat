@@ -2,12 +2,55 @@
 // Reuses v1's ThreadTitlebarControls so every screen gets identical icons, sizing, spacing, disabled-aware
 // History Back/Forward, and right-aligned GOAT logo SVG without hand-editing generated paper/parts.tsx.
 import type { ReactNode } from "react";
+import { isMacDesktop, useWindowControlsOverlayInsets } from "../lib/windowControlsOverlay.ts";
 import { ThreadTitlebarControls, V1Boundary } from "../surfaces.shell.ts";
 
 export const TOPBAR_HEIGHT = 40;
 export const RAIL_WIDTH = 44;
-export const TITLEBAR_CONTROLS_LEFT = 91;
-export const TITLEBAR_INSET_LEFT = TITLEBAR_CONTROLS_LEFT - RAIL_WIDTH;
+const MACOS_TITLEBAR_CONTROLS_LEFT = 91;
+const COMPACT_TITLEBAR_CONTROLS_LEFT = 8;
+export const TITLEBAR_CONTROLS_LEFT = MACOS_TITLEBAR_CONTROLS_LEFT;
+
+export interface TitlebarLeftLayout {
+  readonly controlsLeft: number;
+  readonly insetLeft: number;
+  readonly hasMacTrafficLights: boolean;
+}
+
+/**
+ * Resolves left-side titlebar control geometry per platform:
+ * - macOS Desktop (`hiddenInset`): reserves 91px for native traffic lights (`insetLeft = 47`).
+ * - Windows/Linux Desktop & Web: compact `8px` offset (centers the 28px sidebar toggle directly
+ *   above the 44px rail), expanding automatically if a Linux WM places native buttons on the left.
+ */
+export function getTitlebarLeftLayout(options?: {
+  readonly macDesktop?: boolean | undefined;
+  readonly wcoLeftInset?: number | undefined;
+}): TitlebarLeftLayout {
+  const macDesktop = options?.macDesktop ?? isMacDesktop();
+  if (macDesktop) {
+    return {
+      controlsLeft: MACOS_TITLEBAR_CONTROLS_LEFT,
+      insetLeft: MACOS_TITLEBAR_CONTROLS_LEFT - RAIL_WIDTH,
+      hasMacTrafficLights: true,
+    };
+  }
+  const wcoLeft = Math.max(0, Math.round(options?.wcoLeftInset ?? 0));
+  const controlsLeft = wcoLeft > 0 ? wcoLeft + COMPACT_TITLEBAR_CONTROLS_LEFT : COMPACT_TITLEBAR_CONTROLS_LEFT;
+  return {
+    controlsLeft,
+    insetLeft: controlsLeft - RAIL_WIDTH,
+    hasMacTrafficLights: false,
+  };
+}
+
+export function useTitlebarLeftLayout(): TitlebarLeftLayout {
+  const wco = useWindowControlsOverlayInsets();
+  return getTitlebarLeftLayout({
+    macDesktop: isMacDesktop(),
+    wcoLeftInset: wco.visible ? wco.leftInset : 0,
+  });
+}
 
 export interface SharedTitlebarControlsProps {
   readonly sidebarOpen: boolean;
@@ -81,6 +124,7 @@ export function TopBarTitle({ children }: { readonly children: ReactNode }) {
 
 export interface TopBarProps {
   readonly lights: ReactNode;
+  readonly controlsLeft?: number | undefined;
   readonly sidebarOpen: boolean;
   readonly sidebarToggleDisabled?: boolean | undefined;
   readonly expandedWithSidebar: boolean;
@@ -100,6 +144,7 @@ export interface TopBarProps {
 /** Shared 40px TopBar rendered by every P.Frame screen (BotHome, Inbox, Usage, Fleet, Settings). */
 export function TopBar({
   lights,
+  controlsLeft,
   sidebarOpen,
   sidebarToggleDisabled = false,
   expandedWithSidebar,
@@ -108,6 +153,7 @@ export function TopBar({
   title,
   actions,
 }: TopBarProps) {
+  const hasLights = lights !== null && lights !== undefined && lights !== false;
   return (
     <div
       data-topbar=""
@@ -130,9 +176,9 @@ export function TopBar({
           boxSizing: "border-box",
           display: "flex",
           flexShrink: 0,
-          gap: 23,
+          gap: hasLights ? 23 : 0,
           height: "100%",
-          paddingLeft: 16,
+          paddingLeft: hasLights ? 16 : (controlsLeft ?? COMPACT_TITLEBAR_CONTROLS_LEFT),
           paddingRight: 12,
           ...(expandedWithSidebar
             ? { width: `calc(${RAIL_WIDTH}px + var(--goat2-sidebar-width, 236px))` }
@@ -161,7 +207,7 @@ export function TopBar({
           justifyContent: "space-between",
           minWidth: 0,
           paddingLeft: 16,
-          paddingRight: 20,
+          paddingRight: "max(20px, var(--workspace-native-controls-inset, 0px))",
         }}
       >
         <div

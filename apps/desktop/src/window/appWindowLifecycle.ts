@@ -5,7 +5,11 @@
 import type * as Electron from "electron";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
-import { syncMacosWindowButtons } from "./DesktopWindowAppearance.ts";
+import {
+  isDarkWindowBackground,
+  syncMacosWindowButtons,
+  syncTitleBarOverlay,
+} from "./DesktopWindowAppearance.ts";
 
 export interface AppWindowLifecycleDeps {
   readonly platform: NodeJS.Platform;
@@ -40,6 +44,18 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
     // DesktopWindow.ts re-syncs on leave-full-screen).
     win.on("leave-full-screen", () => {
       if (!win.isDestroyed()) syncMacosWindowButtons(win);
+    });
+  } else {
+    // Windows and Linux draw caption symbols through titleBarOverlay: follow the page's <meta name="theme-color">
+    // so Light/Dark switches and custom palettes keep Minimize/Maximize/Close legible without restarting.
+    let lastOverlayDark: boolean | null = null;
+    contents.on("did-change-theme-color", (_event, raw) => {
+      if (win.isDestroyed() || !deps.isAppUrl(contents.getURL())) return;
+      const dark = isDarkWindowBackground(raw);
+      if (dark === null || dark === lastOverlayDark) return;
+      if (syncTitleBarOverlay(win, dark, deps.platform)) {
+        lastOverlayDark = dark;
+      }
     });
   }
 }

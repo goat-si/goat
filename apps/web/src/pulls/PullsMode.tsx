@@ -10,7 +10,7 @@ import {
   V1PullRequestsScreen,
 } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { RAIL_WIDTH, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { canGoBackInUiHistory } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
@@ -165,8 +165,9 @@ export function PullsMode({
   wrapSidebar,
 }: PullsModeProps) {
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const titlebarLayout = useTitlebarLeftLayout();
   const sidebarWidth = useThreadSidebarWidth({
-    insetLeft: TITLEBAR_INSET_LEFT,
+    insetLeft: titlebarLayout.insetLeft,
     railWidth: RAIL_WIDTH,
   });
 

@@ -14,13 +14,22 @@ import { OlderHostBanner } from "./desktop/OlderHostBanner.tsx";
 import { RootErrorBoundary } from "./components/RootErrorBoundary.tsx";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "./host/HostProvider.tsx";
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
+import { isElectronRenderer } from "./electronEnv.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
+import {
+  syncDocumentElectronPlatformClasses,
+  syncDocumentWindowControlsOverlayClass,
+} from "./lib/windowControlsOverlay.ts";
 import { installMotionController } from "./motion/index.ts";
 import { scheduleMarkdownPrewarm } from "./markdownPrewarm.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore, type UiState } from "./ui-state/uiState.ts";
 
 guardDomAgainstPageTranslation();
+if (isElectronRenderer()) {
+  syncDocumentElectronPlatformClasses(window.goat2Desktop?.platform ?? navigator.platform);
+}
+syncDocumentWindowControlsOverlayClass();
 initializeAppearance();
 installMotionController();
 installOverlayScrollbars();

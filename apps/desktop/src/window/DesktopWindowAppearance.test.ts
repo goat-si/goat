@@ -11,9 +11,11 @@ import {
   DEFAULT_DARK_WINDOW_BACKGROUND,
   DEFAULT_LIGHT_WINDOW_BACKGROUND,
   getInitialWindowBackgroundColor,
+  isDarkWindowBackground,
   normalizeWindowBackground,
   readWindowBackground,
   rememberWindowBackground,
+  syncTitleBarOverlay,
   writeWindowBackground,
 } from "./DesktopWindowAppearance.ts";
 
@@ -106,5 +108,48 @@ describe("window-background.json", () => {
     // The default look reports its own background, which replaces the kept palette colour.
     contents.emit("did-change-theme-color", {}, "#0e1117");
     assert.deepEqual(readWindowBackground(file), { color: "#0e1117", dark: false });
+  });
+});
+
+describe("isDarkWindowBackground & syncTitleBarOverlay", () => {
+  it("classifies dark and light #rrggbb backgrounds via WCAG relative luminance", () => {
+    assert.equal(isDarkWindowBackground("#0e1117"), true);
+    assert.equal(isDarkWindowBackground("#202631"), true);
+    assert.equal(isDarkWindowBackground("#f5f5f5"), false);
+    assert.equal(isDarkWindowBackground("#fdf6e3"), false);
+    assert.equal(isDarkWindowBackground(null), null);
+    assert.equal(isDarkWindowBackground("not-a-color"), null);
+  });
+
+  it("syncs 40px titleBarOverlay symbolColor on Windows and Linux, ignores macOS and throwing/destroyed windows", () => {
+    const calls: unknown[] = [];
+    const fakeWin = {
+      isDestroyed: () => false,
+      setTitleBarOverlay: (overlay: unknown) => calls.push(overlay),
+    } as unknown as import("electron").BrowserWindow;
+
+    assert.equal(syncTitleBarOverlay(fakeWin, true, "win32"), true);
+    assert.equal(syncTitleBarOverlay(fakeWin, false, "linux"), true);
+    assert.equal(syncTitleBarOverlay(fakeWin, true, "darwin"), false);
+    assert.deepEqual(calls, [
+      { color: "#01000000", height: 40, symbolColor: "#f8fafc" },
+      { color: "#01000000", height: 40, symbolColor: "#1f2937" },
+    ]);
+
+    const destroyed = {
+      isDestroyed: () => true,
+      setTitleBarOverlay: () => {
+        throw new Error("should not be called");
+      },
+    } as unknown as import("electron").BrowserWindow;
+    assert.equal(syncTitleBarOverlay(destroyed, true, "win32"), false);
+
+    const throwing = {
+      isDestroyed: () => false,
+      setTitleBarOverlay: () => {
+        throw new Error("Titlebar overlay is not enabled");
+      },
+    } as unknown as import("electron").BrowserWindow;
+    assert.equal(syncTitleBarOverlay(throwing, true, "linux"), false);
   });
 });

@@ -11,7 +11,7 @@ import { FleetConnectionIcon } from "../components/fleet/FleetConnectionGlyph";
 import { fleetConnectionLegend } from "../components/fleet/fleetConnection";
 import { MaximizeIcon, MinimizeIcon, XIcon } from "../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
+import { isMacDesktop } from "../lib/windowControlsOverlay";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
@@ -197,7 +197,6 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
   const expandButtonRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef(false);
-  const nativeTitlebarHeight = useNativeTitlebarHeight();
 
   const closeFullscreen = (restoreFocus: boolean) => {
     restoreFocusRef.current = restoreFocus;
@@ -274,8 +273,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
       : view.snapshot.machines.find((machine) => machine.id === props.selected);
   const totalMachines = view.snapshot.machines.length;
   const isDesktop = typeof window !== "undefined" && window.goat2Desktop !== undefined;
-  const isMacDesktop = typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
-  const topInset = isMacDesktop ? 0 : nativeTitlebarHeight;
+  const macDesktop = isMacDesktop();
 
   const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab") return;
@@ -314,11 +312,11 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
         boxSizing: "border-box",
-        paddingTop: topInset > 0 ? topInset : undefined,
         pointerEvents: "auto",
       }}
     >
       <header
+        data-topbar=""
         style={{
           alignItems: "center",
           backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
@@ -327,10 +325,10 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           display: "flex",
           flexShrink: 0,
           gap: 12,
-          minHeight: isMacDesktop ? 40 : 48,
-          paddingBlock: isMacDesktop ? 6 : 8,
-          paddingLeft: isMacDesktop ? 84 : 20,
-          paddingRight: 16,
+          minHeight: 40,
+          paddingBlock: 6,
+          paddingLeft: macDesktop ? 84 : "max(20px, calc(var(--workspace-native-controls-left-inset, 0px) + 8px))",
+          paddingRight: macDesktop ? 16 : "max(16px, var(--workspace-native-controls-inset, 0px))",
           ...(isDesktop ? dragRegion("drag") : {}),
         }}
       >

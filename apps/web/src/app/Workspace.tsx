@@ -38,7 +38,7 @@ import { DeferredMount } from "../bot-home/deferredMount.tsx";
 import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT, TopBar, TopBarTitle } from "../shell/TopBar.tsx";
+import { RAIL_WIDTH, TopBar, TopBarTitle, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import { SplitThreadDialog } from "../bot-home/SplitThreadDialog.tsx";
@@ -97,7 +97,6 @@ const withPrewarm = (trigger: P.El, extra: unknown, more?: P.El): P.El =>
 // Feature slots (P15-10): the bot inspector and Media Studio are features (src/slot-features/), each its own chunk.
 const BOT_PANEL_SLOT = { panel: "bot" };
 const MEDIA_STAGE_SLOT = { mode: "media" };
-const STAGE_LAYOUT = { railWidth: RAIL_WIDTH, titlebarInsetLeft: TITLEBAR_INSET_LEFT };
 
 export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   const dreamReview = useMemoryDreamReview();
@@ -228,8 +227,10 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar, undefined, { query: NARROW_DESKTOP_QUERY });
   const toggleSidebar = responsiveSidebar.toggle;
   const globalNeedsYouCount = useNeedsYouCount();
+  const titlebarLayout = useTitlebarLeftLayout();
+  const stageLayout = { railWidth: RAIL_WIDTH, titlebarInsetLeft: titlebarLayout.insetLeft };
   const sharedSidebarWidth = useThreadSidebarWidth({
-    insetLeft: TITLEBAR_INSET_LEFT,
+    insetLeft: titlebarLayout.insetLeft,
     railWidth: RAIL_WIDTH,
     bellCount: globalNeedsYouCount,
   });
@@ -307,7 +308,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     };
   }, [client, closeRightPanelOverlay, setUi, toggleBotRightPanel, toggleSidebar]);
 
-  const lights = desktop ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : <P.TrafficLights />;
+  // Only macOS Electron (`hiddenInset`) reserves top-left space for native traffic lights; Windows/Linux
+  // Desktop use top-right titleBarOverlay and Web omits the generated Paper `P.TrafficLights` mockup.
+  const lights = titlebarLayout.hasMacTrafficLights ? <div data-no-drag="" style={{ width: 52, height: 12, flexShrink: 0 }} /> : null;
   const openGoatHome = () => setUi({ mode: "bots", botId: "main", panelThreadId: null });
   const toggleSidebarActivity = () => {
     if (shortcutStateRef.current().ui.mode !== "threads") return;
@@ -332,6 +335,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     return (
       <TopBar
         lights={lights}
+        controlsLeft={titlebarLayout.controlsLeft}
         sidebarOpen={modeHasSidebar && responsiveSidebar.effectiveOpen}
         sidebarToggleDisabled={!modeHasSidebar}
         expandedWithSidebar={expandedWithSidebar}
@@ -584,7 +588,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
                   {webTForLocale("botHome.peekBack", undefined, locale)}
                 </button>
               </div>
-              <V1ThreadRightPanel threadId={bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={botPanelRow} siblingMinWidth={BOT_CHAT_MIN_WIDTH} />
+              <V1ThreadRightPanel threadId={bot.card?.machine ? threadKey(bot.threadId, bot.card.machine) : bot.threadId} cwd={effectiveThreadCwd(bot.card)} container={botPanelRow} siblingMinWidth={BOT_CHAT_MIN_WIDTH} ownsDesktopTitleBar={false} />
             </V1Boundary>
           : <DeferredMount key={bot.botId} fallback={<BotPanelSkeleton />}><FeatureSlot slot="thread.sidePanel" context={BOT_PANEL_SLOT} pending={<BotPanelSkeleton />} props={{ bot, scene, hiddenSuggestions: ui.hiddenBotSuggestions ?? [],
               focusWorkNonce: botWorkFocusNonce,
@@ -741,7 +745,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         ui={ui}
         setUi={setUi}
         rail={rail}
-        lights={desktop ? null : <P.ThreadTrafficLights />}
+        lights={null}
         stamp={stamp}
         toggleSidebar={toggleSidebar}
         sidebarOpen={responsiveSidebar.effectiveOpen}
@@ -781,7 +785,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     screen = (
       <LazyRouteBoundary route="media-content"><FeatureSlot slot="thread.stage" context={MEDIA_STAGE_SLOT} failure="throw" pending={<P.Frame top={mediaTop} rail={rail} sidebar={null} main={<RouteSuspenseFallback />} />}
         frame={(content) => <P.Frame top={mediaTop} rail={rail} sidebar={null} main={content} />} loaded={<LazyRouteLoaded route="media-content" />}
-        props={{ top: mediaTop, rail, wrapSidebar: responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null, layout: STAGE_LAYOUT, openSettings: (path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })) }} /></LazyRouteBoundary>
+        props={{ top: mediaTop, rail, wrapSidebar: responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null, layout: stageLayout, openSettings: (path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })) }} /></LazyRouteBoundary>
     );
   } else if (ui.mode === "pulls") {
     screen = (

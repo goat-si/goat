@@ -31,7 +31,7 @@ import {
   useState,
 } from "react";
 
-import { isElectron } from "~/electronEnv";
+import { isElectronRenderer } from "~/electronEnv";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
@@ -95,6 +95,8 @@ export interface RightPanelTabsProps {
   mode: PreviewPanelMode;
   maximized?: boolean;
   open?: boolean;
+  /** False when this right panel renders below a shared TopBar (e.g. Artifacts, BotHome) and does not own the window titlebar row. */
+  ownsDesktopTitleBar?: boolean | undefined;
   keybindings: ResolvedKeybindingsConfig;
   getShortcutContext: () => ShortcutMatchContext;
   widthStorageKey?: string;
@@ -161,7 +163,10 @@ export interface RightPanelTabsProps {
 // a fresh function would re-attach and re-focus on every render.
 export function RightPanelTabs(props: RightPanelTabsProps) {
   const t = useWebT();
-  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+  // Separate titlebar-row geometry (both Electron and Web in Threads inline mode, opted out in Artifacts/BotHome/Sheet)
+  // from native Electron titlebar chrome (drag-region, WCO right inset, no-drag hit regions).
+  const claimsTitleBarRow = props.mode === "inline" && props.ownsDesktopTitleBar !== false;
+  const ownsDesktopTitleBar = isElectronRenderer() && claimsTitleBarRow;
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const sleepingBrowserTabIds = useSleepingBrowserTabIds();
@@ -469,9 +474,10 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
-          props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+          claimsTitleBarRow && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
         data-right-panel-tabbar
+        data-right-panel-titlebar-owner={ownsDesktopTitleBar ? "true" : "false"}
         onPointerLeave={releaseTabLayout}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) releaseTabLayout();
@@ -680,6 +686,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         {tabScrollState.hasOverflow ? (
           <div
             className="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]"
+            data-right-panel-scroll-controls=""
             role="group"
             aria-label={t("rightPanel.scrollTabs")}
           >
@@ -723,13 +730,13 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         ) : null}
         {props.layoutControls}
         {ownsDesktopTitleBar && !props.layoutControls ? (
-          <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
-        ) : null}
-        {ownsDesktopTitleBar ? (
-          <span
-            aria-hidden
-            className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
-          />
+          <>
+            <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+            <span
+              aria-hidden
+              className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+            />
+          </>
         ) : null}
       </div>
       <div

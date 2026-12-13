@@ -13,7 +13,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArtifactRecord, MachineRef } from "@goat2/contracts-rs";
 import { confirmDialog, openArtifactInThreadPanel, replaceArtifactInThreadPanel, SidebarResizeHandle, useThreadPanelArtifact, useThreadRightPanel, useThreadSidebarWidth, V1Boundary, V1ThreadRightPanel } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { RAIL_WIDTH, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { useClient } from "../host/HostProvider.tsx";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { artifactsScopeKey, type ArtifactsScopeList } from "../host/artifacts.ts";
@@ -168,7 +168,8 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
   const bulkConfirmingRef = useRef(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [row, setRow] = useState<HTMLDivElement | null>(null);
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
+  const titlebarLayout = useTitlebarLeftLayout();
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH });
   const panel = useThreadRightPanel(ARTIFACTS_PAGE_PANEL_ID);
   const active = useThreadPanelArtifact(ARTIFACTS_PAGE_PANEL_ID);
   const projectTitle = useLatest(props.projectTitle);
@@ -360,7 +361,7 @@ export function ArtifactsMode(props: ArtifactsModeProps) {
         </div>
       )}
       <V1Boundary data-right-panel-column="" data-artifacts-page-panel="" style={{ display: "flex", flex: panel.open ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
-        <V1ThreadRightPanel threadId={ARTIFACTS_PAGE_PANEL_ID} cwd={null} container={row} fullPane />
+        <V1ThreadRightPanel threadId={ARTIFACTS_PAGE_PANEL_ID} cwd={null} container={row} fullPane ownsDesktopTitleBar={false} />
       </V1Boundary>
     </div>
   );

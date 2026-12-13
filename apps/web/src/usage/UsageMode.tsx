@@ -12,7 +12,7 @@ import {
   V1UsageScreen,
 } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
-import { RAIL_WIDTH, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { RAIL_WIDTH, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
@@ -77,7 +77,8 @@ export function UsageMode(props: {
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(null);
   const [quotaClockNow, setQuotaClockNow] = useState<number>(() => Date.now());
 
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH });
+  const titlebarLayout = useTitlebarLeftLayout();
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH });
 
   // ratchet-allow react-effect-hooks -- subscribes to the host's CLI usage ledger feed while UsageMode is mounted
   useEffect(() => client.watchUsageLedger(), [client]);

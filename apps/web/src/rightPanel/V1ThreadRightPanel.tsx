@@ -141,6 +141,8 @@ export interface V1ThreadRightPanelProps {
   readonly siblingMinWidth?: number | undefined;
   /** The whole page (Artifacts, no chat): maximized frame while open, never a sheet, no Maximize (surfaces.types.ts). */
   readonly fullPane?: boolean | undefined;
+  /** False when this panel sits below a shared TopBar (Artifacts, BotHome) rather than at the window's top edge. */
+  readonly ownsDesktopTitleBar?: boolean | undefined;
   /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
   readonly sideChat?: ((threadId: string) => ReactNode) | null;
   /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
@@ -744,6 +746,7 @@ function PresentRightPanel(
     <RightPanelTabs
       mode={mode}
       open={open}
+      ownsDesktopTitleBar={props.ownsDesktopTitleBar}
       maximized={mode === "inline" ? maximized : false}
       inlineSize={inlineSize}
       layoutControls={layoutControls}

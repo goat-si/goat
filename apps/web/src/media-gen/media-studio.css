@@ -835,6 +835,15 @@ video.ms-lb-media {
   overflow-y: auto;
 }
 
+html.wco .ms-lb-top {
+  left: max(16px, calc(var(--workspace-native-controls-left-inset, 0px) + 12px));
+  right: max(16px, var(--workspace-native-controls-inset, 0px));
+}
+
+html.wco .ms-lb-side {
+  padding-top: var(--workspace-topbar-height, 40px);
+}
+
 .ms-lb-compare {
   bottom: 16px;
   left: 50%;

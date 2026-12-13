@@ -46,6 +46,25 @@ export function normalizeWindowBackground(raw: unknown): string | null {
   return /^#[0-9a-f]{6}$/.test(value) ? value : null;
 }
 
+function srgbLinearChannel(byte: number): number {
+  const s = byte / 255;
+  return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * Classifies a normalized #rrggbb window background as dark or light via WCAG relative luminance
+ * (`L < 0.179`, the contrast midpoint between black and white symbols). Returns null for non-#rrggbb input.
+ */
+export function isDarkWindowBackground(raw: unknown): boolean | null {
+  const hex = normalizeWindowBackground(raw);
+  if (hex === null) return null;
+  const r = srgbLinearChannel(Number.parseInt(hex.slice(1, 3), 16));
+  const g = srgbLinearChannel(Number.parseInt(hex.slice(3, 5), 16));
+  const b = srgbLinearChannel(Number.parseInt(hex.slice(5, 7), 16));
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return luminance < 0.179;
+}
+
 export function readWindowBackground(file: string): KeptWindowBackground | null {
   try {
     const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -131,4 +150,25 @@ export function syncMacosWindowButtons(window: Electron.BrowserWindow): void {
         MACOS_WINDOW_BUTTON_RADIUS,
     ),
   });
+}
+
+/**
+ * Syncs Windows/Linux native titleBarOverlay (`40px` height + Light/Dark symbolColor) whenever the page's
+ * painted background changes. No-op on macOS, destroyed windows, or WMs/hosts without setTitleBarOverlay.
+ */
+export function syncTitleBarOverlay(
+  window: Electron.BrowserWindow,
+  shouldUseDarkColors: boolean,
+  platform: NodeJS.Platform,
+): boolean {
+  if (platform === "darwin" || window.isDestroyed()) return false;
+  if (typeof window.setTitleBarOverlay !== "function") return false;
+  const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
+  if (typeof titleBarOverlay !== "object" || titleBarOverlay === null) return false;
+  try {
+    window.setTitleBarOverlay(titleBarOverlay);
+    return true;
+  } catch {
+    return false;
+  }
 }

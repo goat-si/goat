@@ -14,7 +14,6 @@ import { resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey } from "../host/
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
-import { syncDocumentWindowControlsOverlayClass } from "../lib/windowControlsOverlay.ts";
 import { shortcutActionToast, V1AppRootOverlay, V1I18n, V1TooltipProvider } from "../surfaces.ts";
 import { ThreadHeaderBreadcrumb } from "../surfaces.threads.ts";
 import { useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
@@ -25,12 +24,6 @@ import { parseThreadPopoutLocation } from "./threadPopoutLocation.ts";
 
 /** The macOS traffic lights sit at x 16 in a 40px title bar (apps/desktop DesktopWindowAppearance.ts): content starts after them. */
 const MAC_TITLEBAR_INSET = 84;
-
-// Windows and Linux draw the window buttons over the title bar's right end (titleBarOverlay). A popout's page is its
-// window's only page, so it follows the overlay's geometry for its whole life from the moment this chunk loads.
-if (typeof window !== "undefined" && window.goat2Desktop?.threadPopouts !== undefined && window.goat2Desktop.platform !== "darwin") {
-  syncDocumentWindowControlsOverlayClass();
-}
 
 export function ThreadPopoutRoute() {
   const ref = parseThreadPopoutLocation(location.pathname, location.search);
@@ -127,7 +120,7 @@ function PopoutFrame({ header, children }: { readonly header: ReactNode; readonl
   const platform = threadPopoutsBridge() ? window.goat2Desktop?.platform : undefined;
   return (
     <div data-desktop={platform !== undefined ? "" : undefined} data-thread-popout="" style={{ backgroundColor: "var(--surface-shell)", color: "var(--fg-primary)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div data-topbar="" data-chat-header="" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 40, paddingLeft: platform === "darwin" ? MAC_TITLEBAR_INSET : 16, paddingRight: "var(--workspace-native-controls-inset, 12px)" }}>
+      <div data-topbar="" data-chat-header="" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 40, paddingLeft: platform === "darwin" ? MAC_TITLEBAR_INSET : "max(16px, calc(var(--workspace-native-controls-left-inset, 0px) + 8px))", paddingRight: "max(12px, var(--workspace-native-controls-inset, 0px))" }}>
         {header}
       </div>
       <div data-main-well="" style={{ backgroundColor: "var(--surface-well)", borderTop: "1px solid var(--well-rim)", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip" }}>

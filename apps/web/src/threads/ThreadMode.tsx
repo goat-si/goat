@@ -12,7 +12,7 @@ import { useThreadFindShortcut } from "./threadFindShortcut.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
+import { RAIL_WIDTH, SharedTitlebarControls, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { keyMachine, resolveLauncherOwnerKey, resolveThreadOpenKey, THREAD_LINK_AMBIGUOUS, threadKey, threadKeyNodeId, threadKeyParts } from "../host/threadIdentity.ts";
 import { confirmDialog, getThreadConfirmations, isConfirmDialogActive, openCommandPalette, SidebarResizeHandle, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1ThreadRightPanel, V1ThreadTerminal } from "../surfaces.ts";
@@ -159,7 +159,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const manualUnread = useManualUnreadThreads();
   const bellCountOwn = useNeedsYouCount(bellCountProp === undefined);
   const bellCount = bellCountProp ?? bellCountOwn;
-  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_INSET_LEFT, railWidth: RAIL_WIDTH, bellCount });
+  const titlebarLayout = useTitlebarLeftLayout();
+  const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
@@ -629,6 +630,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       ) : null}
       headerInset={inlineSidebarOpen ? undefined : sidebarWidth.collapsedInset}
       collapsedInset={sidebarWidth.collapsedInset}
+      controlsLeft={titlebarLayout.controlsLeft}
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
@@ -656,7 +658,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           wordmark={false}
           onToggleSidebar={toggleSidebar}
           onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
-          width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - TITLEBAR_CONTROLS_LEFT - 12 : undefined}
+          width={inlineSidebarOpen ? RAIL_WIDTH + sidebarWidth.width - titlebarLayout.controlsLeft - 12 : undefined}
           probe={sidebarWidthProp ? undefined : fallbackSidebarWidth.probe}
         />
       }

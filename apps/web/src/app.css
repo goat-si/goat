@@ -111,6 +111,37 @@
   --goat2-fleet-hot: #EA580C;
   --goat2-danger-strong: #DC2626;
   --goat2-bot-face-eyes: #FFFFFF;
+
+  /* Global window chrome / Window Controls Overlay tokens (inherited by both GOAT 2 shell and [data-v1] boundaries). */
+  --workspace-topbar-height: 40px;
+  --workspace-controls-top: 0px;
+  --workspace-controls-left: calc(env(safe-area-inset-left, 0px) + 0.75rem);
+  --workspace-controls-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);
+  --workspace-native-controls-left-inset: 0px;
+  --workspace-native-controls-right-inset: 0px;
+  --workspace-native-controls-inset: 0px;
+}
+
+/* Active when Electron (Windows/Linux titleBarOverlay) or a WCO host exposes native titlebar caption geometry.
+   Combines CSS env(titlebar-area-*) with the JS getTitlebarAreaRect() fallback (--wco-*) via max() so Linux WMs
+   and Chromium builds that do not populate CSS env() still reserve the exact caption width. */
+html.wco {
+  --native-titlebar-height: max(env(titlebar-area-height, 0px), var(--wco-titlebar-height, 0px));
+  --workspace-topbar-height: max(40px, env(titlebar-area-height, 40px), var(--wco-titlebar-height, 0px));
+  --workspace-controls-top: max(env(titlebar-area-y, 0px), var(--wco-titlebar-y, 0px));
+  --workspace-native-controls-left-inset: max(
+    0px,
+    env(titlebar-area-x, 0px),
+    var(--wco-left-inset-px, 0px)
+  );
+  --workspace-native-controls-right-inset: max(
+    0px,
+    calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px)),
+    var(--wco-right-inset-px, 0px)
+  );
+  --workspace-controls-left: calc(var(--workspace-native-controls-left-inset) + 0.75rem);
+  --workspace-controls-right: calc(var(--workspace-native-controls-right-inset) + 0.75rem);
+  --workspace-native-controls-inset: calc(var(--workspace-native-controls-right-inset) + 0.75rem);
 }
 
 /* Dark soft slate-charcoal palette (PRD §1.2 & §4.1-4.2): Shell #0E1117 -> Sidebar #11151C -> Well #171B22.
@@ -306,18 +337,18 @@ html[data-reduced-motion="true"] *::after {
   [data-desktop] [data-topbar-left-drag] > *,
   [data-desktop] [data-right-panel-tabbar] > * { -webkit-app-region: initial; }
 }
-[data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] [role="tab"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] a, [data-desktop] [data-topbar] input,
+[data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] [role="tab"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] a, [data-desktop] [data-topbar] input, [data-desktop] [data-topbar] select, [data-desktop] [data-topbar] textarea,
 [data-desktop] [data-topbar] [data-no-drag],
-[data-desktop] [data-topbar-left-drag] [role="button"], [data-desktop] [data-topbar-left-drag] button, [data-desktop] [data-topbar-left-drag] a, [data-desktop] [data-topbar-left-drag] input,
+[data-desktop] [data-topbar-left-drag] [role="button"], [data-desktop] [data-topbar-left-drag] button, [data-desktop] [data-topbar-left-drag] a, [data-desktop] [data-topbar-left-drag] input, [data-desktop] [data-topbar-left-drag] select, [data-desktop] [data-topbar-left-drag] textarea,
 [data-desktop] [data-topbar-left-drag] [data-no-drag],
 [data-desktop] [data-thread-titlebar-controls] [role="button"], [data-desktop] [data-thread-titlebar-controls] button, [data-desktop] [data-thread-titlebar-controls] a,
 [data-desktop] [data-thread-titlebar-controls] input, [data-desktop] [data-thread-titlebar-controls] [data-no-drag] { -webkit-app-region: no-drag; }
-/* P3-W: the right panel's tab row sits in the title bar and moves the window too (v1 RightPanelTabs.tsx drag-region,
-   which keys off v1's desktopBridge that GOAT 2's shell does not set). Tabs, buttons and an overflowing tab list stay
-   clickable and scrollable (v1 makes the scroll area no-drag only while it overflows). */
-[data-desktop] [data-right-panel-tabbar] { -webkit-app-region: drag; }
-[data-desktop] [data-right-panel-tabbar] :is(button, [role="tab"], input),
-[data-desktop] [data-right-panel-tabbar]:has([aria-label="Scroll panel tabs"]) [data-right-panel-tab-list] { -webkit-app-region: no-drag; }
+/* P3-W: the right panel's tab row sits in the title bar and moves the window too (only when it actually owns the desktop
+   titlebar row, not in Sheet mode or sub-topbar panels like Artifacts/BotHome). Tabs, buttons and an overflowing tab list
+   stay clickable and scrollable (scroll area becomes no-drag only while overflow scroll controls are rendered). */
+[data-desktop] [data-right-panel-tabbar][data-right-panel-titlebar-owner="true"] { -webkit-app-region: drag; }
+[data-desktop] [data-right-panel-tabbar][data-right-panel-titlebar-owner="true"] :is(button, [role="tab"], [role="button"], a, input, select, textarea, [data-no-drag]),
+[data-desktop] [data-right-panel-tabbar][data-right-panel-titlebar-owner="true"]:has([data-right-panel-scroll-controls]) [data-right-panel-tab-list] { -webkit-app-region: no-drag; }
 textarea.goat2-input { all: unset; display: block; width: 100%; box-sizing: border-box; resize: none; white-space: pre-wrap; color: var(--goat2-ink); }
 textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 /* Pinned tiles: three per row, more wrap to the next row (1FKW-0 note). */
@@ -408,7 +439,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   width: calc(44px + var(--goat2-sidebar-width, 236px)) !important;
 }
 [data-thread-frame][data-sidebar-open="true"] [data-thread-titlebar=""] {
-  width: calc(var(--goat2-sidebar-width, 236px) - 59px) !important;
+  width: calc(44px + var(--goat2-sidebar-width, 236px) - var(--goat2-titlebar-controls-left, 91px) - 12px) !important;
 }
 
 /* Live resize while typing: a sidebar drag rewrites --goat2-sidebar-width on the frame root every frame, and a right

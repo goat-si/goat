@@ -26,6 +26,7 @@ import {
 } from "../../components/solar";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
+import { isMacDesktop } from "../../lib/windowControlsOverlay.ts";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
 import { isConfirmDialogActive, requestConfirmDialog } from "../../confirmDialog.ts";
 
@@ -848,7 +849,23 @@ export function McpAppFrame(props: McpAppFrameProps) {
           : "rounded-xl shadow-xs",
       )}
     >
-      <header className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2">
+      <header
+        data-topbar={fullscreen ? "" : undefined}
+        className="flex items-center justify-between gap-2 border-b border-border/60 bg-background/80 px-3 py-2"
+        style={
+          fullscreen
+            ? {
+                minHeight: 40,
+                paddingLeft: isMacDesktop()
+                  ? 84
+                  : "max(12px, calc(var(--workspace-native-controls-left-inset, 0px) + 8px))",
+                paddingRight: isMacDesktop()
+                  ? 12
+                  : "max(12px, var(--workspace-native-controls-inset, 0px))",
+              }
+            : undefined
+        }
+      >
         <div className="flex min-w-0 items-center gap-2">
           <BlocksIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate text-xs font-medium text-foreground">{appTitle}</span>

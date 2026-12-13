@@ -241,7 +241,7 @@ export function useThreadSidebarWidth(input: {
   const minFloor = input.minWidth ?? SIDEBAR_MIN_FLOOR_PX;
   const minWidth = Math.max(
     minFloor,
-    resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth),
+    resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : Math.max(0, input.insetLeft + rowWidth)),
   );
   const maxWidth = Math.min(
     SIDEBAR_MAX_CEILING_PX,
@@ -299,7 +299,7 @@ export function useThreadSidebarWidth(input: {
     maxWidth,
     setWidth,
     resetWidth,
-    collapsedInset: input.insetLeft + collapsedRowWidth + 12,
+    collapsedInset: Math.max(20, input.insetLeft + collapsedRowWidth + 12),
     probe,
   };
 }

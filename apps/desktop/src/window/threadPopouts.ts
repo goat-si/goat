@@ -7,7 +7,12 @@
 import { BrowserWindow, nativeTheme, screen } from "electron";
 import { attachAppWindowLifecycle } from "./appWindowLifecycle.ts";
 import type { MainWindowZoomDirection } from "./DesktopApplicationMenu.ts";
-import { getInitialWindowBackgroundColor, getWindowTitleBarOptions, readWindowBackground } from "./DesktopWindowAppearance.ts";
+import {
+  getInitialWindowBackgroundColor,
+  getWindowTitleBarOptions,
+  isDarkWindowBackground,
+  readWindowBackground,
+} from "./DesktopWindowAppearance.ts";
 import { mainWindowWebPreferences } from "./mainWindowWebPreferences.ts";
 import { createRendererRecovery } from "./rendererLoadPolicy.ts";
 import {
@@ -83,6 +88,10 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     anchor: main !== undefined && !main.isDestroyed() ? main.getBounds() : undefined,
     workAreas: displayWorkAreas(deps.log),
   });
+  const backgroundColor = getInitialWindowBackgroundColor(
+    dark,
+    deps.safeMode ? null : readWindowBackground(deps.windowBackgroundFile),
+  );
   const win = new BrowserWindow({
     ...bounds,
     minWidth: THREAD_POPOUT_MIN_SIZE.width,
@@ -91,8 +100,8 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     autoHideMenuBar: true,
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
     ...(deps.icon !== undefined ? { icon: deps.icon } : {}),
-    backgroundColor: getInitialWindowBackgroundColor(dark, deps.safeMode ? null : readWindowBackground(deps.windowBackgroundFile)),
-    ...getWindowTitleBarOptions(dark, process.platform),
+    backgroundColor,
+    ...getWindowTitleBarOptions(isDarkWindowBackground(backgroundColor) ?? dark, process.platform),
     webPreferences: { ...mainWindowWebPreferences(deps.preload), webviewTag: false },
   });
   const contents = win.webContents;
