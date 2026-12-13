@@ -27,12 +27,15 @@ import {
   Text,
   View,
   useAnimatedValue,
+  useWindowDimensions,
 } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
 import { useResolveClassNames, withUniwind } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { useSafeGT } from "../../i18n/safeGT";
+import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";
@@ -469,43 +472,79 @@ function GoatBotHeaderTitle(props: {
   readonly imageCrop?: string | null | undefined;
   readonly accent: GoatBotAccent | null;
   readonly onPress?: (() => void) | undefined;
+  readonly onNewChat?: (() => void) | undefined;
+  readonly newChatDisabled?: boolean | undefined;
+  readonly newChatLabel?: string | undefined;
+  readonly maxWidth?: number | undefined;
 }) {
   const label = goatBotFaceLabel(props.state);
   const accessibilityLabel = label ? `${props.title}, ${label}` : props.title;
   if (props.onPress) {
-    // The chat's header is one chip: the bot's face and name, which opens its home.
+    // The chat's header is one line: the bot's face/name pill (opens Home) plus compact `+` New chat beside it.
     return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        accessibilityHint={`Opens ${props.title}'s home`}
-        onPress={props.onPress}
-        className="min-h-[44px] justify-center"
+      <View
+        collapsable={false}
+        className="flex-row items-center gap-0.5"
+        style={props.maxWidth !== undefined ? { maxWidth: props.maxWidth } : undefined}
       >
-        <View
-          collapsable={false}
-          className="flex-row items-center gap-2 rounded-full bg-goat-bot-message py-1 pl-1 pr-3"
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityHint={`Opens ${props.title}'s home`}
+          onPress={props.onPress}
+          className="min-h-[44px] min-w-0 shrink justify-center"
         >
-          <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <GoatBotFaceAvatar
-              state={props.state}
-              size={28}
-              motion={props.motion}
-              emoji={props.emoji}
-              imageUri={props.imageUri}
-              avatarImageUrl={props.avatarImageUrl}
-              avatarEnvironmentId={props.avatarEnvironmentId}
-              imageCrop={props.imageCrop}
-              accent={props.accent}
-              surface="chip"
-            />
+          <View
+            collapsable={false}
+            className="min-w-0 flex-row items-center gap-2 rounded-full bg-goat-bot-message py-1 pl-1 pr-3"
+          >
+            <View
+              className="shrink-0"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <GoatBotFaceAvatar
+                state={props.state}
+                size={28}
+                motion={props.motion}
+                emoji={props.emoji}
+                imageUri={props.imageUri}
+                avatarImageUrl={props.avatarImageUrl}
+                avatarEnvironmentId={props.avatarEnvironmentId}
+                imageCrop={props.imageCrop}
+                accent={props.accent}
+                surface="chip"
+              />
+            </View>
+            <Text
+              key={accessibilityLabel}
+              numberOfLines={1}
+              maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
+              className="min-w-0 shrink text-base font-semibold text-foreground"
+            >
+              {props.title}
+            </Text>
+            <View className="shrink-0">
+              <SymbolView name="chevron.down" size={11} tintColorClassName="accent-icon-muted" />
+            </View>
           </View>
-          <Text key={accessibilityLabel} className="text-base font-semibold text-foreground">
-            {props.title}
-          </Text>
-          <SymbolView name="chevron.down" size={11} tintColorClassName="accent-icon-muted" />
-        </View>
-      </Pressable>
+        </Pressable>
+        {props.onNewChat ? (
+          <Pressable
+            testID="goat-bot-chat-new"
+            accessibilityRole="button"
+            accessibilityLabel={props.newChatLabel ?? "New chat"}
+            disabled={props.newChatDisabled}
+            onPress={props.onNewChat}
+            className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center active:opacity-70"
+            style={{ opacity: props.newChatDisabled ? 0.5 : 1 }}
+          >
+            <View className="h-9 w-9 items-center justify-center rounded-full bg-goat-bot-message">
+              <SymbolView name="plus" size={15} tintColorClassName="accent-icon" />
+            </View>
+          </Pressable>
+        ) : null}
+      </View>
     );
   }
   return (
@@ -582,7 +621,17 @@ export function GoatBotHeaderFace(props: {
   readonly accent?: GoatBotAccent | null | undefined;
   /** Opens the bot's home; absent on a task's own screen, whose header is that task. */
   readonly onPress?: (() => void) | undefined;
+  /** Starts a new chat tab beside the bot name chip when the host supports bot chat tabs. */
+  readonly onNewChat?: (() => void) | undefined;
+  readonly newChatDisabled?: boolean | undefined;
+  /** Number of trailing iOS header buttons (Reopen + Find) so the center slot never collides on narrow iPhones. */
+  readonly trailingItemCount?: number | undefined;
 }) {
+  const gt = useSafeGT();
+  const { width: windowWidth } = useWindowDimensions();
+  const trailingCount = props.trailingItemCount ?? 1;
+  // Reserve symmetrical leading/trailing clearance in UIKit's titleItem (44pt + margins per side, wider when 2 trailing glass items show).
+  const titleMaxWidth = Math.max(120, Math.floor(windowWidth - (trailingCount >= 2 ? 204 : 144)));
   const face = useMobileGoatBotFace(props.activity, props.conversation);
   const shape = mobileBotShape(props.emoji);
   const picture = goatBotPicture(props.emoji);
@@ -601,6 +650,9 @@ export function GoatBotHeaderFace(props: {
   const { state } = face;
   const title = props.title;
   const onPress = props.onPress;
+  const onNewChat = props.onNewChat;
+  const newChatDisabled = Boolean(props.newChatDisabled);
+  const newChatLabel = gt("New chat");
   const accent = props.accent ?? null;
   const imageUri = props.imageUri ?? null;
   const avatarImageUrl = props.avatarImageUrl ?? null;
@@ -619,15 +671,19 @@ export function GoatBotHeaderFace(props: {
         imageCrop={imageCrop}
         accent={accent}
         onPress={onPress}
+        onNewChat={onNewChat}
+        newChatDisabled={newChatDisabled}
+        newChatLabel={newChatLabel}
+        maxWidth={titleMaxWidth}
       />
     ),
-    [state, motion, title, emoji, imageUri, avatarImageUrl, avatarEnvironmentId, imageCrop, accent, onPress],
+    [state, motion, title, emoji, imageUri, avatarImageUrl, avatarEnvironmentId, imageCrop, accent, onPress, onNewChat, newChatDisabled, newChatLabel, titleMaxWidth],
   );
   return (
     <NativeStackScreenOptions
       // The title is also the navigation bar's accessible name; the stack's default says GOAT Bot.
       options={{ title, headerTitle: renderTitle }}
-      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${avatarEnvironmentId ?? ""}:${avatarImageUrl ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}`}
+      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${avatarEnvironmentId ?? ""}:${avatarImageUrl ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}:${onNewChat ? "new" : "none"}:${newChatDisabled ? "busy" : "idle"}:${newChatLabel}:${titleMaxWidth}`}
     />
   );
 }

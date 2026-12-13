@@ -4,12 +4,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildGoatBotFilesReplies,
-  composeTaggedBotMessage,
   formatGoatBotAtHandle,
   goatBotChatItemType,
-  hasGoatBotAtTag,
   selectActiveRosterBots,
-  selectTopTagBarBots,
+  selectBotTriggerTargets,
 } from "./goatBotAtTag";
 import {
   applyGoatBotSuggestion,
@@ -47,49 +45,25 @@ describe("goatBotAtTag", () => {
     expect(formatGoatBotAtHandle("  GOAT Bot  ")).toBe("GOAT-Bot");
     expect(formatGoatBotAtHandle("@@Research Lead")).toBe("Research-Lead");
     expect(formatGoatBotAtHandle("리서치 봇")).toBe("리서치-봇");
+    expect(formatGoatBotAtHandle("셔플")).toBe("셔플");
     expect(formatGoatBotAtHandle("🚀!!!", "bot-rocket")).toBe("bot-rocket");
   });
 
-  it("detects existing @handle tags with Unicode-safe token boundaries", () => {
-    expect(hasGoatBotAtTag("@Scout check the build", "Scout")).toBe(true);
-    expect(hasGoatBotAtTag("Please ask @scout, thanks", "Scout")).toBe(true);
-    expect(hasGoatBotAtTag("@Scout-2 check the build", "Scout")).toBe(false);
-    expect(hasGoatBotAtTag("email@Scout.com", "Scout")).toBe(false);
-    expect(hasGoatBotAtTag("@리서치-봇 이거 확인해줘", "리서치-봇")).toBe(true);
-    expect(hasGoatBotAtTag("안녕 (@리서치-봇) 확인", "리서치-봇")).toBe(true);
-    expect(hasGoatBotAtTag("@리서치-봇2 확인", "리서치-봇")).toBe(false);
-  });
-
-  it("composes outgoing tagged messages without duplicating existing handles", () => {
-    const scout = { botId: "bot-scout", name: "Scout" };
-    const koBot = { botId: "bot-ko", name: "리서치 봇" };
-    expect(composeTaggedBotMessage("check CI", null)).toBe("check CI");
-    expect(composeTaggedBotMessage("   ", scout)).toBe("   ");
-    expect(composeTaggedBotMessage("   ", scout, true)).toBe("@Scout");
-    expect(composeTaggedBotMessage("check CI", scout)).toBe("@Scout check CI");
-    expect(composeTaggedBotMessage("@Scout check CI", scout)).toBe("@Scout check CI");
-    expect(composeTaggedBotMessage("ask @scout about CI", scout)).toBe("ask @scout about CI");
-    expect(composeTaggedBotMessage("@Scout-2 check CI", scout)).toBe("@Scout @Scout-2 check CI");
-    expect(composeTaggedBotMessage("요약해줘", koBot)).toBe("@리서치-봇 요약해줘");
-    expect(composeTaggedBotMessage("@리서치-봇 요약해줘", koBot)).toBe("@리서치-봇 요약해줘");
-  });
-
-  it("filters deleted/hidden bots and orders other bots before current bot in top bar", () => {
+  it("filters deleted/hidden bots and orders other bots before current bot for composer triggers", () => {
     const main = makeBot({ botId: "main", role: "main", name: "GOAT Bot" });
-    const scout = makeBot({ botId: "scout", name: "Scout" });
+    const scout = makeBot({ botId: "scout", name: "Scout", avatar: "squircle", color: "wheat" });
     const deleted = makeBot({ botId: "old", name: "Old", state: "deleted" });
     const hidden = makeBot({ botId: "hid", name: "Hidden", hidden: true });
 
-    // Single active bot hides the top tag bar to preserve vertical space.
-    expect(selectTopTagBarBots([main, deleted, hidden], "main")).toEqual([]);
-    expect(selectActiveRosterBots([main, deleted, hidden]).map((b) => b.botId)).toEqual(["main"]);
-
-    // Multiple active bots put other bots first, then current bot.
-    expect(selectTopTagBarBots([main, scout, deleted, hidden], "main").map((b) => b.botId)).toEqual([
-      "scout",
+    expect(selectBotTriggerTargets([main, deleted, hidden], "main").map((b) => b.botId)).toEqual([
       "main",
     ]);
-    expect(selectTopTagBarBots([main, scout], "scout").map((b) => b.botId)).toEqual([
+    expect(selectActiveRosterBots([main, deleted, hidden]).map((b) => b.botId)).toEqual(["main"]);
+
+    expect(
+      selectBotTriggerTargets([main, scout, deleted, hidden], "main").map((b) => b.botId),
+    ).toEqual(["scout", "main"]);
+    expect(selectBotTriggerTargets([main, scout], "scout").map((b) => b.botId)).toEqual([
       "main",
       "scout",
     ]);
@@ -165,9 +139,9 @@ describe("goatBotComposerTriggers @bot suggestions", () => {
     skills: [],
     providerCommands: [],
     bots: [
-      { botId: "main", name: "GOAT Bot", role: "main", purpose: "General coordinator" },
-      { botId: "scout", name: "Scout", role: "member", purpose: "CI and code reviews" },
-      { botId: "ko", name: "리서치 봇", role: "member", purpose: "문서 조사" },
+      { botId: "scout", name: "Scout", role: "member", avatar: "cloud", color: "ember", purpose: "CI and code reviews" },
+      { botId: "ko", name: "셔플", role: "member", avatar: "squircle", color: "wheat", purpose: "문서 조사" },
+      { botId: "main", name: "GOAT", role: "main", avatar: null, purpose: "General coordinator" },
     ],
     machines: [{ environmentId: ENV_ID, label: "Studio Mac" }],
     threads: [
@@ -181,10 +155,11 @@ describe("goatBotComposerTriggers @bot suggestions", () => {
     ],
   };
 
-  it("offers bots first on bare @ while still leaving room for machines and threads", () => {
+  it("offers up to 3 bots first on bare @ while still leaving room for machines and threads", () => {
     const trigger = detectGoatBotTrigger("@", 1);
     const items = goatBotSuggestions(trigger, sources, { canOpenModel: false });
-    expect(items.slice(0, 2).map((item) => item.kind)).toEqual(["bot", "bot"]);
+    expect(items.slice(0, 3).map((item) => item.kind)).toEqual(["bot", "bot", "bot"]);
+    expect(items[0]?.bot).toMatchObject({ botId: "scout", avatar: "cloud", color: "ember" });
     expect(items.some((item) => item.kind === "machine")).toBe(true);
     expect(items.some((item) => item.kind === "thread")).toBe(true);
   });
@@ -205,13 +180,15 @@ describe("goatBotComposerTriggers @bot suggestions", () => {
   });
 
   it("matches Korean bot names and purpose descriptions", () => {
-    const trigger = detectGoatBotTrigger("@리서치", 4);
+    const trigger = detectGoatBotTrigger("@셔플", 3);
     const items = goatBotSuggestions(trigger, sources, { canOpenModel: false });
     expect(items[0]).toMatchObject({
       id: "bot:ko",
       kind: "bot",
       botId: "ko",
-      insert: "@리서치-봇",
+      label: "@셔플",
+      insert: "@셔플",
+      bot: { botId: "ko", avatar: "squircle", color: "wheat" },
     });
   });
 });

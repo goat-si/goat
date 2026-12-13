@@ -176,6 +176,9 @@ async fn open_test_host(device: &str, name: &str) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        ))
         .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
         .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts.memory_sample = Duration::from_secs(3600);
@@ -559,4 +562,92 @@ async fn storage_on_peer_without_capability_is_remote_outdated() {
     );
     a.host.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn peer_cleanup_run_key_is_durable_across_a_restart_and_never_runs_twice() {
+    use goat2_host_core::ws::WsRemoteSurface;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let open = |path: std::path::PathBuf| {
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            grant_wait: Duration::ZERO,
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+                .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
+                .with_worktree_runtime(Arc::new(
+                    goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
+                ))
+        };
+        let (store, _) = LaneAStore::open(&path).unwrap();
+        let stall = StallRecorder::open(&path).unwrap();
+        let factories: std::collections::BTreeMap<
+            String,
+            Arc<dyn goat2_host::engine::EngineFactory>,
+        > = std::collections::BTreeMap::from([(
+            "codex".to_owned(),
+            Arc::new(FakeEngine::new(FakeScript::default()))
+                as Arc<dyn goat2_host::engine::EngineFactory>,
+        )]);
+        Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap()
+    };
+    let host = open(path.clone());
+    host.start(&[]).await.unwrap();
+    let run_frame = |key: &str| {
+        Box::new(ClientFrame::RunStorageCleanup {
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            background: true,
+            machine: None,
+        })
+    };
+    let first = goat2_host_ws::WsRemoteDispatch
+        .execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap();
+    let run_id = first["storageCleanupRun"]["runId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Let the run end so a second run could start: wait on the run feed, bounded.
+    let mut runs = host.forge_state().storage_cleanup().watch_run();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.forge_state().storage_cleanup().active_run().is_some() {
+            runs.changed().await.expect("run feed open");
+        }
+    })
+    .await
+    .expect("the cleanup run ends");
+    let started = host.forge_state().storage_cleanup().runs_started();
+    // Same key again: the same run, now in its current state; nothing new starts.
+    let again = goat2_host_ws::WsRemoteDispatch
+        .execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap();
+    assert_eq!(
+        again["storageCleanupRun"]["runId"],
+        run_id.as_str(),
+        "{again}"
+    );
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), started);
+
+    // After a restart the receipt survives: the run is gone from the new feed, so the key answers
+    // "already ran" and still starts nothing.
+    host.shutdown().await;
+    drop(host);
+    let host = open(path);
+    host.start(&[]).await.unwrap();
+    let after = goat2_host_ws::WsRemoteDispatch
+        .execute_peer_settings_frame(&host, run_frame("k1"), "node-a")
+        .await
+        .unwrap_err();
+    assert_eq!(after.reason, "cleanup_already_ran", "{after:?}");
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), 0);
+    // A new key is a new run.
+    goat2_host_ws::WsRemoteDispatch
+        .execute_peer_settings_frame(&host, run_frame("k2"), "node-a")
+        .await
+        .unwrap();
+    assert_eq!(host.forge_state().storage_cleanup().runs_started(), 1);
+    host.shutdown().await;
 }

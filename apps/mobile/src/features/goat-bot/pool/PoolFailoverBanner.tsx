@@ -12,6 +12,12 @@ import { useSafeGT } from "../../../i18n/safeGT";
 import { dismissPoolFailover, useDismissedPoolFailovers } from "./mobilePoolDismissed";
 import { useMobilePoolBrain, useMobilePoolMachines } from "./mobilePoolState";
 
+export function useHasVisiblePoolFailover(environmentId: EnvironmentId | null): boolean {
+  const brain = useMobilePoolBrain(environmentId);
+  const dismissed = useDismissedPoolFailovers();
+  return dismissed !== null && visibleFailover(brain, dismissed) !== null;
+}
+
 export function PoolFailoverBanner({ environmentId }: { readonly environmentId: EnvironmentId | null }) {
   const brain = useMobilePoolBrain(environmentId);
   const machines = useMobilePoolMachines(environmentId);

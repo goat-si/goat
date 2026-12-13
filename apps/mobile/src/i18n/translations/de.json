@@ -3815,5 +3815,17 @@
   "c9518e8cdb32de93": "Signing Secret (optional)",
   "e6ed80acf64cfd7f": "Bot-Token aktualisieren",
   "391c8871d6c40441": "Eigenen Bot hinzufügen",
-  "9cefe78f8a3bfad8": "Trennen und Entfernen bleiben in der GOAT-Desktop-App auf {computer}: Einstellungen › Kanäle."
+  "9cefe78f8a3bfad8": "Trennen und Entfernen bleiben in der GOAT-Desktop-App auf {computer}: Einstellungen › Kanäle.",
+  "74569d79fb6a3c04": "Thread-Gruppen",
+  "e7e7d2d9f853cb97": "Thread-Gruppe ({count})",
+  "59d374a4343a3c2d": "{total} Threads · {running} aktiv",
+  "90c09e9e2c95ebce": "{total} Threads",
+  "0c53fef866977e24": "Board",
+  "68a50f7dde938d62": "Leerlauf",
+  "98020b3a2fc0ff41": "Stopp erzwingen",
+  "e242be792108c324": "Projekt-Secrets konnten nicht geprüft werden.",
+  "0d7bb29bf298e767": "Aufgabenordner & Secrets",
+  "e8e4aad077f6c3a6": "{count} angehängte Ordner",
+  "065e321d89f7c878": "Secrets prüfen",
+  "92c6139b2f010f3c": "Für dieses Projekt sind keine Secret-Bindungen konfiguriert."
 }

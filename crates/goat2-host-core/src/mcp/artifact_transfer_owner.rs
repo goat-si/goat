@@ -290,11 +290,7 @@ fn ensure_put_reaper(host: &Host) {
             }
             sessions.reaper.store(false, SeqCst);
             // A put opened since: keep reaping unless another task took over.
-            let open = !sessions
-                .puts
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_empty();
+            let open = sessions.has_open_puts();
             if !open || sessions.reaper.swap(true, SeqCst) {
                 return;
             }

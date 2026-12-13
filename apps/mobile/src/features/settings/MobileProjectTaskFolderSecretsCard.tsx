@@ -40,10 +40,11 @@ export function MobileProjectTaskFolderSecretsCard(props: {
     try {
       setChecks(await props.onCheckSecrets(props.project.id));
     } catch (err: unknown) {
-      setError(err instanceof Error && err.message ? err.message : gt("Could not check project secrets."));
-    } finally {
-      setChecking(false);
+      setError(
+        err instanceof Error && err.message ? err.message : gt("Could not check project secrets."),
+      );
     }
+    setChecking(false);
   };
 
   return (

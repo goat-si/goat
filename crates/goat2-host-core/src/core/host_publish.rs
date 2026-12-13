@@ -406,7 +406,7 @@ impl Host {
 
     /// Append events built from the thread's current card, as one step with the read (no other
     /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
-    pub(crate) fn append_decided(
+    pub fn append_decided(
         &self,
         id: &ThreadId,
         mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
