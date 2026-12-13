@@ -438,8 +438,11 @@ impl CuaAppEngine {
         };
         let has_helper = probe.as_ref().and_then(|l| l.helper.as_ref()).is_some();
         let probed_a_launch = probe.is_some();
-        let probed =
-            crate::cua::status::read_waiting(probe, self.is_enabled(), diagnostic, wait).await;
+        let check = crate::cua::status::read_waiting(probe, self.is_enabled(), diagnostic, wait);
+        #[cfg(target_os = "linux")]
+        let probed = display.clone().scope(Box::pin(check)).await;
+        #[cfg(not(target_os = "linux"))]
+        let probed = check.await;
         if probed.check_pending {
             // Nothing was read: no grant, no Input Monitoring answer and no cache entry. The
             // check goes on in its slot: the next status answer takes its result, an app call

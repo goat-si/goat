@@ -2,7 +2,8 @@
 //! driver lock too, so a later call cannot silently cross a desktop restart.
 
 use super::*;
-use crate::cua::permissions::{LinuxDisplay, linux_preflight_next_step, probe_linux_session_gate};
+use crate::cua::driver::LinuxDesktop;
+use crate::cua::permissions::{linux_preflight_next_step, probe_linux_session_gate};
 use std::sync::PoisonError;
 
 #[derive(Default)]
@@ -10,11 +11,11 @@ pub(super) enum LinuxSession {
     #[default]
     Unchecked,
     Blocked,
-    Admitted(Option<LinuxDisplay>),
+    Admitted(Arc<LinuxDesktop>),
 }
 
 impl CuaAppEngine {
-    pub(super) async fn linux_display_probe(&self) -> Result<Option<LinuxDisplay>, AppReadiness> {
+    pub(super) async fn linux_display_probe(&self) -> Result<Arc<LinuxDesktop>, AppReadiness> {
         let result = tokio::task::spawn_blocking(probe_linux_session_gate)
             .await
             .unwrap_or(Err("computer_use_unavailable"));
@@ -43,7 +44,7 @@ impl CuaAppEngine {
 
     pub(super) fn record_linux_display(
         &self,
-        display: Option<LinuxDisplay>,
+        display: Arc<LinuxDesktop>,
         ready: AppReadiness,
     ) -> AppReadiness {
         let mut session = self
@@ -53,7 +54,7 @@ impl CuaAppEngine {
         match ready {
             AppReadiness::Ready => {
                 // The server may have changed while check_permissions was in flight.
-                if display.as_ref().is_some_and(|d| !d.still_current()) {
+                if !display.still_current() {
                     self.block_linux_display(&mut session);
                     return AppReadiness::NotReady {
                         code: "display_unavailable",
@@ -73,14 +74,38 @@ impl CuaAppEngine {
         ready
     }
 
+    pub(super) async fn start_on_linux_desktop<F>(
+        &self,
+        start: F,
+    ) -> Result<CuaDriver, crate::cua::CuaError>
+    where
+        F: std::future::Future<Output = Result<CuaDriver, crate::cua::CuaError>>,
+    {
+        let desktop = match &*self
+            .linux_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            LinuxSession::Admitted(desktop) => Some(desktop.clone()),
+            LinuxSession::Unchecked => None,
+            LinuxSession::Blocked => {
+                return Err(crate::cua::CuaError::Start("Linux display changed".into()));
+            }
+        };
+        match desktop {
+            Some(desktop) => desktop.scope(start).await,
+            None => start.await,
+        }
+    }
+
     pub(super) fn linux_display_refusal(&self) -> Option<AppError> {
         let mut session = self
             .linux_session
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match &*session {
-            LinuxSession::Unchecked | LinuxSession::Admitted(None) => return None,
-            LinuxSession::Admitted(Some(display)) if display.still_current() => return None,
+            LinuxSession::Unchecked => return None,
+            LinuxSession::Admitted(display) if display.still_current() => return None,
             LinuxSession::Admitted(_) => self.block_linux_display(&mut session),
             LinuxSession::Blocked => {}
         }

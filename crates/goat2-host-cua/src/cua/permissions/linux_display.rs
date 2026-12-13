@@ -146,6 +146,16 @@ mod tests {
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener};
 
+    fn stop_listener(server: UnixListener) {
+        // A parallel test may have forked but not yet exec'd, temporarily sharing
+        // this descriptor. Stop accepting on the socket itself before dropping it.
+        // SAFETY: server owns a live Unix listener for the duration of shutdown.
+        assert_eq!(
+            unsafe { libc::shutdown(server.as_raw_fd(), libc::SHUT_RDWR) },
+            0
+        );
+    }
+
     #[test]
     fn linux_display_checks_the_selected_backend_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -163,7 +173,7 @@ mod tests {
         assert!(current.still_current());
         env[1].1 = socket.to_string_lossy().into_owned();
         assert!(local_display(&env).unwrap().as_ref() == Some(&current));
-        drop(server);
+        stop_listener(server);
         assert!(!current.still_current());
         // Default XWayland relies on X. A deliberate native opt-in uses the named compositor.
         env.push(("DISPLAY".into(), "localhost:10.0".into()));
@@ -189,7 +199,7 @@ mod tests {
                     .still_current()
             );
         }
-        drop(server);
+        stop_listener(server);
         for display in [format!(":{number}"), ":bad".into(), ":1.bad".into()] {
             assert!(local_display(&env(display)).is_err());
         }

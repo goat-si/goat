@@ -103,14 +103,18 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         goat2_engine_api::process::scrub_host_runtime_env(&mut command);
+        let path = std::env::var_os("PATH").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(dir.path().to_owned()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
         command.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("PATH", path)
             .env("HOME", dir.path())
             .env("GOAT2_DATA_DIR", dir.path().join("data"))
             .env("GOAT2_HOST_PORT", "0")
             .env("XDG_RUNTIME_DIR", dir.path())
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unused")
-            .env("WAYLAND_DISPLAY", "wayland-test")
             .env("UNRELATED_TEST_BYTES", std::ffi::OsStr::from_bytes(b"\xff"))
             .env(CHILD, "1")
             .args(["--exact", "cua::engine::tests::linux_display_replacement_fences_the_live_driver_even_within_one_cell"]);
@@ -124,6 +128,9 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
     }
 
     let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+    let selection = dir.join("selection");
+    std::fs::write(&selection, "WAYLAND_DISPLAY=wayland-test\n").unwrap();
+    write_fake_mcp_executable(&dir, "systemctl", "#!/bin/sh\ncat \"$HOME/selection\"\n");
     let socket = dir.join("wayland-test");
     let mut server = UnixListener::bind(&socket).unwrap();
     let log = dir.join("calls.jsonl");
@@ -132,6 +139,8 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         None,
         &log,
         r#"
+        if name == "list_apps":
+            log_event({"selected_test_display": os.environ.get("WAYLAND_DISPLAY") == "wayland-test"})
         if name == "check_permissions":
             send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"wayland": True, "wayland_enabled": True, "x11": False, "atspi": True})})
             handled = True
@@ -143,15 +152,34 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
         state_dir: dir.join(name),
         helper: None,
     };
-    let engine = CuaAppEngine::new(
-        Some(launch("active")),
-        Some(launch("probe")),
-        Arc::new(Desk::default()),
-    );
+    #[derive(Default)]
+    struct DropOnAudit(std::sync::Mutex<Option<UnixListener>>);
+    #[async_trait]
+    impl ApprovalDesk for DropOnAudit {
+        fn audit(&self, _: &crate::cua::audit_log::Record) -> std::io::Result<()> {
+            self.0.lock().unwrap().take();
+            Ok(())
+        }
+        async fn ask(&self, _: &ThreadId, _: &RunId, _: &str) -> Result<(), ()> {
+            Ok(())
+        }
+        async fn answer(&self, _: &ThreadId, _: &RunId, _: &str) -> Option<AppAnswer> {
+            Some(AppAnswer::AlwaysAllow)
+        }
+    }
+    let desk = Arc::new(DropOnAudit::default());
+    let engine = CuaAppEngine::new(Some(launch("active")), Some(launch("probe")), desk.clone());
     let thread = ThreadId::new("display");
     let call = || engine.call(startup_ctx(), AppMethod::ListApps, json!({}));
     assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+    // systemd now points at another live session. The admitted driver must stay on the first.
+    let _other = UnixListener::bind(dir.join("other")).unwrap();
+    std::fs::write(&selection, "WAYLAND_DISPLAY=other\n").unwrap();
     wait_fake_driver_startup(&log, call()).await.unwrap();
+    assert!(std::fs::read_to_string(&log).unwrap().lines().any(|line| {
+        serde_json::from_str::<Value>(line).unwrap()["selected_test_display"] == true
+    }));
+    std::fs::write(&selection, "WAYLAND_DISPLAY=wayland-test\n").unwrap();
     let mut pid = respawn_cap_live_pid(&*engine.inner.lock().await);
     for same_cell in [false, true] {
         // Rebind without an intervening failed readiness check. Keep the old inode alive.
@@ -198,10 +226,34 @@ async fn linux_display_replacement_fences_the_live_driver_even_within_one_cell()
     ));
     assert!(engine.ready.lock().unwrap().is_none());
     std::fs::remove_file(&socket).unwrap();
-    let _restored = UnixListener::bind(&socket).unwrap();
+    let restored = UnixListener::bind(&socket).unwrap();
     assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
     wait_fake_driver_startup(&log, call()).await.unwrap();
     assert_ne!(pid, respawn_cap_live_pid(&*engine.inner.lock().await));
+    engine
+        .call(
+            startup_ctx(),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        )
+        .await
+        .unwrap();
+    // Drop after the post-lock batch check, inside the first audit write.
+    *desk.0.lock().unwrap() = Some(restored);
+    let mut second = bound_ctx();
+    second.call_id = 2;
+    let responses = engine
+        .call_press_key_batch(&[
+            (bound_ctx(), json!({"key":"2"})),
+            (second, json!({"key":"3"})),
+        ])
+        .await
+        .unwrap();
+    let first = responses[0].as_ref().unwrap_err();
+    assert_eq!(first.code(), "display_unavailable");
+    assert_eq!(first.effect(), Effect::NotSent);
+    assert!(desk.0.lock().unwrap().is_none());
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("run_steps"));
     engine.shutdown().await;
     std::fs::write(dir.join("checked"), b"ok").unwrap();
 }

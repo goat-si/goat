@@ -600,13 +600,18 @@ pub fn linux_session_gate(env: &[(String, String)]) -> Option<&'static str> {
 /// [linux_session_gate] on this process's environment, hydrated from `systemctl --user
 /// show-environment` (bounded 500 ms) exactly as a driver launch would be.
 #[cfg(target_os = "linux")]
-pub(crate) fn probe_linux_session_gate() -> Result<Option<super::LinuxDisplay>, &'static str> {
+pub(crate) fn probe_linux_session_gate()
+-> Result<std::sync::Arc<crate::cua::driver::LinuxDesktop>, &'static str> {
     let mut env = crate::cua::driver::linux_environment()?;
     crate::cua::driver::hydrate_linux_display_env_sync(&mut env);
     if let Some(code) = linux_session_gate(&env) {
         return Err(code);
     }
-    super::linux_display::local_display(&env)
+    let display = super::linux_display::local_display(&env)?;
+    Ok(std::sync::Arc::new(crate::cua::driver::LinuxDesktop {
+        display,
+        env,
+    }))
 }
 
 #[cfg(target_os = "linux")]

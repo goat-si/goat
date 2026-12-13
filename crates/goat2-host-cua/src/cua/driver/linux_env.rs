@@ -224,12 +224,54 @@ impl DriverLaunch {
         &self,
         extra_env: &[(String, String)],
     ) -> Result<Vec<(String, String)>, CuaError> {
-        let host = linux_environment()
-            .map_err(|_| CuaError::Start("Invalid Linux display environment".into()))?;
+        let host = if let Some(desktop) = LinuxDesktop::current() {
+            if !desktop.still_current() {
+                return Err(CuaError::Start(
+                    "Linux display changed before driver startup".into(),
+                ));
+            }
+            desktop.env.clone()
+        } else {
+            let mut env = linux_environment()
+                .map_err(|_| CuaError::Start("Invalid Linux display environment".into()))?;
+            hydrate_linux_display_env_if_needed(&mut env).await;
+            env
+        };
         let mut env = self.environment_with_extra(host, extra_env);
-        hydrate_linux_display_env_if_needed(&mut env).await;
         let major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
         apply_linux_wayland_env(&mut env, major);
         Ok(env)
+    }
+}
+
+/// The readiness gate, its permission driver and the later app driver use the same
+/// allowlisted session. A service's systemd environment can change between those steps.
+#[cfg(target_os = "linux")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LinuxDesktop {
+    pub(crate) display: Option<crate::cua::permissions::LinuxDisplay>,
+    pub(crate) env: Vec<(String, String)>,
+}
+
+#[cfg(target_os = "linux")]
+tokio::task_local! {
+    static ADMITTED_DESKTOP: std::sync::Arc<LinuxDesktop>;
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxDesktop {
+    pub(crate) fn current() -> Option<std::sync::Arc<Self>> {
+        ADMITTED_DESKTOP.try_with(std::sync::Arc::clone).ok()
+    }
+
+    pub(crate) async fn scope<F: std::future::Future>(
+        self: std::sync::Arc<Self>,
+        work: F,
+    ) -> F::Output {
+        ADMITTED_DESKTOP.scope(self, work).await
+    }
+
+    pub(crate) fn still_current(&self) -> bool {
+        self.display.as_ref().is_none_or(|d| d.still_current())
     }
 }
