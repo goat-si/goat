@@ -126,7 +126,7 @@ export function replaceStreamingMessageRows(
   };
   const patchedGroups = new Map<WorkLogEntry[], WorkLogEntry[]>();
   const patchGroup = (group: WorkLogEntry[]) => {
-    if (!group.some((entry) => thoughts.has(entry.id))) return group;
+    if (thoughts.size === 0 || !group.some((entry) => thoughts.has(entry.id))) return group;
     const patched = patchedGroups.get(group) ?? group.map(patchThought);
     patchedGroups.set(group, patched);
     return patched;

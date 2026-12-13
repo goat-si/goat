@@ -539,7 +539,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     firstVisibleRunStartsAtTurn1;
 
   const childRuns = childProjected.runs;
-  const openTurnDiff: OpenTurnDiff = (runId, filePath, sourceItem) => {
+  // Tool completions replace the run projection. Keep the shared row action stable and
+  // resolve its destination against the latest committed fork history on click.
+  const openTurnDiff: OpenTurnDiff = useStableCallback((runId, filePath, sourceItem) => {
     const address = composed?.runs.get(runId);
     if (composed && (address ? address.sourceThreadId !== threadId : !childRuns.some((run) => run.runId === runId))) return;
     const hostRunId = address ? RunId.make(address.originalRunId) : runId;
@@ -555,7 +557,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     }
     useRightPanelStore.getState().open(threadRef, "diff");
     onShowTurnDiff?.();
-  };
+  });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
     ? openTurnDiff
     : undefined;
@@ -845,7 +847,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
             turnDiffSummaries={timelineTurnDiffSummaries}
             runs={timelineRuns}
-            retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
+            {...(projected.retryablePreparationRunIds.size > 0
+              ? { retryableWorkspacePreparationRunIds: projected.retryablePreparationRunIds as ReadonlySet<RunId> }
+              : {})}
             {...(hasActiveComposer ? { onCiteAssistantText: handleCiteAssistantText } : {})}
             {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => {
               const address = composed?.runs.get(runId);
