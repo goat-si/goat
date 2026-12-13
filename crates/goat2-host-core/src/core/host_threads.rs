@@ -179,7 +179,7 @@ impl Host {
     /// Aborts every task tracked after the first `from` (tests: a task stopped before it ran).
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn abort_tracked_since(&self, from: usize) {
-        for task in &self.inner.tasks.lock().expect("tasks")[from..] {
+        for task in &self.inner.tasks.lock().unwrap_or_else(|e| e.into_inner())[from..] {
             task.abort();
         }
     }

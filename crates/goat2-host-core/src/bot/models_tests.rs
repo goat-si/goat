@@ -279,7 +279,10 @@ async fn queued_reconcile_does_not_switch_after_shutdown_begins() {
         .await
         .unwrap()
         .unwrap();
-    host.inner.shutting_down.store(true, Ordering::SeqCst);
+    host.inner
+        .engine_lifecycle
+        .shutting_down
+        .store(true, Ordering::SeqCst);
     let _ = release.send(());
     tokio::time::timeout(Duration::from_secs(10), result)
         .await
@@ -318,7 +321,10 @@ async fn reconcile_does_not_switch_once_shutdown_begins() {
         }
     })
     .unwrap();
-    host.inner.shutting_down.store(true, Ordering::SeqCst);
+    host.inner
+        .engine_lifecycle
+        .shutting_down
+        .store(true, Ordering::SeqCst);
     reconcile_locked(&host).await;
     assert_eq!(
         super::super::registry::thread_selection(

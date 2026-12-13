@@ -28,8 +28,14 @@ pub mod pressure_schedule;
 pub mod provider_wait;
 /// Queue selection and mutation policy (moved from goat2-host-core, host free).
 pub mod queue_policy;
+/// Redaction of approval items and tool outputs (moved from goat2-host-core, host free).
+pub mod redaction;
+/// Pure repository-key cache and folder probes (moved from goat2-host-core, host free).
+pub mod repository_keys;
 /// Run admission scheduler with priority queue (moved from goat2-host-core, host free).
 pub mod sched;
+/// Pure thread-list and thread-read pagination/filtering helpers (moved from goat2-host-core, host free).
+pub mod thread_list;
 /// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
 pub mod tool_images;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).

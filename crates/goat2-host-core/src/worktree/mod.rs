@@ -358,7 +358,7 @@ pub mod restore {
         host.inner
             .runtime
             .lock()
-            .expect("runtime")
+            .unwrap_or_else(|e| e.into_inner())
             .get(&card.id)
             .is_some_and(|rt| {
                 rt.busy

@@ -15,6 +15,7 @@ pub mod control;
 pub mod core;
 pub mod dev_import;
 pub mod forge;
+pub mod grants;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod phone_policy;

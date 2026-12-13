@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod asks;
 pub mod async_promise;
+pub mod attention;
 pub mod decisions;
 pub mod fast_tier;
 pub mod model_policy;

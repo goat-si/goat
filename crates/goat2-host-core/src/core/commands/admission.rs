@@ -303,7 +303,7 @@ pub(super) async fn locked_admission<'a>(
             #[cfg(any(test, feature = "test-support"))]
             if let Some(ready) = crate::worktree::wiring::test_hooks::CLAIM_WAIT_READY
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&host.inner.opts.data_dir)
             {
                 ready.notify_one();

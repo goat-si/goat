@@ -700,6 +700,43 @@ fn disk_rank(
     )
 }
 
+/// Child-thread wait queues, wait-mode ownership, promoted waits, reservations and registration
+/// serialization (grouped out of `Inner`, PART_HOT_W4 §2).
+#[derive(Default)]
+pub(crate) struct ChildWaitState {
+    waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
+    /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
+    /// of that run stops them even after the wait call timed out (v1 task mode).
+    wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    /// The caller's own children whose wait a person's follow-up promoted to the background, per
+    /// parent run.
+    pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
+    /// Child slots reserved by in-flight starts, per parent (atomic cap check).
+    child_reservations: Mutex<HashMap<ThreadId, usize>>,
+    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
+    child_registrations: Mutex<()>,
+}
+
+/// Engine start admission, retirement and shutdown fence state (grouped out of `Inner`,
+/// PART_HOT_W4 §2).
+#[derive(Default)]
+pub(crate) struct EngineLifecycleState {
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
+    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
+    /// shutdown has not ended yet, by retirement id.
+    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
+    retire_seq: std::sync::atomic::AtomicU64,
+}
+
 pub struct Inner {
     doorbell: OnceLock<crate::push::doorbell::Doorbell>,
     pub(crate) opts: HostOptions,
@@ -741,41 +778,12 @@ pub struct Inner {
     /// Screen cells, browser tabs, devices, the agent cursor and the computer-use emergency stop
     /// (core/host_screen.rs); its locks are private to that module.
     pub(crate) screen: host_screen::ScreenState,
-    waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
-    /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
-    /// of that run stops them even after the wait call timed out (v1 task mode).
-    wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
-    /// The caller's own children whose wait a person's follow-up promoted to the background, per
-    /// parent run. The wait call returned, but the child is still that run's work (the person
-    /// never chose to keep it running): Stop of the run (the Stop button, a parent's thread.stop)
-    /// or a failed run stops it like a wait-mode child (owner 2026-12-06). A person's interrupting
-    /// message and a normal run end forget it, and the child runs on in the background.
-    pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
-    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
-    /// Child slots reserved by in-flight starts, per parent (atomic cap check).
-    child_reservations: Mutex<HashMap<ThreadId, usize>>,
-    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
-    child_registrations: Mutex<()>,
+    pub(crate) child_waits: ChildWaitState,
     /// Per-thread run fence: a run ends and MCP writes for that run commit under this lock, so
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) sessions: Mutex<HashMap<ThreadId, LiveSession>>,
-    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
-    /// after that is shut down instead of registered.
-    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
-    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
-    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
-    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
-    /// process group of any that did not end.
-    starting: Mutex<HashMap<u64, StartInFlight>>,
-    start_seq: std::sync::atomic::AtomicU64,
-    starts_settled: tokio::sync::Notify,
-    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
-    /// shutdown has not ended yet, by retirement id. They are no longer in `sessions`; host
-    /// shutdown takes them with the live sessions, waits for them within its engine budget and
-    /// kills the process group of any that did not end before it stops their tasks.
-    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
-    retire_seq: std::sync::atomic::AtomicU64,
+    pub(crate) engine_lifecycle: EngineLifecycleState,
     /// Bot profiles and runtime state, the inbox feed, the bot reconciliation pass lock, the Slack
     /// runtime and scheduled tasks (core/host_bot.rs); its locks are private to that module.
     pub(crate) bot: host_bot::BotState,
@@ -883,6 +891,7 @@ impl Drop for ChildReservation {
         let mut reserved = self
             .host
             .inner
+            .child_waits
             .child_reservations
             .lock()
             .expect("reservations");

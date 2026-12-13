@@ -197,10 +197,6 @@ pub(super) fn unsupported_plan_reason_now(host: &Host, card: &ThreadCard) -> Opt
     })
 }
 
-pub(super) fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
-    goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
-}
-
 /// Recomputes the live [SessionCapabilityMask] for a running engine session from current host
 /// settings, relay/app-engine attachment, provider code-mode setting, sandbox probe, and MCP
 /// surface listing.
