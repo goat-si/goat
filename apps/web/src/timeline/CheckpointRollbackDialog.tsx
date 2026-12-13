@@ -2,11 +2,12 @@
 // Uses neutral AlertDialog controls, clear consequence copy, fresh external-edits safety check on open,
 // inline expandable external-edits warning with aria-controls, optional "Inspect diff" jump,
 // active-turn blocking, and "Restore files & edit" vs "Copy to composer only".
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import {
   AlertDialog,
+  AlertDialogAction,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -52,8 +53,6 @@ export interface CheckpointRollbackDialogProps {
   readonly onInspectDiff?: (() => void) | undefined;
 }
 
-const EXTERNAL_EDITS_LIST_ID = "checkpoint-external-edits-list";
-
 export function CheckpointRollbackDialog({
   request,
   isWorking,
@@ -63,6 +62,7 @@ export function CheckpointRollbackDialog({
   onCopyToComposerOnly,
   onInspectDiff,
 }: CheckpointRollbackDialogProps) {
+  const externalEditsListId = useId();
   const tr = useWebT();
   const client = useOptionalHostClient();
   const [expandedRequestKey, setExpandedRequestKey] = useState<string | null>(null);
@@ -177,9 +177,14 @@ export function CheckpointRollbackDialog({
       }}
     >
       <AlertDialogPopup data-checkpoint-rollback-dialog="" className={planActive ? "max-w-lg" : "max-w-md"}>
-        <AlertDialogHeader>
-          <AlertDialogTitle className="text-base">{targetTitle}</AlertDialogTitle>
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-xs text-foreground">
+        <AlertDialogHeader className="pb-3">
+          <AlertDialogTitle>{targetTitle}</AlertDialogTitle>
+          <AlertDialogDescription className="text-sm">
+            {tr("rollback.dialog.description")}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="flex max-h-[60vh] min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-5 pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground">
             <span className="font-medium">{targetDetail}</span>
             {request.filesSummary && request.filesSummary.count > 0 ? (
               <span className="tabular-nums text-muted-foreground">
@@ -190,9 +195,6 @@ export function CheckpointRollbackDialog({
               </span>
             ) : null}
           </div>
-          <AlertDialogDescription className="text-sm">
-            {tr("rollback.dialog.description")}
-          </AlertDialogDescription>
           {preview !== null ? (
             <CheckpointRestorePreview preview={preview} stale={staleRequest === request} onRetry={() => setRetry((value) => value + 1)} />
           ) : null}
@@ -205,32 +207,32 @@ export function CheckpointRollbackDialog({
             </p>
           ) : null}
           {!planActive && activeFreshCheck?.status === "error" ? (
-            <p role="alert" className="text-xs text-muted-foreground">
-              {tr("rollback.dialog.checkFailed")} · <button type="button" data-checkpoint-safety-retry="" className="underline" onClick={() => setRetry((value) => value + 1)}>{tr("rollback.dialog.retry")}</button>
+            <p role="alert" className="text-xs text-[var(--signal-danger-text)]">
+              {tr("rollback.dialog.checkFailed")} · <button type="button" data-checkpoint-safety-retry="" className="cursor-pointer rounded-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setRetry((value) => value + 1)}>{tr("rollback.dialog.retry")}</button>
             </p>
           ) : null}
           {externalCount > 0 ? (
             <div
               data-checkpoint-external-edits=""
-              className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground"
+              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-2 text-xs text-foreground"
             >
               <button
                 type="button"
                 aria-expanded={showExternalPaths}
-                aria-controls={EXTERNAL_EDITS_LIST_ID}
+                aria-controls={externalEditsListId}
                 data-checkpoint-external-edits-toggle=""
                 onClick={() =>
                   setExpandedRequestKey((current) => (current === requestKey ? null : requestKey))
                 }
-                className="flex w-full cursor-pointer items-center justify-between gap-2 text-left font-medium text-foreground hover:opacity-80 focus-visible:outline-none focus-visible:underline"
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm text-left font-medium text-foreground hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span>{externalSummaryText}</span>
               </button>
               {showExternalPaths ? (
                 <ul
-                  id={EXTERNAL_EDITS_LIST_ID}
+                  id={externalEditsListId}
                   data-checkpoint-external-edits-list=""
-                  className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-border/60 pt-1.5 font-mono text-xs text-muted-foreground"
+                  className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-[var(--goat2-overlay-divider)] pt-1.5 font-mono text-xs text-muted-foreground"
                 >
                   {externalPaths.map((filePath) => (
                     <li key={filePath} className="truncate">
@@ -250,7 +252,7 @@ export function CheckpointRollbackDialog({
             <p
               role="alert"
               data-checkpoint-rollback-active-warning=""
-              className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-foreground"
+              className="rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
             >
               {tr("rollback.warning.activeTurnDescription")}
             </p>
@@ -261,13 +263,13 @@ export function CheckpointRollbackDialog({
                 type="button"
                 data-checkpoint-inspect-diff=""
                 onClick={onInspectDiff}
-                className="cursor-pointer text-xs font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+                className="cursor-pointer rounded-sm text-xs font-medium text-foreground underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {tr("rollback.dialog.inspectDiff")}
               </button>
             </div>
           ) : null}
-        </AlertDialogHeader>
+        </div>
         <AlertDialogFooter>
           <Button
             type="button"
@@ -290,7 +292,7 @@ export function CheckpointRollbackDialog({
               {tr("rollback.dialog.copyOnly")}
             </Button>
           ) : null}
-          <Button
+          <AlertDialogAction
             type="button"
             variant="default"
             size="sm"
@@ -303,7 +305,7 @@ export function CheckpointRollbackDialog({
               : isUserMessageEdit
                 ? tr("rollback.dialog.restoreEdit")
                 : tr("rollback.dialog.restore")}
-          </Button>
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

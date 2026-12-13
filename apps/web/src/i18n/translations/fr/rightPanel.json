@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "Aucune pull request associée n’est disponible pour ce fil.",
   "rightPanel.unmuteTitle": "Rétablir le son de {title}",
   "rightPanel.watchDevice": "Afficher un simulateur iOS ou un émulateur Android.",
-  "rightPanel.whenProject": "Disponible lorsqu’un projet est ouvert."
+  "rightPanel.whenProject": "Disponible lorsqu’un projet est ouvert.",
+  "rightPanel.workspacePanel": "Panneau d’espace de travail"
 }

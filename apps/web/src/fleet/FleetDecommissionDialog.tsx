@@ -10,10 +10,11 @@ import type {
   MachineDecommissionStageStatus,
   MachineDecommissionWipe,
 } from "@goat2/contracts-rs";
+import { XIcon } from "../components/solar/index.tsx";
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { Button, INK, MUTED, FAINT, text } from "../providers/ui.tsx";
 import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   defaultDecommissionOptions,
   isDecommissionActive,
@@ -85,7 +86,11 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
   useEffect(() => {
     const detach = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) onClose();
+      if (isImeComposingEvent(event)) return;
+      if (event.key === "Escape" && !busy) {
+        event.preventDefault();
+        onClose();
+      }
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -117,8 +122,26 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
 
   const canRun = preview !== null && confirm === machineId && !busy;
   const check = (label: WebTranslationKey, checked: boolean, onChange: (v: boolean) => void, disabled = false, id?: string) => (
-    <label key={label} style={{ alignItems: "center", display: "flex", gap: 8, ...text(13, disabled ? FAINT : INK) }}>
-      <input type="checkbox" data-decommission-option={id ?? label} checked={checked} disabled={disabled || locked || busy} onChange={(e) => onChange(e.target.checked)} />
+    <label
+      key={label}
+      style={{
+        alignItems: "center",
+        display: "flex",
+        gap: 8,
+        fontSize: 13,
+        lineHeight: 1.4,
+        color: disabled ? "var(--fg-faint, var(--goat2-faint))" : "var(--fg-primary, var(--goat2-ink))",
+        cursor: disabled || locked || busy ? "default" : "pointer",
+      }}
+    >
+      <input
+        type="checkbox"
+        data-decommission-option={id ?? label}
+        checked={checked}
+        disabled={disabled || locked || busy}
+        onChange={(e) => onChange(e.target.checked)}
+        style={{ accentColor: "var(--fg-primary, var(--goat2-ink))", margin: 0 }}
+      />
       {webT(label)}
     </label>
   );
@@ -126,10 +149,11 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
   return (
     <div
       data-decommission-backdrop=""
+      className="goat2-modal-backdrop"
       onClick={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
-      style={{ alignItems: "center", backgroundColor: "var(--goat2-scrim, rgba(0, 0, 0, 0.35))", display: "flex", inset: 0, justifyContent: "center", padding: 20, position: "fixed", zIndex: 1000 }}
+      style={{ zIndex: 1000 }}
     >
       <div
         ref={dialogRef}
@@ -138,107 +162,126 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
         aria-modal="true"
         aria-labelledby={titleId}
         data-decommission-dialog={machineId}
-        style={{
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          border: "1px solid var(--goat2-border, #ECECEC)",
-          borderRadius: 12,
-          boxShadow: "var(--goat2-shadow-popover, 0 12px 32px rgba(0, 0, 0, 0.14))",
-          boxSizing: "border-box",
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          maxHeight: "calc(100vh - 40px)",
-          maxWidth: 520,
-          overflowY: "auto",
-          padding: "20px 22px",
-          width: "100%",
-        }}
+        className="goat2-modal-dialog"
+        style={{ maxWidth: 520 }}
       >
-        <h2 id={titleId} style={{ ...text(15, INK, 600), margin: 0 }}>{webT("fleet.decommission.title", { name: machineLabel })}</h2>
-        <div style={text(13, MUTED)}>{webT("fleet.decommission.intro", { name: machineLabel })}</div>
-
-        <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span style={text(12, MUTED, 500)}>{webT("fleet.decommission.mode")}</span>
-          <select
-            data-decommission-mode=""
-            value={options.mode}
-            disabled={locked || busy}
-            onChange={(e) => change({ ...options, mode: e.target.value as MachineDecommissionMode })}
-            style={{ borderRadius: 8, height: 30, paddingInline: 8, ...text(13, INK) }}
-          >
-            {MODES.map(([mode, key]) => (
-              <option key={mode} value={mode}>{webT(key)}</option>
-            ))}
-          </select>
-        </label>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span style={text(12, MUTED, 500)}>{webT("fleet.decommission.wipeTitle")}</span>
-          {WIPES.map(([key, label]) => check(label, options.wipe[key], (v) => change({ ...options, wipe: { ...options.wipe, [key]: v } }), false, `wipe.${key}`))}
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {check("fleet.decommission.uninstall", options.uninstall, (v) => change({ ...options, uninstall: v }), options.wipe.goatData, "uninstall")}
-          {check("fleet.decommission.leaveMesh", options.leaveMesh, (v) => change({ ...options, leaveMesh: v }), options.wipe.goatData, "leaveMesh")}
-          {check("fleet.decommission.forget", options.forgetAcrossFleet, (v) => change({ ...options, forgetAcrossFleet: v }), false, "forget")}
-          {check("fleet.decommission.powerOff", options.powerOff === "provider_hook", (v) => change({ ...options, powerOff: v ? "provider_hook" : "none" }), false, "powerOff")}
-        </div>
-
-        {shown !== null ? (
-          <ol data-decommission-stages={shown.state} style={{ display: "flex", flexDirection: "column", gap: 6, listStyle: "none", margin: 0, padding: 0 }}>
-            {shown.stages.map((s) => (
-              <li key={s.stage} data-decommission-stage={s.stage} data-status={s.status} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <span style={{ display: "flex", gap: 8, justifyContent: "space-between", ...text(13, INK, 500) }}>
-                  <span>{webT(STAGE_KEY[s.stage])}</span>
-                  <span style={text(12, s.status === "failed" ? "var(--goat2-danger-text, #b42318)" : MUTED)}>{webT(STATUS_KEY[s.status])}</span>
-                </span>
-                {s.detail ? <span style={text(12, MUTED)}>{s.detail}</span> : null}
-              </li>
-            ))}
-          </ol>
-        ) : (
-          <div role="note" style={text(12, FAINT)}>{webT("fleet.decommission.previewFirst")}</div>
-        )}
-        {preview !== null && live === null && wipePaths(preview).length > 0 ? (
-          <div data-decommission-paths="" style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <span style={text(12, MUTED, 500)}>{webT("fleet.decommission.pathsTitle")}</span>
-            {wipePaths(preview).map((p) => (
-              <code key={p} style={text(12, INK)}>{p}</code>
-            ))}
+        <div className="goat2-modal-header">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <h2 id={titleId} className="goat2-modal-title">{webT("fleet.decommission.title", { name: machineLabel })}</h2>
+            <p className="goat2-modal-description">{webT("fleet.decommission.intro", { name: machineLabel })}</p>
           </div>
-        ) : null}
+          <button
+            type="button"
+            className="goat2-modal-close"
+            disabled={busy}
+            onClick={onClose}
+            aria-label={webT(locked ? "fleet.decommission.close" : "fleet.decommission.cancel")}
+          >
+            <XIcon aria-hidden="true" className="size-4" />
+          </button>
+        </div>
 
-        {preview !== null && !locked ? (
+        <div className="goat2-modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <span style={text(12, MUTED, 500)}>{webT("fleet.decommission.confirmLabel", { nodeId: machineId })}</span>
-            <input
-              data-decommission-confirm=""
-              value={confirm}
-              disabled={busy}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setConfirm(e.target.value)}
-              style={{ borderRadius: 8, height: 30, paddingInline: 10, ...text(13, INK) }}
-            />
+            <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted, var(--goat2-muted))" }}>{webT("fleet.decommission.mode")}</span>
+            <select
+              data-decommission-mode=""
+              className="goat2-modal-select"
+              value={options.mode}
+              disabled={locked || busy}
+              onChange={(e) => change({ ...options, mode: e.target.value as MachineDecommissionMode })}
+            >
+              {MODES.map(([mode, key]) => (
+                <option key={mode} value={mode}>{webT(key)}</option>
+              ))}
+            </select>
           </label>
-        ) : null}
 
-        {error !== null ? (
-          <div role="alert" style={text(13, "var(--goat2-danger-text, #b42318)")}><HostErrorText message={error} /></div>
-        ) : null}
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted, var(--goat2-muted))" }}>{webT("fleet.decommission.wipeTitle")}</span>
+            {WIPES.map(([key, label]) => check(label, options.wipe[key], (v) => change({ ...options, wipe: { ...options.wipe, [key]: v } }), false, `wipe.${key}`))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {check("fleet.decommission.uninstall", options.uninstall, (v) => change({ ...options, uninstall: v }), options.wipe.goatData, "uninstall")}
+            {check("fleet.decommission.leaveMesh", options.leaveMesh, (v) => change({ ...options, leaveMesh: v }), options.wipe.goatData, "leaveMesh")}
+            {check("fleet.decommission.forget", options.forgetAcrossFleet, (v) => change({ ...options, forgetAcrossFleet: v }), false, "forget")}
+            {check("fleet.decommission.powerOff", options.powerOff === "provider_hook", (v) => change({ ...options, powerOff: v ? "provider_hook" : "none" }), false, "powerOff")}
+          </div>
 
-        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-          <Button onClick={onClose} disabled={busy}>{webT(locked ? "fleet.decommission.close" : "fleet.decommission.cancel")}</Button>
+          {shown !== null ? (
+            <ol
+              data-decommission-stages={shown.state}
+              style={{
+                backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle))",
+                border: "1px solid var(--border-subtle, var(--goat2-border))",
+                borderRadius: 10,
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                listStyle: "none",
+                margin: 0,
+                padding: "10px 12px",
+              }}
+            >
+              {shown.stages.map((s) => (
+                <li key={s.stage} data-decommission-stage={s.stage} data-status={s.status} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <span style={{ display: "flex", gap: 8, justifyContent: "space-between", fontSize: 13, fontWeight: 500, color: "var(--fg-primary, var(--goat2-ink))" }}>
+                    <span>{webT(STAGE_KEY[s.stage])}</span>
+                    <span style={{ fontSize: 12, color: s.status === "failed" ? "var(--signal-danger-text, var(--goat2-danger-text))" : "var(--fg-muted, var(--goat2-muted))" }}>{webT(STATUS_KEY[s.status])}</span>
+                  </span>
+                  {s.detail ? <span style={{ fontSize: 12, color: "var(--fg-muted, var(--goat2-muted))" }}>{s.detail}</span> : null}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <div role="note" style={{ fontSize: 12, color: "var(--fg-faint, var(--goat2-faint))" }}>{webT("fleet.decommission.previewFirst")}</div>
+          )}
+          {preview !== null && live === null && wipePaths(preview).length > 0 ? (
+            <div data-decommission-paths="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted, var(--goat2-muted))" }}>{webT("fleet.decommission.pathsTitle")}</span>
+              {wipePaths(preview).map((p) => (
+                <code key={p} style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--fg-primary, var(--goat2-ink))", wordBreak: "break-all" }}>{p}</code>
+              ))}
+            </div>
+          ) : null}
+
+          {preview !== null && !locked ? (
+            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted, var(--goat2-muted))" }}>{webT("fleet.decommission.confirmLabel", { nodeId: machineId })}</span>
+              <input
+                data-decommission-confirm=""
+                className="goat2-modal-input"
+                value={confirm}
+                disabled={busy}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setConfirm(e.target.value)}
+              />
+            </label>
+          ) : null}
+
+          {error !== null ? (
+            <div role="alert" style={{ fontSize: 12.5, color: "var(--signal-danger-text, var(--goat2-danger-text))" }}><HostErrorText message={error} /></div>
+          ) : null}
+        </div>
+
+        <div className="goat2-modal-footer">
+          <button type="button" className="goat2-modal-btn" onClick={onClose} disabled={busy}>
+            {webT(locked ? "fleet.decommission.close" : "fleet.decommission.cancel")}
+          </button>
           {live !== null && isDecommissionActive(live.state) ? (
-            <Button danger actionId="decommission-abort" onClick={() => void call({ kind: "abort" })} disabled={busy}>{webT("fleet.decommission.abort")}</Button>
+            <button type="button" className="goat2-modal-btn" data-variant="danger" data-action="decommission-abort" onClick={() => void call({ kind: "abort" })} disabled={busy}>
+              {webT("fleet.decommission.abort")}
+            </button>
           ) : null}
           {!locked ? (
             <>
-              <Button actionId="decommission-preview" onClick={() => void call({ kind: "preview" })} disabled={busy}>
+              <button type="button" className="goat2-modal-btn" data-action="decommission-preview" onClick={() => void call({ kind: "preview" })} disabled={busy}>
                 {busy && preview === null ? webT("fleet.decommission.previewing") : webT("fleet.decommission.preview")}
-              </Button>
-              <Button danger actionId="decommission-run" onClick={() => void call({ kind: "run", confirm })} disabled={!canRun}>
+              </button>
+              <button type="button" className="goat2-modal-btn" data-variant="danger" data-action="decommission-run" onClick={() => void call({ kind: "run", confirm })} disabled={!canRun}>
                 {webT("fleet.decommission.start")}
-              </Button>
+              </button>
             </>
           ) : null}
         </div>

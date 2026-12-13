@@ -1,9 +1,9 @@
 // "Continue on another machine" worktree pack handoff dialog (P15-PR6).
 // Transfers unpushed commits + uncommitted edits over Pen 2 (`PackOffer::chunk` -> `HandoffStaging` -> `restore_pack`).
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { XIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { ErrorLine, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
-import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../settings/projects/styles.tsx";
+import { ErrorLine } from "../providers/ui.tsx";
 
 export interface HandoffPeerMachine {
   readonly nodeId: string;
@@ -23,6 +23,8 @@ export function ContinueOnMachineDialog({
   onClose,
 }: ContinueOnMachineDialogProps): ReactNode {
   const t = useWebT();
+  const titleId = useId();
+  const selectId = useId();
   const onlineMachines = machines.filter((m) => m.online);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(onlineMachines[0]?.nodeId ?? "");
   const [transferring, setTransferring] = useState(false);
@@ -47,65 +49,73 @@ export function ContinueOnMachineDialog({
   return (
     <section
       role="dialog"
-      aria-label={t("worktree.continueOnMachine.title")}
+      aria-labelledby={titleId}
       data-continue-on-machine-dialog=""
-      style={{ ...CARD_STYLE, maxWidth: 480, width: "100%" }}
+      className="goat2-modal-dialog"
+      style={{ maxWidth: 480, boxShadow: "none", animation: "none" }}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{t("worktree.continueOnMachine.title")}</h2>
-        <p style={{ ...text(12, MUTED), margin: 0 }}>{t("worktree.continueOnMachine.description")}</p>
+      <div className="goat2-modal-header">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <h2 id={titleId} className="goat2-modal-title">{t("worktree.continueOnMachine.title")}</h2>
+          <p className="goat2-modal-description">{t("worktree.continueOnMachine.description")}</p>
+        </div>
+        <button
+          type="button"
+          className="goat2-modal-close"
+          disabled={transferring}
+          onClick={onClose}
+          aria-label={t("worktree.continueOnMachine.cancel")}
+        >
+          <XIcon aria-hidden="true" className="size-4" />
+        </button>
       </div>
 
-      {onlineMachines.length === 0 ? (
-        <div data-continue-no-machines="" style={text(12, FAINT)}>
-          {t("worktree.continueOnMachine.noMachines")}
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <label htmlFor="continue-machine-select" style={text(13, INK, 500)}>
-            {t("worktree.continueOnMachine.machineLabel")}
-          </label>
-          <select
-            id="continue-machine-select"
-            data-continue-machine-select=""
-            disabled={transferring}
-            value={selectedNodeId}
-            onChange={(e) => setSelectedNodeId(e.target.value)}
-            style={{
-              padding: "7px 10px",
-              borderRadius: 8,
-              border: `1px solid ${LINE}`,
-              backgroundColor: "var(--surface-well, #FFFFFF)",
-              color: INK,
-              fontSize: 13,
-            }}
-          >
-            {onlineMachines.map((m) => (
-              <option key={m.nodeId} value={m.nodeId}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <div className="goat2-modal-body" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {onlineMachines.length === 0 ? (
+          <div data-continue-no-machines="" style={{ fontSize: 12.5, color: "var(--fg-muted, var(--goat2-muted))" }}>
+            {t("worktree.continueOnMachine.noMachines")}
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <label htmlFor={selectId} style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-primary, var(--goat2-ink))" }}>
+              {t("worktree.continueOnMachine.machineLabel")}
+            </label>
+            <select
+              id={selectId}
+              data-continue-machine-select=""
+              className="goat2-modal-select"
+              disabled={transferring}
+              value={selectedNodeId}
+              onChange={(e) => setSelectedNodeId(e.target.value)}
+            >
+              {onlineMachines.map((m) => (
+                <option key={m.nodeId} value={m.nodeId}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
-      <ErrorLine error={error} />
-      {doneMachine ? (
-        <div role="status" data-continue-done="" style={text(12, INK, 500)}>
-          {t("worktree.continueOnMachine.done", { machine: doneMachine })}
-        </div>
-      ) : null}
+        <ErrorLine error={error} />
+        {doneMachine ? (
+          <div role="status" data-continue-done="" style={{ fontSize: 12.5, fontWeight: 500, color: "var(--fg-primary, var(--goat2-ink))" }}>
+            {t("worktree.continueOnMachine.done", { machine: doneMachine })}
+          </div>
+        ) : null}
+      </div>
 
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-        <button type="button" disabled={transferring} onClick={onClose} style={SECONDARY_BUTTON}>
+      <div className="goat2-modal-footer">
+        <button type="button" className="goat2-modal-btn" disabled={transferring} onClick={onClose}>
           {t("worktree.continueOnMachine.cancel")}
         </button>
         <button
           type="button"
+          className="goat2-modal-btn"
+          data-variant="primary"
           data-continue-start-btn=""
           disabled={transferring || onlineMachines.length === 0}
           onClick={() => void handleStart()}
-          style={PRIMARY_BUTTON}
         >
           {transferring
             ? t("worktree.continueOnMachine.transferring")

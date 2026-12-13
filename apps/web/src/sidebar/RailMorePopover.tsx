@@ -7,6 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { createPortal } from "react-dom";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon, LockIcon, PlusIcon, SearchIcon } from "../components/solar/index.tsx";
 import type { Goat2RailDestinationId } from "./railPrefs.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { GOAT2_POPUP_TEXT, popupRoot } from "../popup/popupRoot.ts";
@@ -180,7 +181,7 @@ export function RailMorePopover({
           <div
             style={{
               color: "var(--goat2-faint)",
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: 600,
               letterSpacing: "0.02em",
               lineHeight: "16px",
@@ -227,10 +228,11 @@ export function RailMorePopover({
                       backgroundColor: "var(--goat2-ink)",
                       borderRadius: 9999,
                       color: "var(--goat2-primary-ink)",
-                      fontSize: 10,
+                      fontSize: 12,
+                      fontVariantNumeric: "tabular-nums",
                       fontWeight: 600,
                       lineHeight: "16px",
-                      minWidth: 16,
+                      minWidth: 18,
                       paddingInline: 5,
                       textAlign: "center",
                     }}
@@ -238,7 +240,7 @@ export function RailMorePopover({
                     {dest.badgeCount}
                   </span>
                 ) : !dest.live ? (
-                  <span style={{ color: "var(--goat2-faint)", fontSize: 11 }}>{t("rail.more.planned")}</span>
+                  <span style={{ color: "var(--goat2-faint)", fontSize: 12 }}>{t("rail.more.planned")}</span>
                 ) : null}
               </button>
             ))}
@@ -252,7 +254,7 @@ export function RailMorePopover({
         <div
           style={{
             color: "var(--goat2-faint)",
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 600,
             letterSpacing: "0.02em",
             lineHeight: "16px",
@@ -263,6 +265,7 @@ export function RailMorePopover({
           {t("rail.more.botsOnRail")}
         </div>
         <div
+          data-rail-search-wrap=""
           style={{
             alignItems: "center",
             backgroundColor: "var(--goat2-input-bg)",
@@ -276,10 +279,7 @@ export function RailMorePopover({
             paddingInline: 9,
           }}
         >
-          <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <circle cx="11.5" cy="11.5" r="9.5" fill="none" stroke="var(--goat2-muted)" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M18.217 18.218L22 22" fill="none" stroke="var(--goat2-muted)" strokeWidth="1.75" strokeLinecap="round" />
-          </svg>
+          <SearchIcon aria-hidden="true" style={{ width: 13, height: 13, flexShrink: 0, color: "var(--goat2-muted)" }} />
           <input
             autoFocus
             value={query}
@@ -339,7 +339,7 @@ export function RailMorePopover({
                   <span style={{ color: "var(--goat2-ink)", display: "block", fontSize: 13, fontWeight: 500, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {bot.name}
                   </span>
-                  <span style={{ color: "var(--goat2-faint)", display: "block", fontSize: 11.5, lineHeight: "15px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span style={{ color: "var(--goat2-faint)", display: "block", fontSize: 12, lineHeight: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {isMain ? t("rail.more.alwaysOnRail") : bot.line}
                   </span>
                 </span>
@@ -353,13 +353,10 @@ export function RailMorePopover({
                         display: "inline-flex",
                         flexShrink: 0,
                         gap: 4,
-                        fontSize: 11,
+                        fontSize: 12,
                       }}
                     >
-                      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                        <rect x="4" y="11" width="16" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="2" />
-                        <path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                      </svg>
+                      <LockIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                     </span>
                   </HintTooltip>
                 ) : onRail ? (
@@ -372,14 +369,12 @@ export function RailMorePopover({
                       color: "var(--goat2-ink)",
                       display: "inline-flex",
                       flexShrink: 0,
-                      fontSize: 11,
+                      fontSize: 12,
                       gap: 4,
                       padding: "2px 6px",
                     }}
                   >
-                    <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M5 12l5 5L20 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    <CheckIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                     {t("rail.more.pinned")}
                   </span>
                 ) : (
@@ -389,14 +384,12 @@ export function RailMorePopover({
                       color: "var(--goat2-muted)",
                       display: "inline-flex",
                       flexShrink: 0,
-                      fontSize: 11,
+                      fontSize: 12,
                       gap: 3,
                       padding: "2px 6px",
                     }}
                   >
-                    <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                    </svg>
+                    <PlusIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                     {t("rail.more.pin")}
                   </span>
                 )}
@@ -424,7 +417,7 @@ export function RailMorePopover({
           <span
             style={{
               color: "var(--goat2-faint)",
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: 600,
               letterSpacing: "0.02em",
               lineHeight: "16px",
@@ -436,14 +429,15 @@ export function RailMorePopover({
           <button
             type="button"
             data-rail-reset=""
+            data-rail-more-item=""
             disabled={!isCustomized}
             onClick={onResetDestinations}
             style={{
               all: "unset",
               borderRadius: 6,
-              color: isCustomized ? "var(--goat2-accent-blue)" : "var(--goat2-faint)",
+              color: isCustomized ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-faint)",
               cursor: isCustomized ? "pointer" : "default",
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 500,
               lineHeight: "16px",
               opacity: isCustomized ? 1 : 0.6,
@@ -481,7 +475,7 @@ export function RailMorePopover({
                   style={{
                     all: "unset",
                     alignItems: "center",
-                    backgroundColor: dest.shown ? "var(--goat2-accent-blue)" : "var(--goat2-toggle-off)",
+                    backgroundColor: dest.shown ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-toggle-off)",
                     borderRadius: 9999,
                     boxSizing: "border-box",
                     cursor: "pointer",
@@ -496,7 +490,7 @@ export function RailMorePopover({
                   <span
                     aria-hidden="true"
                     style={{
-                      backgroundColor: "var(--goat2-primary-ink)",
+                      backgroundColor: "var(--fg-on-primary, var(--goat2-primary-ink))",
                       borderRadius: 9999,
                       display: "block",
                       height: 12,
@@ -541,32 +535,28 @@ export function RailMorePopover({
                       width: 22,
                     }}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    data-rail-move-down={dest.id}
-                    data-rail-more-icon-btn=""
-                    aria-label={t("rail.more.moveDownAria", { name: dest.label })}
-                    disabled={isLast}
-                    onClick={() => onMoveDestination(dest.id, 1)}
-                    style={{
-                      all: "unset",
-                      alignItems: "center",
-                      borderRadius: 6,
-                      color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
-                      cursor: isLast ? "default" : "pointer",
-                      display: "inline-flex",
-                      height: 22,
-                      justifyContent: "center",
-                      width: 22,
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M12 5v14M19 12l-7 7-7-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                      <ArrowUpIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
+                    </button>
+                    <button
+                      type="button"
+                      data-rail-move-down={dest.id}
+                      data-rail-more-icon-btn=""
+                      aria-label={t("rail.more.moveDownAria", { name: dest.label })}
+                      disabled={isLast}
+                      onClick={() => onMoveDestination(dest.id, 1)}
+                      style={{
+                        all: "unset",
+                        alignItems: "center",
+                        borderRadius: 6,
+                        color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
+                        cursor: isLast ? "default" : "pointer",
+                        display: "inline-flex",
+                        height: 22,
+                        justifyContent: "center",
+                        width: 22,
+                      }}
+                    >
+                      <ArrowDownIcon aria-hidden="true" style={{ width: 12, height: 12 }} />
                   </button>
                 </div>
               </div>

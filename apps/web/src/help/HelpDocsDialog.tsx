@@ -3,8 +3,9 @@
 // Settings › Machines, Global Instructions, Bots & Channels, and Report a Problem.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/help.ts";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useId, useRef, useState, useSyncExternalStore } from "react";
 import { fetchBundledHelpDocs, type BundledHelpDoc } from "@goat2/client";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import {
   BookOpenIcon,
   BotIcon,
@@ -166,6 +167,7 @@ export interface HelpDocsDialogProps {
 
 export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogProps) {
   const tr = useWebT();
+  const titleId = useId();
   const [query, setQuery] = useState("");
   const [showFullGuide, setShowFullGuide] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -174,6 +176,12 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
     readBundledDocs,
     readBundledDocs,
   );
+  useEscapeLayer({
+    tier: "modalDialog",
+    enabled: open,
+    claims: () => true,
+    onEscape: () => closeHelpDialogs(),
+  });
 
   if (!open) return null;
 
@@ -211,16 +219,8 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
   return (
     <div
       data-help-docs-dialog=""
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 55,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: "rgba(0, 0, 0, 0.36)",
-        padding: 16,
-      }}
+      className="goat2-modal-backdrop"
+      style={{ zIndex: 55 }}
       onClick={(e) => {
         if (e.target === e.currentTarget) closeHelpDialogs();
       }}
@@ -232,39 +232,22 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={tr("help.docs.dialogTitle")}
+        aria-labelledby={titleId}
+        className="goat2-modal-dialog"
         style={{
           width: 760,
           maxWidth: "calc(100vw - 32px)",
           maxHeight: "calc(100vh - 48px)",
-          display: "flex",
-          flexDirection: "column",
-          borderRadius: 16,
-          backgroundColor: "var(--surface-popover)",
-          border: "1px solid var(--border-bevel-inner)",
-          boxShadow: "0 20px 60px rgba(0, 0, 0, 0.24)",
-          overflow: "hidden",
-          color: "var(--fg-primary)",
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            padding: "16px 20px",
-            borderBottom: "1px solid var(--border-subtle)",
-            flexShrink: 0,
-          }}
-        >
+        <div className="goat2-modal-header" style={{ alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-            <BookOpenIcon style={{ width: 18, height: 18, color: "var(--fg-muted)", flexShrink: 0 }} />
+            <BookOpenIcon aria-hidden="true" style={{ width: 18, height: 18, color: "var(--fg-muted)", flexShrink: 0 }} />
             <div style={{ minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, lineHeight: "20px", color: "var(--fg-primary)" }}>
+              <h2 id={titleId} className="goat2-modal-title">
                 {tr("help.docs.dialogTitle")}
               </h2>
-              <p style={{ margin: 0, fontSize: 12, lineHeight: "16px", color: "var(--fg-muted)" }}>
+              <p className="goat2-modal-description" style={{ marginTop: 1, fontSize: 12 }}>
                 {tr("help.docs.dialogSubtitle")}
               </p>
             </div>
@@ -272,39 +255,29 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
           <button
             type="button"
             data-help-docs-close=""
+            className="goat2-modal-close"
             aria-label={tr("help.common.close")}
             onClick={closeHelpDialogs}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 28,
-              height: 28,
-              borderRadius: 8,
-              border: "none",
-              background: "transparent",
-              color: "var(--fg-muted)",
-              cursor: "pointer",
-            }}
           >
-            <XIcon style={{ width: 16, height: 16 }} />
+            <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
           </button>
         </div>
 
         <div
           style={{
             padding: "10px 20px",
-            borderBottom: "1px solid var(--border-subtle)",
+            borderBottom: "1px solid var(--goat2-overlay-divider)",
             display: "flex",
             alignItems: "center",
             gap: 8,
             flexShrink: 0,
           }}
         >
-          <SearchIcon style={{ width: 15, height: 15, color: "var(--fg-muted)", flexShrink: 0 }} />
+          <SearchIcon aria-hidden="true" style={{ width: 15, height: 15, color: "var(--fg-muted)", flexShrink: 0 }} />
           <input
             ref={searchInputRef}
             type="text"
+            autoFocus
             data-help-docs-search=""
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -314,37 +287,27 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
               flex: 1,
               minWidth: 0,
               border: "none",
-              outline: "none",
+              borderRadius: 6,
               background: "transparent",
               color: "var(--fg-primary)",
               fontSize: 13,
               lineHeight: "20px",
+              padding: "2px 4px",
             }}
           />
           {query.length > 0 ? (
             <button
               type="button"
               data-help-docs-clear-search=""
+              className="goat2-modal-close"
               aria-label={tr("help.common.close")}
               onClick={() => {
                 setQuery("");
                 searchInputRef.current?.focus();
               }}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: 22,
-                height: 22,
-                borderRadius: 6,
-                border: "none",
-                background: "transparent",
-                color: "var(--fg-muted)",
-                cursor: "pointer",
-                flexShrink: 0,
-              }}
+              style={{ width: 22, height: 22 }}
             >
-              <XIcon style={{ width: 14, height: 14 }} />
+              <XIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
             </button>
           ) : null}
         </div>
@@ -385,6 +348,7 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
                     type="button"
                     data-help-topic={item.id}
                     aria-current={active ? "page" : undefined}
+                    className={active ? undefined : "goat2-modal-row"}
                     onClick={() => {
                       selectHelpTopic(item.id);
                       setShowFullGuide(false);
@@ -401,13 +365,14 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
                         ? "1px solid var(--border-bevel-inner)"
                         : "1px solid transparent",
                       backgroundColor: active ? "var(--surface-row-selected)" : "transparent",
+                      boxShadow: active ? "inset 0 1px 0 var(--bevel-highlight)" : "none",
                       color: active ? "var(--fg-primary)" : "var(--fg-secondary)",
                       fontSize: 13,
                       fontWeight: active ? 500 : 400,
                       cursor: "pointer",
                     }}
                   >
-                    <Icon style={{ width: 15, height: 15, flexShrink: 0, color: "var(--fg-muted)" }} />
+                    <Icon aria-hidden="true" style={{ width: 15, height: 15, flexShrink: 0, color: "var(--fg-muted)" }} />
                     <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {tr(item.titleKey)}
                     </span>
@@ -475,16 +440,13 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
                 <button
                   type="button"
                   data-help-docs-toggle-source=""
+                  className="goat2-modal-btn"
                   onClick={() => setShowFullGuide((prev) => !prev)}
                   style={{
                     alignSelf: "flex-start",
+                    minHeight: 28,
                     padding: "4px 10px",
-                    borderRadius: 6,
-                    border: "1px solid var(--border-bevel-inner)",
-                    backgroundColor: "transparent",
-                    color: "var(--fg-secondary)",
                     fontSize: 12,
-                    cursor: "pointer",
                   }}
                 >
                   {showFullGuide ? tr("help.docs.hideReference") : tr("help.docs.showReference")}
@@ -513,54 +475,23 @@ export function HelpDocsDialog({ open, topic, onOpenSettings }: HelpDocsDialogPr
           </div>
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            padding: "12px 20px",
-            borderTop: "1px solid var(--border-subtle)",
-            flexShrink: 0,
-          }}
-        >
+        <div className="goat2-modal-footer" style={{ justifyContent: "space-between" }}>
           <button
             type="button"
             data-help-docs-open-report=""
+            className="goat2-modal-btn"
             onClick={openReportProblem}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              height: 32,
-              paddingInline: 12,
-              borderRadius: 8,
-              border: "1px solid var(--border-bevel-inner)",
-              backgroundColor: "transparent",
-              color: "var(--fg-primary)",
-              fontSize: 13,
-              cursor: "pointer",
-            }}
           >
-            <BugIcon style={{ width: 14, height: 14 }} />
+            <BugIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
             <span>{tr("help.report.openButton")}</span>
           </button>
 
           <button
             type="button"
             data-help-docs-primary-action=""
+            className="goat2-modal-btn"
+            data-variant="primary"
             onClick={handleAction}
-            style={{
-              height: 32,
-              paddingInline: 14,
-              borderRadius: 8,
-              border: "1px solid var(--fg-primary)",
-              backgroundColor: "var(--fg-primary)",
-              color: "var(--fg-on-primary)",
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
           >
             {tr(activeSpec.actionLabelKey)}
           </button>

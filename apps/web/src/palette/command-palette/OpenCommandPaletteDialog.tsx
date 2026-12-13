@@ -219,11 +219,11 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
               startAddon: (
                 <button
                   type="button"
-                  className="flex cursor-pointer items-center"
+                  className="flex size-6 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] hover:text-foreground motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={gt("Back")}
                   onClick={popView}
                 >
-                  <ArrowLeftIcon />
+                  <ArrowLeftIcon aria-hidden="true" />
                 </button>
               ),
             }
@@ -264,12 +264,12 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
         <div
           role="alert"
           data-palette-notice=""
-          className="px-4 py-3 text-sm text-muted-foreground"
+          className="px-4 py-3 text-sm text-[var(--signal-danger-text)]"
         >
           {paletteNotice}
         </div>
       ) : browseAccessError ? (
-        <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
+        <div role="alert" className="px-4 py-3 text-sm text-[var(--signal-danger-text)]">
           {browseAccessError}
         </div>
       ) : isBrowsePending && browseResult === null ? (

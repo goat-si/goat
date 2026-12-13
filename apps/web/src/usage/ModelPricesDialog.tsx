@@ -1,12 +1,13 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT } from "../i18n/index.ts";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { UsageModelPriceOverride } from "@goat2/contracts";
 import { formatUsd } from "./usageNumberFormat";
 import { RotateCcwIcon, XIcon } from "~/components/solar";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
+  DialogAction,
   DialogClose,
   DialogDescription,
   DialogFooter,
@@ -57,6 +58,7 @@ function ModelPricesDialogBody({
   onResetAll,
 }: Omit<ModelPricesDialogProps, "open" | "onOpenChange">) {
   const imeForm = useImeSafeFormProps();
+  const id = useId();
   const t = useWebT();
   const [form, setForm] = useState<UsagePriceForm>(() =>
     usagePriceForm(initialModel ?? "", lookupOverride(overrides, initialModel)),
@@ -118,21 +120,21 @@ function ModelPricesDialogBody({
                 {t("usage.prices.clear")}
               </Button>
             </div>
-            <div className="overflow-x-auto rounded-lg border border-border/70">
+            <div className="overflow-x-auto rounded-[10px] border border-[var(--goat2-overlay-divider)]">
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-border/70 bg-muted/35 text-left text-muted-foreground">
-                    <th scope="col" className="px-3 py-2 font-medium">{t("settings.projects.modelLabel")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.inputColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.outputColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.readColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("fleet.table.colActionsAria")}</th>
+                  <tr className="border-b border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] text-left text-muted-foreground">
+                    <th scope="col" className="px-3 py-2 font-semibold">{t("settings.projects.modelLabel")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.inputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.outputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.readColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("fleet.table.colActionsAria")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {savedEntries.map(([model, price]) => (
-                    <tr key={model} className="border-t border-border/50">
-                      <td className="px-3 py-2 font-mono text-[11px] text-foreground">{model}</td>
+                    <tr key={model} className="border-t border-[var(--goat2-overlay-divider)]">
+                      <td className="px-3 py-2 font-mono text-xs text-foreground">{model}</td>
                       <td className="px-3 py-2 text-right tabular-nums text-foreground">
                         {formatUsd(price.inputCostPerMillionTokens)}
                       </td>
@@ -182,7 +184,7 @@ function ModelPricesDialogBody({
                   key={model}
                   type="button"
                   onClick={() => fillModel(model)}
-                  className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="cursor-pointer rounded-md border border-[var(--goat2-overlay-border)] bg-[var(--surface-code-well)] px-2 py-0.5 font-mono text-xs text-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {model}
                 </button>
@@ -191,11 +193,11 @@ function ModelPricesDialogBody({
           ) : null}
 
           <div className="flex flex-col gap-1">
-            <Label htmlFor="usage-price-model" className="text-xs text-muted-foreground">
+            <Label htmlFor={`${id}-model`} className="text-xs text-muted-foreground">
               {t("usage.prices.modelId")}
             </Label>
             <Input
-              id="usage-price-model"
+              id={`${id}-model`}
               size="sm"
               placeholder="gpt-6.1-sol"
               value={form.model}
@@ -210,13 +212,13 @@ function ModelPricesDialogBody({
             {USAGE_PRICE_FIELDS.map((field) => (
               <div key={field.key} className="flex flex-col gap-1">
                 <Label
-                  htmlFor={`usage-price-${field.key}`}
+                  htmlFor={`${id}-${field.key}`}
                   className="text-xs text-muted-foreground"
                 >
                   {t(({ inputCostPerMillionTokens: "usage.prices.inputField", outputCostPerMillionTokens: "usage.prices.outputField", cacheReadCostPerMillionTokens: "usage.prices.readField", cacheWriteCostPerMillionTokens: "usage.prices.writeField" } as const)[field.key])}
                 </Label>
                 <Input
-                  id={`usage-price-${field.key}`}
+                  id={`${id}-${field.key}`}
                   size="sm"
                   inputMode="decimal"
                   placeholder={field.optional ? t("usage.prices.inputRate") : "0.00"}
@@ -250,9 +252,9 @@ function ModelPricesDialogBody({
         <DialogClose render={<Button type="button" size="sm" variant="outline" />}>
           {t("devImport.done")}
         </DialogClose>
-        <Button type="submit" size="sm">
+        <DialogAction type="submit" size="sm">
           {t("usage.prices.save")}
-        </Button>
+        </DialogAction>
       </DialogFooter>
     </form>
   );

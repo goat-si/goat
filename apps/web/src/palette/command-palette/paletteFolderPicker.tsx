@@ -14,6 +14,7 @@ import {
   resolveWslProjectSelection,
 } from "../../wslPaths";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
+import { webT } from "../../i18n/index.ts";
 import type { PaletteSessionBag } from "./usePaletteSession";
 import type { PaletteAddProjectStateBag } from "./usePaletteAddProjectState";
 import type { PaletteProjectSubmitBag } from "./paletteProjectSubmit";
@@ -134,8 +135,8 @@ export function createPaletteFolderPicker(ctx: PaletteFolderPickerInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: "Could not add WSL project",
-            description: "Start the matching WSL backend, then choose the folder again.",
+            title: webT("search.palette.wslAddFailedTitle"),
+            description: webT("search.palette.wslAddFailedDesc"),
           }),
         );
         return;

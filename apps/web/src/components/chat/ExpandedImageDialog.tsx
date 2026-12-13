@@ -17,6 +17,8 @@ import {
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  MinusIcon,
+  PlusIcon,
   RotateCwIcon,
   TriangleAlertIcon,
   XIcon,
@@ -457,7 +459,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       aria-modal="true"
       aria-label={dialogAria}
       data-expanded-image-dialog=""
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-2 sm:p-4 backdrop-blur-xs outline-none"
+      className="fixed inset-0 z-modal-raised flex items-center justify-center bg-black/75 p-2 sm:p-4 outline-none"
       onPointerDown={(event) => {
         emptyAreaPressRef.current = event.target === event.currentTarget;
       }}
@@ -471,8 +473,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         emptyAreaPressRef.current = false;
       }}
     >
-      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-xl border border-border/80 bg-background text-foreground shadow-2xl">
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2 sm:px-4 sm:py-2.5">
+      <div className="flex max-h-[94vh] max-w-[96vw] sm:max-w-[92vw] flex-col overflow-hidden rounded-[14px] border border-[var(--goat2-overlay-border-dialog)] bg-[var(--goat2-overlay-dialog-surface)] text-foreground shadow-[var(--goat2-overlay-shadow-dialog)]">
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--goat2-overlay-divider)] px-3 py-2 sm:px-4 sm:py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-sm font-medium text-foreground">
               {item.name || t("chat.mediaPreview")}
@@ -490,7 +492,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             {dimensions ? (
               <span
                 data-expanded-image-dimensions=""
-                className="hidden shrink-0 font-mono text-2xs text-muted-foreground sm:inline tabular-nums"
+                className="hidden shrink-0 font-mono text-xs text-muted-foreground sm:inline tabular-nums"
               >
                 {dimensions.width} × {dimensions.height}
               </span>
@@ -507,7 +509,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   aria-label={t("chat.mediaZoomOut")}
                   onClick={() => zoomableRef.current?.zoomOut()}
                 >
-                  <span aria-hidden="true" className="text-xs font-medium leading-none">−</span>
+                  <MinusIcon aria-hidden="true" className="size-3.5" />
                 </Button>
                 <Button
                   type="button"
@@ -516,7 +518,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   aria-pressed={zoomLevel > 1}
                   aria-label={zoomLevel > 1 ? t("chat.mediaZoomReset") : t("chat.mediaZoom")}
                   data-expanded-image-zoom-label=""
-                  className="min-w-10 px-1.5 font-mono text-2xs tabular-nums"
+                  className="min-w-10 px-1.5 font-mono text-xs tabular-nums"
                   onClick={() => zoomableRef.current?.toggleZoom()}
                 >
                   {zoomLevel > 1 ? `${zoomPercent}%` : t("chat.mediaFit")}
@@ -529,7 +531,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   aria-label={t("chat.mediaZoomIn")}
                   onClick={() => zoomableRef.current?.zoomIn()}
                 >
-                  <span aria-hidden="true" className="text-xs font-medium leading-none">+</span>
+                  <PlusIcon aria-hidden="true" className="size-3.5" />
                 </Button>
               </div>
             ) : null}
@@ -672,7 +674,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                   className={
                     selected
                       ? "relative size-10 shrink-0 overflow-hidden rounded-md border-2 border-foreground bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
-                      : "relative size-10 shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/40 opacity-65 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
+                      : "relative size-10 shrink-0 overflow-hidden rounded-md border border-border/70 bg-muted/40 opacity-65 transition-opacity duration-[90ms] ease-out hover:duration-0 hover:opacity-100 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-ring"
                   }
                 >
                   {thumbSrc ? (
@@ -684,7 +686,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                       className="size-full object-cover"
                     />
                   ) : (
-                    <span className="flex size-full items-center justify-center font-mono text-3xs text-muted-foreground">
+                    <span className="flex size-full items-center justify-center font-mono text-xs tabular-nums text-muted-foreground">
                       {entryIndex + 1}
                     </span>
                   )}

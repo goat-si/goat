@@ -6,7 +6,8 @@ import { useWebT } from "../../i18n/index";
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { resolveLinkPullRequestInput } from "@goat2/client/runtime/pullRequestLinkInput";
 import { builtInSourceControlDefinitions } from "@goat2/client/forge-definitions";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { findThreadCard } from "../../host/threadIdentity.ts";
@@ -97,6 +98,7 @@ interface LinkPullRequestDialogProps {
 
 function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullRequestDialogProps) {
   const t = useWebT();
+  const inputId = useId();
   const submittingRef = useRef(false);
   const [reference, setReference] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -169,7 +171,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
 
   return (
     <Dialog open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
-      <DialogPopup className="max-w-xl">
+      <DialogPopup className="max-w-xl" showCloseButton={!pending}>
         <DialogHeader>
           <DialogTitle>{t("pullRequest.linkTitle")}</DialogTitle>
           <DialogDescription>
@@ -177,7 +179,11 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
+          <label htmlFor={inputId} className="sr-only">
+            {t("pullRequest.linkPlaceholder")}
+          </label>
           <Input
+            id={inputId}
             autoFocus
             placeholder={t("pullRequest.linkPlaceholder")}
             value={reference}
@@ -187,12 +193,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
               setReference(event.target.value);
             }}
             onKeyDown={(event) => {
-              if (
-                event.key !== "Enter" ||
-                event.repeat ||
-                event.nativeEvent.isComposing ||
-                event.keyCode === 229
-              ) {
+              if (event.key !== "Enter" || event.repeat || isImeComposingEvent(event)) {
                 return;
               }
               event.preventDefault();
@@ -200,12 +201,12 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
             }}
           />
           {resolved !== null && "link" in resolved ? (
-            <p className="truncate text-muted-foreground text-xs">
+            <p className="truncate text-muted-foreground text-xs tabular-nums">
               {resolved.link.host}/{resolved.link.repository} #{resolved.link.number}
             </p>
           ) : null}
           {(validation ?? submitError) ? (
-            <p className="text-destructive text-xs">{validation ?? submitError}</p>
+            <p role="alert" className="text-xs text-[var(--signal-danger-text)]">{validation ?? submitError}</p>
           ) : null}
         </DialogPanel>
         <DialogFooter>

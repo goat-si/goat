@@ -149,15 +149,15 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
     })().finally(() => setSaving(false));
   };
   const effectiveStep: Step = (step === "identity" || step === "machines") && !identity ? "providers" : step;
-  return <WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={effectiveStep === "loading" || effectiveStep === "error" || effectiveStep === "greeting" ? 0 : effectiveStep === "identity" ? 1 : effectiveStep === "machines" ? 2 : effectiveStep === "ready" ? 4 : 3}>
+  return <div data-goat2-welcome-popup="" style={{ display: "contents" }}><WelcomeShell onClose={dismiss} machineName={identity?.machineName ?? null} stage={effectiveStep === "loading" || effectiveStep === "error" || effectiveStep === "greeting" ? 0 : effectiveStep === "identity" ? 1 : effectiveStep === "machines" ? 2 : effectiveStep === "ready" ? 4 : 3}>
     {effectiveStep === "loading" ? <p role="status">{t("welcome.flow.saving")}</p> : null}
-    {effectiveStep === "error" ? <div role="alert"><p>{t("welcome.flow.saveError")}</p><button type="button" onClick={() => { setStepRaw("loading"); setRetry((n) => n + 1); }}>{t("welcome.flow.retry")}</button></div> : null}
+    {effectiveStep === "error" ? <div role="alert" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 12 }}><p style={{ margin: 0 }}>{t("welcome.flow.saveError")}</p><button type="button" data-onboarding-btn="secondary" style={secondaryButtonStyle} onClick={() => { setStepRaw("loading"); setRetry((n) => n + 1); }}>{t("welcome.flow.retry")}</button></div> : null}
     {effectiveStep === "greeting" ? (
       <div data-welcome-step="greeting">
         <p className="welcome-bubble">{t("welcome.flow.greeting")}</p>
         <p>{t(signedInAccount ? "welcome.flow.signedInReady" : "welcome.flow.signInLater")}</p>
         {error !== null ? <WelcomeSaveError error={error} /> : null}
-        <button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void start()}>
+        <button type="button" data-onboarding-btn="primary" style={primaryButtonStyle} disabled={saving} onClick={() => void start()}>
           {t(saving ? "welcome.flow.saving" : signedInAccount ? "onboarding.action.continue" : "welcome.flow.anonymous")}
         </button>
       </div>
@@ -166,6 +166,6 @@ export function WelcomePopup({ client, identity, save, replay, onClose, onHome }
     {effectiveStep === "machines" && identity ? <WelcomeMachines tailscale={identity.tailscale} machines={identity.machines} onContinue={() => setStep("providers")} onBack={!identityConfirmed ? () => setStep("identity") : undefined} /> : null}
     {effectiveStep === "providers" ? <WelcomeProviders onContinue={() => setStep("preferences")} onBack={!replay && identity ? () => setStep("machines") : undefined} /> : null}
     {effectiveStep === "preferences" ? <WelcomePreferences onContinue={() => replay ? onClose() : setStep("ready")} onBack={() => setStep("providers")} /> : null}
-    {effectiveStep === "ready" ? <div data-welcome-step="ready"><p className="welcome-bubble">{t("welcome.flow.ready")}</p>{error !== null ? <WelcomeSaveError error={error} /> : null}<div className="welcome-actions"><button type="button" style={secondaryButtonStyle} disabled={saving} onClick={() => setStep("preferences")}>{t("onboarding.action.back")}</button><button type="button" style={primaryButtonStyle} disabled={saving} onClick={() => void finish()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.start")}</button></div></div> : null}
-  </WelcomeShell>;
+    {effectiveStep === "ready" ? <div data-welcome-step="ready"><p className="welcome-bubble">{t("welcome.flow.ready")}</p>{error !== null ? <WelcomeSaveError error={error} /> : null}<div className="welcome-actions"><button type="button" data-onboarding-btn="secondary" style={secondaryButtonStyle} disabled={saving} onClick={() => setStep("preferences")}>{t("onboarding.action.back")}</button><button type="button" data-onboarding-btn="primary" style={primaryButtonStyle} disabled={saving} onClick={() => void finish()}>{t(saving ? "welcome.flow.saving" : "welcome.flow.start")}</button></div></div> : null}
+  </WelcomeShell></div>;
 }

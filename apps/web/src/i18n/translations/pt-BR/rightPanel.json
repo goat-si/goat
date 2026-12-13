@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "Nenhuma pull request vinculada está disponível para esta conversa.",
   "rightPanel.unmuteTitle": "Ativar som de {title}",
   "rightPanel.watchDevice": "Visualize um simulador iOS ou emulador Android.",
-  "rightPanel.whenProject": "Disponível quando um projeto está aberto."
+  "rightPanel.whenProject": "Disponível quando um projeto está aberto.",
+  "rightPanel.workspacePanel": "Painel do espaço de trabalho"
 }
